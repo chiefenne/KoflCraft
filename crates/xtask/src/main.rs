@@ -1,5 +1,6 @@
 //! Repository tasks (SW-19): `cargo xtask layering` and
-//! `cargo xtask status [--check]` (AG-17, see `status.rs`).
+//! `cargo xtask status [--check]` (AG-17, see `status.rs`) and
+//! `cargo xtask ladder` (the regression ladder, see `ladder.rs`).
 //!
 //! `layering` reads the `[dependencies]` of every crate under `crates/`
 //! and checks the layers of section 6 of `docs/requirements.md`: a crate
@@ -7,6 +8,7 @@
 //! `ALLOWED`), and the front ends reach the engine only through
 //! `mesh-tools`, in their manifests and in their source.
 
+mod ladder;
 mod status;
 
 use std::collections::BTreeMap;
@@ -109,8 +111,37 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        ["ladder", ..] => {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let mut opts = ladder::Options {
+                set: "pr".into(),
+                kofl: root.join("target/release/kofl"),
+                work: root.join("target/ladder"),
+                only: Vec::new(),
+            };
+            let mut rest = args[1..].iter();
+            while let Some(a) = rest.next() {
+                let mut value = || rest.next().cloned().unwrap_or_default();
+                match a.as_str() {
+                    "--set" => opts.set = value(),
+                    "--kofl" => opts.kofl = PathBuf::from(value()),
+                    "--work" => opts.work = PathBuf::from(value()),
+                    name => opts.only.push(name.to_string()),
+                }
+            }
+            match ladder::run(&root, &opts) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("Usage: cargo xtask layering | cargo xtask status [--check]");
+            eprintln!(
+                "Usage: cargo xtask layering | cargo xtask status [--check] | cargo xtask ladder [--set pr|full] [--kofl PATH] [--work DIR] [CASE ...]"
+            );
             ExitCode::FAILURE
         }
     }

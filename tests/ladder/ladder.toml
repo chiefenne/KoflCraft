@@ -1,0 +1,128 @@
+# The regression ladder (refocus plan step 1, 2026-11-28): the flagship
+# meshes that must always pass. Run with `cargo xtask ladder --set pr` (every
+# pull request, its own CI job) or `--set full` (the full run). Each case
+# runs `script` with bash -e in target/ladder/<name>/, with kofl on the PATH
+# and $ROOT the repository; see crates/xtask/src/ladder.rs.
+#
+# Budgets: `seconds` and `memory_mib` (peak resident) fail the case when
+# exceeded; the hard kill is at twice the time and at twice the memory plus
+# 2 GiB of address space. They are about twice what a 4-core GitHub runner
+# needs, so a doubling is caught and runner noise is not. `cells` is the
+# expected band of the cell count (+-5 % around the count measured when
+# the case was added). The heat exchanger runs at the gallery size on pull
+# requests too: size factor 8 was not faster (97 s against 116 s), the time
+# goes into the 64 MB STL.
+# Change a budget or band only with the reason in the pull request.
+
+[[case]]
+name = "elbow-bare-stl"
+title = "Elbow from a bare STL (automatic)"
+sets = ["pr", "full"]
+seconds = 30
+memory_mib = 600
+output = "mesh"
+cells = [14032, 15510]
+volume = 5.0
+script = """
+cp $ROOT/test-fixtures/elbow/elbow.stl .
+echo '{"surface": "elbow.stl", "output": "ports.json"}' > detect.json
+kofl call patch.detect_ports --input detect.json > /dev/null
+echo '{"surface": "elbow.stl", "patches": "ports.json", "output": "partition.json"}' > setup.json
+kofl call mesh.setup_duct --input setup.json > /dev/null
+kofl generate-duct elbow.stl ports.json partition.json polyhedral mesh > report.json
+"""
+
+[[case]]
+name = "manifold-bare-stl"
+title = "Manifold from a bare STL (automatic, size factor 2)"
+sets = ["pr", "full"]
+seconds = 90
+memory_mib = 2800
+output = "mesh"
+cells = [56288, 62214]
+script = """
+cp $ROOT/test-fixtures/manifold/manifold.stl .
+echo '{"surface": "manifold.stl", "output": "ports.json"}' > detect.json
+kofl call patch.detect_ports --input detect.json > /dev/null
+echo '{"surface": "manifold.stl", "patches": "ports.json", "output": "partition.json", "size_factor": 2}' > setup.json
+kofl call mesh.setup_duct --input setup.json > /dev/null
+kofl generate-duct manifold.stl ports.json partition.json polyhedral mesh > report.json
+"""
+
+[[case]]
+name = "manifold"
+title = "Manifold (hand-made ports and sizes)"
+sets = ["full"]
+seconds = 150
+memory_mib = 6000
+output = "mesh"
+cells = [131560, 145410]
+script = """
+M=$ROOT/test-fixtures/manifold
+kofl generate-duct $M/manifold.stl $M/patches.json $M/partition.json polyhedral mesh > report.json
+"""
+
+[[case]]
+name = "furnace-7"
+title = "7-tube furnace"
+sets = ["pr", "full"]
+seconds = 240
+memory_mib = 8000
+output = "mesh"
+cells = [211579, 233851]
+script = """
+G=$ROOT/examples/gallery/polyhedral/furnace-7
+sed 's/"Mesh.MeshSizeFromCurvature", 24/"Mesh.MeshSizeFromCurvature", 48/' \
+  $ROOT/test-fixtures/furnace/make_furnace.py > make_furnace7.py
+python3 make_furnace7.py furnace-7.stl 7 > /dev/null
+python3 $G/set_sha256.py furnace-7.stl $G/partition-7.json partition-7.json
+kofl generate-duct furnace-7.stl furnace-7.patches.json partition-7.json polyhedral mesh > report.json
+"""
+
+[[case]]
+name = "hx-shell-side"
+title = "Heat exchanger shell side (gallery, size factor 4)"
+sets = ["pr", "full"]
+seconds = 240
+memory_mib = 6000
+output = "mesh"
+cells = [168801, 186571]
+script = """
+A=$ROOT/examples/gallery/applications/heat-exchanger
+python3 $A/make_shell_side.py $ROOT/test-fixtures/heat-exchanger/SHELL_TUBE_HX.step shell_side.stl > /dev/null
+cp $A/*.json .
+kofl call patch.detect_ports --input detect.json > /dev/null
+kofl call patch.rename --input rename-inlet.json > /dev/null
+kofl call patch.rename --input rename-outlet.json > /dev/null
+kofl call mesh.setup_duct --input setup.json > /dev/null
+kofl generate-duct shell_side.stl patches.json partition.json polyhedral mesh > report.json
+"""
+
+[[case]]
+name = "airfoil-3-element"
+title = "Three-element airfoil (block templates)"
+sets = ["pr", "full"]
+seconds = 30
+memory_mib = 500
+output = "three-mesh"
+cells = [3260, 3604]
+script = """
+cp $ROOT/examples/gallery/block/multi-element/*.json .
+kofl call block.template --input template.json > /dev/null
+kofl call block.grid --input grid.json > /dev/null
+"""
+
+[[case]]
+name = "wedge-split"
+title = "Wedge triangle split (block layout optimiser)"
+sets = ["pr", "full"]
+seconds = 10
+memory_mib = 200
+output = "wedge-after"
+cells = [260, 288]
+script = """
+cp $ROOT/examples/gallery/block/triangle-split/*.json .
+kofl call block.grid --input grid-before.json > /dev/null
+kofl call block.optimize_layout --input optimize.json > /dev/null
+kofl call block.grid --input grid-after.json > /dev/null
+"""

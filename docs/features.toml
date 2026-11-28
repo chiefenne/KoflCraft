@@ -118,14 +118,16 @@ id = "bare-stl-ports"
 title = "Bare STL to duct: port detection, duct setup and patch maps in generate-duct (BC-03 ports)"
 requirements = ["BC-03"]
 grade = "partial"
-how = "On the 90,894-facet Manifold surface the two best candidates are exactly the hand-recorded port caps; on the synthetic cooling jacket both 96-gon caps score 1.000 against 0.57 for a block face, the map passes BC-06 and the setup lengths follow the port radius; a map with two inlets or a symmetry patch is refused; the elbow's port file and the same ports as a map give the same bulk mesh"
+how = "On the 90,894-facet Manifold surface the two best candidates are exactly the hand-recorded port caps; on the synthetic cooling jacket both 96-gon caps score 1.000 against 0.57 for a block face, the map passes BC-06 and the setup lengths follow the port radius; a map with two inlets or a symmetry patch is refused; the elbow's port file and the same ports as a map give the same bulk mesh; planar caps are meshed in their own plane at the rim size, so the bare elbow (two-triangle square ports) meshes automatically in seconds; the regression ladder runs the bare elbow, the bare Manifold and the heat exchanger shell side on every pull request"
 tests = [
   "crates/mesh-engine/tests/ports.rs::detection_recovers_the_hand_recorded_manifold_ports",
   "crates/mesh-engine/tests/ports.rs::detection_and_setup_on_the_cooling_jacket",
   "crates/mesh-engine/tests/ports.rs::duct_input_refuses_maps_with_two_inlets_or_other_roles",
   "crates/mesh-cli/tests/workflow.rs::generate_duct_reads_a_patch_map_like_a_port_file",
+  "crates/mesh-cli/tests/workflow.rs::bare_elbow_stl_meshes_through_the_automatic_path",
+  "crates/mesh-algorithms/src/cap_mesh.rs::unit_square_cap_is_meshed_in_its_plane",
 ]
-commands = []
+commands = ["cargo xtask ladder --set pr"]
 gaps = "Planar pipe-end caps only (no open or curved ports, no more than two); inlet and outlet are a guess to confirm; the setup serves the polyhedral mode only (no star-shaped regions for bulk or layered); setup sizes are fixed fractions of the port radius, not of the wall gaps"
 
 [[feature]]

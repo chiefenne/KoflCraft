@@ -55,6 +55,40 @@ jobs:
             cargo nextest run --release --locked --workspace --all-targets --no-fail-fast
           fi
 
+  # The regression ladder (tests/ladder/ladder.toml): the flagship meshes
+  # with their time and memory budgets, beside the checks on its own runner.
+  # Pull requests run the `pr` set, the full run the `full` set.
+  ladder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select stable Rust
+        run: rustup update stable && rustup default stable
+      - name: Cache the Cargo build
+        uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the fixture generators (Gmsh Python module, NumPy)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libglu1-mesa libxft2 libxinerama1 libxcursor1
+          pip install gmsh numpy
+      - name: Build kofl
+        run: cargo build --release --locked -p mesh-cli
+      - name: Ladder
+        run: |
+          if [ "$FULL" = "true" ]; then set=full; else set=pr; fi
+          cargo xtask ladder --set "$set"
+      - name: Save the ladder results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ladder
+          path: |
+            target/ladder/ladder.json
+            target/ladder/*/ladder-stderr.log
+          if-no-files-found: warn
+
   acceptance:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest

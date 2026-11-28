@@ -722,6 +722,8 @@ fn shell_mesh(
         iterations: 10,
         thickness: None,
         grading: None,
+        // the cut faces are the sweeps' end faces: never re-meshed
+        fixed_caps: true,
     };
     let report_build = json!({
         "tolerance": build.tolerance, "min_size": build.min_size, "max_size": build.max_size,

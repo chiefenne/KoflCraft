@@ -1,4 +1,5 @@
 pub mod block;
+pub mod cap_mesh;
 pub mod channel;
 pub mod clipping;
 pub mod delaunay;
