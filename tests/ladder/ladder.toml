@@ -39,7 +39,7 @@ sets = ["pr", "full"]
 seconds = 90
 memory_mib = 2800
 output = "mesh"
-cells = [56288, 62214]
+cells = [56061, 61963]
 script = """
 cp $ROOT/test-fixtures/manifold/manifold.stl .
 echo '{"surface": "manifold.stl", "output": "ports.json"}' > detect.json
@@ -56,7 +56,7 @@ sets = ["full"]
 seconds = 150
 memory_mib = 6000
 output = "mesh"
-cells = [131560, 145410]
+cells = [130797, 144567]
 script = """
 M=$ROOT/test-fixtures/manifold
 kofl generate-duct $M/manifold.stl $M/patches.json $M/partition.json polyhedral mesh > report.json
@@ -86,7 +86,7 @@ sets = ["pr", "full"]
 seconds = 240
 memory_mib = 6000
 output = "mesh"
-cells = [168801, 186571]
+cells = [169228, 187042]
 script = """
 A=$ROOT/examples/gallery/applications/heat-exchanger
 python3 $A/make_shell_side.py $ROOT/test-fixtures/heat-exchanger/SHELL_TUBE_HX.step shell_side.stl > /dev/null

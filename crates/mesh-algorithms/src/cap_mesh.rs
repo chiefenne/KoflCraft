@@ -18,6 +18,9 @@
 //!    triangles that lie clear of the rim (Chew 1989; Ruppert 1995;
 //!    Shewchuk 2002), graded by the caller's size.
 //!
+//! Caps whose rim edges are all within `COARSE_RIM` times the rim size
+//! (the polygonal caps of tubes) are left as they are.
+//!
 //! All new points lie in the cap's plane (to rounding), and the cap keeps
 //! its outline and area exactly, since the rim points lie on the rim
 //! edges. A cap whose triangles are not planar within `PLANAR` of its size
@@ -41,6 +44,9 @@ const RADIUS_EDGE: f64 = 1.5;
 /// A circumcentre closer to the rim than this share of the size is not
 /// inserted (the rim already carries points at that spacing).
 const CLEARANCE: f64 = 0.45;
+/// A cap is meshed only when a rim edge is longer than this multiple of
+/// the rim size; finer rims (the polygonal caps of tubes) stay as given.
+pub const COARSE_RIM: f64 = 2.0;
 /// Upper bound of points per cap.
 const MAX_POINTS: usize = 2_000_000;
 
@@ -59,6 +65,8 @@ pub struct CapStats {
     /// Caps meshed in their plane, and caps left as they were.
     pub caps: usize,
     pub not_planar: usize,
+    /// Caps whose rims already fit the rim size (left as they were).
+    pub fine: usize,
     pub rim_points: usize,
     pub interior_points: usize,
     pub cap_triangles: usize,
@@ -257,6 +265,16 @@ pub fn mesh_caps(
                     rim_edges.push((a, b));
                 }
             }
+        }
+        // a cap whose rim already fits the rim size stays as it is: the
+        // remesh handles it, and its triangles may be matched elsewhere
+        let longest = rim_edges
+            .iter()
+            .map(|&(a, b)| (vertices[a] - vertices[b]).length())
+            .fold(0.0, f64::max);
+        if longest <= COARSE_RIM * rim {
+            stats.fine += 1;
+            continue;
         }
         // rim pieces, shared with the triangle on the other side
         let mut pieces: Vec<Vec<usize>> = Vec::new();
@@ -562,5 +580,23 @@ mod tests {
         assert_eq!(m.stats.caps, 0);
         assert_eq!(m.stats.not_planar, 1);
         assert_eq!(m.triangles.len(), t.len());
+    }
+
+    // Invariant: a cap whose rim already fits the rim size (here edges of
+    // 1 for a rim size of 0.6) keeps its triangles, so caps that other
+    // code matches node for node (sweep cuts, tube caps) are not changed.
+    #[test]
+    fn cap_with_a_fine_rim_is_left_alone() {
+        let (v, t) = cube();
+        let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
+        let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.6, 0.4, &|_| 0.6).unwrap();
+        assert_eq!((m.stats.caps, m.stats.fine), (0, 1));
+        let corners = |vs: &[Vec3], ts: &[[usize; 3]]| -> Vec<[[u64; 3]; 3]> {
+            ts.iter()
+                .map(|tri| tri.map(|i| [vs[i].x, vs[i].y, vs[i].z].map(f64::to_bits)))
+                .collect()
+        };
+        assert_eq!(corners(&m.vertices, &m.triangles), corners(&v, &t));
     }
 }

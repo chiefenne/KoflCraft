@@ -1647,8 +1647,9 @@ fn load_scaffold(
                     if mesh_algorithms::trace_enabled() {
                         let c = m.stats;
                         eprintln!(
-                            "kofl trace: caps meshed in their plane: {} caps ({} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
+                            "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
                             c.caps,
+                            c.fine,
                             c.not_planar,
                             c.rim_points,
                             c.interior_points,

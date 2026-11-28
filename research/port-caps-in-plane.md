@@ -45,7 +45,16 @@ standard route of surface meshers for planar faces:
    `max_size`).
 
 A cap whose corners lie more than 1e-6 of its size off its plane is left as
-it was. Graphics-community check (OBJ-19): the wall itself is the
+it was, and so is a cap whose rim edges are all within twice the rim size
+(`COARSE_RIM`): tube caps already fit, and the sweep fill's cut caps must
+keep their triangles node for node (they are also marked `fixed_caps`).
+The first version meshed every planar cap; that changed the 48-gon pipe
+caps of `shell_duct::a_half_baffle_and_a_plate_cut_into_the_voronoi_core`,
+which then failed on GitHub's runners ("a boundary face is listed twice")
+while passing on the cloud machine: the Voronoi core (on hold) is fragile
+to such changes, so caps that already work are left alone.
+
+Graphics-community check (OBJ-19): the wall itself is the
 Botsch & Kobbelt isotropic remesh; for a planar face the 2D Delaunay
 refinement is the accepted method with angle guarantees, and running the
 3D remesher on the cap instead would only approximate it.
@@ -55,9 +64,9 @@ refinement is the accepted method with angle guarantees, and running the
 | Case | Before | After |
 |---|---|---|
 | Elbow, bare STL, automatic | killed after ~12 min (out of memory) | 3.1 s, 14,771 cells, 0 failing the solver rules, volume 5.0 exact, port areas 1.0 exact; caps 2,462 triangles, smallest angle 24.5° |
-| Manifold, bare STL, size factor 2 | 59,012 cells, 27 s | 59,251 cells, 28 s |
-| Manifold, hand ports | 137,682 cells, 51 s | 138,485 cells, 57 s |
-| 7-tube furnace | 222,715 cells | 222,715 cells (its caps already fit the rim size) |
-| Heat exchanger shell side | 178,135 cells, 115 s | 177,686 cells, 116 s |
+| Manifold, bare STL, size factor 2 | 59,012 cells | 59,012 cells (caps fit the rim size, unchanged) |
+| Manifold, hand ports | 137,682 cells | 137,682 cells (unchanged) |
+| 7-tube furnace | 222,715 cells | 222,715 cells (unchanged) |
+| Heat exchanger shell side | 178,135 cells | 178,135 cells (unchanged) |
 
 All of these are cases of the regression ladder (`tests/ladder/ladder.toml`).

@@ -8,4 +8,5 @@
   Delaunay mesh at the rim size before the wall remesh, with the wall split
   along the rim to match. The bare elbow STL, whose square ports are two
   triangles each, now meshes automatically in about 3 s (14,771 valid cells)
-  instead of running out of memory after 12 minutes.
+  instead of running out of memory after 12 minutes. Caps whose rims already fit
+  (tube ends) stay as they were.
