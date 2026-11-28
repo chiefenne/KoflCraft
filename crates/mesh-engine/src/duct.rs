@@ -255,6 +255,8 @@ fn default_remesh_iterations() -> usize {
 /// Limits of a scaffold build.
 const MAX_REMESH_ITERATIONS: usize = 50;
 const MAX_SCAFFOLD_POINTS: usize = 2_000_000;
+/// Shortest wall edge (share of the model extent) a scaffold is built on.
+const WALL_EDGE_FLOOR: f64 = 1e-7;
 
 /// The polyhedral core of a scaffold mesh.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1742,6 +1744,19 @@ fn load_scaffold(
                     w.min_wall,
                     w.thickness_clamped
                 );
+            }
+            // a wall edge this short cannot be followed by the volume mesh:
+            // stop here with the reason instead of in a recovery that grows
+            // without bound (the elbow with two-triangle square ports did)
+            let extent = (surface.bounds().max() - surface.bounds().min()).max_abs_component();
+            if wall.stats.min_edge < WALL_EDGE_FLOOR * extent {
+                return Err(EngineError::new(
+                    ErrorCode::ValidationFailed,
+                    format!(
+                        "the remeshed wall has edges down to {:.2e} (model size {extent:.3}, wall sizes {} to {}), far below what the volume mesh can follow; the remesh could not reconcile the wall with a fixed edge, often a port or patch edge much longer than the wall size. Check the ports and patches, or try another size_factor.",
+                        wall.stats.min_edge, b.min_size, b.max_size
+                    ),
+                ));
             }
             let mut tags: Vec<usize> = wall.group.clone();
             let mut vertices = wall.vertices.clone();

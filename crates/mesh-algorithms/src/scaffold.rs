@@ -44,6 +44,12 @@ pub struct ScaffoldOptions {
     pub wall_clearance: f64,
     /// Most points the scaffold may have.
     pub max_points: usize,
+    /// Most Steiner points the boundary recovery may add; 0: automatic,
+    /// four times the surface points and at least `MIN_RECOVERY_BUDGET`.
+    /// The recovery stops with a diagnostic instead of growing without
+    /// bound (it once split a thin wall until the run was killed for
+    /// memory).
+    pub max_recovery_points: usize,
     /// Tetrahedra below this mean ratio are treated as slivers.
     pub sliver_quality: f64,
     pub sliver_passes: usize,
@@ -57,6 +63,7 @@ impl Default for ScaffoldOptions {
             radius_edge: 2.0,
             wall_clearance: 0.5,
             max_points: 2_000_000,
+            max_recovery_points: 0,
             sliver_quality: 0.2,
             sliver_passes: 6,
         }
@@ -77,6 +84,12 @@ pub struct ScaffoldStats {
     pub min_quality: f64,
     pub volume: f64,
 }
+
+/// Smallest automatic budget of recovery points.
+pub const MIN_RECOVERY_BUDGET: usize = 50_000;
+/// The recovery stops when an edge it must split is shorter than this
+/// share of the model's extent: the splits have stopped converging.
+const RECOVERY_FLOOR: f64 = 1e-7;
 
 /// An interior point nearer to a vertex than this share of the local
 /// spacing is not inserted.
@@ -220,6 +233,10 @@ pub fn build_with_shells(
         .collect();
     // 2. boundary recovery
     let input: HashSet<usize> = id.iter().copied().collect();
+    let budget = match opts.max_recovery_points {
+        0 => (4 * vertices.len()).max(MIN_RECOVERY_BUDGET),
+        n => n,
+    };
     let mut recovered = false;
     let trace = crate::trace_enabled();
     for pass in 0..64 {
@@ -254,11 +271,37 @@ pub fn build_with_shells(
         }
         let mut split: Vec<_> = split.into_iter().collect();
         split.sort_unstable();
+        let (shortest, at) = split
+            .iter()
+            .map(|&(a, b)| {
+                (
+                    (dt.points[a] - dt.points[b]).length(),
+                    (dt.points[a] + dt.points[b]) * 0.5,
+                )
+            })
+            .fold((f64::INFINITY, Vec3::new(0.0, 0.0, 0.0)), |m, x| {
+                if x.0 < m.0 { x } else { m }
+            });
+        let over_budget = stats.recovery_points + split.len() > budget;
+        if over_budget || shortest < RECOVERY_FLOOR * extent {
+            let why = if over_budget {
+                format!(
+                    "it needs more than {budget} extra points ({} added in {pass} passes, {} more asked)",
+                    stats.recovery_points,
+                    split.len()
+                )
+            } else {
+                format!(
+                    "the edges it splits shrank to {shortest:.2e} after {pass} passes ({} points added)",
+                    stats.recovery_points
+                )
+            };
+            return Err(format!(
+                "the wall could not be recovered in the volume mesh: {why}; the shortest edge left is near ({:.4}, {:.4}, {:.4}). This usually means the wall there is finer than the volume can follow: a gap or thin wall narrower than the wall size, or a port or patch edge much longer than its neighbours. Try a larger size_factor or check the surface near that point.",
+                at.x, at.y, at.z
+            ));
+        }
         if trace {
-            let shortest = split
-                .iter()
-                .map(|&(a, b)| (dt.points[a] - dt.points[b]).length())
-                .fold(f64::INFINITY, f64::min);
             eprintln!(
                 "kofl trace: recovery pass {pass}: {} edges to split, shortest {shortest:.3e}, {} points",
                 split.len(),
@@ -764,5 +807,36 @@ mod tests {
             seen[*g] = true;
         }
         assert!(seen[1] && seen[2] && seen[3]);
+    }
+
+    // Keep rule (SW-18). Invariant: the boundary recovery stops at its
+    // point budget with a diagnostic that names a place, instead of
+    // splitting without bound until the process is killed for memory.
+    // The same L box needs recovery points; with a budget of one it must
+    // refuse, and with the automatic budget it must still succeed (above).
+    #[test]
+    fn recovery_stops_at_its_budget_with_a_place() {
+        let (mut v, t) = shapes::cuboid(Vec3::new(2.0, 1.0, 1.0));
+        for p in &mut v {
+            if p.x > 1.5 && p.z > 0.5 {
+                p.z = 0.3;
+            }
+        }
+        let tags = vec![1; t.len()];
+        let opts = ScaffoldOptions {
+            max_size: 0.3,
+            ..Default::default()
+        };
+        let (_, st) = build(&v, &t, &tags, opts).unwrap();
+        assert!(st.recovery_points > 1, "{st:?}");
+        let tight = ScaffoldOptions {
+            max_recovery_points: 1,
+            ..opts
+        };
+        let e = build(&v, &t, &tags, tight).unwrap_err();
+        assert!(
+            e.contains("could not be recovered") && e.contains("near ("),
+            "{e}"
+        );
     }
 }
