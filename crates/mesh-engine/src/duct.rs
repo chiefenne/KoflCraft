@@ -186,6 +186,12 @@ pub struct ScaffoldBuild {
     /// GRD-03): wall and interior spacing follow min(own sizes, grading).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grading: Option<Grading>,
+    /// Keep the port caps exactly as given (not part of the file format):
+    /// the fill's cut faces must match the sweeps' end faces node for
+    /// node. Otherwise planar caps are meshed in their plane at the rim
+    /// size (`cap_mesh`).
+    #[serde(skip)]
+    pub fixed_caps: bool,
 }
 
 /// Datum objects and coordinate regions of a duct build, the `sources` and
@@ -1282,6 +1288,7 @@ pub fn setup(
                     wedge_angle: default_wedge_angle(),
                 }),
                 grading: None,
+                fixed_caps: false,
             }),
             max_relative_geometry_error: 0.002,
             max_wall_deviation: Some(round(1.5 * tolerance)),
@@ -1618,6 +1625,56 @@ fn load_scaffold(
                 .map(|f| f.triangle.vertices)
                 .collect();
             let keep: Vec<bool> = patches.iter().map(|&p| duct::is_cap(p)).collect();
+            // planar port caps meshed in their own plane at the rim size, so
+            // a cap of a few large STL triangles does not force wall slivers
+            let capped = match b.rim_size {
+                Some(rim) if !b.fixed_caps => {
+                    let background = |x: mesh_core::geometry::Vec3| {
+                        field
+                            .as_ref()
+                            .map_or(b.max_size, |f| f.size(x).min(b.max_size))
+                    };
+                    let m = mesh_algorithms::cap_mesh::mesh_caps(
+                        surface.vertices(),
+                        &triangles,
+                        &keep,
+                        patches,
+                        rim,
+                        b.rate,
+                        &background,
+                    )
+                    .map_err(|e| invalid(&e))?;
+                    if mesh_algorithms::trace_enabled() {
+                        let c = m.stats;
+                        eprintln!(
+                            "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
+                            c.caps,
+                            c.fine,
+                            c.not_planar,
+                            c.rim_points,
+                            c.interior_points,
+                            c.cap_triangles,
+                            c.min_angle_degrees
+                        );
+                    }
+                    Some(m)
+                }
+                _ => None,
+            };
+            let (base_v, base_t, base_keep, base_group) = match &capped {
+                Some(m) => (
+                    m.vertices.as_slice(),
+                    m.triangles.as_slice(),
+                    m.keep.as_slice(),
+                    m.group.as_slice(),
+                ),
+                None => (
+                    surface.vertices(),
+                    triangles.as_slice(),
+                    keep.as_slice(),
+                    patches,
+                ),
+            };
             // the line where each shell meets the wall, cut into the STL so
             // the remeshed wall has edges along it (SHL-01)
             let polygons: Vec<Vec<mesh_core::geometry::Vec3>> = shells
@@ -1633,7 +1690,7 @@ fn load_scaffold(
                 None
             } else {
                 Some(
-                    shell_surface::imprint(surface.vertices(), &triangles, &keep, patches, &named)
+                    shell_surface::imprint(base_v, base_t, base_keep, base_group, &named)
                         .map_err(|e| invalid(&e))?,
                 )
             };
@@ -1645,13 +1702,7 @@ fn load_scaffold(
                     i.group.as_slice(),
                     i.lines.as_slice(),
                 ),
-                None => (
-                    surface.vertices(),
-                    triangles.as_slice(),
-                    keep.as_slice(),
-                    patches,
-                    &[][..],
-                ),
+                None => (base_v, base_t, base_keep, base_group, &[][..]),
             };
             let wall = remesh::remesh_lines(
                 source_v,

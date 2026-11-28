@@ -480,6 +480,57 @@ fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
 }
 
+/// Keep rule (SW-18). Invariant: the automatic path (detect ports, setup,
+/// polyhedral) meshes the bare elbow STL, whose two ports are unit squares
+/// of two STL triangles each, quickly and validly. Before the ports were
+/// meshed in their own plane (`cap_mesh`), their 1-unit rim edges stayed
+/// fixed in the wall remesh, the wall next to them shrank to 1e-11 edges
+/// and the run was killed for memory after about 12 minutes. The other
+/// elbow tests use the hand-made Gmsh scaffold and never reach this path.
+#[test]
+fn bare_elbow_stl_meshes_through_the_automatic_path() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
+    let work = WorkDirectory::new();
+    fs::copy(fixture.join("elbow.stl"), work.path().join("elbow.stl")).unwrap();
+    fs::write(
+        work.path().join("detect.json"),
+        r#"{"surface": "elbow.stl", "output": "ports.json"}"#,
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("setup.json"),
+        r#"{"surface": "elbow.stl", "patches": "ports.json", "output": "partition.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "patch.detect_ports", "--input", "detect.json"]);
+    work.run(&["call", "mesh.setup_duct", "--input", "setup.json"]);
+    let start = std::time::Instant::now();
+    let out = work.run(&[
+        "generate-duct",
+        "elbow.stl",
+        "ports.json",
+        "partition.json",
+        "polyhedral",
+        "mesh",
+    ]);
+    // Keep: generous for a debug-free release build (3 s here); the old
+    // path never finished.
+    assert!(start.elapsed().as_secs() < 120);
+    let report = &out["report"];
+    let scaffold = &report["scaffold"]["build"];
+    // the wall stays near the rim size: no slivers along the port rims
+    let edges = scaffold["wall_edge_range"].as_array().unwrap();
+    assert!(edges[0].as_f64().unwrap() > 1e-3, "{edges:?}");
+    assert!(edges[1].as_f64().unwrap() < 0.5, "{edges:?}");
+    let cells = report["polyhedra"].as_i64().unwrap();
+    assert!((10_000..25_000).contains(&cells), "{cells}");
+    assert!((report["volume"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+    let evidence: Value =
+        serde_json::from_slice(&fs::read(work.path().join("mesh/mesh-evidence.json")).unwrap())
+            .unwrap();
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
+}
+
 #[test]
 fn nonconvex_elbow_preserves_volume_and_exposes_each_port_layer() {
     nonconvex_duct_preserves_volume_and_exposes_each_port_layer("elbow");
