@@ -8,10 +8,79 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
+| 0.3.2 (2026-11-28) | Block-dominant meshing, follow-up | Kraxn, the installer of all three programs, on the release, and "Quick install with Kraxn" in the README; Linux ARM downloads; wall layers that retract where they fold, port caps meshed in their plane (the bare elbow STL in about 3 s), a bounded scaffold build and a regression ladder in CI. |
 | 0.3.1 (2026-11-28) | Block-dominant meshing, follow-up | Parallel tubes and reducers swept (heat exchanger tube side joined to both bonnets), tubes into box headers on coarse STLs, square cuts zipped at their corners, face overlay and non-conformal tet split (BS-16), README guide to connect an AI assistant. |
 | 0.3.0 (2026-11-28) | Block-dominant meshing, first steps | Region proposal (`regions.propose`: heat-method wall distance, flow potential, skeleton, regions) and sweep fill (`regions.fill`: swept O-grids of hexahedra joined conformally to polyhedra, MD-25; H-grid for rectangular ducts), with the elbow and the joined Manifold read back by FoehnCraft in the acceptance run; block T-junctions with a count solve, triangle and tet splits in 3D and a measured 3D trigger; ready-to-run programs for macOS, Linux and Windows on each release; README hero pictures. |
 | 0.2.0 (2026-11-27) | Galleries and install guide | Example gallery (eight block-mesher and eleven polyhedral entries), recipes and an application gallery (heat exchanger shell side, seven-tube furnace, three-element airfoil), every entry with its exact commands, checked numbers and a MurmelCraft picture; install guide for macOS, Linux and Windows. No change to the mesher, its file formats or its tools. |
 | 0.1.0 (2026-11-26) | M1 done, M2 to M5 and MB1 as prototypes | First release. Clipped Voronoi polyhedra in a box (M1, verified), convex STL meshing with size fields, geometry-derived sizes and boundary patch tools (M2), nonconvex ducts on a Rust scaffold with prism layers to the ports, named wall patches, flush openings, zero-thickness shells, polygon-prism layers and the solver rules of production codes (M3 to M5 prototypes), a block-structured mesher with templates (pipe, elbow, airfoil C-grid, multi-element airfoil), edit tools, elliptic smoothing and a layout optimiser (MB1), the blocked VTKHDF hand-off read by FoehnCraft and MurmelCraft, and one tool registry behind the CLI and the MCP server. **Every mesh checked before it is written; FoehnCraft reads every acceptance mesh back in CI; the seven-tube furnace (1.9 million cells) passes the solver rules.** |
+
+## 0.3.2 (2026-11-28) – Kraxn on the release, quick install
+
+**In one paragraph.** KoflCraft 0.3.2 is a patch on 0.3.1 of the same day.
+Its release carries Kraxn, the installer of KoflCraft, MurmelCraft and
+FoehnCraft, which needs nothing else on the computer, and the README's
+Install section starts with "Quick install with Kraxn". Releases now also
+carry KoflCraft for 64-bit ARM Linux. It also brings the mesher changes
+merged since 0.3.1: wall layers that retract where their top layer folds,
+port caps meshed in their own plane (the bare elbow STL now meshes in
+about 3 s), a bounded scaffold build, and a regression ladder in CI. No
+file format or tool input changes.
+
+### Highlights
+
+- **Quick install with Kraxn**: download one file for your system, start
+  it, choose the programs; Kraxn also sets up the examples, the AI
+  assistants and, if you want, the build environment.
+- **Linux ARM** downloads (`koflcraft-0.3.2-linux-aarch64.tar.gz`).
+- **Ports meshed in their own plane**: the bare elbow STL meshes in about
+  3 s instead of running out of memory.
+
+### All changes
+
+### Install and documents
+
+- **Quick install with Kraxn in the README.** The Install section starts
+  with downloading and starting Kraxn (with the macOS and Windows
+  first-start steps for unsigned programs) and choosing what to install.
+- **Linux ARM and Kraxn in the downloads.** Releases now carry
+  `koflcraft-<v>-linux-aarch64.tar.gz` for 64-bit ARM Linux, and Kraxn, the
+  installer of KoflCraft, MurmelCraft and FoehnCraft, taken from
+  MurmelCraft's latest release ([docs/release.md](docs/release.md)).
+- **Shared Linux install: ARM archives and a safer PATH switch.** `tools/install-shared.sh` now downloads the archive that matches the machine: `linux-x86_64`, or `linux-aarch64` on 64-bit ARM. The `env.sh` it writes takes the other versions off PATH with a loop over PATH's parts, as Kraxn's does. Before, it used a glob, which zsh stopped at when there was nothing to match, and it read a PATH folder with `*`, `?` or `[` in its name as a pattern.
+
+### Mesher
+
+- **Wall layers retract locally where their top layer folds** (polyhedral
+  mesher, `regions.fill`). A layer cell that still fails the solver rules
+  when nothing is left to split (the top of the stack in a concave
+  corner, as where a tube passes through a tube plate) no longer fails
+  the mesh: the layers under it are squeezed at its wall vertices and the
+  mesh is built again, up to three times, keeping the full layer height
+  everywhere else. The shell side of the heat exchanger now meshes with
+  its five layers (before: folded layer cells at the tube plates).
+- **A sweep whose cuts leave less than half a cell is skipped** (`regions.fill`):
+  its region goes to the polyhedra behind the cuts instead of giving
+  cells of no volume, and a sweep whose cells fold is listed under
+  `not_swept`. A cell the handoff check refuses is named with the cell
+  ranges of the sweeps.
+- **Regression ladder.** `cargo xtask ladder` runs the flagship meshes
+  (bare elbow STL, Manifold, 7-tube furnace, heat exchanger shell side,
+  three-element airfoil, wedge split) from `tests/ladder/ladder.toml`, each
+  with a time and a peak-memory budget and an expected cell band. Every pull
+  request runs it in its own CI job; the table of results is on the job's
+  summary page.
+- **Ports meshed in their own plane.** Planar port caps get a constrained
+  Delaunay mesh at the rim size before the wall remesh, with the wall split
+  along the rim to match. The bare elbow STL, whose square ports are two
+  triangles each, now meshes automatically in about 3 s (14,771 valid cells)
+  instead of running out of memory after 12 minutes. Caps whose rims already fit
+  (tube ends) stay as they were.
+- **Bounded scaffold build.** The volume scaffold no longer grows without
+  limit when the wall cannot be recovered: the boundary recovery stops at a
+  point budget (four times the surface points, at least 50,000) or when the
+  edges it splits fall below 1e-7 of the model size, and a remeshed wall
+  with such edges stops before the scaffold. The message names the place and
+  what to check, instead of the run being killed for memory.
 
 ## 0.3.1 (2026-11-28) – tubes between headers, non-conformal tet split
 
