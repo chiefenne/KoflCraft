@@ -31,7 +31,11 @@ After it creates the release, the Release workflow starts **Executables**
 and attaches them to the release:
 `koflcraft-<version>-macos-universal.tar.gz` (Apple silicon and Intel),
 `koflcraft-<version>-linux-x86_64.tar.gz`,
-`koflcraft-<version>-windows-x86_64.zip` and `SHA256SUMS.txt`.
+`koflcraft-<version>-linux-aarch64.tar.gz` (64-bit ARM),
+`koflcraft-<version>-windows-x86_64.zip` and `SHA256SUMS.txt`. It also
+attaches the `kraxn-*` files of MurmelCraft's latest release: Kraxn, the
+installer of all three programs (`Kraxn.app` in a `.dmg`, a `.exe`, a
+`.tar.gz` for each Linux).
 
 To attach them to a release that exists already, run Executables by hand
 with `tag` = `v<version>` and *upload* checked (unchecked, it only builds,
