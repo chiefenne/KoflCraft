@@ -161,7 +161,15 @@ Ready-to-run programs are attached to each
 |---|---|---|
 | macOS 11 or newer, Apple silicon and Intel | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
 | Linux x86-64 (glibc 2.28 or newer: RHEL/Rocky/Alma 8 and 9, Debian 11-13, Ubuntu 20.04 and newer; v0.2.0 needs 2.39) | `koflcraft-<version>-linux-x86_64.tar.gz` | unpack, run `./kofl commands` |
+| Linux aarch64, 64-bit ARM (glibc 2.28 or newer; from the next release on) | `koflcraft-<version>-linux-aarch64.tar.gz` | unpack, run `./kofl commands` |
 | Windows 10 or 11, x86-64 | `koflcraft-<version>-windows-x86_64.zip` | unpack, run `kofl.exe commands` |
+
+From the next release on, each release also carries **Kraxn**, a window
+that installs KoflCraft, MurmelCraft and FoehnCraft for you or for every
+user, with versions side by side, the PATH, the examples and the AI
+assistants' MCP servers: `kraxn-<v>-macos-universal.dmg`,
+`kraxn-<v>-windows-x86_64.exe` or `kraxn-<v>-linux-<x86_64|aarch64>.tar.gz`
+([Kraxn's guide](https://github.com/chiefenne/MurmelCraft/blob/main/docs/kraxn.md)).
 
 Each one holds `kofl` (the command line; `kofl mcp` is the MCP server) and
 `mesh-mcp` (the MCP server on its own). To call it by name, put the
