@@ -41,7 +41,7 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 0.3.1 (tag `v0.3.1`).** Milestone M1
+> **Status: release 0.3.2 (tag `v0.3.2`).** Milestone M1
 > is done and verified: clipped Voronoi polyhedra in a box, validated,
 > exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
 > MCP server. Convex STL meshing with size control (M2), nonconvex ducts with
@@ -151,25 +151,66 @@ The guiding targets are:
 
 ## Install
 
+### Quick install with Kraxn
+
+**Kraxn** is the installer of KoflCraft, MurmelCraft and FoehnCraft: one file for your
+system that needs nothing else on the computer (no Rust, no Python, no
+package manager). It downloads the programs from the releases, checks them
+against `SHA256SUMS.txt` and installs them for you or for every user, with
+versions side by side and the PATH set. If you want, it also sets up
+the examples, the MCP servers of your AI assistants, and the
+build environment for building from source (Rust, a C compiler, CMake, on
+the Mac Apple's Command Line Tools).
+
+1. Download Kraxn from the
+   [latest release](https://github.com/chiefenne/KoflCraft/releases/latest):
+
+   | System | File |
+   |---|---|
+   | macOS 11 or newer, Apple silicon and Intel | `kraxn-<v>-macos-universal.dmg` |
+   | Windows 10 or 11, x86-64 | `kraxn-<v>-windows-x86_64.exe` |
+   | Linux x86-64 or 64-bit ARM (glibc 2.28 or newer) | `kraxn-<v>-linux-x86_64.tar.gz` or `kraxn-<v>-linux-aarch64.tar.gz` |
+
+2. Start it:
+   - **macOS:** open the `.dmg` and drag Kraxn into Applications, then
+     open it. Kraxn is not signed with an Apple Developer ID, so the first
+     time macOS refuses it ("cannot be opened" or "cannot verify the
+     developer"): open System Settings ▸ Privacy & Security, scroll down
+     and click **Open Anyway** (on macOS 14 and older a right-click on
+     Kraxn ▸ **Open** ▸ **Open** also works). Or in Terminal:
+     `xattr -dr com.apple.quarantine /Applications/Kraxn.app`.
+   - **Windows:** double-click the `.exe`. When SmartScreen says
+     "Windows protected your PC", click **More info** ▸ **Run anyway**.
+   - **Linux:** in a terminal,
+     `tar xzf kraxn-*-linux-*.tar.gz && ./kraxn-*/kraxn`. On a desktop
+     the window opens; over SSH or on a server Kraxn asks the same
+     questions in the terminal.
+
+3. Choose the programs, for you or for every user, and the extras, then
+   **Install**. To build from source yourself, tick **Set up the build
+   environment** too (or only that). Kraxn asks for administrator rights only for the steps
+   that need them, checks every download and starts each program once at
+   the end (`kofl commands`). The programs it installs start without the
+   macOS question above, because Kraxn downloads them itself.
+
+Kraxn also updates, switches the default version and uninstalls (**Manage
+what is installed**), installs from a folder of downloaded files without
+internet, and repeats an install from a plan file (`kraxn apply
+plan.toml`, for scripts and clusters). Everything is in
+[Kraxn's guide](https://github.com/chiefenne/MurmelCraft/blob/main/docs/kraxn.md).
+
 ### Download a release
 
-Ready-to-run programs are attached to each
-[release](https://github.com/chiefenne/KoflCraft/releases/latest), with
+To install by hand instead: the ready-to-run programs are attached to
+each [release](https://github.com/chiefenne/KoflCraft/releases/latest), with
 `SHA256SUMS.txt` to check them:
 
 | System | File | Then |
 |---|---|---|
 | macOS 11 or newer, Apple silicon and Intel | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
 | Linux x86-64 (glibc 2.28 or newer: RHEL/Rocky/Alma 8 and 9, Debian 11-13, Ubuntu 20.04 and newer; v0.2.0 needs 2.39) | `koflcraft-<version>-linux-x86_64.tar.gz` | unpack, run `./kofl commands` |
-| Linux aarch64, 64-bit ARM (glibc 2.28 or newer; from the next release on) | `koflcraft-<version>-linux-aarch64.tar.gz` | unpack, run `./kofl commands` |
+| Linux aarch64, 64-bit ARM (glibc 2.28 or newer; from v0.3.2 on) | `koflcraft-<version>-linux-aarch64.tar.gz` | unpack, run `./kofl commands` |
 | Windows 10 or 11, x86-64 | `koflcraft-<version>-windows-x86_64.zip` | unpack, run `kofl.exe commands` |
-
-From the next release on, each release also carries **Kraxn**, a window
-that installs KoflCraft, MurmelCraft and FoehnCraft for you or for every
-user, with versions side by side, the PATH, the examples and the AI
-assistants' MCP servers: `kraxn-<v>-macos-universal.dmg`,
-`kraxn-<v>-windows-x86_64.exe` or `kraxn-<v>-linux-<x86_64|aarch64>.tar.gz`
-([Kraxn's guide](https://github.com/chiefenne/MurmelCraft/blob/main/docs/kraxn.md)).
 
 Each one holds `kofl` (the command line; `kofl mcp` is the MCP server) and
 `mesh-mcp` (the MCP server on its own). To call it by name, put the
