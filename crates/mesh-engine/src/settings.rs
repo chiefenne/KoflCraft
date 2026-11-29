@@ -451,6 +451,7 @@ fn resolve_surface(
             layers: s.layers.count,
             first_thickness: s.layers.first_height,
             growth: s.layers.growth,
+            openings_without_layers: None,
         },
     )?;
     let scaffold = partition
@@ -518,7 +519,13 @@ fn resolve_surface(
     scaffold.lloyd_iterations = a.lloyd_iterations;
     scaffold.wall_join = a.wall_join.unwrap_or_default();
     scaffold.hex_core = a.hex_core;
-    partition.no_layers = s.layers.none_on.clone();
+    // the openings setup lists without layers (a symmetry plane or several
+    // inlets or outlets) stay; layers.none_on adds patches
+    for name in &s.layers.none_on {
+        if !partition.no_layers.contains(name) {
+            partition.no_layers.push(name.clone());
+        }
+    }
     partition.layers_yield = s.layers.yield_on.clone();
     for shell in &s.shells {
         partition.add_shell(shell.clone())?;

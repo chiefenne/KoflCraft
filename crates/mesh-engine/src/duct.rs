@@ -1110,17 +1110,26 @@ fn prepare(
             "the partition belongs to another surface (source_sha256 differs from the input STL or surface file)",
         ));
     }
-    let (surface, mut patches, names) = surface_tags(data, patch_map)?;
-    if let Some(name) = plan
-        .layers_yield
-        .iter()
-        .find(|n| plan.no_layers.contains(n))
-    {
+    let (surface, mut patches, names) = surface_tags(data, patch_map, &plan.no_layers)?;
+    // A symmetry plane grows no layers: the wall layers run straight into
+    // it, as into a wall listed under no_layers.
+    let mut no_layers = plan.no_layers.clone();
+    for (name, role) in &names {
+        if role == "symmetry" && !no_layers.contains(name) {
+            if plan.layers_yield.contains(name) {
+                return Err(invalid(&format!(
+                    "symmetry patch {name:?} is listed under layers_yield; a symmetry plane grows no layers"
+                )));
+            }
+            no_layers.push(name.clone());
+        }
+    }
+    if let Some(name) = plan.layers_yield.iter().find(|n| no_layers.contains(n)) {
         return Err(invalid(&format!(
             "patch {name:?} is listed under both no_layers and layers_yield"
         )));
     }
-    for name in plan.no_layers.iter().chain(&plan.layers_yield) {
+    for name in no_layers.iter().chain(&plan.layers_yield) {
         let ids: Vec<usize> = (1..=names.len())
             .filter(|&id| names[id - 1].0 == *name && duct::is_wall(id))
             .collect();
@@ -1134,7 +1143,7 @@ fn prepare(
         }
     }
     // A flush opening in a wall without layers has none either.
-    if !plan.no_layers.is_empty() || !plan.layers_yield.is_empty() {
+    if !no_layers.is_empty() || !plan.layers_yield.is_empty() {
         let geometry = SurfaceGeometry::new(&surface);
         for id in duct::WALL..=names.len() {
             if names[id - 1].1 == "wall" || !patches.contains(&id) {
@@ -1285,6 +1294,7 @@ type Patches = Vec<(String, String)>;
 fn surface_tags(
     data: &[u8],
     patch_map: &PatchMap,
+    no_layers: &[String],
 ) -> Result<(mesh_geometry::ClosedSurface, Vec<usize>, Patches), EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let source_digest = crate::surface::source_digest(data)?;
@@ -1306,7 +1316,7 @@ fn surface_tags(
     }
     let (mut patches, mut names) = match patch_map {
         PatchMap::Ports(p) => (port_tags(p, facet_count)?, duct::classic_patches()),
-        PatchMap::Map(m) => map_tags(m)?,
+        PatchMap::Map(m) => map_tags(m, no_layers)?,
     };
     let geometry = SurfaceGeometry::new(&surface);
     let limit = default_feature_angle().to_radians();
@@ -1342,6 +1352,10 @@ pub struct SetupOptions {
     pub layers: Option<usize>,
     pub first_thickness: Option<f64>,
     pub growth: Option<f64>,
+    /// List every inlet and outlet under `no_layers`, so the wall layers
+    /// run straight into them. `None`: when the map has a symmetry patch or
+    /// more than one inlet or outlet, which caps cannot take.
+    pub openings_without_layers: Option<bool>,
 }
 
 impl Default for SetupOptions {
@@ -1351,6 +1365,7 @@ impl Default for SetupOptions {
             layers: None,
             first_thickness: None,
             growth: None,
+            openings_without_layers: None,
         }
     }
 }
@@ -1371,18 +1386,27 @@ pub fn setup(
     if !k.is_finite() || k <= 0.0 {
         return Err(invalid("size_factor must be positive"));
     }
-    let (surface, patches, names) = surface_tags(data, patch_map)?;
+    let openings = opening_names(patch_map);
+    let slip_openings = options
+        .openings_without_layers
+        .unwrap_or_else(|| needs_slip_openings(patch_map));
+    let no_layers = if slip_openings { openings } else { Vec::new() };
+    let (surface, patches, names) = surface_tags(data, patch_map, &no_layers)?;
     let scale = surface.bounds().extent().max_abs_component();
-    // the openings: the inlet and outlet caps, or flush openings
+    // the openings: the inlet and outlet caps, flush openings or openings
+    // without layers; one that borders m symmetry planes is 1 / 2^m of the
+    // whole opening, which sets the size
     let mut areas = vec![0.; names.len()];
     for (f, &tag) in surface.facets().iter().zip(&patches) {
         areas[tag - 1] += f.normalized_area * scale * scale;
     }
+    let mirrors = symmetry_planes_at(&surface, &patches, &names);
     let smallest = names
         .iter()
         .zip(&areas)
-        .filter(|((_, role), a)| role != "wall" && **a > 0.)
-        .map(|(_, &a)| a)
+        .enumerate()
+        .filter(|(_, ((_, role), a))| (role == "inlet" || role == "outlet") && **a > 0.)
+        .map(|(i, (_, &a))| a * f64::from(1u32 << mirrors[i].min(3)))
         .fold(f64::INFINITY, f64::min);
     // Without an opening (a closed cavity) the length is 3 V / A, the
     // radius of a sphere and half the side of a cube: the same cells across
@@ -1450,10 +1474,61 @@ pub fn setup(
         first_thickness: round(first_thickness),
         growth,
         layers,
-        no_layers: Vec::new(),
+        no_layers,
         layers_yield: Vec::new(),
     };
     Ok((plan, r))
+}
+
+/// The inlet and outlet patch names of a map (none for a port file).
+fn opening_names(patch_map: &PatchMap) -> Vec<String> {
+    use crate::patches::PatchRole;
+    match patch_map {
+        PatchMap::Ports(_) => Vec::new(),
+        PatchMap::Map(m) => m
+            .patches
+            .iter()
+            .filter(|p| matches!(p.role, PatchRole::Inlet | PatchRole::Outlet))
+            .map(|p| p.name.clone())
+            .collect(),
+    }
+}
+
+/// Whether a map needs its openings without layers: a symmetry patch, or
+/// more than one inlet or outlet (caps take one of each and no symmetry).
+fn needs_slip_openings(patch_map: &PatchMap) -> bool {
+    use crate::patches::PatchRole;
+    let PatchMap::Map(m) = patch_map else {
+        return false;
+    };
+    let count = |r: PatchRole| m.patches.iter().filter(|p| p.role == r).count();
+    count(PatchRole::Symmetry) > 0 || count(PatchRole::Inlet) > 1 || count(PatchRole::Outlet) > 1
+}
+
+/// For every patch id - 1: the number of distinct symmetry planes it
+/// shares an edge with.
+fn symmetry_planes_at(
+    surface: &mesh_geometry::ClosedSurface,
+    patches: &[usize],
+    names: &Patches,
+) -> Vec<u32> {
+    let geometry = SurfaceGeometry::new(surface);
+    let symmetry = |t: usize| names.get(t - 1).is_some_and(|(_, r)| r == "symmetry");
+    let mut planes: Vec<Vec<mesh_core::geometry::Vec3>> = vec![Vec::new(); names.len()];
+    for e in &geometry.edges {
+        let [f, g] = e.facets;
+        for (a, b) in [(f, g), (g, f)] {
+            let (ta, tb) = (duct::patch_index(patches[a]), duct::patch_index(patches[b]));
+            if ta != tb && symmetry(tb) && !symmetry(ta) {
+                let n = surface.facets()[b].plane.normal();
+                let list = &mut planes[ta - 1];
+                if !list.iter().any(|m| m.dot(n) > 1. - 1e-6) {
+                    list.push(n);
+                }
+            }
+        }
+    }
+    planes.iter().map(|p| p.len() as u32).collect()
 }
 
 /// The chord error of the STL's own facets on its smooth walls: where two
@@ -1523,10 +1598,18 @@ fn port_tags(map: &PortFile, facet_count: usize) -> Result<Vec<usize>, EngineErr
     Ok(patches)
 }
 
-/// Patch ids and names of a patch map: the patch with role inlet is 1 and
-/// the one with role outlet 2 (at most one of each), and the wall patches
-/// get 3, 4, ... in map order. Ids without a patch keep a placeholder name.
-fn map_tags(map: &crate::patches::PatchMap) -> Result<(Vec<usize>, Patches), EngineError> {
+/// Patch ids and names of a patch map. An inlet or outlet listed under
+/// `no_layers` grows no layers: the wall layers run straight into it (as
+/// into a symmetry plane), so it gets an id of the wall range, 3 and up,
+/// with its role. Any other inlet is the cap 1 and any other outlet the cap
+/// 2, which contract in their planes (at most one of each). Wall and
+/// symmetry patches get 3, 4, ... in map order (a symmetry plane is made a
+/// patch without layers by the caller). Ids without a patch keep a
+/// placeholder name.
+fn map_tags(
+    map: &crate::patches::PatchMap,
+    no_layers: &[String],
+) -> Result<(Vec<usize>, Patches), EngineError> {
     use crate::patches::PatchRole;
     let bad = |s: String| EngineError::new(ErrorCode::InvalidPatchMap, s);
     if map.format != crate::patches::PATCH_MAP_FORMAT
@@ -1542,16 +1625,22 @@ fn map_tags(map: &crate::patches::PatchMap) -> Result<(Vec<usize>, Patches), Eng
     let mut names = duct::classic_patches();
     names.truncate(duct::WALL - 1);
     let mut tag = Vec::with_capacity(map.patches.len());
-    let (mut inlets, mut outlets) = (0, 0);
+    let (mut inlets, mut outlets) = (Vec::new(), Vec::new());
     for p in &map.patches {
+        let opening = matches!(p.role, PatchRole::Inlet | PatchRole::Outlet);
         tag.push(match p.role {
+            _ if opening && no_layers.contains(&p.name) => {
+                let role = if p.role == PatchRole::Inlet { "inlet" } else { "outlet" };
+                names.push((p.name.clone(), role.into()));
+                names.len()
+            }
             PatchRole::Inlet => {
-                inlets += 1;
+                inlets.push(p.name.clone());
                 names[0] = (p.name.clone(), "inlet".into());
                 1
             }
             PatchRole::Outlet => {
-                outlets += 1;
+                outlets.push(p.name.clone());
                 names[1] = (p.name.clone(), "outlet".into());
                 2
             }
@@ -1559,18 +1648,29 @@ fn map_tags(map: &crate::patches::PatchMap) -> Result<(Vec<usize>, Patches), Eng
                 names.push((p.name.clone(), "wall".into()));
                 names.len()
             }
+            PatchRole::Symmetry => {
+                names.push((p.name.clone(), "symmetry".into()));
+                names.len()
+            }
             other => {
+                let role = match other {
+                    PatchRole::Interface => "interface",
+                    _ => "unspecified",
+                };
                 return Err(bad(format!(
-                    "a duct takes inlet, outlet and wall patches; {} has role {other:?}",
+                    "patch {} has the role {role}; a duct takes wall, inlet, outlet and symmetry patches. Set its role (in MurmelCraft, or with patch.set_role).",
                     p.name
                 )));
             }
         });
     }
-    if inlets > 1 || outlets > 1 {
-        return Err(bad(format!(
-            "a duct takes at most one inlet and one outlet patch, the map has {inlets} and {outlets}"
-        )));
+    for (role, list) in [("inlet", &inlets), ("outlet", &outlets)] {
+        if list.len() > 1 {
+            return Err(bad(format!(
+                "a duct takes at most one {role} that contracts as a cap; {} are {role}s. List them under no_layers in the partition, so the wall layers run into each of them (kofl mesh does this).",
+                list.join(", ")
+            )));
+        }
     }
     let ids = map
         .facet_patch

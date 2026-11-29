@@ -131,8 +131,8 @@ pub(super) fn advance(
     // rounding of f32 coordinates
     let port_tol = surface.bounds().extent().max_abs_component() * PORT_RELATIVE_TOLERANCE;
     let mut slip_rim = vec![false; original.len()];
-    let slip_inner = if steps.is_empty() {
-        Vec::new()
+    let (slip_inner, slip_lines) = if steps.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
         slip_patches(
             surface,
@@ -226,6 +226,7 @@ pub(super) fn advance(
                 }
             }
         }
+        spread_on_lines(&slip_lines, &mut direction);
         for (normal, inner_ids, faces) in &slip_inner {
             spread_in_plane(*normal, inner_ids, faces, &mut direction);
         }
@@ -233,6 +234,9 @@ pub(super) fn advance(
             direction[v] = direction[canon(v)];
         }
         free_edges_keep_their_line(surface, patches, &on_wall, &mut direction)?;
+        for &(v, _, _) in &slip_lines {
+            points[v] = original[v] + direction[v] * total;
+        }
         for (normal, inner_ids, faces) in &slip_inner {
             for &v in inner_ids {
                 points[v] = original[v] + direction[v] * total;
@@ -544,10 +548,24 @@ fn free_edges_keep_their_line(
 /// Plane normal, inner vertices and facets of a wall patch without layers.
 type SlipPatch = (Vec3, Vec<usize>, Vec<[usize; 3]>);
 
-/// Split the facets of the wall patches without layers into edge-connected
-/// planes, check that each is planar, turn the layer direction of their rim
-/// vertices into their plane (the layers of the walls around run straight
-/// into them) and return each plane with its inner vertices and facets.
+/// A vertex on the line where two patches without layers in different
+/// planes meet (an opening on a symmetry plane): its direction along that
+/// line and its neighbours on the line.
+type LineVertex = (usize, Vec3, Vec<usize>);
+
+/// Split the facets of the wall patches without layers into planar pieces
+/// (edge-connected facets of one patch), check that each is planar, turn
+/// the layer direction of their rim vertices into their plane, and return
+/// each piece's normal, its inner vertices and its facets, plus the
+/// vertices on the lines where two such patches meet in different planes.
+///
+/// A rim vertex on several such planes (where a wall, an opening and a
+/// symmetry plane meet) moves along all of them: its direction is turned
+/// into the line (or point) they share. A vertex on a border between two
+/// patches without layers in one plane stays put, so neither patch changes
+/// its area; on a border between two planes it slides along their line,
+/// spread from the line's ends ([`spread_on_lines`]), so that the half
+/// disc of an opening keeps its straight edge on the symmetry plane.
 fn slip_patches(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -555,14 +573,14 @@ fn slip_patches(
     on_wall: &[bool],
     direction: &mut [Vec3],
     slip_rim: &mut [bool],
-) -> Result<Vec<SlipPatch>, String> {
+) -> Result<(Vec<SlipPatch>, Vec<LineVertex>), String> {
     let original = surface.vertices();
     let facets = surface.facets();
     let slip: Vec<usize> = (0..facets.len()).filter(|&f| is_slip(patches[f])).collect();
     if slip.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    // edge-connected components of the slip facets
+    // edge-connected components of the slip facets of one patch
     let mut parent: BTreeMap<usize, usize> = slip.iter().map(|&f| (f, f)).collect();
     fn root(parent: &mut BTreeMap<usize, usize>, mut f: usize) -> usize {
         while parent[&f] != f {
@@ -573,14 +591,20 @@ fn slip_patches(
         f
     }
     let mut by_edge = BTreeMap::<Edge, usize>::new();
+    // the slip patches on each side of every slip edge
+    let mut edge_patches = BTreeMap::<Edge, Vec<usize>>::new();
     for &f in &slip {
         for (a, b) in edges(facets[f].triangle.vertices) {
+            edge_patches
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push(f);
             if let Some(g) = by_edge.remove(&(b, a)) {
                 // the two sides of a zero-thickness shell meet back to back
                 // at its free edges: each side is a plane of its own
                 let back_to_back = facets[f].plane.normal().dot(facets[g].plane.normal())
                     < -1.0 + PORT_NORMAL_SLACK;
-                if back_to_back {
+                if back_to_back || patches[f] != patches[g] {
                     continue;
                 }
                 let (x, y) = (root(&mut parent, f), root(&mut parent, g));
@@ -595,6 +619,9 @@ fn slip_patches(
         let r = root(&mut parent, f);
         groups.entry(r).or_default().push(f);
     }
+    // the planes of the slip pieces at each vertex, and its slip patches
+    let mut planes_at = BTreeMap::<usize, Vec<Vec3>>::new();
+    let mut patches_at = BTreeMap::<usize, Vec<usize>>::new();
     let mut result = Vec::new();
     for faces in groups.into_values() {
         let first = &facets[faces[0]];
@@ -616,34 +643,118 @@ fn slip_patches(
                 ));
             }
             for &v in &facet.triangle.vertices {
+                let list = planes_at.entry(v).or_default();
+                if !list
+                    .iter()
+                    .any(|m| m.dot(normal) >= 1.0 - PORT_NORMAL_SLACK)
+                {
+                    list.push(normal);
+                }
+                let ps = patches_at.entry(v).or_default();
+                if !ps.contains(&patches[f]) {
+                    ps.push(patches[f]);
+                }
                 if on_wall[v] {
-                    if !slip_rim[v] {
-                        slip_rim[v] = true;
-                        direction[v] = direction[v] - normal * direction[v].dot(normal);
-                    }
+                    slip_rim[v] = true;
                 } else {
                     inner.push(v);
                 }
             }
         }
-        // Vertices on a border between two patches without layers stay put,
-        // so neither patch changes its area.
-        let mut owner = BTreeMap::<usize, usize>::new();
-        let mut pinned = std::collections::BTreeSet::new();
-        for &f in &faces {
-            for &v in &facets[f].triangle.vertices {
-                if *owner.entry(v).or_insert(patches[f]) != patches[f] {
-                    pinned.insert(v);
-                }
-            }
-        }
-        inner.retain(|v| !pinned.contains(v));
         inner.sort_unstable();
         inner.dedup();
         let triangles = faces.iter().map(|&f| facets[f].triangle.vertices).collect();
         result.push((normal, inner, triangles));
     }
-    Ok(result)
+    // rim vertices move in every plane they lie on
+    for (&v, planes) in &planes_at {
+        if on_wall[v] {
+            direction[v] = in_planes(direction[v], planes);
+        }
+    }
+    // Vertices on a border between slip patches: pinned in one plane, on
+    // a line between two planes.
+    let mut pinned = std::collections::BTreeSet::new();
+    let mut line_of = BTreeMap::<usize, Vec3>::new();
+    for (&v, ps) in &patches_at {
+        if ps.len() < 2 || on_wall[v] {
+            continue;
+        }
+        pinned.insert(v);
+        let planes = &planes_at[&v];
+        if planes.len() == 2 {
+            let l = planes[0].cross(planes[1]);
+            if l.length() > 1e-9 {
+                line_of.insert(v, l / l.length());
+            }
+        }
+        direction[v] = Vec3::ZERO;
+    }
+    for (_, inner, _) in &mut result {
+        inner.retain(|v| !pinned.contains(v));
+    }
+    // neighbours of each line vertex along its line: the border edges
+    let mut lines = Vec::new();
+    for (&v, &l) in &line_of {
+        let mut nbrs = Vec::new();
+        for (&(a, b), fs) in &edge_patches {
+            if a != v && b != v {
+                continue;
+            }
+            let mut ps: Vec<usize> = fs.iter().map(|&f| patches[f]).collect();
+            ps.sort_unstable();
+            ps.dedup();
+            if ps.len() >= 2 {
+                nbrs.push(if a == v { b } else { a });
+            }
+        }
+        lines.push((v, l, nbrs));
+    }
+    Ok((result, lines))
+}
+
+/// `d` with its components along `planes`' normals removed (Gram-Schmidt),
+/// so it lies in all of the planes.
+fn in_planes(d: Vec3, planes: &[Vec3]) -> Vec3 {
+    let mut basis = Vec::<Vec3>::new();
+    for &n in planes {
+        let t = basis.iter().fold(n, |t, &b| t - b * t.dot(b));
+        if t.length() > 1e-9 {
+            basis.push(t / t.length());
+        }
+    }
+    basis.iter().fold(d, |d, &b| d - b * d.dot(b))
+}
+
+/// The layer offset of the vertices on the lines where two patches without
+/// layers meet: each moves along its line, by the mean of its neighbours'
+/// offsets along it (a harmonic field on the line, by Gauss-Seidel sweeps),
+/// so the line's points follow its ends, which move with the walls.
+fn spread_on_lines(lines: &[LineVertex], direction: &mut [Vec3]) {
+    if lines.is_empty() {
+        return;
+    }
+    let largest = lines
+        .iter()
+        .flat_map(|(_, _, n)| n.iter())
+        .map(|&u| direction[u].length())
+        .fold(0.0, f64::max);
+    for _ in 0..SPREAD_SWEEPS {
+        let mut change = 0.0_f64;
+        for (v, l, nbrs) in lines {
+            if nbrs.is_empty() {
+                continue;
+            }
+            let mean = nbrs.iter().map(|&u| direction[u].dot(*l)).sum::<f64>() / nbrs.len() as f64;
+            let now = direction[*v].dot(*l);
+            let next = now + (mean - now) * SPREAD_RELAXATION;
+            direction[*v] = *l * next;
+            change = change.max((next - now).abs());
+        }
+        if change <= SPREAD_TOLERANCE * largest.max(f64::MIN_POSITIVE) {
+            break;
+        }
+    }
 }
 
 /// Spread the in-plane layer offset of the rim of a patch without layers
