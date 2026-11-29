@@ -34,10 +34,61 @@ pub struct Partition {
     /// own layers straight through down to them, with no mitre.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers_yield: Vec<String>,
+    /// Layers along the flow at the inlets and outlets listed under
+    /// `no_layers`: each such opening's slab (the part of the domain below
+    /// a level of the opening's harmonic potential) is extruded along the
+    /// potential's field lines, so the first cells at the opening are
+    /// layers of the opening's own cell size, not core cells cut by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_layers: Option<OpeningLayers>,
     /// Zero-thickness shells inside the fluid (baffles, plates, fins), cut
     /// into the finished mesh as walls with two sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<ShellConfig>,
+}
+
+/// The layers of the openings' slabs (see [`Partition::opening_layers`]).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningLayers {
+    /// Layers per opening; 0 turns the slabs off.
+    pub layers: usize,
+    /// Height of the layer at the opening. Default: the mean edge length
+    /// of the opening's faces on the scaffold (the local cell size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
+    /// Height ratio of each layer to the one before it, from the opening
+    /// into the domain.
+    #[serde(default = "default_opening_growth")]
+    pub growth: f64,
+    /// Largest ratio of the thickest to the thinnest part of a slab (the
+    /// field-line distance from the opening to the cut); an opening above
+    /// it keeps no slab, and the report says so.
+    #[serde(default = "default_slab_thickness_ratio")]
+    pub max_thickness_ratio: f64,
+}
+
+/// Default layers of an opening slab.
+pub const DEFAULT_OPENING_LAYERS: usize = 3;
+
+fn default_opening_growth() -> f64 {
+    1.0
+}
+
+fn default_slab_thickness_ratio() -> f64 {
+    2.0
+}
+
+impl OpeningLayers {
+    /// The default slabs: three layers of the opening's cell size.
+    pub fn default_on() -> Self {
+        Self {
+            layers: DEFAULT_OPENING_LAYERS,
+            thickness: None,
+            growth: default_opening_growth(),
+            max_thickness_ratio: default_slab_thickness_ratio(),
+        }
+    }
 }
 
 /// A planar zero-thickness shell: a convex polygon, its corners
@@ -690,6 +741,45 @@ pub fn generate_with(
         yield_planes = planes;
         short
     };
+    // Openings with layers along the flow: build on the domain cut at each
+    // opening's slab level, then extrude the slabs back out.
+    let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps)?;
+    let full_patches = patches.clone();
+    let (surface, patches) = match &slab_setup {
+        Some(s) if !s.slabs.is_empty() => {
+            let (fine, fine_patches) = (&s.wall, &s.wall_patches);
+            let (short, moved) =
+                duct::opening_slab::shorten(fine, fine_patches, &s.field, &s.slabs, &s.projector)
+                    .map_err(|e| invalid(&e))?;
+            if mesh_algorithms::trace_enabled() {
+                eprintln!(
+                    "kofl trace: opening slabs: STL of {} facets remeshed to {}, {moved:?} vertices moved",
+                    surface.facets().len(),
+                    fine.facets().len()
+                );
+            }
+            (short, fine_patches.clone())
+        }
+        _ => (surface, patches),
+    };
+    lap("opening slab fields");
+    // a wall without layers must be planar in each piece; only the cut of
+    // an opening slab (inside the domain) may curve
+    let cut_ids: Vec<usize> = slab_setup
+        .as_ref()
+        .map(|s| s.slabs.iter().map(|x| x.potential.patch).collect())
+        .unwrap_or_default();
+    if let Some(id) = curved_slip_patch(&surface, &patches, &cut_ids) {
+        let why = slab_setup
+            .as_ref()
+            .and_then(|s| s.skipped.iter().find(|(k, _)| *k == id))
+            .map(|(_, w)| format!("; its opening slab was not made: {w}"))
+            .unwrap_or_default();
+        return Err(invalid(&format!(
+            "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening_layers){why}",
+            names[id - 1].0
+        )));
+    }
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
     let mut scaffold_volume: Option<f64>;
     let scaffold_report: Option<Value>;
@@ -892,6 +982,26 @@ pub fn generate_with(
             .map_err(validated)?;
             scaffold_volume = Some(full.volume());
         }
+        if let Some(setup) = slab_setup.as_mut().filter(|s| !s.slabs.is_empty()) {
+            setup.stats = duct::opening_slab::extrude(
+                &mut mesh,
+                &setup.field,
+                &setup.slabs,
+                &setup.projector,
+                names.len(),
+            )
+            .map_err(validated)?;
+            let volume_error = mesh.measurements.volume / full_source.volume() - 1.;
+            if volume_error.abs() > limit {
+                return Err(invalid(&format!(
+                    "the mesh with its opening slabs differs from the STL by {:.3}% in volume (limit {:.3}%)",
+                    100. * volume_error,
+                    100. * limit
+                )));
+            }
+            scaffold_volume = Some(mesh.measurements.volume);
+            lap("opening slabs");
+        }
         mesh
     };
     let mut mesh = mesh;
@@ -912,8 +1022,9 @@ pub fn generate_with(
     // the report names the areas of the full STL, also when yielding walls
     // were built on a shortened domain
     let mut source_areas = vec![0.; names.len()];
-    for (f, &tag) in full_source.facets().iter().zip(&patches) {
-        source_areas[duct::patch_index(tag) - 1] += f.normalized_area * scale * scale;
+    let full_scale = full_source.bounds().extent().max_abs_component();
+    for (f, &tag) in full_source.facets().iter().zip(&full_patches) {
+        source_areas[duct::patch_index(tag) - 1] += f.normalized_area * full_scale * full_scale;
     }
     let m = &mesh.measurements;
     // the walls of the STL; shells are reported on their own
@@ -960,7 +1071,7 @@ pub fn generate_with(
         "scaffold": scaffold_report,
         "stl_patch_areas": {"inlet":source_areas[0],"outlet":source_areas[1],"walls":walls_of(&source_areas)},
         "patches": patch_list,
-        "source_facets": surface.facets().len(),
+        "source_facets": full_source.facets().len(),
         "tetrahedra": tetrahedra,
         "polyhedra": polyhedra,
         "layer_polyhedra": layer_polyhedra,
@@ -980,6 +1091,7 @@ pub fn generate_with(
         "thicknesses": steps,
         "normal_thickness_ranges": m.normal_thickness_ranges,
         "voronoi_core": voronoi.as_ref().map(voronoi_json),
+        "opening_slabs": slab_setup.as_ref().map(|s| s.report(&names)),
         "generation_seconds": start.elapsed().as_secs_f64()
     });
     let report_json = serde_json::to_vec_pretty(&report)
@@ -1057,6 +1169,176 @@ pub fn generate_with(
     lap("small files and finish");
     Ok(report)
 }
+
+/// The fields and plans of the opening slabs of a build.
+struct SlabSetup {
+    field: duct::opening_slab::FieldScaffold,
+    /// The remeshed wall of the full domain and its facets' patch ids.
+    wall: mesh_geometry::ClosedSurface,
+    wall_patches: Vec<usize>,
+    projector: duct::opening_slab::PatchProjector,
+    slabs: Vec<duct::opening_slab::Slab>,
+    /// Openings that keep no slab, and why.
+    skipped: Vec<(usize, String)>,
+    stats: Vec<duct::opening_slab::SlabStats>,
+    layers: OpeningLayers,
+    seconds: f64,
+}
+
+impl SlabSetup {
+    fn report(&self, names: &Patches) -> Value {
+        let name = |id: usize| names.get(id - 1).map_or("", |n| n.0.as_str());
+        let slabs: Vec<Value> = self
+            .slabs
+            .iter()
+            .map(|s| {
+                let id = s.potential.patch;
+                let st = self.stats.iter().find(|t| t.patch == id);
+                json!({
+                    "name": name(id),
+                    "layers": s.steps.len(),
+                    "first_height": s.steps[0],
+                    "opening_edge": s.potential.edge,
+                    "cut_potential": s.level.cut,
+                    "band_potential": s.level.band,
+                    "thickness": {"minimum": s.level.thickness[0], "mean": s.level.thickness[1], "maximum": s.level.thickness[2]},
+                    "thickness_ratio": s.level.ratio(),
+                    "traced_thickness": st.map(|t| json!({"minimum": t.thickness[0], "maximum": t.thickness[1]})),
+                    "cells": st.map_or(0, |t| t.cells),
+                    "potential_converged": s.potential.converged,
+                })
+            })
+            .collect();
+        let skipped: Vec<Value> = self
+            .skipped
+            .iter()
+            .map(|(id, why)| json!({"name": name(*id), "reason": why}))
+            .collect();
+        json!({
+            "layers": self.layers.layers,
+            "growth": self.layers.growth,
+            "max_thickness_ratio": self.layers.max_thickness_ratio,
+            "field_scaffold_mean_edge": self.field.h(),
+            "field_seconds": self.seconds,
+            "slabs": slabs,
+            "skipped": skipped,
+        })
+    }
+}
+
+/// The opening slabs of a build (`opening_layers`): one harmonic potential
+/// per inlet or outlet without wall layers, on a scaffold of the full
+/// domain, and the level of each slab. `None` when the partition asks for
+/// none.
+fn opening_slabs(
+    surface: &mesh_geometry::ClosedSurface,
+    patches: &[usize],
+    names: &Patches,
+    plan: &Partition,
+    steps: &[f64],
+) -> Result<Option<SlabSetup>, EngineError> {
+    use duct::opening_slab::{FieldScaffold, PatchProjector, Slab};
+    let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
+    let Some(layers) = plan.opening_layers.filter(|o| o.layers > 0) else {
+        return Ok(None);
+    };
+    if !(layers.growth.is_finite() && layers.growth > 0.0)
+        || layers
+            .thickness
+            .is_some_and(|t| !(t.is_finite() && t > 0.0))
+        || !(layers.max_thickness_ratio.is_finite() && layers.max_thickness_ratio >= 1.0)
+        || layers.layers > MAX_OPENING_LAYERS
+    {
+        return Err(invalid(&format!(
+            "opening_layers needs 1 to {MAX_OPENING_LAYERS} layers, a positive growth and thickness and a thickness ratio of at least 1"
+        )));
+    }
+    let Some(spec) = plan
+        .volume_scaffold
+        .as_ref()
+        .filter(|s| matches!(s.core, CoreKind::MedianDual))
+    else {
+        return Err(invalid(
+            "opening layers need the polyhedral mesher with the median dual core",
+        ));
+    };
+    if !plan.layers_yield.is_empty() || !plan.shells.is_empty() {
+        return Err(invalid(
+            "opening_layers with layers_yield or shells in one build is not supported yet",
+        ));
+    }
+    let start = Instant::now();
+    let openings: Vec<usize> = (1..=names.len())
+        .filter(|&id| {
+            matches!(names[id - 1].1.as_str(), "inlet" | "outlet")
+                && patches.contains(&(id + duct::SLIP))
+        })
+        .collect();
+    let projector = PatchProjector::new(surface, patches);
+    let mut skipped = Vec::new();
+    if openings.len() < 2 {
+        for &id in &openings {
+            skipped.push((
+                id,
+                "an opening slab needs a second opening for its potential".to_string(),
+            ));
+        }
+    }
+    let (scaffold, _, _, _) = load_scaffold(surface, patches, spec, steps.iter().sum(), &[])?;
+    let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
+    let (wall, wall_patches) = duct::opening_slab::boundary_surface(
+        &scaffold.points,
+        &scaffold.boundary,
+        &["walls".to_string()],
+    )
+    .map_err(|e| invalid(&format!("opening slab: {e}")))?;
+    let field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
+        .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
+    let mut slabs = Vec::new();
+    if openings.len() >= 2 {
+        for &id in &openings {
+            let others: Vec<usize> = openings.iter().copied().filter(|&o| o != id).collect();
+            let potential = field
+                .potential(&tags, id, &others)
+                .map_err(|e| invalid(&format!("opening slab potential: {e}")))?;
+            let first = layers.thickness.unwrap_or(potential.edge);
+            let steps: Vec<f64> = (0..layers.layers)
+                .map(|i| first * layers.growth.powi(i as i32))
+                .collect();
+            let d: f64 = steps.iter().sum();
+            match field.level(&potential, d, &projector) {
+                Ok(level) if level.ratio() <= layers.max_thickness_ratio => slabs.push(Slab {
+                    potential,
+                    level,
+                    steps,
+                }),
+                Ok(level) => skipped.push((
+                    id,
+                    format!(
+                        "the slab is {:.2} times thicker at its thickest than at its thinnest (limit {:.2}); the opening keeps no slab",
+                        level.ratio(),
+                        layers.max_thickness_ratio
+                    ),
+                )),
+                Err(e) => skipped.push((id, e)),
+            }
+        }
+    }
+    Ok(Some(SlabSetup {
+        field,
+        wall,
+        wall_patches,
+        projector,
+        slabs,
+        skipped,
+        stats: Vec::new(),
+        layers,
+        seconds: start.elapsed().as_secs_f64(),
+    }))
+}
+
+/// Most layers of an opening slab.
+const MAX_OPENING_LAYERS: usize = 50;
 
 /// The polyhedral mesh (median dual with wall layers) of a closed surface
 /// built in memory: patch ids 1 and 2 are planar caps, 3 and up walls. The
@@ -1356,6 +1638,14 @@ pub struct SetupOptions {
     /// run straight into them. `None`: when the map has a symmetry patch or
     /// more than one inlet or outlet, which caps cannot take.
     pub openings_without_layers: Option<bool>,
+    /// Layers of the opening slabs (default 3; 0 off), used when the
+    /// openings have no wall layers.
+    pub opening_layers: Option<usize>,
+    /// Height of the slab layer at the opening (default: the opening's
+    /// cell size).
+    pub opening_thickness: Option<f64>,
+    /// Growth of the slab layers from the opening (default 1).
+    pub opening_growth: Option<f64>,
 }
 
 impl Default for SetupOptions {
@@ -1366,6 +1656,9 @@ impl Default for SetupOptions {
             first_thickness: None,
             growth: None,
             openings_without_layers: None,
+            opening_layers: None,
+            opening_thickness: None,
+            opening_growth: None,
         }
     }
 }
@@ -1387,9 +1680,10 @@ pub fn setup(
         return Err(invalid("size_factor must be positive"));
     }
     let openings = opening_names(patch_map);
-    let slip_openings = options
-        .openings_without_layers
-        .unwrap_or_else(|| needs_slip_openings(patch_map));
+    let slip_openings = match options.openings_without_layers {
+        Some(v) => v,
+        None => needs_slip_openings(patch_map) || has_curved_opening(data, patch_map)?,
+    };
     let no_layers = if slip_openings { openings } else { Vec::new() };
     let (surface, patches, names) = surface_tags(data, patch_map, &no_layers)?;
     let scale = surface.bounds().extent().max_abs_component();
@@ -1476,6 +1770,14 @@ pub fn setup(
         layers,
         no_layers,
         layers_yield: Vec::new(),
+        opening_layers: slip_openings.then(|| OpeningLayers {
+            layers: options.opening_layers.unwrap_or(DEFAULT_OPENING_LAYERS),
+            thickness: options.opening_thickness,
+            growth: options
+                .opening_growth
+                .unwrap_or_else(default_opening_growth),
+            max_thickness_ratio: default_slab_thickness_ratio(),
+        }),
     };
     Ok((plan, r))
 }
@@ -1503,6 +1805,51 @@ fn needs_slip_openings(patch_map: &PatchMap) -> bool {
     };
     let count = |r: PatchRole| m.patches.iter().filter(|p| p.role == r).count();
     count(PatchRole::Symmetry) > 0 || count(PatchRole::Inlet) > 1 || count(PatchRole::Outlet) > 1
+}
+
+/// The first patch without layers (not in `except`) with two adjacent
+/// facets that turn against each other.
+fn curved_slip_patch(
+    surface: &mesh_geometry::ClosedSurface,
+    patches: &[usize],
+    except: &[usize],
+) -> Option<usize> {
+    let geometry = SurfaceGeometry::new(surface);
+    geometry.edges.iter().find_map(|e| {
+        let [f, g] = e.facets;
+        let id = duct::patch_index(patches[f]);
+        (duct::is_slip(patches[f])
+            && patches[f] == patches[g]
+            && !except.contains(&id)
+            && surface.facets()[f]
+                .plane
+                .normal()
+                .dot(surface.facets()[g].plane.normal())
+                < 1.0 - 1e-6)
+            .then_some(id)
+    })
+}
+
+/// Whether an inlet or outlet of a map is not planar (a far-field dome),
+/// which a cap cannot take.
+fn has_curved_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineError> {
+    let (surface, patches, _) = surface_tags(data, patch_map, &[])?;
+    let facets = surface.facets();
+    for cap in 1..duct::WALL {
+        let mut first: Option<mesh_core::geometry::Vec3> = None;
+        for (f, &p) in facets.iter().zip(&patches) {
+            if p != cap {
+                continue;
+            }
+            let n = f.plane.normal();
+            match first {
+                None => first = Some(n),
+                Some(m) if m.dot(n) < 1.0 - 1e-6 => return Ok(true),
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// For every patch id - 1: the number of distinct symmetry planes it

@@ -1327,8 +1327,14 @@ fn tjunction_half_model_meshes_from_the_surface_file() {
         .iter()
         .map(|p| {
             let (area, stl) = (p["area"].as_f64().unwrap(), p["stl_area"].as_f64().unwrap());
-            // the curved wall loses its chord segments; planes are exact
-            let limit = if p["name"] == "walls" { 2e-3 } else { 1e-9 };
+            // the curved wall loses its chord segments; the symmetry plane
+            // is exact; an opening's slab ends on its half disc with
+            // corners on the rim circle (chords, about 1e-6)
+            let limit = match p["name"].as_str() {
+                Some("walls") => 2e-3,
+                Some("symmetry") => 1e-9,
+                _ => 1e-4,
+            };
             assert!((area / stl - 1.).abs() < limit, "{p}");
             (
                 p["name"].as_str().unwrap(),
@@ -1352,6 +1358,21 @@ fn tjunction_half_model_meshes_from_the_surface_file() {
     assert!(first[0].as_f64().unwrap() > 0.9 * wanted, "{first}");
     let build = &report["scaffold"]["build"];
     assert_eq!(build["short_edges"], 0);
-    assert!(build["released_corners"].as_u64().unwrap() >= 2, "{build}");
+    // the stub's corners are released in the remesh of the full domain
+    // (the opening slabs' field scaffold); the build remeshes that wall
+    // again, shortened at the openings, and finds no stub left. The first
+    // layer check above still catches a kept stub.
     assert!(report["core_sphericity"]["minimum"].as_f64().unwrap() > 0.05);
+    // the openings get slabs of 3 layers along the flow (opening_layers,
+    // on by default with openings without wall layers), each nearly
+    // uniform in thickness on a straight pipe
+    let slabs = &report["opening_slabs"];
+    assert_eq!(slabs["skipped"], serde_json::json!([]), "{slabs}");
+    let made = slabs["slabs"].as_array().unwrap();
+    assert_eq!(made.len(), 3, "{slabs}");
+    for s in made {
+        assert_eq!(s["layers"], 3);
+        assert!(s["thickness_ratio"].as_f64().unwrap() < 1.05, "{s}");
+        assert!(s["cells"].as_u64().unwrap() > 0, "{s}");
+    }
 }

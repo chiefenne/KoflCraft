@@ -123,6 +123,28 @@ pub struct LayerSettings {
     /// Planar patches whose layers yield to the walls that cross them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub yield_on: Vec<String>,
+    /// Layers along the flow at the openings that take no wall layers (a
+    /// model with a symmetry plane or several inlets or outlets).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub openings: OpeningLayerSettings,
+}
+
+/// The opening slabs: layers along the flow at each inlet and outlet
+/// without wall layers.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OpeningLayerSettings {
+    /// Layers per opening (default 3; 0 turns them off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// Height of the layer at the opening (default: the opening's cell
+    /// size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_height: Option<f64>,
+    /// Height ratio of each layer to the one before, into the domain
+    /// (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
 }
 
 /// The mesher of the whole domain.
@@ -427,6 +449,11 @@ fn resolve_surface(
     positive("size.max", s.size.max)?;
     positive("layers.first_height", s.layers.first_height)?;
     positive("layers.growth", s.layers.growth)?;
+    positive(
+        "layers.openings.first_height",
+        s.layers.openings.first_height,
+    )?;
+    positive("layers.openings.growth", s.layers.openings.growth)?;
     let a = &s.advanced;
     positive("advanced.tolerance", a.tolerance)?;
     positive("advanced.rate", a.rate)?;
@@ -452,6 +479,9 @@ fn resolve_surface(
             first_thickness: s.layers.first_height,
             growth: s.layers.growth,
             openings_without_layers: None,
+            opening_layers: s.layers.openings.count,
+            opening_thickness: s.layers.openings.first_height,
+            opening_growth: s.layers.openings.growth,
         },
     )?;
     let scaffold = partition
@@ -755,6 +785,14 @@ fn written_out(
             growth: Some(p.growth),
             none_on: p.no_layers.clone(),
             yield_on: p.layers_yield.clone(),
+            openings: p
+                .opening_layers
+                .map(|o| OpeningLayerSettings {
+                    count: Some(o.layers),
+                    first_height: o.thickness,
+                    growth: Some(o.growth),
+                })
+                .unwrap_or_default(),
         },
         mesher: MesherSettings {
             default: Some(s.mesher.default.unwrap_or_default()),

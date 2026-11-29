@@ -227,8 +227,8 @@ pub(super) fn advance(
             }
         }
         spread_on_lines(&slip_lines, &mut direction);
-        for (normal, inner_ids, faces) in &slip_inner {
-            spread_in_plane(*normal, inner_ids, faces, &mut direction);
+        for piece in &slip_inner {
+            spread_in_plane(piece, &mut direction);
         }
         for v in 0..original.len() {
             direction[v] = direction[canon(v)];
@@ -237,16 +237,18 @@ pub(super) fn advance(
         for &(v, _, _) in &slip_lines {
             points[v] = original[v] + direction[v] * total;
         }
-        for (normal, inner_ids, faces) in &slip_inner {
-            for &v in inner_ids {
+        for piece in &slip_inner {
+            for &v in &piece.inner {
                 points[v] = original[v] + direction[v] * total;
             }
             let moved = |v: usize| original[v] + direction[v] * total;
-            let folded = faces
+            let folded = piece
+                .faces
                 .iter()
                 .filter(|t| {
                     let [a, b, c] = t.map(moved);
-                    (b - a).cross(c - a).dot(*normal) <= 0.0
+                    let [p, q, r] = t.map(|v| original[v]);
+                    (b - a).cross(c - a).dot((q - p).cross(r - p)) <= 0.0
                 })
                 .count();
             if folded > 0 {
@@ -545,8 +547,28 @@ fn free_edges_keep_their_line(
     Ok(())
 }
 
-/// Plane normal, inner vertices and facets of a wall patch without layers.
-type SlipPatch = (Vec3, Vec<usize>, Vec<[usize; 3]>);
+/// A connected piece of a wall patch without layers: its plane normal, or
+/// for a gently curved piece (the cut of an opening slab, see
+/// [`super::opening_slab`]) the unit normal at each of its vertices, its
+/// inner vertices and its facets.
+struct SlipPatch {
+    normal: Vec3,
+    /// Empty for a planar piece.
+    normals: BTreeMap<usize, Vec3>,
+    inner: Vec<usize>,
+    faces: Vec<[usize; 3]>,
+}
+
+impl SlipPatch {
+    /// The normal of the piece at vertex `v`.
+    fn normal_at(&self, v: usize) -> Vec3 {
+        self.normals.get(&v).copied().unwrap_or(self.normal)
+    }
+}
+
+/// Smallest cosine between the normals of two edge-adjacent facets of a
+/// curved piece without layers (about 25 degrees): it may bend, not fold.
+const CURVED_SLIP_COS: f64 = 0.9;
 
 /// A vertex on the line where two patches without layers in different
 /// planes meet (an opening on a symmetry plane): its direction along that
@@ -580,6 +602,10 @@ fn slip_patches(
     if slip.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    let by_face_edge: BTreeMap<Edge, usize> = slip
+        .iter()
+        .flat_map(|&f| edges(facets[f].triangle.vertices).map(|e| (e, f)))
+        .collect();
     // edge-connected components of the slip facets of one patch
     let mut parent: BTreeMap<usize, usize> = slip.iter().map(|&f| (f, f)).collect();
     fn root(parent: &mut BTreeMap<usize, usize>, mut f: usize) -> usize {
@@ -628,27 +654,53 @@ fn slip_patches(
         let normal = first.plane.normal();
         let origin = original[first.triangle.vertices[0]];
         let name = patch_index(patches[faces[0]]);
-        let mut inner = Vec::new();
-        for &f in &faces {
+        let planar = faces.iter().all(|&f| {
             let facet = &facets[f];
-            let flat = facet.plane.normal().dot(normal) >= 1.0 - PORT_NORMAL_SLACK
+            facet.plane.normal().dot(normal) >= 1.0 - PORT_NORMAL_SLACK
                 && facet
                     .triangle
                     .vertices
                     .iter()
-                    .all(|&v| (original[v] - origin).dot(normal).abs() <= port_tol);
-            if !flat {
-                return Err(format!(
-                    "patch {name} has no layers, so each connected piece of it must be planar"
-                ));
+                    .all(|&v| (original[v] - origin).dot(normal).abs() <= port_tol)
+        });
+        // a curved piece: angle-weighted vertex normals; it must not fold
+        let mut normals = BTreeMap::<usize, Vec3>::new();
+        if !planar {
+            let mine: std::collections::BTreeSet<usize> = faces.iter().copied().collect();
+            for &f in &faces {
+                let t = facets[f].triangle.vertices;
+                let n = facets[f].plane.normal();
+                for (a, b) in edges(t) {
+                    if let Some(&g) = by_face_edge.get(&(b, a))
+                        && mine.contains(&g)
+                        && facets[g].plane.normal().dot(n) < CURVED_SLIP_COS
+                    {
+                        return Err(format!(
+                            "patch {name} has no layers; a piece of it may bend gently but not fold (an edge turns by more than 25 degrees)"
+                        ));
+                    }
+                }
+                for i in 0..3 {
+                    let p = original[t[i]];
+                    let u = original[t[(i + 1) % 3]] - p;
+                    let w = original[t[(i + 2) % 3]] - p;
+                    let angle = u.cross(w).length().atan2(u.dot(w));
+                    let e = normals.entry(t[i]).or_insert(Vec3::ZERO);
+                    *e = *e + n * angle;
+                }
             }
+            for n in normals.values_mut() {
+                *n = *n / n.length();
+            }
+        }
+        let mut inner = Vec::new();
+        for &f in &faces {
+            let facet = &facets[f];
             for &v in &facet.triangle.vertices {
+                let here = normals.get(&v).copied().unwrap_or(normal);
                 let list = planes_at.entry(v).or_default();
-                if !list
-                    .iter()
-                    .any(|m| m.dot(normal) >= 1.0 - PORT_NORMAL_SLACK)
-                {
-                    list.push(normal);
+                if !list.iter().any(|m| m.dot(here) >= 1.0 - PORT_NORMAL_SLACK) {
+                    list.push(here);
                 }
                 let ps = patches_at.entry(v).or_default();
                 if !ps.contains(&patches[f]) {
@@ -664,7 +716,12 @@ fn slip_patches(
         inner.sort_unstable();
         inner.dedup();
         let triangles = faces.iter().map(|&f| facets[f].triangle.vertices).collect();
-        result.push((normal, inner, triangles));
+        result.push(SlipPatch {
+            normal,
+            normals,
+            inner,
+            faces: triangles,
+        });
     }
     // rim vertices move in every plane they lie on
     for (&v, planes) in &planes_at {
@@ -690,8 +747,8 @@ fn slip_patches(
         }
         direction[v] = Vec3::ZERO;
     }
-    for (_, inner, _) in &mut result {
-        inner.retain(|v| !pinned.contains(v));
+    for piece in &mut result {
+        piece.inner.retain(|v| !pinned.contains(v));
     }
     // neighbours of each line vertex along its line: the border edges
     let mut lines = Vec::new();
@@ -760,9 +817,10 @@ fn spread_on_lines(lines: &[LineVertex], direction: &mut [Vec3]) {
 /// Spread the in-plane layer offset of the rim of a patch without layers
 /// over its inner vertices (a harmonic field, by over-relaxed Gauss-Seidel
 /// sweeps), so its facets give way to the layers as a cap contracts.
-fn spread_in_plane(normal: Vec3, inner: &[usize], faces: &[[usize; 3]], direction: &mut [Vec3]) {
+fn spread_in_plane(piece: &SlipPatch, direction: &mut [Vec3]) {
+    let inner = &piece.inner;
     let mut neighbours = BTreeMap::<usize, Vec<usize>>::new();
-    for &t in faces {
+    for &t in &piece.faces {
         for (a, b) in edges(t) {
             neighbours.entry(a).or_default().push(b);
             neighbours.entry(b).or_default().push(a);
@@ -793,6 +851,7 @@ fn spread_in_plane(normal: Vec3, inner: &[usize], faces: &[[usize; 3]], directio
         }
     }
     for &v in inner {
+        let normal = piece.normal_at(v);
         direction[v] = direction[v] - normal * direction[v].dot(normal);
     }
 }

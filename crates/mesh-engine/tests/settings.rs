@@ -288,3 +288,43 @@ fn fixture_settings_resolve_to_the_fixture_partitions() {
         }
     }
 }
+
+/// Keep rule (SW-18). Invariant: on a surface file with a symmetry plane
+/// and three openings (the T-junction half model) the openings take no
+/// wall layers and `layers.openings` sets their slabs; what it sets is
+/// written out and resolves to the same partition again, `layers.none_on`
+/// adds to the openings instead of replacing them, and the elbow (one
+/// inlet, one outlet) gets no slabs. Breaks when the resolver drops the
+/// openings from `no_layers` (the build then refuses the second inlet) or
+/// forgets an opening key on the way out.
+#[test]
+fn openings_without_wall_layers_take_the_opening_layer_settings() {
+    const FILE: &[u8] = include_bytes!("../../../test-fixtures/tjunction/tjunction.vtkhdf");
+    let map = DuctPatches::Map(
+        mesh_engine::surface::embedded_patch_map(FILE)
+            .unwrap()
+            .unwrap(),
+    );
+    let s = settings(json!({"layers": {"none_on": ["symmetry"],
+        "openings": {"count": 2, "first_height": 0.05, "growth": 1.2}}}));
+    let r = settings::resolve(FILE, &map, &s).unwrap();
+    let p = serde_json::to_value(&r.partition).unwrap();
+    assert_eq!(
+        p["no_layers"],
+        json!(["main_inlet", "outlet", "branch_inlet", "symmetry"])
+    );
+    assert_eq!(
+        p["opening_layers"],
+        json!({"layers": 2, "thickness": 0.05, "growth": 1.2, "max_thickness_ratio": 2.0})
+    );
+    let again = settings::resolve(FILE, &map, &r.settings).unwrap();
+    assert_eq!(serde_json::to_value(&again.partition).unwrap(), p);
+    let off = settings(json!({"layers": {"openings": {"count": 0}}}));
+    let p = serde_json::to_value(&settings::resolve(FILE, &map, &off).unwrap().partition).unwrap();
+    assert_eq!(p["opening_layers"]["layers"], 0);
+    assert!(partition(&MeshSettings::default())["opening_layers"].is_null());
+    assert!(
+        refused(json!({"layers": {"openings": {"growth": 0.0}}}))
+            .contains("layers.openings.growth")
+    );
+}
