@@ -12,12 +12,12 @@
 use std::collections::BTreeSet;
 
 use mesh_core::geometry::Vec3;
-use mesh_geometry::{ClosedSurface, FacetGeometry, StlOptions, import_closed_stl};
+use mesh_geometry::{ClosedSurface, FacetGeometry};
 pub use mesh_io::handoff::PatchRole;
 use mesh_io::handoff::{handoff_name, patches_from_names};
 use serde::{Deserialize, Serialize};
 
-use crate::artifact::{point, sha256, vector};
+use crate::artifact::{point, vector};
 use crate::{EngineError, ErrorCode};
 
 pub const PATCH_MAP_FORMAT: &str = "koflcraft.patch-map";
@@ -67,20 +67,14 @@ fn err(code: ErrorCode, message: impl std::fmt::Display) -> EngineError {
 
 impl PatchSurface {
     /// Import and check a closed STL shell (any shape) for patch work.
+    /// An STL or a MurmelCraft surface file ([`crate::surface`]).
     pub fn import(data: &[u8], facet_limit: Option<usize>) -> Result<Self, EngineError> {
-        let surface = import_closed_stl(
-            data,
-            StlOptions {
-                facet_patches: None,
-                facet_limit,
-            },
-        )
-        .map_err(|e| err(ErrorCode::InvalidDomain, e))?;
+        let (surface, sha256) = crate::surface::import_closed(data, facet_limit)?;
         let geometry = FacetGeometry::new(&surface);
         Ok(Self {
             surface,
             geometry,
-            sha256: sha256(data),
+            sha256,
         })
     }
 

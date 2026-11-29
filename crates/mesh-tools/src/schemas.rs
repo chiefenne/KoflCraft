@@ -201,7 +201,7 @@ fn selection(extra: Value, optional: &[&str]) -> Value {
         "surface": path(), "patches": path(), "output": path(),
         "name": name(), "role": role(), "within": names()
     });
-    let mut keep = vec!["role", "within"];
+    let mut keep = vec!["patches", "role", "within"];
     keep.extend_from_slice(optional);
     if let (Some(p), Some(e)) = (properties.as_object_mut(), extra.as_object()) {
         p.extend(e.clone());
@@ -240,7 +240,7 @@ pub(crate) fn patch_split() -> Value {
     input(
         json!({"surface": path(), "patches": path(), "output": path(), "patch": name(),
                "feature_angle_deg": angle(), "names": names()}),
-        &["feature_angle_deg", "names"],
+        &["patches", "feature_angle_deg", "names"],
     )
 }
 
@@ -248,7 +248,7 @@ pub(crate) fn patch_merge() -> Value {
     input(
         json!({"surface": path(), "patches": path(), "output": path(),
                "merge": {"type": "array", "items": name(), "minItems": 1}, "name": name(), "role": role()}),
-        &["role"],
+        &["patches", "role"],
     )
 }
 

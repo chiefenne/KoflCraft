@@ -1,5 +1,6 @@
 //! The boundary patch tools (`patch.*`, BC-01, BC-02): each reads an STL
-//! and a patch map, applies one operation and writes a new patch map, so an
+//! and a patch map (or a MurmelCraft surface file, which carries both),
+//! applies one operation and writes a new patch map, so an
 //! agent defines the boundary of a FoehnCraft case step by step and the
 //! journal replays every step (AG-13). `patch.list` only reads.
 
@@ -21,6 +22,27 @@ fn surface(ctx: &Context, path: &str) -> Result<PatchSurface, Diagnostic> {
         l.max_patch_facets
     })?;
     Ok(surface)
+}
+
+/// The patch map of a call: the file `patches`, or, without it, the
+/// patches a MurmelCraft surface file carries. An STL has no roles, so it
+/// needs a map.
+pub(crate) fn patch_map(
+    ctx: &Context,
+    surface: &str,
+    patches: Option<&str>,
+) -> Result<PatchMap, Diagnostic> {
+    if let Some(p) = patches {
+        return json_file(ctx, p);
+    }
+    let bytes = ctx.read(surface)?;
+    mesh_engine::surface::embedded_patch_map(&bytes)?.ok_or_else(|| {
+        Diagnostic::new(
+            "invalid_arguments",
+            "an STL carries no patch roles: give a patch map as `patches`, or a MurmelCraft surface file (.vtkhdf) as `surface`",
+        )
+        .with_path(surface)
+    })
 }
 
 /// Write the new map and report it with its evidence.
@@ -78,13 +100,14 @@ pub(crate) fn init(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct ListInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
 }
 
 pub(crate) fn list(input: Value, ctx: &Context) -> Run {
     let i: ListInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     Ok(json!(s.summary(&map)?))
 }
 
@@ -93,7 +116,8 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct SelectInput<S> {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     /// The patch the selected facets move to; created when new.
     pub name: String,
@@ -161,7 +185,7 @@ fn select<S: serde::de::DeserializeOwned>(
     closed(&input, schema())?;
     let i: SelectInput<S> = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     let target = Target {
         name: i.name,
         role: i.role,
@@ -214,7 +238,8 @@ pub(crate) fn grow(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct SplitInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     pub patch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,7 +251,7 @@ pub struct SplitInput {
 pub(crate) fn split(input: Value, ctx: &Context) -> Run {
     let i: SplitInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     let result = s.split(&map, &i.patch, i.feature_angle_deg, i.names.as_deref())?;
     write(ctx, &s, &i.output, result)
 }
@@ -235,7 +260,8 @@ pub(crate) fn split(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct MergeInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     /// The patches to join.
     pub merge: Vec<String>,
@@ -247,7 +273,7 @@ pub struct MergeInput {
 pub(crate) fn merge(input: Value, ctx: &Context) -> Run {
     let i: MergeInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     s.check(&map)?;
     let result = patches::merge(&map, &i.merge, &i.name, i.role)?;
     write(ctx, &s, &i.output, result)
@@ -257,7 +283,8 @@ pub(crate) fn merge(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct RenameInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     pub from: String,
     pub to: String,
@@ -266,7 +293,7 @@ pub struct RenameInput {
 pub(crate) fn rename(input: Value, ctx: &Context) -> Run {
     let i: RenameInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     s.check(&map)?;
     let result = patches::rename(&map, &i.from, &i.to)?;
     write(ctx, &s, &i.output, result)
@@ -276,7 +303,8 @@ pub(crate) fn rename(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct SetRoleInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     pub name: String,
     pub role: PatchRole,
@@ -285,7 +313,7 @@ pub struct SetRoleInput {
 pub(crate) fn set_role(input: Value, ctx: &Context) -> Run {
     let i: SetRoleInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     s.check(&map)?;
     let result = patches::set_role(&map, &i.name, i.role)?;
     write(ctx, &s, &i.output, result)
@@ -403,7 +431,8 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct SkeletonInput {
     pub surface: String,
-    pub patches: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<String>,
     pub output: String,
     /// The mesh file the case reads (default `foehncraft.vtu`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,7 +443,7 @@ pub struct SkeletonInput {
 pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let i: SkeletonInput = decode(input)?;
     let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = json_file(ctx, &i.patches)?;
+    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     let mesh = i.mesh.unwrap_or_else(|| "foehncraft.vtu".to_string());
     let k = s.bc_skeleton(&map, &mesh)?;
     let bytes = k.text.as_bytes();

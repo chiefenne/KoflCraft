@@ -177,7 +177,7 @@ pub static TOOLS: &[Tool] = &[
         input_schema: || {
             schemas::input(
                 json!({"surface": schemas::path(), "patches": schemas::path()}),
-                &[],
+                &["patches"],
             )
         },
         output_schema: schemas::patch_summary,
@@ -341,7 +341,7 @@ pub static TOOLS: &[Tool] = &[
             schemas::input(
                 json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
                        "from": {"type": "string"}, "to": {"type": "string"}}),
-                &[],
+                &["patches"],
             )
         },
         output_schema: schemas::patch_result,
@@ -358,7 +358,7 @@ pub static TOOLS: &[Tool] = &[
             schemas::input(
                 json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
                        "name": {"type": "string"}, "role": schemas::role()}),
-                &[],
+                &["patches"],
             )
         },
         output_schema: schemas::patch_result,

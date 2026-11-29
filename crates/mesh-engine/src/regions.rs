@@ -207,9 +207,7 @@ pub(crate) fn analyse(
     opts: RegionOptions,
 ) -> Result<Analysis, EngineError> {
     let start = Instant::now();
-    let surface = mesh_geometry::import_closed_stl(stl, mesh_geometry::StlOptions::default())
-        .map_err(|e| bad(ErrorCode::InvalidDomain, e))?;
-    let sha = crate::artifact::sha256(stl);
+    let (surface, sha) = crate::surface::import_closed(stl, None)?;
     let facets = surface.facets().len();
     let roles = facet_roles(map, facets, &sha)?;
     if !roles.contains(&Role::Inlet) || !roles.contains(&Role::Outlet) {

@@ -117,6 +117,21 @@ commands = ["cargo m1 --require-gmsh --require-foehn"]
 gaps = "Volume meshing with a map: `kofl mesh` on a closed STL, which takes at most one inlet and one outlet and otherwise walls; the shell role is open; the viewing VTU carries no patch names"
 
 [[feature]]
+id = "surface-file"
+title = "MurmelCraft's surface file (.vtkhdf) read in place of an STL and a patch map"
+requirements = ["BC-01", "BC-06"]
+grade = "partial"
+how = "A surface file MurmelCraft wrote from the T-junction STL gives the same shell as the STL (same vertices in the same order, same facets and patches), names the STL by its SHA-256 and carries the patch map patch.init makes from the STL's solids, with the roles symmetry and inlet; truncated files are refused with a fix hint and byte flips never panic; the HDF5 reader reads what KoflCraft's writer writes"
+tests = [
+  "crates/mesh-io/src/hdf5_read.rs::reads_what_the_writer_writes",
+  "crates/mesh-io/src/hdf5_read.rs::broken_files_are_refused",
+  "crates/mesh-engine/tests/surface_file.rs::murmelcraft_surface_file_equals_its_stl",
+  "crates/mesh-engine/tests/surface_file.rs::broken_surface_files_are_refused",
+]
+commands = []
+gaps = "Read only (the patch tools write a patch map beside the file, not a new surface file); one partition of triangles; the fixture is a file MurmelCraft wrote once, no CI job rereads current MurmelCraft output yet; a duct still refuses the symmetry role and more than one inlet or outlet"
+
+[[feature]]
 id = "bare-stl-ports"
 title = "Bare STL to duct: port detection, duct setup and patch maps for kofl mesh (BC-03 ports)"
 requirements = ["BC-03"]

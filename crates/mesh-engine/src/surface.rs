@@ -1,0 +1,144 @@
+//! The input surface of a duct and of the patch tools: an STL file, or
+//! MurmelCraft's surface file (`.vtkhdf`), which carries the facets and
+//! their patches in one file ([`mesh_io::surface_file`]).
+//!
+//! Both give the same closed shell: the surface file's facets are welded
+//! and numbered as the STL reader numbers the same facets, so a mesh made
+//! from the surface file equals the mesh made from its STL and a patch map
+//! with the same patches.
+//!
+//! The digest that names the geometry (`source_sha256` of patch maps and
+//! partitions) is the STL's SHA-256 for an STL. For a surface file it is
+//! the `stl_sha256` the file records, the SHA-256 of the STL it came from,
+//! so editing patches in MurmelCraft keeps a partition valid; a file
+//! without it is named by the SHA-256 of its points and facets.
+
+use mesh_core::geometry::Vec3;
+use mesh_geometry::{ClosedSurface, StlOptions, closed_surface_from_facets, import_closed_stl};
+use mesh_io::surface_file::{self, SurfaceFile};
+
+use crate::artifact::sha256;
+use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
+use crate::{EngineError, ErrorCode};
+
+/// Whether `data` is a surface file rather than an STL.
+pub fn is_surface_file(data: &[u8]) -> bool {
+    surface_file::is_hdf5(data)
+}
+
+fn invalid(e: impl std::fmt::Display) -> EngineError {
+    EngineError::new(ErrorCode::InvalidDomain, e)
+}
+
+/// Read and check a surface file.
+pub fn read_surface_file(data: &[u8]) -> Result<SurfaceFile, EngineError> {
+    surface_file::read(data).map_err(invalid)
+}
+
+/// The digest that names the geometry of `file` (see the module docs).
+pub fn file_digest(file: &SurfaceFile) -> String {
+    if let Some(d) = file.stl_sha256.as_ref().filter(|d| is_sha256(d)) {
+        return d.clone();
+    }
+    let mut bytes = Vec::with_capacity(32 + 24 * (file.points.len() + file.triangles.len()));
+    bytes.extend_from_slice(b"koflcraft-surface-geometry-v1");
+    for p in &file.points {
+        for v in p {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for t in &file.triangles {
+        for &v in t {
+            bytes.extend_from_slice(&(v as u64).to_le_bytes());
+        }
+    }
+    sha256(&bytes)
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The digest that names the geometry of an STL or a surface file.
+pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
+    if is_surface_file(data) {
+        Ok(file_digest(&read_surface_file(data)?))
+    } else {
+        Ok(sha256(data))
+    }
+}
+
+/// The closed shell of an STL or a surface file and its digest. A
+/// surface file's facets get their patch names as STL solid names would.
+pub fn import_closed(
+    data: &[u8],
+    facet_limit: Option<usize>,
+) -> Result<(ClosedSurface, String), EngineError> {
+    if is_surface_file(data) {
+        let file = read_surface_file(data)?;
+        let surface = shell_of(&file, facet_limit)?;
+        Ok((surface, file_digest(&file)))
+    } else {
+        let surface = import_closed_stl(
+            data,
+            StlOptions {
+                facet_patches: None,
+                facet_limit,
+            },
+        )
+        .map_err(invalid)?;
+        Ok((surface, sha256(data)))
+    }
+}
+
+/// The closed shell of a surface file.
+pub fn shell_of(
+    file: &SurfaceFile,
+    facet_limit: Option<usize>,
+) -> Result<ClosedSurface, EngineError> {
+    let point = |i: usize| {
+        let [x, y, z] = file.points[i];
+        Vec3::new(x, y, z)
+    };
+    closed_surface_from_facets(
+        file.triangles
+            .iter()
+            .zip(&file.facet_patch)
+            .map(|(t, &p)| (t.map(point), file.patches[p].name.as_str())),
+        facet_limit,
+    )
+    .map_err(|e| {
+        invalid(format!(
+            "the surface in the surface file is not a closed shell: {e}. MurmelCraft shows open, non-manifold or inverted edges as MESH022 to MESH025; repair the STL and define the patches again."
+        ))
+    })
+}
+
+/// The patch map a surface file carries (`koflcraft.patch-map` 1.0).
+pub fn patch_map_of(file: &SurfaceFile) -> PatchMap {
+    PatchMap {
+        format: PATCH_MAP_FORMAT.into(),
+        format_version: PATCH_MAP_FORMAT_VERSION.into(),
+        source_sha256: file_digest(file),
+        facet_count: file.triangles.len(),
+        patches: file
+            .patches
+            .iter()
+            .map(|p| PatchDef {
+                name: p.name.clone(),
+                role: p.role,
+                source_name: p.source_name.clone(),
+            })
+            .collect(),
+        facet_patch: file.facet_patch.clone(),
+    }
+}
+
+/// The patch map of a surface file in `data`; `None` for an STL.
+pub fn embedded_patch_map(data: &[u8]) -> Result<Option<PatchMap>, EngineError> {
+    if is_surface_file(data) {
+        Ok(Some(patch_map_of(&read_surface_file(data)?)))
+    } else {
+        Ok(None)
+    }
+}

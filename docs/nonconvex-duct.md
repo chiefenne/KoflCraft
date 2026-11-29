@@ -57,6 +57,17 @@ Two rules keep thin parts meshable ([note](../research/thin-gaps.md)). The chord
 
 On the Manifold surface the two best candidates are exactly the port caps of its hand-made port file. Run `cargo test --release --locked -p mesh-engine --test ports`.
 
+## From a MurmelCraft surface file
+
+MurmelCraft opens an STL, lets you pick the boundary patches and their roles, and saves them in its surface file (`.vtkhdf`, VTKHDF PolyData; [format](https://github.com/chiefenne/MurmelCraft/blob/main/docs/surface-file.md)). KoflCraft takes that one file wherever it takes an STL and a patch map: `generate-duct` without the patch map argument, `mesh.setup_duct` and every `patch.*` tool without `patches`.
+
+```sh
+kofl call mesh.setup_duct --input '{"surface": "part.vtkhdf", "output": "partition.json"}'
+kofl generate-duct part.vtkhdf partition.json polyhedral mesh
+```
+
+The surface file's facets, in the STL's order, are welded as the STL reader welds them, so the shell is the one the STL gives and a mesh from the surface file equals the mesh from its STL and the same patches. The patch names, roles and source names come from the file. The geometry is named by the STL's SHA-256 that the file records (`stl_sha256`), so a partition stays valid when you edit the patches in MurmelCraft and save again; a file without it is named by the SHA-256 of its points and facets. A `patch.*` tool given a surface file writes a patch map beside it (pass it as `patches` from then on). KoflCraft reads the file with its own HDF5 reader, written from the HDF5 specification ([reader](../crates/mesh-io/src/hdf5_read.rs)), and refuses a damaged, truncated or foreign file (no `murmelcraft_surface` attribute, another major version, other cells than triangles) with a message that says how to save it again. The fixture [T-junction half model](../test-fixtures/tjunction/README.md) holds a file MurmelCraft wrote. Run `cargo test --release --locked -p mesh-engine --test surface_file`.
+
 ## Flush openings and named walls
 
 A patch map may name any number of wall patches, and at most one inlet and one outlet. Every patch keeps its name and role through the mesh: in the report (`patches`: id, name, role, layered, STL area, mesh area), in the Gmsh physical groups of `mesh.msh` and in the FoehnCraft hand-off. The remesher keeps the borders between patches as feature lines, so no wall triangle crosses one, and sizes flush borders like port rims (`rim_size`).

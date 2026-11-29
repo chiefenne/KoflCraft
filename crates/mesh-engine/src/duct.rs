@@ -4,13 +4,12 @@
 use crate::handoff::HandoffFormat;
 use crate::{
     EngineError, ErrorCode, MeshDirectory,
-    artifact::{digest, require_schema, sha256, vector},
+    artifact::{digest, require_schema, vector},
 };
 use mesh_algorithms::duct;
 use mesh_algorithms::hexcore::{self, HexCore};
 use mesh_algorithms::sizing::surface::SurfaceGeometry;
 use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
-use mesh_geometry::{StlOptions, import_closed_stl};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -614,7 +613,7 @@ pub fn generate_with(
             }
         }
     }
-    let source_digest = sha256(data);
+    let source_digest = crate::surface::source_digest(data)?;
     let mut steps = Vec::new();
     {
         if plan.layers == 0
@@ -1106,9 +1105,9 @@ fn prepare(
 ) -> Result<(mesh_geometry::ClosedSurface, Vec<usize>, Patches), EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     require_schema(plan.schema_version)?;
-    if sha256(data) != plan.source_sha256 {
+    if crate::surface::source_digest(data)? != plan.source_sha256 {
         return Err(invalid(
-            "patch map or partition digest differs from input STL",
+            "the partition belongs to another surface (source_sha256 differs from the input STL or surface file)",
         ));
     }
     let (surface, mut patches, names) = surface_tags(data, patch_map)?;
@@ -1288,7 +1287,7 @@ fn surface_tags(
     patch_map: &PatchMap,
 ) -> Result<(mesh_geometry::ClosedSurface, Vec<usize>, Patches), EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
-    let source_digest = sha256(data);
+    let source_digest = crate::surface::source_digest(data)?;
     let (map_digest, facet_count) = match patch_map {
         PatchMap::Ports(p) => {
             require_schema(p.schema_version)?;
@@ -1301,14 +1300,7 @@ fn surface_tags(
             "patch map or partition digest differs from input STL",
         ));
     }
-    let surface = import_closed_stl(
-        data,
-        StlOptions {
-            facet_limit: Some(facet_count),
-            facet_patches: None,
-        },
-    )
-    .map_err(|e| EngineError::new(ErrorCode::InvalidDomain, e))?;
+    let (surface, _) = crate::surface::import_closed(data, Some(facet_count))?;
     if surface.facets().len() != facet_count {
         return Err(invalid("expected a matching facet count"));
     }
@@ -1430,7 +1422,7 @@ pub fn setup(
     let plan = Partition {
         shells: Vec::new(),
         schema_version: 1,
-        source_sha256: sha256(data),
+        source_sha256: crate::surface::source_digest(data)?,
         volume_scaffold: Some(ScaffoldConfig {
             build: ScaffoldBuild {
                 tolerance: round(tolerance),
@@ -2360,14 +2352,13 @@ impl Partition {
     pub fn shell_listing(&self, stl: Option<&[u8]>) -> Result<Value, EngineError> {
         let sizes = match stl {
             Some(data) => {
-                if sha256(data) != self.source_sha256 {
+                let (surface, digest) = crate::surface::import_closed(data, None)?;
+                if digest != self.source_sha256 {
                     return Err(EngineError::new(
                         ErrorCode::InvalidDomain,
-                        "the STL differs from the partition's source",
+                        "the STL or surface file differs from the partition's source",
                     ));
                 }
-                let surface = import_closed_stl(data, StlOptions::default())
-                    .map_err(|e| EngineError::new(ErrorCode::InvalidDomain, e))?;
                 self.shell_sizes(surface.bounds().min(), surface.bounds().max())?
             }
             None => vec![None; self.shells.len()],

@@ -784,7 +784,8 @@ fn written_out(
     })
 }
 
-/// The SHA-256 a patch map names for its STL (`source_sha256`).
-pub fn source_digest(data: &[u8]) -> String {
-    crate::artifact::sha256(data)
+/// The digest a patch map names for its STL or surface file
+/// (`source_sha256`, see [`crate::surface`]).
+pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
+    crate::surface::source_digest(data)
 }
