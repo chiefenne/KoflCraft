@@ -2074,6 +2074,7 @@ fn load_scaffold(
             "deviation_splits": w.deviation_splits,
             "remesh_rounds": w.rounds,
             "short_edges": w.short_edges,
+            "released_corners": w.released_corners,
             "sharp_edge_splits": w.feature_ball_splits,
             "min_gap": w.min_gap.is_finite().then_some(w.min_gap),
             "min_wall": w.min_wall.is_finite().then_some(w.min_wall),

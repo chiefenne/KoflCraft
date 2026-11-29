@@ -1298,3 +1298,60 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     let evidence = read_json(&work.path().join("coarse/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
 }
+
+/// Keep rule (SW-18). Invariant: the T-junction half model, read straight
+/// from the surface file MurmelCraft wrote, meshes with two inlets, an
+/// outlet and a symmetry plane: every patch keeps its name and role, takes
+/// no layers except the walls and keeps its exact area (the wall layers run
+/// flush into the openings and the plane), and the first layer holds its
+/// thickness everywhere. Breaks when a second inlet or the symmetry role is
+/// refused or renamed, when border vertices leave the line two slip planes
+/// share (the areas drift), or when the remesh keeps both corners of the
+/// 2.4e-4 stub the fixture's tessellation leaves on the junction curve
+/// (the first layer then shrinks to a tenth there). Coarse sizes
+/// (the default coarse level); about 15 seconds.
+#[test]
+fn tjunction_half_model_meshes_from_the_surface_file() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    let out = work.run(&["mesh", "tjunction.vtkhdf", "mesh"]);
+    assert_eq!(out["patches"], "the patches of the surface file");
+    let settings = read_json(&work.path().join("mesh/settings.json"));
+    assert_eq!(
+        settings["layers"]["none_on"],
+        serde_json::json!(["main_inlet", "outlet", "branch_inlet"])
+    );
+    let report = out["report"].clone();
+    let named: Vec<(&str, &str, bool)> = report["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let (area, stl) = (p["area"].as_f64().unwrap(), p["stl_area"].as_f64().unwrap());
+            // the curved wall loses its chord segments; planes are exact
+            let limit = if p["name"] == "walls" { 2e-3 } else { 1e-9 };
+            assert!((area / stl - 1.).abs() < limit, "{p}");
+            (
+                p["name"].as_str().unwrap(),
+                p["role"].as_str().unwrap(),
+                p["layered"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("walls", "wall", true),
+            ("symmetry", "symmetry", false),
+            ("main_inlet", "inlet", false),
+            ("outlet", "outlet", false),
+            ("branch_inlet", "inlet", false),
+        ]
+    );
+    let first = &report["normal_thickness_ranges"][0];
+    let wanted = settings["layers"]["first_height"].as_f64().unwrap();
+    assert!(first[0].as_f64().unwrap() > 0.9 * wanted, "{first}");
+    let build = &report["scaffold"]["build"];
+    assert_eq!(build["short_edges"], 0);
+    assert!(build["released_corners"].as_u64().unwrap() >= 2, "{build}");
+    assert!(report["core_sphericity"]["minimum"].as_f64().unwrap() > 0.05);
+}
