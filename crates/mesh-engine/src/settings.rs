@@ -17,6 +17,7 @@ use crate::duct::{
     self, CoreKind, Grading, HexCoreConfig, Partition, PatchMap, SetupOptions, ShellConfig,
     ThicknessBuild, WallJoinKind,
 };
+use crate::fill::FillOptions;
 use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
 use crate::{EngineError, ErrorCode};
@@ -64,6 +65,16 @@ impl Level {
             Self::Coarse => 2.0,
             Self::Medium => std::f64::consts::SQRT_2,
             Self::Fine => 1.0,
+        }
+    }
+
+    /// Cells around a swept section (`mesher.default: auto`): 16, 24, 32
+    /// (maintainer, 2026-11-30; 32 is the fill's own default).
+    pub fn cells_around(self) -> usize {
+        match self {
+            Self::Coarse => 16,
+            Self::Medium => 24,
+            Self::Fine => 32,
         }
     }
 }
@@ -114,6 +125,11 @@ pub enum MesherKind {
     /// Polyhedral core with wall layers everywhere (the default).
     #[default]
     Polyhedral,
+    /// Hexahedra where a sweep fits (swept O-grids and H-grids along the
+    /// flow potential), polyhedra in the rest, joined conformally at the
+    /// cuts; the whole domain polyhedral when no sweep fits or the join
+    /// fails (maintainer, 2026-11-30).
+    Auto,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -125,6 +141,31 @@ pub struct MesherSettings {
     /// `voronoi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<CoreKind>,
+    /// The swept sections of `auto`.
+    #[serde(default, skip_serializing_if = "SweepSettings::is_empty")]
+    pub sweep: SweepSettings,
+}
+
+/// The swept sections of `mesher.default: auto`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SweepSettings {
+    /// Cells around a section, a multiple of 4 (default by level: 16, 24,
+    /// 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells_around: Option<usize>,
+    /// Share of the section radius in the core block (default 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_fraction: Option<f64>,
+    /// Axial cell length (default: the wall spacing around the section).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_size: Option<f64>,
+}
+
+impl SweepSettings {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What the bundle holds: always the solver mesh, `report.json`,
@@ -195,6 +236,9 @@ pub struct Resolved {
     pub settings: MeshSettings,
     pub handoff: HandoffFormat,
     pub extra: duct::ExtraFiles,
+    /// The sweep fill of `mesher.default: auto`; its polyhedra take the
+    /// sizes of `partition` (`volume_scaffold.build`).
+    pub fill: Option<FillOptions>,
     /// `{length, from}`: the length every derived size is a fraction of.
     pub size_basis: Value,
 }
@@ -349,9 +393,10 @@ pub fn resolve(
     for shell in &s.shells {
         partition.add_shell(shell.clone())?;
     }
+    let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
     let extra = s.output.extra_files();
-    let written = written_out(&partition, level, s, handoff, extra)?;
+    let written = written_out(&partition, level, s, fill.as_ref(), handoff, extra)?;
     let from = if has_opening(patch_map) {
         "the equivalent radius of the smallest opening, sqrt(A / pi)"
     } else {
@@ -362,8 +407,76 @@ pub fn resolve(
         settings: written,
         handoff,
         extra,
+        fill,
         size_basis: json!({"length": length, "from": from, "level": level, "factor": level.factor()}),
     })
+}
+
+/// The sweep fill of `auto`: the layer stack of the partition (one stack
+/// for the whole mesh, maintainer 2026-11-30), the cells around by level.
+/// What the fill and its join cannot do yet is refused with the key.
+fn sweep_fill(
+    p: &Partition,
+    level: Level,
+    s: &MeshSettings,
+) -> Result<Option<FillOptions>, EngineError> {
+    let w = &s.mesher.sweep;
+    if s.mesher.default != MesherKind::Auto {
+        if !w.is_empty() {
+            return Err(invalid(
+                "mesher.sweep sets the swept sections of mesher.default auto",
+            ));
+        }
+        return Ok(None);
+    }
+    let refuse = |key: &str| {
+        Err(invalid(format!(
+            "{key} with mesher.default auto: the sweep fill does not take it yet; use mesher.default polyhedral"
+        )))
+    };
+    if !s.shells.is_empty() {
+        return refuse("shells");
+    }
+    if !s.layers.none_on.is_empty() {
+        return refuse("layers.none_on");
+    }
+    if !s.layers.yield_on.is_empty() {
+        return refuse("layers.yield_on");
+    }
+    if s.mesher.core.is_some_and(|c| c != CoreKind::MedianDual) {
+        return refuse("mesher.core other than median_dual");
+    }
+    let a = &s.advanced;
+    if a.lloyd_iterations.is_some()
+        || a.hex_core.is_some()
+        || a.wall_join.is_some_and(|w| w != WallJoinKind::default())
+    {
+        return refuse("advanced.lloyd_iterations, wall_join or hex_core");
+    }
+    let cells_around = w.cells_around.unwrap_or(level.cells_around());
+    if cells_around < 8 || !cells_around.is_multiple_of(4) {
+        return Err(invalid(
+            "mesher.sweep.cells_around must be a multiple of 4 and at least 8",
+        ));
+    }
+    if let Some(c) = w.core_fraction
+        && !(c > 0.0 && c < 1.0)
+    {
+        return Err(invalid(
+            "mesher.sweep.core_fraction must lie between 0 and 1",
+        ));
+    }
+    positive("mesher.sweep.axial_size", w.axial_size)?;
+    let d = FillOptions::default();
+    Ok(Some(FillOptions {
+        cells_around,
+        layers: p.layers,
+        growth: p.growth,
+        first_height: Some(p.first_thickness),
+        core_fraction: w.core_fraction.unwrap_or(d.core_fraction),
+        axial_size: w.axial_size,
+        ..d
+    }))
 }
 
 /// The settings with every choice of `partition` written out.
@@ -371,6 +484,7 @@ fn written_out(
     p: &Partition,
     level: Level,
     s: &MeshSettings,
+    fill: Option<&FillOptions>,
     handoff: HandoffFormat,
     extra: duct::ExtraFiles,
 ) -> Result<MeshSettings, EngineError> {
@@ -407,6 +521,13 @@ fn written_out(
         mesher: MesherSettings {
             default: s.mesher.default,
             core: Some(scaffold.core),
+            sweep: fill
+                .map(|f| SweepSettings {
+                    cells_around: Some(f.cells_around),
+                    core_fraction: Some(f.core_fraction),
+                    axial_size: f.axial_size,
+                })
+                .unwrap_or_default(),
         },
         shells: p.shells.clone(),
         output: OutputSettings {

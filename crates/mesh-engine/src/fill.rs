@@ -22,7 +22,7 @@ use mesh_core::geometry::Vec3;
 use mesh_io::handoff::{CellFaces, HandoffMesh, Patch, PatchRole};
 use serde_json::{Value, json};
 
-use crate::duct::{ScaffoldBuild, mesh_surface};
+use crate::duct::{ScaffoldBuild, ScaffoldConfig, mesh_surface};
 use crate::join;
 use crate::regions::{Analysis, RegionOptions, analyse};
 use crate::{EngineError, ErrorCode};
@@ -140,8 +140,23 @@ pub fn non_orthogonality(mesh: &HandoffMesh, swept_cells: usize) -> [(f64, usize
     out
 }
 
-/// Fill the sweep regions of an STL with its patch map.
+/// Fill the sweep regions of an STL with its patch map; the polyhedra
+/// behind the cuts take their sizes from the cut spacing alone.
 pub fn fill(stl: &[u8], map: &Value, opts: FillOptions) -> Result<Filled, EngineError> {
+    fill_with(stl, map, opts, None)
+}
+
+/// [`fill`] whose polyhedra behind the cuts take the sizes of `sizes`
+/// (`kofl mesh`, maintainer 2026-11-30: the sizes of the settings, as a
+/// polyhedral mesh): its tolerance, rate, grading, thickness, feature
+/// angle, iterations and geometry limits, its smallest size down to and
+/// largest size up to the cut spacing, which stays fixed at the caps.
+pub fn fill_with(
+    stl: &[u8],
+    map: &Value,
+    opts: FillOptions,
+    sizes: Option<&ScaffoldConfig>,
+) -> Result<Filled, EngineError> {
     let a: Analysis = analyse(stl, map, opts.region)?;
     let t1 = Instant::now();
     let c = regions::classify(
@@ -349,7 +364,7 @@ pub fn fill(stl: &[u8], map: &Value, opts: FillOptions) -> Result<Filled, Engine
             .map(|w| w[1] - w[0])
             .collect();
         let cap_list: Vec<CutCap> = caps.iter().map(|(_, c)| c.clone()).collect();
-        let joined_all = remainder_mesh(&a, &cap_list, &steps).and_then(|shells| {
+        let joined_all = remainder_mesh(&a, &cap_list, &steps, sizes).and_then(|shells| {
             let mut parts = Vec::with_capacity(shells.len());
             for (duct_mesh, cap_ids, in_shell, ports, surface_json) in shells {
                 let shell_cuts: Vec<join::Cut> = (0..cuts.len())
@@ -555,6 +570,7 @@ fn remainder_mesh(
     a: &Analysis,
     caps: &[CutCap],
     steps: &[f64],
+    sizes: Option<&ScaffoldConfig>,
 ) -> Result<Vec<Remainder>, EngineError> {
     let bad = |m: String| EngineError::new(ErrorCode::InvalidDomain, m);
     let triangles: Vec<[usize; 3]> = a
@@ -621,6 +637,7 @@ fn remainder_mesh(
             shell_triangles,
             shell_source,
             rem.dropped,
+            sizes,
         )?);
     }
     Ok(out)
@@ -636,6 +653,7 @@ fn shell_mesh(
     triangles: Vec<[usize; 3]>,
     source: Vec<Source>,
     dropped: usize,
+    sizes: Option<&ScaffoldConfig>,
 ) -> Result<Remainder, EngineError> {
     let bad = |m: String| EngineError::new(ErrorCode::InvalidDomain, m);
     let in_shell: Vec<bool> = (0..caps.len())
@@ -712,24 +730,40 @@ fn shell_mesh(
                 / rim.len() as f64
         })
         .fold(f64::INFINITY, f64::min);
-    let build = ScaffoldBuild {
-        tolerance: 0.01 * spacing,
-        min_size: 0.125 * spacing,
-        max_size: a.h.max(spacing),
-        rate: 0.4,
-        rim_size: Some(spacing),
-        feature_angle: 30.0,
-        iterations: 10,
-        thickness: None,
-        grading: None,
-        // the cut faces are the sweeps' end faces: never re-meshed
-        fixed_caps: true,
+    let build = match sizes.and_then(|c| c.build.as_ref()) {
+        Some(b) => ScaffoldBuild {
+            min_size: b.min_size.min(spacing),
+            max_size: b.max_size.max(spacing),
+            rim_size: Some(spacing),
+            fixed_caps: true,
+            ..b.clone()
+        },
+        None => ScaffoldBuild {
+            tolerance: 0.01 * spacing,
+            min_size: 0.125 * spacing,
+            max_size: a.h.max(spacing),
+            rate: 0.4,
+            rim_size: Some(spacing),
+            feature_angle: 30.0,
+            iterations: 10,
+            thickness: None,
+            grading: None,
+            // the cut faces are the sweeps' end faces: never re-meshed
+            fixed_caps: true,
+        },
     };
     let report_build = json!({
         "tolerance": build.tolerance, "min_size": build.min_size, "max_size": build.max_size,
         "rate": build.rate, "rim_size": build.rim_size,
     });
-    let (mesh, _shell, built) = mesh_surface(&surface, &patches, build, steps, 0.002)?;
+    let (mesh, _shell, built) = mesh_surface(
+        &surface,
+        &patches,
+        build,
+        steps,
+        sizes.map_or(0.002, |c| c.max_relative_geometry_error),
+        sizes.and_then(|c| c.max_wall_deviation),
+    )?;
     let report = json!({
         "stl_facets_dropped": dropped,
         "triangles": triangles.len(),
@@ -738,6 +772,119 @@ fn shell_mesh(
         "scaffold": built,
     });
     Ok((mesh, cap_ids, in_shell, ports, report))
+}
+
+/// Why a fill is not a whole mesh of the domain, if it is not: no sweep
+/// fits, the polyhedra behind the cuts were not built or not joined, or a
+/// part of the domain has no cells. `kofl mesh` meshes the domain
+/// polyhedral then and says why (maintainer, 2026-11-30).
+pub fn incomplete(filled: &Filled) -> Option<String> {
+    let r = &filled.report;
+    let Some(mesh) = &filled.mesh else {
+        let refused = r["not_swept"].as_array().map_or(0, Vec::len);
+        return Some(if refused > 0 {
+            format!(
+                "no sweep could be filled ({refused} sweep regions refused, the first: {})",
+                r["not_swept"][0]["reason"]
+            )
+        } else {
+            "no part of the domain fits a sweep".into()
+        });
+    };
+    if let Some(e) = r["remainder"]["error"].as_str() {
+        return Some(format!(
+            "the polyhedra behind the cuts could not be built or joined: {e}"
+        ));
+    }
+    if mesh.patches.iter().any(|p| p.role == PatchRole::Interface) {
+        return Some("a cut between a sweep and the rest stayed open".into());
+    }
+    // without cuts nothing is meshed behind the sweeps: every region must
+    // be one of them (the volume cannot tell: a 16-gon section alone
+    // leaves 2.5 % of a round pipe outside the cells)
+    if r["remainder"].is_null() {
+        let swept: Vec<u64> = r["sweeps"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|s| s["region"].as_u64()).collect())
+            .unwrap_or_default();
+        let left: Vec<String> = r["regions"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|g| !g["id"].as_u64().is_some_and(|id| swept.contains(&id)))
+                    .map(|g| format!("{} {}", g["kind"].as_str().unwrap_or("region"), g["id"]))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !left.is_empty() {
+            return Some(format!(
+                "the sweeps run from port to port and leave {} without cells (not swept: {})",
+                left.join(", "),
+                r["not_swept"]
+            ));
+        }
+    }
+    None
+}
+
+/// Write a filled mesh into the new directory `name`: the solver mesh
+/// (`handoff`), `report.json`, `mesh-evidence.json` and, when asked for,
+/// the ParaView files (`volume.vtu`, `inlet.vtu`, `outlet.vtu`,
+/// `walls.vtu`, `mesh.vtm`) and `mesh.msh`.
+pub fn write(
+    mesh: &HandoffMesh,
+    report: &Value,
+    handoff: crate::handoff::HandoffFormat,
+    extra: crate::duct::ExtraFiles,
+    dir: &crate::MeshDirectory,
+    name: &std::ffi::OsStr,
+) -> Result<(), EngineError> {
+    let json_report = serde_json::to_vec_pretty(report)
+        .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
+    let fail = crate::handoff::stream_error;
+    let mut bundle = dir
+        .bundle(name)
+        .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
+    let algorithm = [("koflcraft_algorithm", FILL_ALGORITHM.to_string())];
+    if extra.paraview {
+        bundle
+            .stream("volume.vtu", |w| {
+                crate::handoff::HandoffFormat::Vtu.write(mesh, &algorithm, w)
+            })
+            .map_err(fail)?;
+    }
+    if extra.gmsh {
+        bundle
+            .stream("mesh.msh", |w| {
+                mesh_io::viewer::write_gmsh(mesh, mesh_io::GmshVersion::V4_1, w)
+            })
+            .map_err(fail)?;
+    }
+    if extra.paraview {
+        bundle
+            .stream("mesh.vtm", |w| w.write_all(mesh_io::channel::MULTIBLOCK))
+            .map_err(fail)?;
+        for (group, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
+            .into_iter()
+            .enumerate()
+        {
+            bundle
+                .stream(file, |w| mesh_io::viewer::patch_vtu(mesh, group + 1, w))
+                .map_err(fail)?;
+        }
+    }
+    bundle
+        .stream("report.json", |w| w.write_all(&json_report))
+        .map_err(fail)?;
+    bundle
+        .stream(handoff.file_name(), |w| handoff.write(mesh, &algorithm, w))
+        .map_err(fail)?;
+    let evidence = crate::handoff::evidence(mesh, FILL_ALGORITHM, bundle.files())?;
+    bundle
+        .stream(crate::handoff::MESH_EVIDENCE, |w| w.write_all(&evidence))
+        .map_err(fail)?;
+    bundle.finish();
+    Ok(())
 }
 
 /// Fill and write the bundle: `foehncraft.vtu` (the swept cells, walls,

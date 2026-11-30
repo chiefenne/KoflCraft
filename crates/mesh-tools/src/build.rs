@@ -3,16 +3,18 @@
 //! optional) say how to mesh it; the bundle gets the settings with every
 //! choice written out, so a rerun with them builds the same mesh.
 //!
-//! This first step builds closed STL surfaces with the polyhedral mesher
-//! (median-dual core and wall layers); the surface file, the sweep fill
-//! (`mesher.default: auto`) and block topologies join the same tool.
+//! It builds closed STL surfaces with the polyhedral mesher (median-dual
+//! core and wall layers) or, with `mesher.default: auto`, with hexahedra
+//! where a sweep fits and polyhedra in the rest; the surface file and
+//! block topologies join the same tool.
 
 use std::path::Path;
 
 use mesh_engine::duct::{self, Mode, PatchMap};
+use mesh_engine::fill;
 use mesh_engine::handoff::HandoffFormat;
 use mesh_engine::patches::{PatchRole, PatchSurface};
-use mesh_engine::settings::{self, Level, MeshSettings, Resolved};
+use mesh_engine::settings::{self, Level, MeshSettings, MesherKind, Resolved};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,6 +39,9 @@ pub struct BuildInput {
     /// Overrides `size.level` of the settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
+    /// Overrides `mesher.default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesher: Option<MesherKind>,
     /// Overrides `size.min`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_size: Option<f64>,
@@ -150,6 +155,9 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     if i.level.is_some() {
         s.size.level = i.level;
     }
+    if let Some(m) = i.mesher {
+        s.mesher.default = m;
+    }
     if i.min_size.is_some() {
         s.size.min = i.min_size;
     }
@@ -175,21 +183,125 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     })
 }
 
-pub(crate) fn build(input: Value, ctx: &Context) -> Run {
-    let i: BuildInput = decode(input)?;
-    let p = prepare(&i, ctx)?;
-    let (dir, name) = ctx.target(&i.output)?;
-    let report = duct::generate_with(
+/// What a build made: the mesher's report, which mesher made the mesh
+/// and, when auto meshed the domain polyhedral, why.
+struct Built {
+    report: Value,
+    mesher: Value,
+}
+
+/// The polyhedral mesh of the whole domain.
+fn polyhedral(
+    p: &Prepared,
+    dir: &mesh_engine::MeshDirectory,
+    name: &std::ffi::OsStr,
+) -> Result<Value, Diagnostic> {
+    Ok(duct::generate_with(
         &p.stl,
         &p.map,
         &p.resolved.partition,
         Mode::Polyhedral,
         None,
-        &dir,
-        &name,
+        dir,
+        name,
         p.resolved.handoff,
         p.resolved.extra,
-    )?;
+    )?)
+}
+
+/// Whether the domain has an inlet and an outlet, which the flow potential
+/// of the sweeps runs between.
+fn flows(map: &PatchMap) -> bool {
+    match map {
+        PatchMap::Ports(_) => true,
+        PatchMap::Map(m) => [PatchRole::Inlet, PatchRole::Outlet]
+            .iter()
+            .all(|r| m.patches.iter().any(|p| p.role == *r)),
+    }
+}
+
+/// `auto`: the sweep fill with the polyhedra behind the cuts sized from
+/// the settings; the whole domain polyhedral when the fill is not a whole
+/// mesh, with the reason (maintainer, 2026-11-30).
+fn auto(
+    p: &Prepared,
+    opts: fill::FillOptions,
+    dir: &mesh_engine::MeshDirectory,
+    name: &std::ffi::OsStr,
+) -> Result<Built, Diagnostic> {
+    let map =
+        serde_json::to_value(&p.map).map_err(|e| Diagnostic::new("serialization_failed", e))?;
+    let filled = if flows(&p.map) {
+        fill::fill_with(
+            &p.stl,
+            &map,
+            opts,
+            p.resolved.partition.volume_scaffold.as_ref(),
+        )
+        .map_err(|e| e.message)
+    } else {
+        Err("a sweep follows the flow from an inlet to an outlet, and this domain has no inlet or no outlet".into())
+    };
+    let reason = match &filled {
+        Ok(f) => fill::incomplete(f),
+        Err(e) => Some(e.clone()),
+    };
+    match (filled, reason) {
+        (Ok(f), None) => {
+            let mesh = f
+                .mesh
+                .as_ref()
+                .ok_or_else(|| Diagnostic::new("generation_failed", "no mesh"))?;
+            fill::write(
+                mesh,
+                &f.report,
+                p.resolved.handoff,
+                p.resolved.extra,
+                dir,
+                name,
+            )?;
+            let sweeps = f.report["sweeps"].as_array().map_or(0, Vec::len);
+            let hexahedra: u64 = f.report["sweeps"]
+                .as_array()
+                .map_or(0, |a| a.iter().filter_map(|s| s["cells"].as_u64()).sum());
+            let polyhedra = f.report["remainder"]["cells"].as_u64().unwrap_or(0);
+            Ok(Built {
+                mesher: json!({
+                    "default": "auto",
+                    "made": if polyhedra > 0 { "hexahedra in the sweeps, polyhedra in the rest, joined at the cuts" } else { "hexahedra from port to port" },
+                    "sweeps": sweeps,
+                    "hexahedra": hexahedra,
+                    "polyhedra": polyhedra,
+                }),
+                report: f.report,
+            })
+        }
+        (_, reason) => {
+            let reason = reason.unwrap_or_default();
+            let report = polyhedral(p, dir, name)?;
+            Ok(Built {
+                mesher: json!({
+                    "default": "auto",
+                    "made": "polyhedral everywhere",
+                    "why": reason,
+                }),
+                report,
+            })
+        }
+    }
+}
+
+pub(crate) fn build(input: Value, ctx: &Context) -> Run {
+    let i: BuildInput = decode(input)?;
+    let p = prepare(&i, ctx)?;
+    let (dir, name) = ctx.target(&i.output)?;
+    let built = match p.resolved.fill {
+        Some(opts) => auto(&p, opts, &dir, &name)?,
+        None => Built {
+            report: polyhedral(&p, &dir, &name)?,
+            mesher: json!({"default": "polyhedral", "made": "polyhedral everywhere"}),
+        },
+    };
     let mut bytes = serde_json::to_vec_pretty(&p.resolved.settings)
         .map_err(|e| Diagnostic::new("serialization_failed", e))?;
     bytes.push(b'\n');
@@ -201,11 +313,11 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     Ok(json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,
         "output": i.output,
-        "mesher": "polyhedral",
+        "mesher": built.mesher,
         "patches": p.patches_from,
         "size_basis": p.resolved.size_basis,
         "settings": { "path": settings_path, "blake3": mesh_engine::file_digest(&bytes) },
-        "report": report,
+        "report": built.report,
         "next": format!(
             "Open {}/{} in MurmelCraft or hand it to FoehnCraft. To change the mesh, edit {settings_path} and run kofl mesh again with --settings; output.paraview and output.gmsh (or --paraview, --gmsh) add the viewer files.",
             i.output.trim_end_matches('/'),

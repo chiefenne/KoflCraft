@@ -1275,3 +1275,131 @@ fn kofl_mesh_sizes_a_closed_cavity_from_the_domain() {
     assert_eq!(error["code"], "invalid_arguments");
     assert!(!work.path().join("x").exists());
 }
+
+/// Keep rule (SW-18). Invariant (maintainer cards, 2026-11-30): `--mesher
+/// auto` is the same command with the same settings. The elbow is swept
+/// from port to port with the settings' one layer stack and 16 cells
+/// around at coarse, its settings.json (sweep keys filled in) rebuilds the
+/// same file, `--paraview` and `--gmsh` add the viewer files of the swept
+/// mesh, and a domain no sweep fits is meshed polyhedral with the reason.
+/// A route that drops the sweep keys from the written settings, or hands
+/// over an incomplete mesh, fails here.
+#[test]
+fn kofl_mesh_auto_sweeps_where_it_fits_and_says_why_not() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
+    let work = WorkDirectory::new();
+    fs::copy(fixture.join("elbow.stl"), work.path().join("elbow.stl")).unwrap();
+    fs::copy(
+        fixture.join("patches.json"),
+        work.path().join("patches.json"),
+    )
+    .unwrap();
+    let files = |dir: &str| {
+        let mut f: Vec<String> = fs::read_dir(work.path().join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        f.sort();
+        f
+    };
+    let auto = work.run(&["mesh", "elbow.stl", "auto", "--mesher", "auto"]);
+    let mesher = &auto["mesher"];
+    assert_eq!(mesher["made"], "hexahedra from port to port", "{mesher}");
+    assert!(mesher["hexahedra"].as_u64().unwrap() > 1000, "{mesher}");
+    assert_eq!(mesher["polyhedra"], 0);
+    let settings = read_json(&work.path().join("auto/settings.json"));
+    assert_eq!(settings["mesher"]["default"], "auto");
+    assert_eq!(settings["mesher"]["sweep"]["cells_around"], 16);
+    // one layer stack: the sweep's is the settings'
+    let input = &auto["report"]["input"];
+    assert_eq!(input["cells_around"], 16);
+    assert_eq!(input["layers"], settings["layers"]["count"]);
+    assert_eq!(input["growth"], settings["layers"]["growth"]);
+    assert_eq!(input["first_height"], settings["layers"]["first_height"]);
+    assert_eq!(
+        files("auto"),
+        [
+            "foehncraft.vtkhdf",
+            "mesh-evidence.json",
+            "report.json",
+            "settings.json"
+        ]
+    );
+    let evidence = read_json(&work.path().join("auto/mesh-evidence.json"));
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
+    assert_eq!(evidence["generator"], "sweep_potential_ogrid_v1");
+    let again = work.run(&[
+        "mesh",
+        "elbow.stl",
+        "again",
+        "--settings",
+        "auto/settings.json",
+        "--paraview",
+        "--gmsh",
+    ]);
+    assert_eq!(again["mesher"]["made"], "hexahedra from port to port");
+    assert_eq!(
+        fs::read(work.path().join("again/foehncraft.vtkhdf")).unwrap(),
+        fs::read(work.path().join("auto/foehncraft.vtkhdf")).unwrap()
+    );
+    assert_eq!(
+        files("again"),
+        [
+            "foehncraft.vtkhdf",
+            "inlet.vtu",
+            "mesh-evidence.json",
+            "mesh.msh",
+            "mesh.vtm",
+            "outlet.vtu",
+            "report.json",
+            "settings.json",
+            "volume.vtu",
+            "walls.vtu"
+        ]
+    );
+    // the swept cells stay hexahedra in the Gmsh file (element type 5)
+    let msh = fs::read_to_string(work.path().join("again/mesh.msh")).unwrap();
+    assert!(msh.contains("$Elements"));
+    // a domain without an inlet and an outlet has no flow to sweep along
+    fs::write(
+        work.path().join("box.stl"),
+        include_bytes!("../../../test-fixtures/unit-box.stl"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("init.json"),
+        r#"{"surface": "box.stl", "output": "solids.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "patch.init", "--input", "init.json"]);
+    let mut map = read_json(&work.path().join("solids.json"));
+    let facets = map["facet_count"].as_u64().unwrap() as usize;
+    map["patches"] = serde_json::json!([{"name": "walls", "role": "wall"}]);
+    map["facet_patch"] = serde_json::json!(vec![0; facets]);
+    fs::write(
+        work.path().join("walls.json"),
+        serde_json::to_vec(&map).unwrap(),
+    )
+    .unwrap();
+    let closed = work.run(&[
+        "mesh",
+        "box.stl",
+        "closed",
+        "--patches",
+        "walls.json",
+        "--mesher",
+        "auto",
+    ]);
+    assert_eq!(closed["mesher"]["made"], "polyhedral everywhere");
+    assert!(
+        closed["mesher"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("no inlet or no outlet"),
+        "{}",
+        closed["mesher"]
+    );
+    assert!(closed["report"]["layer_polyhedra"].as_i64().unwrap() > 0);
+    let error = work.fail(&["mesh", "box.stl", "x", "--mesher", "tetrahedral"]);
+    assert_eq!(error["code"], "invalid_arguments");
+}

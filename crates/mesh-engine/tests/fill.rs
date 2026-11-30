@@ -6,8 +6,10 @@
 mod ducts;
 
 use mesh_core::geometry::Vec3;
-use mesh_engine::fill::{FillOptions, fill};
-use serde_json::Value;
+use mesh_engine::duct::PatchMap;
+use mesh_engine::fill::{FillOptions, fill, fill_with, incomplete};
+use mesh_engine::settings::{self, MeshSettings};
+use serde_json::{Value, json};
 
 fn fixture(name: &str) -> (Vec<u8>, Value) {
     let dir = format!("{}/../../test-fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -490,4 +492,42 @@ fn square_to_round_is_one_sweep() {
         );
         assert!(num(&r["shares"]["swept_cells"]) > 0.99, "{}", r["shares"]);
     }
+}
+
+/// Keep (maintainer cards, 2026-11-30): with `mesher.default: auto` the
+/// fill takes the one layer stack of the settings and its polyhedra behind
+/// the cuts take the settings' sizes (smallest, largest, tolerance, rate)
+/// as a polyhedral mesh does; only the cut faces keep the pipe spacing.
+/// The result is a whole mesh of the domain ([`incomplete`] has no
+/// reason), so `kofl mesh` hands it over instead of falling back. Before,
+/// the box was sized by a fixed rule from the cut spacing and the size
+/// keys were ignored.
+#[test]
+fn manifold_box_takes_the_sizes_of_the_settings() {
+    let (stl, map) = fixture("manifold");
+    let patches: PatchMap = serde_json::from_value(map.clone()).unwrap();
+    let s: MeshSettings = serde_json::from_value(json!({"mesher": {"default": "auto"}})).unwrap();
+    let r = settings::resolve(&stl, &patches, &s).unwrap();
+    let opts = r.fill.expect("auto fills");
+    assert_eq!(opts.cells_around, 16);
+    let f = fill_with(&stl, &map, opts, r.partition.volume_scaffold.as_ref()).unwrap();
+    assert_eq!(incomplete(&f), None, "{}", f.report["remainder"]);
+    let b = &f.report["remainder"]["surface"]["build"];
+    let w = &r.settings;
+    assert_eq!(b["max_size"], json!(w.size.max.unwrap()), "{b}");
+    assert_eq!(b["min_size"], json!(w.size.min.unwrap()), "{b}");
+    assert_eq!(b["tolerance"], json!(w.advanced.tolerance.unwrap()), "{b}");
+    assert_eq!(b["rate"], json!(w.advanced.rate.unwrap()), "{b}");
+    for sweep in f.report["sweeps"].as_array().unwrap() {
+        let h = sweep["layer_heights"].as_array().unwrap();
+        assert_eq!(h.len(), w.layers.count.unwrap() + 1, "{sweep}");
+        let first = num(&h[1]);
+        assert!(
+            (first / w.layers.first_height.unwrap() - 1.0).abs() < 1e-9,
+            "{first}"
+        );
+    }
+    let v = &f.report["validity"];
+    assert_eq!(v["inverted_faces"], 0, "{v}");
+    assert!(num(&f.report["shares"]["polyhedral_cells"]) > 0.7);
 }
