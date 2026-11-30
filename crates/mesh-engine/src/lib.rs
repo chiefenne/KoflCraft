@@ -15,6 +15,7 @@ pub mod ports;
 pub mod proposals;
 pub mod regions;
 mod report;
+pub mod settings;
 pub mod sizing;
 pub mod skeleton;
 mod stl;

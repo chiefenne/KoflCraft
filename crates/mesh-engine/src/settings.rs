@@ -1,0 +1,436 @@
+//! One settings file for every mesh (`koflcraft.mesh-settings`), read by
+//! `mesh.build` in place of a partition. Every key is optional: a missing
+//! key is chosen from the geometry, as [`duct::setup`] chooses it, so `{}`
+//! is a complete file. [`resolve`] turns the settings into the partition the
+//! duct mesher builds from and writes every choice back out: the resolved
+//! settings, stored next to the mesh, build the same mesh again.
+//!
+//! The names are the same for every mesher (maintainer, 2026-11-30: one
+//! meshing command, controlled by settings): `size`, `layers` (`count`,
+//! `first_height`, `growth`), `mesher`, `shells`, `output`, and the expert
+//! keys of the scaffold under `advanced`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::duct::{
+    self, CoreKind, Grading, HexCoreConfig, Partition, PatchMap, SetupOptions, ShellConfig,
+    ThicknessBuild, WallJoinKind,
+};
+use crate::handoff::HandoffFormat;
+use crate::sizing::{FrameConfig, SourceConfig};
+use crate::{EngineError, ErrorCode};
+
+pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
+pub const SETTINGS_VERSION: u32 = 1;
+
+/// The settings of a mesh build.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MeshSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_version: Option<u32>,
+    #[serde(default)]
+    pub size: SizeSettings,
+    #[serde(default)]
+    pub layers: LayerSettings,
+    #[serde(default)]
+    pub mesher: MesherSettings,
+    /// Zero-thickness baffles, plates and fins (SHL-01).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shells: Vec<ShellConfig>,
+    #[serde(default)]
+    pub output: OutputSettings,
+    #[serde(default)]
+    pub advanced: AdvancedSettings,
+}
+
+/// How fine the mesh is: each level is √2 finer than the one before.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    #[default]
+    Coarse,
+    Medium,
+    Fine,
+}
+
+impl Level {
+    /// The `size_factor` of [`duct::setup`]: `fine` is its default sizing.
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Coarse => 2.0,
+            Self::Medium => std::f64::consts::SQRT_2,
+            Self::Fine => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SizeSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    /// Smallest cell size (model units).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// Largest cell size (model units).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Datum objects and coordinate regions with their own size (GRD-02,
+    /// GRD-03), as `grading.add` takes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceConfig>,
+    /// Named frames the sources use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<FrameConfig>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// Height of the first cell at the wall (model units).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
+    /// Planar patches that grow no layers: the layers of the walls around
+    /// run straight into them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub none_on: Vec<String>,
+    /// Planar patches whose layers yield to the walls that cross them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yield_on: Vec<String>,
+}
+
+/// The mesher of the whole domain.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MesherKind {
+    /// Polyhedral core with wall layers everywhere (the default).
+    #[default]
+    Polyhedral,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MesherSettings {
+    #[serde(default)]
+    pub default: MesherKind,
+    /// The polyhedral core: `median_dual` (default), `hex_core` or
+    /// `voronoi`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<CoreKind>,
+}
+
+/// What the bundle holds: always the solver mesh, `report.json`,
+/// `mesh-evidence.json` and `settings.json`; the viewer files only when
+/// asked for (maintainer, 2026-11-30).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OutputSettings {
+    /// The FoehnCraft file: `vtkhdf` (default) or `vtu`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffFormat>,
+    /// ParaView files: `volume.vtu`, one VTU per patch group, `mesh.vtm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paraview: Option<bool>,
+    /// The Gmsh mesh `mesh.msh` (MSH 4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmsh: Option<bool>,
+}
+
+impl OutputSettings {
+    pub fn extra_files(&self) -> duct::ExtraFiles {
+        duct::ExtraFiles {
+            paraview: self.paraview.unwrap_or(false),
+            gmsh: self.gmsh.unwrap_or(false),
+        }
+    }
+}
+
+/// Expert keys of the scaffold and the core; every one is chosen from the
+/// geometry when absent.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AdvancedSettings {
+    /// Largest distance of a wall facet from the input surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+    /// Growth of the spacing per unit distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    /// Wall spacing at the rims of the openings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim_size: Option<f64>,
+    /// Edges sharper than this (degrees) are kept as feature lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_angle: Option<f64>,
+    /// Wall remesh iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<usize>,
+    /// Wall spacing from the thickness of gaps and thin walls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<ThicknessBuild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_relative_geometry_error: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_wall_deviation: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lloyd_iterations: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_join: Option<WallJoinKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hex_core: Option<HexCoreConfig>,
+}
+
+/// The partition a build runs on, the settings with every choice written
+/// out, and what the sizes were taken from.
+pub struct Resolved {
+    pub partition: Partition,
+    pub settings: MeshSettings,
+    pub handoff: HandoffFormat,
+    pub extra: duct::ExtraFiles,
+    /// `{length, from}`: the length every derived size is a fraction of.
+    pub size_basis: Value,
+}
+
+fn invalid(message: impl Into<String>) -> EngineError {
+    EngineError::new(ErrorCode::InvalidArguments, message.into())
+}
+
+fn positive(name: &str, v: Option<f64>) -> Result<(), EngineError> {
+    match v {
+        Some(x) if !(x.is_finite() && x > 0.0) => Err(invalid(format!("{name} must be positive"))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a map has an opening (inlet or outlet) to size from.
+fn has_opening(map: &PatchMap) -> bool {
+    match map {
+        PatchMap::Ports(_) => true,
+        PatchMap::Map(m) => m.patches.iter().any(|p| {
+            matches!(
+                p.role,
+                crate::patches::PatchRole::Inlet | crate::patches::PatchRole::Outlet
+            )
+        }),
+    }
+}
+
+/// The partition of `settings` for the STL `data` and its patch map, and
+/// the settings with every choice written out.
+pub fn resolve(
+    data: &[u8],
+    patch_map: &PatchMap,
+    settings: &MeshSettings,
+) -> Result<Resolved, EngineError> {
+    if let Some(f) = &settings.format
+        && f != SETTINGS_FORMAT
+    {
+        return Err(invalid(format!(
+            "settings format {f}: expected {SETTINGS_FORMAT}"
+        )));
+    }
+    if let Some(v) = settings.format_version
+        && v != SETTINGS_VERSION
+    {
+        return Err(EngineError::new(
+            ErrorCode::UnsupportedSchema,
+            format!("settings format_version {v}: this build reads {SETTINGS_VERSION}"),
+        ));
+    }
+    let s = settings;
+    positive("size.min", s.size.min)?;
+    positive("size.max", s.size.max)?;
+    positive("layers.first_height", s.layers.first_height)?;
+    positive("layers.growth", s.layers.growth)?;
+    let a = &s.advanced;
+    positive("advanced.tolerance", a.tolerance)?;
+    positive("advanced.rate", a.rate)?;
+    positive("advanced.rim_size", a.rim_size)?;
+    positive("advanced.feature_angle", a.feature_angle)?;
+    positive(
+        "advanced.max_relative_geometry_error",
+        a.max_relative_geometry_error,
+    )?;
+    positive("advanced.max_wall_deviation", a.max_wall_deviation)?;
+    if s.layers.count == Some(0) {
+        return Err(invalid(
+            "layers.count must be at least 1; list a patch in layers.none_on to grow no layers there",
+        ));
+    }
+    let level = s.size.level.unwrap_or_default();
+    let (mut partition, length) = duct::setup(
+        data,
+        patch_map,
+        SetupOptions {
+            size_factor: level.factor(),
+            layers: s.layers.count,
+            first_thickness: s.layers.first_height,
+            growth: s.layers.growth,
+        },
+    )?;
+    let scaffold = partition
+        .volume_scaffold
+        .as_mut()
+        .ok_or_else(|| invalid("setup wrote no scaffold"))?;
+    let build = scaffold
+        .build
+        .as_mut()
+        .ok_or_else(|| invalid("setup wrote no scaffold build"))?;
+    if let Some(v) = s.size.min {
+        build.min_size = v;
+    }
+    if let Some(v) = s.size.max {
+        build.max_size = v;
+    }
+    if build.min_size >= build.max_size {
+        return Err(invalid(format!(
+            "size.min ({}) must be below size.max ({})",
+            build.min_size, build.max_size
+        )));
+    }
+    if let Some(v) = a.tolerance {
+        build.tolerance = v;
+    }
+    if let Some(v) = a.rate {
+        build.rate = v;
+    }
+    if let Some(v) = a.rim_size {
+        build.rim_size = Some(v);
+    }
+    if let Some(v) = a.feature_angle {
+        build.feature_angle = v;
+    }
+    if let Some(v) = a.iterations {
+        build.iterations = v;
+    }
+    if let Some(v) = a.thickness {
+        build.thickness = Some(v);
+    }
+    if !s.size.sources.is_empty() {
+        let mut names: Vec<&str> = s.size.sources.iter().map(|g| g.name()).collect();
+        names.sort_unstable();
+        if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
+            return Err(EngineError::new(
+                ErrorCode::InvalidSizeField,
+                format!("two size sources are named {}", w[0]),
+            ));
+        }
+        let grading = Grading {
+            frames: s.size.frames.clone(),
+            sources: s.size.sources.clone(),
+        };
+        grading.field(build)?;
+        build.grading = Some(grading);
+    } else if !s.size.frames.is_empty() {
+        return Err(invalid(
+            "size.frames without size.sources: no source uses them",
+        ));
+    }
+    if let Some(v) = a.max_relative_geometry_error {
+        scaffold.max_relative_geometry_error = v;
+    }
+    if let Some(v) = a.max_wall_deviation {
+        scaffold.max_wall_deviation = Some(v);
+    }
+    scaffold.core = s.mesher.core.unwrap_or_default();
+    scaffold.lloyd_iterations = a.lloyd_iterations;
+    scaffold.wall_join = a.wall_join.unwrap_or_default();
+    scaffold.hex_core = a.hex_core;
+    partition.no_layers = s.layers.none_on.clone();
+    partition.layers_yield = s.layers.yield_on.clone();
+    for shell in &s.shells {
+        partition.add_shell(shell.clone())?;
+    }
+    let handoff = s.output.handoff.unwrap_or_default();
+    let extra = s.output.extra_files();
+    let written = written_out(&partition, level, s, handoff, extra)?;
+    let from = if has_opening(patch_map) {
+        "the equivalent radius of the smallest opening, sqrt(A / pi)"
+    } else {
+        "the domain, 3 V / A (no opening)"
+    };
+    Ok(Resolved {
+        partition,
+        settings: written,
+        handoff,
+        extra,
+        size_basis: json!({"length": length, "from": from, "level": level, "factor": level.factor()}),
+    })
+}
+
+/// The settings with every choice of `partition` written out.
+fn written_out(
+    p: &Partition,
+    level: Level,
+    s: &MeshSettings,
+    handoff: HandoffFormat,
+    extra: duct::ExtraFiles,
+) -> Result<MeshSettings, EngineError> {
+    let scaffold = p
+        .volume_scaffold
+        .as_ref()
+        .ok_or_else(|| invalid("no scaffold"))?;
+    let b = scaffold
+        .build
+        .as_ref()
+        .ok_or_else(|| invalid("no scaffold build"))?;
+    let (frames, sources) = b
+        .grading
+        .as_ref()
+        .map(|g| (g.frames.clone(), g.sources.clone()))
+        .unwrap_or_default();
+    Ok(MeshSettings {
+        format: Some(SETTINGS_FORMAT.into()),
+        format_version: Some(SETTINGS_VERSION),
+        size: SizeSettings {
+            level: Some(level),
+            min: Some(b.min_size),
+            max: Some(b.max_size),
+            sources,
+            frames,
+        },
+        layers: LayerSettings {
+            count: Some(p.layers),
+            first_height: Some(p.first_thickness),
+            growth: Some(p.growth),
+            none_on: p.no_layers.clone(),
+            yield_on: p.layers_yield.clone(),
+        },
+        mesher: MesherSettings {
+            default: s.mesher.default,
+            core: Some(scaffold.core),
+        },
+        shells: p.shells.clone(),
+        output: OutputSettings {
+            handoff: Some(handoff),
+            paraview: Some(extra.paraview),
+            gmsh: Some(extra.gmsh),
+        },
+        advanced: AdvancedSettings {
+            tolerance: Some(b.tolerance),
+            rate: Some(b.rate),
+            rim_size: b.rim_size,
+            feature_angle: Some(b.feature_angle),
+            iterations: Some(b.iterations),
+            thickness: b.thickness,
+            max_relative_geometry_error: Some(scaffold.max_relative_geometry_error),
+            max_wall_deviation: scaffold.max_wall_deviation,
+            lloyd_iterations: scaffold.lloyd_iterations,
+            wall_join: Some(scaffold.wall_join),
+            hex_core: scaffold.hex_core,
+        },
+    })
+}
+
+/// The SHA-256 a patch map names for its STL (`source_sha256`).
+pub fn source_digest(data: &[u8]) -> String {
+    crate::artifact::sha256(data)
+}

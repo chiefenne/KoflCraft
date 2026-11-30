@@ -396,7 +396,7 @@ pub(crate) fn limitations(id: &str, output: &Value) -> Vec<String> {
             }
             l.push("flow accuracy on this mesh is untested".into());
         }
-        "mesh.generate_duct" => {
+        "mesh.generate_duct" | "mesh.build" => {
             if let (Some(v), Some(s)) =
                 (report["volume"].as_f64(), report["source_volume"].as_f64())
             {
@@ -409,7 +409,7 @@ pub(crate) fn limitations(id: &str, output: &Value) -> Vec<String> {
         }
         _ => {}
     }
-    if id.starts_with("mesh.generate") {
+    if id.starts_with("mesh.generate") || id == "mesh.build" {
         l.push("flow accuracy on this mesh is untested".into());
     }
     l

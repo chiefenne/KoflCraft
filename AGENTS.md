@@ -92,7 +92,8 @@ in the same form as the companion solver
 ## This repository
 
 Layout: see section 6 of [docs/requirements.md](docs/requirements.md).
-Usage: [docs/m1-usage.md](docs/m1-usage.md),
+Usage: [docs/mesh.md](docs/mesh.md) (`kofl mesh`, the one meshing command),
+[docs/m1-usage.md](docs/m1-usage.md),
 [docs/m2-stl.md](docs/m2-stl.md),
 [docs/foehncraft.md](docs/foehncraft.md),
 [docs/tools.md](docs/tools.md),

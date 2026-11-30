@@ -107,6 +107,18 @@ pub(crate) fn cells(
                 scaffold.as_deref(),
             )?
         }
+        "mesh.build" => {
+            let i: crate::build::BuildInput = decode(input)?;
+            let p = crate::build::prepare(&i, ctx)?;
+            basis = SPLIT_BASIS;
+            duct::cell_count(
+                &p.stl,
+                &p.map,
+                &p.resolved.partition,
+                duct::Mode::Polyhedral,
+                None,
+            )?
+        }
         "block.grid" => {
             let i: crate::block::GridInput = decode(input)?;
             mesh_engine::block::cell_count(&crate::block::topology(ctx, &i.topology)?)?
