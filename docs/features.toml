@@ -38,7 +38,7 @@ tests = [
   "crates/mesh-mcp/tests/stdio.rs::stdio_tools_run_the_shared_engine_and_bound_writes",
 ]
 commands = ["cargo xtask ladder --set pr", "cargo m1 --require-gmsh --require-foehn"]
-gaps = "Closed STL and block topologies: MurmelCraft surface files follow; a topology is edited with the block.* tools, not through the settings; the plan sets sweep or polyhedral per region, not sizes per sweep; auto does not take shells, layers.none_on/yield_on or other cores yet, merges the patches of one role (inlet, outlet, walls) and its estimate counts the polyhedral mesh; bulk and layered duct meshes and the Gmsh scaffold went with their commands (maintainer, 2026-11-30)"
+gaps = "Closed STL and block topologies: MurmelCraft surface files follow; a topology is edited with the block.* tools, not through the settings; the plan sets sweep or polyhedral per region, not sizes per sweep; auto does not take shells, layers.none_on/yield_on or other cores yet, merges the patches of one role (inlet, outlet, walls) and its estimate counts the polyhedral mesh; bulk and layered duct meshes and the Gmsh scaffold went with their commands and their engine code (maintainer, 2026-11-30)"
 
 [[feature]]
 id = "m1-box"
@@ -164,7 +164,7 @@ tests = [
   "crates/mesh-cli/tests/workflow.rs::flush_openings_grow_layers_and_every_patch_keeps_its_name",
 ]
 commands = []
-gaps = "Polyhedral mode with a built scaffold only (bulk and layered take the classic three patches); the median dual core can still fail a few cells where a tube meets a wall (six at 0.12 m on the gallery furnace); six layer prisms per wall triangle make layer-heavy meshes; openings that are neither caps nor flush (partly flush rims) are treated as caps"
+gaps = "The median dual core can still fail a few cells where a tube meets a wall (six at 0.12 m on the gallery furnace); six layer prisms per wall triangle make layer-heavy meshes; openings that are neither caps nor flush (partly flush rims) are treated as caps"
 
 [[feature]]
 id = "no-layers"
@@ -219,7 +219,7 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::grading_tools_add_list_and_remove_sources",
 ]
 commands = []
-gaps = "Polyhedral mode with a Rust-built scaffold only (not a scaffold file, not bulk or layered); no STL surface or closed-body datum yet; the zones' cells are counted where the grading sets the size, which near a wall can also be the wall's own size; not run on the jacket, furnace or Manifold"
+gaps = "No STL surface or closed-body datum yet; the zones' cells are counted where the grading sets the size, which near a wall can also be the wall's own size; not run on the jacket, furnace or Manifold"
 
 [[feature]]
 id = "duct-shells"
@@ -256,10 +256,10 @@ gaps = "Planar walls only; a prototype without a command since `kofl mesh` (AG-2
 
 [[feature]]
 id = "duct"
-title = "Nonconvex duct, bulk, layered and polyhedral (M4/M5 prototype)"
+title = "Nonconvex duct, polyhedral (M4/M5 prototype)"
 requirements = ["M4", "M5"]
 grade = "partial"
-how = "Elbow volume and patch areas to 1e-9; every layer reaches both ports; no face with S·d ≤ 0 in any mode of the elbow or Manifold; the hand-off's fanned volume equals the mesher's exact volume"
+how = "Elbow volume and patch areas to 1e-9; every layer reaches both ports; no face with S·d ≤ 0 on the elbow or Manifold; the hand-off's fanned volume equals the mesher's exact volume"
 tests = [
   "crates/mesh-cli/tests/workflow.rs::nonconvex_elbow_preserves_volume_and_exposes_each_port_layer",
   "crates/mesh-cli/tests/workflow.rs::nonconvex_manifold_preserves_volume_and_exposes_each_port_layer",
@@ -290,7 +290,7 @@ tests = [
   "crates/mesh-algorithms/src/duct/intersection.rs::rejects_transverse_coplanar_and_shared_vertex_overlaps",
 ]
 commands = []
-gaps = "The elbow needs a Gmsh scaffold and a Python preparation script (OPEN-07); with conforming wall seeds the wall columns reach 56.6° (elbow) and 74.5° (Manifold) non-orthogonality and volume ratio 77 and 1,882; sharp convex corners and flat walls have no seeds, and a wall triangle pair the seeds flip is cut in two; the repair of torn contacts at reentrant edges has no test; core sphericity on Manifold fell to 0.74 at the median; Manifold builds in about 130 s; flow accuracy untested"
+gaps = "With conforming wall seeds the wall columns reach 56.6° (elbow) and 74.5° (Manifold) non-orthogonality and volume ratio 77 and 1,882; sharp convex corners and flat walls have no seeds, and a wall triangle pair the seeds flip is cut in two; the repair of torn contacts at reentrant edges has no test; core sphericity on Manifold fell to 0.74 at the median; Manifold builds in about 130 s; flow accuracy untested"
 
 [[feature]]
 id = "duct-scaffold"
@@ -310,14 +310,14 @@ tests = [
   "crates/mesh-cli/tests/workflow.rs::nonconvex_manifold_preserves_volume_and_exposes_each_port_layer",
 ]
 commands = []
-gaps = "Ports are kept as they are (the elbow, with two-triangle ports, keeps its Gmsh scaffold); scaffold mean ratio floor 0.05 against Gmsh's 0.26, no vertex smoothing; features by dihedral angle only; a finer wall makes the Manifold mesh 2.4 times larger and its build about 3 minutes"
+gaps = "Ports are kept as they are; scaffold mean ratio floor 0.05 against Gmsh's 0.26, no vertex smoothing; features by dihedral angle only; a finer wall makes the Manifold mesh 2.4 times larger and its build about 3 minutes"
 
 [[feature]]
 id = "foehncraft-handoff"
 title = "FoehnCraft hand-off: MSH 4.1, single-file VTU or blocked VTKHDF, names, evidence (FC-01, FC-02, FC-04 to FC-06)"
 requirements = ["FC-01", "FC-02", "FC-04", "FC-05", "FC-06"]
 grade = "partial"
-how = "The full CI run reads every hand-off back with `foehn mesh` (box fixtures as VTU, VTKHDF, polyMesh and MSH; the channel and the elbow and Manifold ducts in all three modes as their default VTKHDF and MSH; the channel also as VTU): every one valid, counts, volume, closure and patch areas agree to 1e-12; every file is streamed to disk and hashed as written, the VTU byte for byte equal to the plain writer it replaced; the blocked VTKHDF file is read back in tests (every cell owned once, ghosts exactly the point neighbours, faces outward, HDF5 checksums) and opened by h5py and VTK 9.7 by hand"
+how = "The full CI run reads every hand-off back with `foehn mesh` (box fixtures as VTU, VTKHDF, polyMesh and MSH; the block channel and the polyhedral elbow and Manifold as their default VTKHDF and MSH; the channel also as VTU): every one valid, counts, volume, closure and patch areas agree to 1e-12; every file is streamed to disk and hashed as written, the VTU byte for byte equal to the plain writer it replaced; the blocked VTKHDF file is read back in tests (every cell owned once, ghosts exactly the point neighbours, faces outward, HDF5 checksums) and opened by h5py and VTK 9.7 by hand"
 tests = [
   "crates/mesh-io/src/handoff.rs::foehncraft_vtu_holds_cells_faces_and_names",
   "crates/mesh-io/src/handoff.rs::streamed_vtu_equals_the_plain_writer",
@@ -398,7 +398,7 @@ id = "estimates"
 title = "Estimates, action kinds and approval policies (AG-15)"
 requirements = ["AG-15"]
 grade = "partial"
-how = "`mesh.estimate` and `kofl --check` predict exactly the cells that every generator then builds (box, channel, sweep, duct bulk and layered; polyhedral ducts before the split of reentrant-edge cells, and approximately from above for the wall columns of the Voronoi core, which `cells_basis` states and the test checks); over MCP, builds within the limits run, larger ones ask the user through MCP elicitation, and a TOML policy (`--policy`) sets allow, ask or refuse and the limits"
+how = "`mesh.estimate` and `kofl --check` predict exactly the cells that every generator then builds (box, convex STL, block topology; polyhedral meshes before the split of reentrant-edge cells, and approximately from above for the wall columns of the Voronoi core, which `cells_basis` states and the test checks); over MCP, builds within the limits run, larger ones ask the user through MCP elicitation, and a TOML policy (`--policy`) sets allow, ask or refuse and the limits"
 tests = [
   "crates/mesh-cli/tests/kofl.rs::estimates_match_the_built_cell_counts",
   "crates/mesh-mcp/tests/stdio.rs::builds_over_the_limits_need_approval",

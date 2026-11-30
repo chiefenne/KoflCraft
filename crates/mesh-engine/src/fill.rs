@@ -898,7 +898,7 @@ fn shell_mesh(
                 / rim.len() as f64
         })
         .fold(f64::INFINITY, f64::min);
-    let build = match sizes.and_then(|c| c.build.as_ref()) {
+    let build = match sizes.map(|c| &c.build) {
         Some(b) => ScaffoldBuild {
             min_size: b.min_size.min(spacing),
             max_size: b.max_size.max(spacing),

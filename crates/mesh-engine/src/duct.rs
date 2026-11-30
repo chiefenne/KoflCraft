@@ -1,11 +1,12 @@
-//! Mesh an annotated STL using a validated, explicitly supplied partition.
-mod scaffold;
+//! Mesh an annotated STL using a validated partition: the polyhedral mesh
+//! behind `kofl mesh` (a scaffold built in Rust, a median dual, Voronoi or
+//! hex core, and prism layers on the walls).
 use crate::handoff::HandoffFormat;
 use crate::{
     EngineError, ErrorCode, MeshDirectory,
     artifact::{digest, require_schema, sha256, vector},
 };
-use mesh_algorithms::duct::{self, Region};
+use mesh_algorithms::duct;
 use mesh_algorithms::hexcore::{self, HexCore};
 use mesh_algorithms::sizing::surface::SurfaceGeometry;
 use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
@@ -20,7 +21,6 @@ use std::time::Instant;
 pub struct Partition {
     pub schema_version: u32,
     pub source_sha256: String,
-    pub regions: Vec<RegionConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_scaffold: Option<ScaffoldConfig>,
     pub first_thickness: f64,
@@ -220,15 +220,9 @@ pub fn list_shells(shells: &[ShellConfig], sizes: Vec<Option<ShellSizes>>) -> Va
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScaffoldConfig {
-    /// A Gmsh MSH 2.2 scaffold next to the partition (or `build`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) sha256: Option<String>,
     /// Build the scaffold in Rust from the STL: remesh the wall onto it to a
     /// chord tolerance, then tetrahedralize and refine the interior.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build: Option<ScaffoldBuild>,
+    pub build: ScaffoldBuild,
     pub(crate) max_relative_geometry_error: f64,
     /// Largest allowed sampled distance between the scaffold wall and the
     /// STL wall, both ways, in model units.
@@ -469,31 +463,13 @@ const VORONOI_RETRIES: usize = 2;
 pub const MAX_LLOYD_ITERATIONS: usize = 200;
 
 impl Partition {
-    pub fn scaffold_file(&self, mode: Mode) -> Option<&str> {
-        if matches!(mode, Mode::Polyhedral) {
-            self.volume_scaffold
-                .as_ref()
-                .and_then(|s| s.file.as_deref())
-        } else {
-            None
-        }
-    }
-
     /// Whether a build has wall columns under a Voronoi core, whose layer
     /// cell count only the built core decides.
-    pub fn wall_columns(&self, mode: Mode) -> bool {
-        matches!(mode, Mode::Polyhedral)
-            && self.volume_scaffold.as_ref().is_some_and(|s| {
-                s.core == CoreKind::Voronoi && s.wall_join == WallJoinKind::Columns
-            })
+    pub fn wall_columns(&self) -> bool {
+        self.volume_scaffold
+            .as_ref()
+            .is_some_and(|s| s.core == CoreKind::Voronoi && s.wall_join == WallJoinKind::Columns)
     }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RegionConfig {
-    kernel: [f64; 3],
-    facets: Vec<[usize; 2]>,
 }
 
 /// The boundary of a duct: a port file (`schema_version` 1: a `walls`
@@ -552,14 +528,6 @@ struct Port {
     role: String,
     facet_range: [usize; 2],
 }
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Bulk,
-    Layered,
-    Polyhedral,
-}
-
 /// The viewer files a bundle holds beside the solver mesh and the JSON
 /// files: the ParaView files (`volume.vtu`, one VTU per patch group and
 /// `mesh.vtm`) and the Gmsh `mesh.msh`.
@@ -582,8 +550,6 @@ pub fn generate(
     data: &[u8],
     patch_map: &PatchMap,
     plan: &Partition,
-    mode: Mode,
-    scaffold_data: Option<&[u8]>,
     dir: &MeshDirectory,
     name: &OsStr,
     handoff_format: HandoffFormat,
@@ -592,8 +558,6 @@ pub fn generate(
         data,
         patch_map,
         plan,
-        mode,
-        scaffold_data,
         dir,
         name,
         handoff_format,
@@ -608,8 +572,6 @@ pub fn generate_with(
     data: &[u8],
     patch_map: &PatchMap,
     plan: &Partition,
-    mode: Mode,
-    scaffold_data: Option<&[u8]>,
     dir: &MeshDirectory,
     name: &OsStr,
     handoff_format: HandoffFormat,
@@ -632,12 +594,10 @@ pub fn generate_with(
     // the STL's own patches; shells built into the scaffold follow them
     let stl_patches = names.len();
     let scaffold_shells = !plan.shells.is_empty()
-        && matches!(mode, Mode::Polyhedral)
-        && scaffold_data.is_none()
         && plan
             .volume_scaffold
             .as_ref()
-            .is_some_and(|s| s.build.is_some() && matches!(s.core, CoreKind::MedianDual));
+            .is_some_and(|s| matches!(s.core, CoreKind::MedianDual));
     if scaffold_shells {
         if !plan.layers_yield.is_empty() {
             return Err(invalid(
@@ -657,7 +617,7 @@ pub fn generate_with(
     }
     let source_digest = sha256(data);
     let mut steps = Vec::new();
-    if matches!(mode, Mode::Layered | Mode::Polyhedral) {
+    {
         if plan.layers == 0
             || !plan.growth.is_finite()
             || plan.growth <= 0.
@@ -698,14 +658,13 @@ pub fn generate_with(
     let surface = if plan.layers_yield.is_empty() {
         surface
     } else {
-        let core_ok = matches!(mode, Mode::Polyhedral)
-            && plan
-                .volume_scaffold
-                .as_ref()
-                .is_some_and(|s| s.build.is_some() && matches!(s.core, CoreKind::MedianDual));
-        if !core_ok || scaffold_data.is_some() {
+        let core_ok = plan
+            .volume_scaffold
+            .as_ref()
+            .is_some_and(|s| matches!(s.core, CoreKind::MedianDual));
+        if !core_ok {
             return Err(invalid(
-                "layers_yield needs the polyhedral mode with a built scaffold and the median dual core",
+                "layers_yield needs a built scaffold and the median dual core",
             ));
         }
         yielding_ids = (1..=names.len())
@@ -733,44 +692,35 @@ pub fn generate_with(
         yield_planes = planes;
         short
     };
-    let regions: Vec<_> = plan
-        .regions
-        .iter()
-        .map(|r| Region {
-            kernel: vector(r.kernel),
-            facets: r.facets.clone(),
-        })
-        .collect();
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
-    let mut scaffold_volume = None;
-    let mut scaffold_report: Option<Value> = None;
-    let mut shell_report: Vec<(
+    let mut scaffold_volume: Option<f64>;
+    let scaffold_report: Option<Value>;
+    let shell_report: Vec<(
         ShellConfig,
         shell_surface::ShellSurfaceStats,
         duct::CrackStats,
         Option<ShellSizes>,
-    )> = Vec::new();
-    let mut grading_field = None;
+    )>;
+    let grading_field;
     let mut voronoi: Option<duct::VoronoiStats> = None;
     let mut source_areas = vec![0.; names.len()];
     let scale = surface.bounds().extent().max_abs_component();
     for (f, &tag) in surface.facets().iter().zip(&patches) {
         source_areas[duct::patch_index(tag) - 1] += f.normalized_area * scale * scale;
     }
-    let mesh = if let (Mode::Polyhedral, Some(spec)) = (mode, &plan.volume_scaffold) {
+    let Some(spec) = &plan.volume_scaffold else {
+        return Err(invalid(
+            "the partition has no volume_scaffold; kofl mesh writes one from the settings",
+        ));
+    };
+    let mesh = {
         let limit = spec.max_relative_geometry_error;
         if !limit.is_finite() || !(0.0..1.0).contains(&limit) {
             return Err(invalid("invalid scaffold geometry error limit"));
         }
         let shell_configs: &[ShellConfig] = if scaffold_shells { &plan.shells } else { &[] };
-        let (input, built, hex, shell_surfaces) = load_scaffold(
-            &surface,
-            &patches,
-            spec,
-            scaffold_data,
-            steps.iter().sum(),
-            shell_configs,
-        )?;
+        let (input, built, hex, shell_surfaces) =
+            load_scaffold(&surface, &patches, spec, steps.iter().sum(), shell_configs)?;
         lap("scaffold");
         let deviation = wall_deviation(&surface, &patches, &input);
         lap("wall deviation");
@@ -790,12 +740,8 @@ pub fn generate_with(
             .enumerate()
             .map(|(k, st)| {
                 let s = &plan.shells[k];
-                let sizes = spec
-                    .build
-                    .as_ref()
-                    .map(|b| s.sizes(b, surface.bounds().min(), surface.bounds().max()))
-                    .transpose()?;
-                Ok((s.clone(), *st, crack, sizes))
+                let sizes = s.sizes(&spec.build, surface.bounds().min(), surface.bounds().max())?;
+                Ok((s.clone(), *st, crack, Some(sizes)))
             })
             .collect::<Result<_, EngineError>>()?;
         if let Some(max) = spec.max_wall_deviation {
@@ -809,12 +755,14 @@ pub fn generate_with(
                 )));
             }
         }
-        grading_field = match &spec.build {
-            Some(b) => b.grading.as_ref().map(|g| g.field(b)).transpose()?,
-            None => None,
-        };
+        grading_field = spec
+            .build
+            .grading
+            .as_ref()
+            .map(|g| g.field(&spec.build))
+            .transpose()?;
         scaffold_report = Some(json!({
-            "source": if built.is_some() {"rust_remesh_delaunay_v1"} else {"file"},
+            "source": "rust_remesh_delaunay_v1",
             "build": built,
             "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1]},
         }));
@@ -824,7 +772,7 @@ pub fn generate_with(
             CoreKind::HexCore => {
                 let core = hex
                     .as_ref()
-                    .ok_or_else(|| invalid("the hex core needs a built scaffold"))?;
+                    .ok_or_else(|| invalid("the hex core was not built"))?;
                 duct::build_volume_dual_hex(input, &steps, core).map_err(validated)?
             }
             CoreKind::Voronoi => {
@@ -947,10 +895,6 @@ pub fn generate_with(
             scaffold_volume = Some(full.volume());
         }
         mesh
-    } else if matches!(mode, Mode::Polyhedral) {
-        duct::build_polyhedral(&surface, &patches, &regions, &steps).map_err(validated)?
-    } else {
-        duct::build(&surface, &patches, &regions, &steps).map_err(validated)?
     };
     let mut mesh = mesh;
     mesh.patches = names.clone();
@@ -958,7 +902,7 @@ pub fn generate_with(
     let shells = if scaffold_shells {
         scaffold_shell_report(&mesh, stl_patches, &shell_report)
     } else {
-        // the exact cut of the finished cells (convex cores)
+        // the exact cut of the finished cells (Voronoi and hex cores)
         imprint_shells(&mut mesh, &plan.shells)?
     };
     let unlayered: Vec<usize> = patches
@@ -1011,11 +955,9 @@ pub fn generate_with(
         "schema_version": 1,
         "grading": grading,
         "shells": shells,
-        "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if plan.volume_scaffold.as_ref().is_some_and(|s| s.core == CoreKind::HexCore) {"volume_hex_core_v1"} else if scaffold_volume.is_some() {"volume_median_dual_v2"} else if polyhedra > 0 {"stl_partitioned_dual_v1"} else {"stl_partitioned_star_v1"},
-        "mode": mode,
+        "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
-        "config_sha256": digest(&(patch_map, plan, mode))?,
-        "regions": if scaffold_volume.is_some(){1}else{regions.len()},
+        "config_sha256": digest(&(patch_map, plan))?,
         "scaffold_volume": scaffold_volume,
         "scaffold": scaffold_report,
         "stl_patch_areas": {"inlet":source_areas[0],"outlet":source_areas[1],"walls":walls_of(&source_areas)},
@@ -1129,12 +1071,10 @@ pub(crate) fn mesh_surface(
     steps: &[f64],
     max_relative_geometry_error: f64,
     max_wall_deviation: Option<f64>,
-) -> Result<(duct::DuctMesh, mesh_geometry::ClosedSurface, Option<Value>), EngineError> {
+) -> Result<(duct::DuctMesh, mesh_geometry::ClosedSurface, Value), EngineError> {
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
     let spec = ScaffoldConfig {
-        file: None,
-        sha256: None,
-        build: Some(build),
+        build,
         max_relative_geometry_error,
         max_wall_deviation,
         core: CoreKind::MedianDual,
@@ -1142,8 +1082,7 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
     };
-    let (input, built, _, _) =
-        load_scaffold(surface, patches, &spec, None, steps.iter().sum(), &[])?;
+    let (input, built, _, _) = load_scaffold(surface, patches, &spec, steps.iter().sum(), &[])?;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
     let error = shell.volume() / surface.volume() - 1.;
     if error.abs() > max_relative_geometry_error {
@@ -1430,8 +1369,7 @@ impl Default for SetupOptions {
 /// the smaller port's equivalent radius r (the fractions of the Manifold
 /// fixture, r = 25: chord tolerance r/500, wall sizes r/38 to r/4, rim size
 /// r/29, first layer r/312, growth 1.4, three layers), times `size_factor`.
-/// The regions are empty: the scaffold route does not use them. Returns the
-/// partition and r.
+/// Returns the partition and r.
 pub fn setup(
     data: &[u8],
     patch_map: &PatchMap,
@@ -1494,11 +1432,8 @@ pub fn setup(
         shells: Vec::new(),
         schema_version: 1,
         source_sha256: sha256(data),
-        regions: Vec::new(),
         volume_scaffold: Some(ScaffoldConfig {
-            file: None,
-            sha256: None,
-            build: Some(ScaffoldBuild {
+            build: ScaffoldBuild {
                 tolerance: round(tolerance),
                 min_size: round(h / 38.5),
                 max_size: round(h / 4.17),
@@ -1513,7 +1448,7 @@ pub fn setup(
                 }),
                 grading: None,
                 fixed_caps: false,
-            }),
+            },
             max_relative_geometry_error: 0.002,
             max_wall_deviation: Some(round(1.5 * tolerance)),
             core: CoreKind::default(),
@@ -1663,137 +1598,96 @@ fn map_tags(map: &crate::patches::PatchMap) -> Result<(Vec<usize>, Patches), Eng
 }
 
 /// The number of cells `generate` builds (AG-15), counted from the inputs:
-/// bulk: one tetrahedron per facet and two per edge of a region interface;
-/// layered: plus one prism per wall facet and layer; polyhedral: one
-/// polyhedron per scaffold node plus one (Voronoi core) or six (median
+/// one polyhedron per scaffold node plus one (Voronoi core) or six (median
 /// dual) prisms per wall triangle of the scaffold and layer. Inputs
 /// `generate` refuses are refused here too.
 pub fn cell_count(
     data: &[u8],
     patch_map: &PatchMap,
     plan: &Partition,
-    mode: Mode,
-    scaffold_data: Option<&[u8]>,
 ) -> Result<usize, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let (surface, patches, _) = prepare(data, patch_map, plan)?;
-    let layers = if matches!(mode, Mode::Bulk) {
-        0
-    } else {
-        plan.layers
-    };
-    if layers == 0 && !matches!(mode, Mode::Bulk) {
+    let layers = plan.layers;
+    if layers == 0 {
         return Err(invalid(
             "layer count, growth and thickness must be positive",
         ));
     }
-    if let (Mode::Polyhedral, Some(config)) = (mode, &plan.volume_scaffold) {
-        let height = if plan.growth == 1.0 {
-            plan.first_thickness * layers as f64
-        } else {
-            plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
-        };
-        let (scaffold, _, hex, _) =
-            load_scaffold(&surface, &patches, config, scaffold_data, height, &[])?;
-        let walls = scaffold
-            .boundary
-            .iter()
-            .filter(|(_, p)| duct::is_wall(*p))
-            .count();
-        // median dual: one polygon prism per sector of a wall vertex and
-        // layer, one cell per scaffold node (and per cube of a hex core);
-        // Voronoi core: one wedge (or
-        // split-cap polyhedron) per wall triangle and layer, one cell per
-        // site (the scaffold nodes the tetrahedra use). Wall columns follow
-        // the built core: two per wall triangle and layer bound the
-        // fixtures from above (elbow 0.8, Manifold 2.1).
-        let (per_wall, core) = match config.core {
-            CoreKind::MedianDual | CoreKind::HexCore => {
-                let (triangles, patches): (Vec<[usize; 3]>, Vec<Option<usize>>) = scaffold
-                    .boundary
-                    .iter()
-                    .filter(|(_, p)| duct::is_wall(*p))
-                    .map(|&(t, p)| (t, Some(p)))
-                    .unzip();
-                let sectors = duct::prism_sectors(&scaffold.points, &triangles, &patches);
-                let prisms = (0..sectors.len()).filter(|&i| sectors[i] == i).count();
-                let cubes = hex.as_ref().map_or(0, |c| c.cubes.len());
-                return prisms
-                    .checked_mul(layers)
-                    .and_then(|v| v.checked_add(scaffold.points.len() + cubes))
-                    .ok_or_else(|| invalid("cell count overflow"));
-            }
-            CoreKind::Voronoi => {
-                let mut used = vec![false; scaffold.points.len()];
-                for t in &scaffold.tetrahedra {
-                    for &n in t {
-                        used[n] = true;
-                    }
-                }
-                let per_wall = match config.wall_join {
-                    WallJoinKind::Columns => COLUMN_CELLS_PER_WALL,
-                    WallJoinKind::SplitCap => 1,
-                };
-                (per_wall, used.iter().filter(|&&u| u).count())
-            }
-        };
-        return walls
-            .checked_mul(per_wall * layers)
-            .and_then(|v| v.checked_add(core))
-            .ok_or_else(|| invalid("cell count overflow"));
-    }
-    // region of each facet, from the partition's facet ranges
-    let mut region = vec![usize::MAX; surface.facets().len()];
-    for (r, config) in plan.regions.iter().enumerate() {
-        for &[a, b] in &config.facets {
-            for slot in region
-                .get_mut(a..b)
-                .ok_or_else(|| invalid("invalid region range"))?
-            {
-                *slot = r;
-            }
-        }
-    }
-    let mut edges = std::collections::HashMap::new();
-    for (i, f) in surface.facets().iter().enumerate() {
-        let v = f.triangle.vertices;
-        for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
-            edges
-                .entry((a.min(b), a.max(b)))
-                .or_insert_with(Vec::new)
-                .push(region[i]);
-        }
-    }
-    let seam = edges
-        .values()
-        .filter(|r| r.len() == 2 && r[0] != r[1])
+    let Some(config) = &plan.volume_scaffold else {
+        return Err(invalid(
+            "the partition has no volume_scaffold; kofl mesh writes one from the settings",
+        ));
+    };
+    let height = if plan.growth == 1.0 {
+        plan.first_thickness * layers as f64
+    } else {
+        plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
+    };
+    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[])?;
+    let walls = scaffold
+        .boundary
+        .iter()
+        .filter(|(_, p)| duct::is_wall(*p))
         .count();
-    let walls = patches.iter().filter(|&&p| duct::is_wall(p)).count();
-    surface
-        .facets()
-        .len()
-        .checked_add(2 * seam)
-        .and_then(|v| v.checked_add(walls.checked_mul(layers)?))
+    // median dual: one polygon prism per sector of a wall vertex and
+    // layer, one cell per scaffold node (and per cube of a hex core);
+    // Voronoi core: one wedge (or
+    // split-cap polyhedron) per wall triangle and layer, one cell per
+    // site (the scaffold nodes the tetrahedra use). Wall columns follow
+    // the built core: two per wall triangle and layer bound the
+    // fixtures from above (elbow 0.8, Manifold 2.1).
+    let (per_wall, core) = match config.core {
+        CoreKind::MedianDual | CoreKind::HexCore => {
+            let (triangles, patches): (Vec<[usize; 3]>, Vec<Option<usize>>) = scaffold
+                .boundary
+                .iter()
+                .filter(|(_, p)| duct::is_wall(*p))
+                .map(|&(t, p)| (t, Some(p)))
+                .unzip();
+            let sectors = duct::prism_sectors(&scaffold.points, &triangles, &patches);
+            let prisms = (0..sectors.len()).filter(|&i| sectors[i] == i).count();
+            let cubes = hex.as_ref().map_or(0, |c| c.cubes.len());
+            return prisms
+                .checked_mul(layers)
+                .and_then(|v| v.checked_add(scaffold.points.len() + cubes))
+                .ok_or_else(|| invalid("cell count overflow"));
+        }
+        CoreKind::Voronoi => {
+            let mut used = vec![false; scaffold.points.len()];
+            for t in &scaffold.tetrahedra {
+                for &n in t {
+                    used[n] = true;
+                }
+            }
+            let per_wall = match config.wall_join {
+                WallJoinKind::Columns => COLUMN_CELLS_PER_WALL,
+                WallJoinKind::SplitCap => 1,
+            };
+            (per_wall, used.iter().filter(|&&u| u).count())
+        }
+    };
+    walls
+        .checked_mul(per_wall * layers)
+        .and_then(|v| v.checked_add(core))
         .ok_or_else(|| invalid("cell count overflow"))
 }
 
-/// The scaffold of a polyhedral run: the configured file (digest checked)
-/// or, with `build`, the STL wall remeshed onto itself to the chord
-/// tolerance and tetrahedralized in Rust. Returns the scaffold, the
-/// build's statistics, the hex core (when asked) and the surface of each
-/// shell built into it (`shells` only with a built scaffold).
+/// The scaffold of a polyhedral run: the STL wall remeshed onto itself to
+/// the chord tolerance of `build` and tetrahedralized in Rust. Returns the
+/// scaffold, the build's statistics, the hex core (when asked) and the
+/// surface of each shell built into it.
 #[allow(clippy::type_complexity)]
 fn load_scaffold(
     surface: &mesh_geometry::ClosedSurface,
     patches: &[usize],
     spec: &ScaffoldConfig,
-    data: Option<&[u8]>,
     layer_height: f64,
     shells: &[ShellConfig],
 ) -> Result<
     (
         duct::Scaffold,
-        Option<Value>,
+        Value,
         Option<HexCore>,
         Vec<shell_surface::ShellSurfaceStats>,
     ),
@@ -1801,297 +1695,276 @@ fn load_scaffold(
 > {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
-    match (&spec.file, &spec.build) {
-        (Some(_), None) => {
-            let bytes = data.ok_or_else(|| invalid("missing configured volume scaffold"))?;
-            if spec.sha256.as_deref() != Some(sha256(bytes).as_str()) {
-                return Err(invalid("volume scaffold digest mismatch"));
-            }
-            if spec.core == CoreKind::HexCore {
-                return Err(invalid("the hex core needs a built scaffold"));
-            }
-            Ok((
-                scaffold::read(bytes).map_err(validated)?,
-                None,
-                None,
-                Vec::new(),
-            ))
-        }
-        (None, Some(b)) => {
-            if spec.sha256.is_some() {
-                return Err(invalid("a built scaffold takes no digest"));
-            }
-            let positive = |v: f64| v.is_finite() && v > 0.0;
-            if !(positive(b.tolerance)
-                && positive(b.min_size)
-                && positive(b.max_size)
-                && b.max_size >= b.min_size
-                && positive(b.rate)
-                && b.rim_size.is_none_or(positive)
-                && b.feature_angle > 0.0
-                && b.feature_angle < 180.0
-                && b.iterations <= MAX_REMESH_ITERATIONS
-                && b.thickness.is_none_or(|t| {
-                    positive(t.across)
-                        && positive(t.min_size)
-                        && t.min_size <= b.max_size
-                        && t.wedge_angle > 0.0
-                        && t.wedge_angle < 90.0
-                }))
-            {
-                return Err(invalid("invalid scaffold build settings"));
-            }
-            let field = build_field(b, surface, shells)?;
-            let start = Instant::now();
-            let triangles: Vec<[usize; 3]> = surface
-                .facets()
-                .iter()
-                .map(|f| f.triangle.vertices)
-                .collect();
-            let keep: Vec<bool> = patches.iter().map(|&p| duct::is_cap(p)).collect();
-            // planar port caps meshed in their own plane at the rim size, so
-            // a cap of a few large STL triangles does not force wall slivers
-            let capped = match b.rim_size {
-                Some(rim) if !b.fixed_caps => {
-                    let background = |x: mesh_core::geometry::Vec3| {
-                        field
-                            .as_ref()
-                            .map_or(b.max_size, |f| f.size(x).min(b.max_size))
-                    };
-                    let m = mesh_algorithms::cap_mesh::mesh_caps(
-                        surface.vertices(),
-                        &triangles,
-                        &keep,
-                        patches,
-                        rim,
-                        b.rate,
-                        &background,
-                    )
-                    .map_err(|e| invalid(&e))?;
-                    if mesh_algorithms::trace_enabled() {
-                        let c = m.stats;
-                        eprintln!(
-                            "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
-                            c.caps,
-                            c.fine,
-                            c.not_planar,
-                            c.rim_points,
-                            c.interior_points,
-                            c.cap_triangles,
-                            c.min_angle_degrees
-                        );
-                    }
-                    Some(m)
-                }
-                _ => None,
+    let b = &spec.build;
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    if !(positive(b.tolerance)
+        && positive(b.min_size)
+        && positive(b.max_size)
+        && b.max_size >= b.min_size
+        && positive(b.rate)
+        && b.rim_size.is_none_or(positive)
+        && b.feature_angle > 0.0
+        && b.feature_angle < 180.0
+        && b.iterations <= MAX_REMESH_ITERATIONS
+        && b.thickness.is_none_or(|t| {
+            positive(t.across)
+                && positive(t.min_size)
+                && t.min_size <= b.max_size
+                && t.wedge_angle > 0.0
+                && t.wedge_angle < 90.0
+        }))
+    {
+        return Err(invalid("invalid scaffold build settings"));
+    }
+    let field = build_field(b, surface, shells)?;
+    let start = Instant::now();
+    let triangles: Vec<[usize; 3]> = surface
+        .facets()
+        .iter()
+        .map(|f| f.triangle.vertices)
+        .collect();
+    let keep: Vec<bool> = patches.iter().map(|&p| duct::is_cap(p)).collect();
+    // planar port caps meshed in their own plane at the rim size, so
+    // a cap of a few large STL triangles does not force wall slivers
+    let capped = match b.rim_size {
+        Some(rim) if !b.fixed_caps => {
+            let background = |x: mesh_core::geometry::Vec3| {
+                field
+                    .as_ref()
+                    .map_or(b.max_size, |f| f.size(x).min(b.max_size))
             };
-            let (base_v, base_t, base_keep, base_group) = match &capped {
-                Some(m) => (
-                    m.vertices.as_slice(),
-                    m.triangles.as_slice(),
-                    m.keep.as_slice(),
-                    m.group.as_slice(),
-                ),
-                None => (
-                    surface.vertices(),
-                    triangles.as_slice(),
-                    keep.as_slice(),
-                    patches,
-                ),
-            };
-            // the line where each shell meets the wall, cut into the STL so
-            // the remeshed wall has edges along it (SHL-01)
-            let polygons: Vec<Vec<mesh_core::geometry::Vec3>> = shells
-                .iter()
-                .map(|s| s.polygon.iter().map(|&p| vector(p)).collect())
-                .collect();
-            let named: Vec<(&str, &[mesh_core::geometry::Vec3])> = shells
-                .iter()
-                .zip(&polygons)
-                .map(|(s, p)| (s.name.as_str(), p.as_slice()))
-                .collect();
-            let imprinted = if shells.is_empty() {
-                None
-            } else {
-                Some(
-                    shell_surface::imprint(base_v, base_t, base_keep, base_group, &named)
-                        .map_err(|e| invalid(&e))?,
-                )
-            };
-            let (source_v, source_t, source_keep, source_group, lines) = match &imprinted {
-                Some(i) => (
-                    i.vertices.as_slice(),
-                    i.triangles.as_slice(),
-                    i.keep.as_slice(),
-                    i.group.as_slice(),
-                    i.lines.as_slice(),
-                ),
-                None => (base_v, base_t, base_keep, base_group, &[][..]),
-            };
-            // a wall that misses the STL's volume or a patch area by more
-            // than the build's limit is remeshed with a tighter chord
-            // tolerance; the volume mesh's own check stays the judge
-            let mut tolerance = b.tolerance;
-            let mut misses = Vec::new();
-            let wall = loop {
-                let wall = remesh::remesh_lines(
-                    source_v,
-                    source_t,
-                    source_keep,
-                    source_group,
-                    remesh::RemeshOptions {
-                        tolerance,
-                        min_size: b.min_size,
-                        max_size: b.max_size,
-                        rate: b.rate,
-                        feature_angle: b.feature_angle.to_radians(),
-                        iterations: b.iterations,
-                        rim_size: b.rim_size,
-                        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-                            across: t.across,
-                            min_size: t.min_size,
-                            wedge_angle: t.wedge_angle.to_radians(),
-                        }),
-                    },
-                    field.as_ref(),
-                    lines,
-                )
-                .map_err(validated)?;
-                let miss = wall_miss(
-                    (source_v, source_t, source_group),
-                    (&wall.vertices, &wall.triangles, &wall.group),
-                );
-                if miss <= spec.max_relative_geometry_error
-                    || misses.len() == WALL_TOLERANCE_RETRIES
-                {
-                    break wall;
-                }
-                misses.push(miss);
-                // three digits, as the settings write it, so a build from
-                // the written settings remeshes with the same tolerance
-                let v = tolerance / std::f64::consts::SQRT_2;
-                let digits = 10f64.powi(3 - v.log10().ceil() as i32);
-                tolerance = (v * digits).round() / digits;
-            };
-            let remesh_seconds = start.elapsed().as_secs_f64();
-            if mesh_algorithms::trace_enabled() {
-                let w = wall.stats;
-                eprintln!(
-                    "kofl trace: wall remesh {remesh_seconds:.1} s, {} rounds: {} triangles, {} sharp-edge splits, {} merges, edges {:.3e} to {:.3e}, min gap {:.3e}, min wall {:.3e}, {} thickness pieces at the floor",
-                    w.rounds,
-                    wall.triangles.len(),
-                    w.feature_ball_splits,
-                    w.feature_ball_merges,
-                    w.min_edge,
-                    w.max_edge,
-                    w.min_gap,
-                    w.min_wall,
-                    w.thickness_clamped
-                );
-            }
-            // a wall edge this short cannot be followed by the volume mesh:
-            // stop here with the reason instead of in a recovery that grows
-            // without bound (the elbow with two-triangle square ports did)
-            let extent = (surface.bounds().max() - surface.bounds().min()).max_abs_component();
-            if wall.stats.min_edge < WALL_EDGE_FLOOR * extent {
-                return Err(EngineError::new(
-                    ErrorCode::ValidationFailed,
-                    format!(
-                        "the remeshed wall has edges down to {:.2e} (model size {extent:.3}, wall sizes {} to {}), far below what the volume mesh can follow; the remesh could not reconcile the wall with a fixed edge, often a port or patch edge much longer than the wall size. Check the ports and patches, or try another level.",
-                        wall.stats.min_edge, b.min_size, b.max_size
-                    ),
-                ));
-            }
-            let mut tags: Vec<usize> = wall.group.clone();
-            let mut vertices = wall.vertices.clone();
-            let mut triangles = wall.triangles.clone();
-            let hex_start = Instant::now();
-            let core = if spec.core == CoreKind::HexCore {
-                let c = spec.hex_core.unwrap_or(HexCoreConfig {
-                    size_factor: None,
-                    margin: None,
-                });
-                let defaults = hexcore::HexCoreOptions::default();
-                let core = hexcore::build(
-                    &wall.vertices,
-                    &wall.triangles,
-                    b.max_size,
-                    b.rate,
-                    field.as_ref(),
-                    layer_height,
-                    hexcore::HexCoreOptions {
-                        size_factor: c.size_factor.unwrap_or(defaults.size_factor),
-                        margin: c.margin.unwrap_or(defaults.margin),
-                        ..defaults
-                    },
-                )
-                .map_err(validated)?;
-                let offset = vertices.len();
-                vertices.extend_from_slice(&core.shell_points);
-                for t in &core.shell_triangles {
-                    triangles.push(t.map(|v| v + offset));
-                    tags.push(duct::HEX);
-                }
-                Some(core)
-            } else {
-                None
-            };
-            let hex_seconds = hex_start.elapsed().as_secs_f64();
-            let hole = core
-                .as_ref()
-                .map(|c| move |x: mesh_core::geometry::Vec3| c.contains(x));
-            // each shell meshed in its plane at the scaffold's spacing
-            let line_edges: Vec<(usize, usize)> = wall.lines.iter().map(|&(e, _)| e).collect();
-            let spacing = shell_surface::Spacing::new(
-                &wall.vertices,
-                &wall.triangles,
-                &line_edges,
-                b.rate,
-                b.max_size,
-                field.as_ref(),
-            );
-            let mut shell_triangles = Vec::new();
-            let mut shell_stats = Vec::new();
-            for (k, polygon) in polygons.iter().enumerate() {
-                let line: Vec<(usize, usize)> = wall
-                    .lines
-                    .iter()
-                    .filter(|&&(_, l)| l == k)
-                    .map(|&(e, _)| e)
-                    .collect();
-                let m = shell_surface::mesh_shell(
-                    polygon,
-                    &wall.vertices,
-                    &wall.triangles,
-                    &line,
-                    &|x| spacing.at(x),
-                    vertices.len(),
-                )
-                .map_err(|e| invalid(&format!("shell {:?}: {e}", shells[k].name)))?;
-                vertices.extend(m.vertices);
-                split_wall_edges(&mut triangles, &mut tags, &m.wall_splits)
-                    .map_err(|e| invalid(&format!("shell {:?}: {e}", shells[k].name)))?;
-                shell_triangles.extend(m.triangles.into_iter().map(|t| (t, k)));
-                shell_stats.push(m.stats);
-            }
-            let (scaffold, st) = scaffold_build::build_with_shells(
-                &vertices,
+            let m = mesh_algorithms::cap_mesh::mesh_caps(
+                surface.vertices(),
                 &triangles,
-                &tags,
-                &shell_triangles,
-                scaffold_build::ScaffoldOptions {
-                    max_size: b.max_size,
-                    rate: b.rate,
-                    max_points: MAX_SCAFFOLD_POINTS,
-                    ..Default::default()
-                },
-                field.as_ref(),
-                hole.as_ref()
-                    .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
+                &keep,
+                patches,
+                rim,
+                b.rate,
+                &background,
             )
-            .map_err(validated)?;
-            let w = wall.stats;
-            let hex_report = core.as_ref().map(|c| {
+            .map_err(|e| invalid(&e))?;
+            if mesh_algorithms::trace_enabled() {
+                let c = m.stats;
+                eprintln!(
+                    "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
+                    c.caps,
+                    c.fine,
+                    c.not_planar,
+                    c.rim_points,
+                    c.interior_points,
+                    c.cap_triangles,
+                    c.min_angle_degrees
+                );
+            }
+            Some(m)
+        }
+        _ => None,
+    };
+    let (base_v, base_t, base_keep, base_group) = match &capped {
+        Some(m) => (
+            m.vertices.as_slice(),
+            m.triangles.as_slice(),
+            m.keep.as_slice(),
+            m.group.as_slice(),
+        ),
+        None => (
+            surface.vertices(),
+            triangles.as_slice(),
+            keep.as_slice(),
+            patches,
+        ),
+    };
+    // the line where each shell meets the wall, cut into the STL so
+    // the remeshed wall has edges along it (SHL-01)
+    let polygons: Vec<Vec<mesh_core::geometry::Vec3>> = shells
+        .iter()
+        .map(|s| s.polygon.iter().map(|&p| vector(p)).collect())
+        .collect();
+    let named: Vec<(&str, &[mesh_core::geometry::Vec3])> = shells
+        .iter()
+        .zip(&polygons)
+        .map(|(s, p)| (s.name.as_str(), p.as_slice()))
+        .collect();
+    let imprinted = if shells.is_empty() {
+        None
+    } else {
+        Some(
+            shell_surface::imprint(base_v, base_t, base_keep, base_group, &named)
+                .map_err(|e| invalid(&e))?,
+        )
+    };
+    let (source_v, source_t, source_keep, source_group, lines) = match &imprinted {
+        Some(i) => (
+            i.vertices.as_slice(),
+            i.triangles.as_slice(),
+            i.keep.as_slice(),
+            i.group.as_slice(),
+            i.lines.as_slice(),
+        ),
+        None => (base_v, base_t, base_keep, base_group, &[][..]),
+    };
+    // a wall that misses the STL's volume or a patch area by more
+    // than the build's limit is remeshed with a tighter chord
+    // tolerance; the volume mesh's own check stays the judge
+    let mut tolerance = b.tolerance;
+    let mut misses = Vec::new();
+    let wall = loop {
+        let wall = remesh::remesh_lines(
+            source_v,
+            source_t,
+            source_keep,
+            source_group,
+            remesh::RemeshOptions {
+                tolerance,
+                min_size: b.min_size,
+                max_size: b.max_size,
+                rate: b.rate,
+                feature_angle: b.feature_angle.to_radians(),
+                iterations: b.iterations,
+                rim_size: b.rim_size,
+                thickness: b.thickness.map(|t| remesh::ThicknessSizing {
+                    across: t.across,
+                    min_size: t.min_size,
+                    wedge_angle: t.wedge_angle.to_radians(),
+                }),
+            },
+            field.as_ref(),
+            lines,
+        )
+        .map_err(validated)?;
+        let miss = wall_miss(
+            (source_v, source_t, source_group),
+            (&wall.vertices, &wall.triangles, &wall.group),
+        );
+        if miss <= spec.max_relative_geometry_error || misses.len() == WALL_TOLERANCE_RETRIES {
+            break wall;
+        }
+        misses.push(miss);
+        // three digits, as the settings write it, so a build from
+        // the written settings remeshes with the same tolerance
+        let v = tolerance / std::f64::consts::SQRT_2;
+        let digits = 10f64.powi(3 - v.log10().ceil() as i32);
+        tolerance = (v * digits).round() / digits;
+    };
+    let remesh_seconds = start.elapsed().as_secs_f64();
+    if mesh_algorithms::trace_enabled() {
+        let w = wall.stats;
+        eprintln!(
+            "kofl trace: wall remesh {remesh_seconds:.1} s, {} rounds: {} triangles, {} sharp-edge splits, {} merges, edges {:.3e} to {:.3e}, min gap {:.3e}, min wall {:.3e}, {} thickness pieces at the floor",
+            w.rounds,
+            wall.triangles.len(),
+            w.feature_ball_splits,
+            w.feature_ball_merges,
+            w.min_edge,
+            w.max_edge,
+            w.min_gap,
+            w.min_wall,
+            w.thickness_clamped
+        );
+    }
+    // a wall edge this short cannot be followed by the volume mesh:
+    // stop here with the reason instead of in a recovery that grows
+    // without bound (the elbow with two-triangle square ports did)
+    let extent = (surface.bounds().max() - surface.bounds().min()).max_abs_component();
+    if wall.stats.min_edge < WALL_EDGE_FLOOR * extent {
+        return Err(EngineError::new(
+            ErrorCode::ValidationFailed,
+            format!(
+                "the remeshed wall has edges down to {:.2e} (model size {extent:.3}, wall sizes {} to {}), far below what the volume mesh can follow; the remesh could not reconcile the wall with a fixed edge, often a port or patch edge much longer than the wall size. Check the ports and patches, or try another level.",
+                wall.stats.min_edge, b.min_size, b.max_size
+            ),
+        ));
+    }
+    let mut tags: Vec<usize> = wall.group.clone();
+    let mut vertices = wall.vertices.clone();
+    let mut triangles = wall.triangles.clone();
+    let hex_start = Instant::now();
+    let core = if spec.core == CoreKind::HexCore {
+        let c = spec.hex_core.unwrap_or(HexCoreConfig {
+            size_factor: None,
+            margin: None,
+        });
+        let defaults = hexcore::HexCoreOptions::default();
+        let core = hexcore::build(
+            &wall.vertices,
+            &wall.triangles,
+            b.max_size,
+            b.rate,
+            field.as_ref(),
+            layer_height,
+            hexcore::HexCoreOptions {
+                size_factor: c.size_factor.unwrap_or(defaults.size_factor),
+                margin: c.margin.unwrap_or(defaults.margin),
+                ..defaults
+            },
+        )
+        .map_err(validated)?;
+        let offset = vertices.len();
+        vertices.extend_from_slice(&core.shell_points);
+        for t in &core.shell_triangles {
+            triangles.push(t.map(|v| v + offset));
+            tags.push(duct::HEX);
+        }
+        Some(core)
+    } else {
+        None
+    };
+    let hex_seconds = hex_start.elapsed().as_secs_f64();
+    let hole = core
+        .as_ref()
+        .map(|c| move |x: mesh_core::geometry::Vec3| c.contains(x));
+    // each shell meshed in its plane at the scaffold's spacing
+    let line_edges: Vec<(usize, usize)> = wall.lines.iter().map(|&(e, _)| e).collect();
+    let spacing = shell_surface::Spacing::new(
+        &wall.vertices,
+        &wall.triangles,
+        &line_edges,
+        b.rate,
+        b.max_size,
+        field.as_ref(),
+    );
+    let mut shell_triangles = Vec::new();
+    let mut shell_stats = Vec::new();
+    for (k, polygon) in polygons.iter().enumerate() {
+        let line: Vec<(usize, usize)> = wall
+            .lines
+            .iter()
+            .filter(|&&(_, l)| l == k)
+            .map(|&(e, _)| e)
+            .collect();
+        let m = shell_surface::mesh_shell(
+            polygon,
+            &wall.vertices,
+            &wall.triangles,
+            &line,
+            &|x| spacing.at(x),
+            vertices.len(),
+        )
+        .map_err(|e| invalid(&format!("shell {:?}: {e}", shells[k].name)))?;
+        vertices.extend(m.vertices);
+        split_wall_edges(&mut triangles, &mut tags, &m.wall_splits)
+            .map_err(|e| invalid(&format!("shell {:?}: {e}", shells[k].name)))?;
+        shell_triangles.extend(m.triangles.into_iter().map(|t| (t, k)));
+        shell_stats.push(m.stats);
+    }
+    let (scaffold, st) = scaffold_build::build_with_shells(
+        &vertices,
+        &triangles,
+        &tags,
+        &shell_triangles,
+        scaffold_build::ScaffoldOptions {
+            max_size: b.max_size,
+            rate: b.rate,
+            max_points: MAX_SCAFFOLD_POINTS,
+            ..Default::default()
+        },
+        field.as_ref(),
+        hole.as_ref()
+            .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
+    )
+    .map_err(validated)?;
+    let w = wall.stats;
+    let hex_report = core.as_ref().map(|c| {
                 json!({
                     "cubes": c.stats.cubes,
                     "cube_sizes": c.stats.sizes.iter().map(|(e, n)| json!({"edge": e, "count": n})).collect::<Vec<_>>(),
@@ -2100,50 +1973,45 @@ fn load_scaffold(
                     "octree_seconds": hex_seconds,
                 })
             });
-            let mut report = json!({
-                    "hex_core": hex_report,
-                    "settings": b,
-                    "wall_triangles": tags.iter().filter(|&&t| duct::is_wall(t)).count(),
-                    "feature_edges": w.feature_edges,
-                    "feature_corners": w.corners,
-                    "wall_edge_range": [w.min_edge, w.max_edge],
-                    "deviation_splits": w.deviation_splits,
-                    "remesh_rounds": w.rounds,
-                    "short_edges": w.short_edges,
-                    "sharp_edge_splits": w.feature_ball_splits,
-                    "min_gap": w.min_gap.is_finite().then_some(w.min_gap),
-                    "min_wall": w.min_wall.is_finite().then_some(w.min_wall),
-                    "thickness_clamped": w.thickness_clamped,
-                    "surface_points": st.surface_points,
-                    "recovery_points": st.recovery_points,
-                    "interior_points": st.interior_points,
-                    "refused_points": st.refused,
-                    "tetrahedra": st.tetrahedra,
-                    "remesh_seconds": remesh_seconds,
-                    "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
-            });
-            if !misses.is_empty() {
-                report["wall_tolerance"] = json!({
-                    "set": b.tolerance,
-                    "used": tolerance,
-                    "misses": misses,
-                    "limit": spec.max_relative_geometry_error,
-                    "why": format!(
-                        "the wall at tolerance {} missed the STL by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
-                        b.tolerance,
-                        100. * misses[0],
-                        100. * spec.max_relative_geometry_error,
-                        tolerance,
-                        if misses.len() > 1 { "twice" } else { "once" }
-                    ),
-                });
-            }
-            Ok((scaffold, Some(report), core, shell_stats))
-        }
-        _ => Err(invalid(
-            "volume scaffold needs exactly one of file or build",
-        )),
+    let mut report = json!({
+            "hex_core": hex_report,
+            "settings": b,
+            "wall_triangles": tags.iter().filter(|&&t| duct::is_wall(t)).count(),
+            "feature_edges": w.feature_edges,
+            "feature_corners": w.corners,
+            "wall_edge_range": [w.min_edge, w.max_edge],
+            "deviation_splits": w.deviation_splits,
+            "remesh_rounds": w.rounds,
+            "short_edges": w.short_edges,
+            "sharp_edge_splits": w.feature_ball_splits,
+            "min_gap": w.min_gap.is_finite().then_some(w.min_gap),
+            "min_wall": w.min_wall.is_finite().then_some(w.min_wall),
+            "thickness_clamped": w.thickness_clamped,
+            "surface_points": st.surface_points,
+            "recovery_points": st.recovery_points,
+            "interior_points": st.interior_points,
+            "refused_points": st.refused,
+            "tetrahedra": st.tetrahedra,
+            "remesh_seconds": remesh_seconds,
+            "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
+    });
+    if !misses.is_empty() {
+        report["wall_tolerance"] = json!({
+            "set": b.tolerance,
+            "used": tolerance,
+            "misses": misses,
+            "limit": spec.max_relative_geometry_error,
+            "why": format!(
+                "the wall at tolerance {} missed the STL by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
+                b.tolerance,
+                100. * misses[0],
+                100. * spec.max_relative_geometry_error,
+                tolerance,
+                if misses.len() > 1 { "twice" } else { "once" }
+            ),
+        });
     }
+    Ok((scaffold, report, core, shell_stats))
 }
 
 /// Split the wall triangles at the wall-line edges a shell split: each
@@ -2460,7 +2328,7 @@ impl Partition {
     pub fn grading(&self) -> Option<&Grading> {
         self.volume_scaffold
             .as_ref()
-            .and_then(|s| s.build.as_ref())
+            .map(|s| &s.build)
             .and_then(|b| b.grading.as_ref())
     }
 
@@ -2480,7 +2348,7 @@ impl Partition {
         lo: mesh_core::geometry::Vec3,
         hi: mesh_core::geometry::Vec3,
     ) -> Result<Vec<Option<ShellSizes>>, EngineError> {
-        let build = self.volume_scaffold.as_ref().and_then(|s| s.build.as_ref());
+        let build = self.volume_scaffold.as_ref().map(|s| &s.build);
         self.shells
             .iter()
             .map(|s| build.map(|b| s.sizes(b, lo, hi)).transpose())

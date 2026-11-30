@@ -22,7 +22,7 @@ Open `mesh-output/box.vtu` in ParaView or `mesh-output/box.msh` in Gmsh. The VTU
 
 ## Estimates
 
-`kofl --check COMMAND` prints what a build command would make instead of running it (`mesh.estimate`, AG-15): the exact cell count, rough memory and output bytes and the files it would write. The count comes from the inputs without building the volume mesh: the sites of a box or STL mesh, the channel grid, the swept 2D section, and for a duct the STL facets, region interfaces and wall facets, or the scaffold nodes and wall triangles. A polyhedral duct then splits a few dual cells at reentrant wall edges, which only the built wall layers decide (10 on the elbow, 3 on Manifold); its `cells_basis` says so instead of `exact`. `kofl call mesh.estimate --input FILE` takes `{"tool": ID, "input": {...}}`. Only build tools have an estimate; the order of global flags is `kofl [--journal FILE] [--check] COMMAND`.
+`kofl --check COMMAND` prints what a build command would make instead of running it (`mesh.estimate`, AG-15): the exact cell count, rough memory and output bytes and the files it would write. The count comes from the inputs without building the volume mesh: the sites of a box or convex STL mesh, the cells of a block topology, and for a polyhedral mesh the scaffold nodes and wall triangles. A polyhedral mesh then splits a few dual cells at reentrant wall edges, which only the built wall layers decide (10 on the elbow, 3 on Manifold); its `cells_basis` says so instead of `exact`. `kofl call mesh.estimate --input FILE` takes `{"tool": ID, "input": {...}}`. Only build tools have an estimate; the order of global flags is `kofl [--journal FILE] [--check] COMMAND`.
 
 ## Journal and replay
 
@@ -63,7 +63,7 @@ Configure the MCP client to launch `target/debug/kofl mcp --read-root /abs/input
 
 `mesh.report` returns a summary over MCP (AG-16): build evidence, validation, counts and extremes of the cell and face metrics (`summary`), and one page of rows (`page`: `rows` is `cells` or `faces`, then `offset`, `count`, `items` and `next_cursor`). Pass `next_cursor` back as `cursor` to get the next page, until it is null; the cells come first, then the faces. `page_size` sets the rows per page, at most 500. A cursor carries the start of the mesh digest and is refused (TOOL002) for another or a changed artifact. `kofl report` on the command line prints the full report; `kofl call mesh.report` pages only when given `cursor` or `page_size`.
 
-The server bounds each request to 256 KiB, file reads to 8 MiB, and reference workloads (20,000 sites, of which an inline site list fits a few thousand within the request size; 2048 STL facets, 8 channel layers and 32 axial cells, 500 000 sweep cells, duct facets, layers and regions); a larger input fails with TOOL008. Path errors are TOOL006.
+The server bounds each request to 256 KiB, file reads to 8 MiB, and reference workloads (20,000 sites, of which an inline site list fits a few thousand within the request size; 2048 facets of a convex STL; 100,000 facets and 4 layers of a `kofl mesh` STL); a larger input fails with TOOL008. Path errors are TOOL006.
 
 ### Approvals (AG-15)
 

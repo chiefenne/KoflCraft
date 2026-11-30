@@ -829,3 +829,22 @@ fn squeeze(
     }
     Ok(scale)
 }
+
+/// The vertices of a single oriented edge loop (a port rim), in order.
+fn loop_vertices(edges: &[Edge]) -> Result<Vec<usize>, String> {
+    let next: BTreeMap<_, _> = edges.iter().copied().collect();
+    if edges.len() < 3 || next.len() != edges.len() {
+        return Err("branched or empty rim loop".into());
+    }
+    let mut ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut at = edges[0].0;
+    while seen.insert(at) {
+        ids.push(at);
+        at = *next.get(&at).ok_or("open rim loop")?;
+    }
+    if at != ids[0] || ids.len() != edges.len() {
+        return Err("a rim must be one simple loop".into());
+    }
+    Ok(ids)
+}

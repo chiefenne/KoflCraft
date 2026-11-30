@@ -13,7 +13,7 @@ use std::path::Path;
 
 use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile, VolumeAlgorithm};
-use mesh_engine::duct::{self, Mode, PatchMap};
+use mesh_engine::duct::{self, PatchMap};
 use std::collections::BTreeMap;
 
 use mesh_engine::fill::{self, RegionMesher};
@@ -448,8 +448,6 @@ fn polyhedral(
         &p.stl,
         &p.map,
         &p.resolved.partition,
-        Mode::Polyhedral,
-        None,
         dir,
         name,
         p.resolved.handoff,

@@ -20,13 +20,6 @@ faces and vertices must be reconciled, and conservation checked, after
 construction (ALG-12). GPU papers that skip this report volume errors up to
 0.2 % (Liu et al. 2022): not acceptable here.
 
-## Gmsh scaffolds are not reproducible across preparations
-
-Gmsh optimisation can change node positions and counts between two
-preparations of the same `.geo` file. Pin the checked-in scaffold and its
-SHA-256 in the partition file; regenerate only on purpose, and update the
-digest in the same commit.
-
 ## A fine cell size does not mean a fine wall
 
 The polyhedral duct takes its wall from the volume scaffold, not from the
