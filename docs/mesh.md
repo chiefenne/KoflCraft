@@ -176,7 +176,11 @@ The default grid is elliptic: transfinite interpolation, then smoothing
 with orthogonal grid lines and the first spacing kept at the walls, the
 wall nodes sliding along curved walls (as the [gallery](gallery/block.md)
 grids). `mesher.block` picks another algorithm, for example
-`{"mesher": {"block": {"kind": "tfi"}}}` for a quick look. `--paraview`
+`{"mesher": {"block": {"kind": "tfi"}}}` for a quick look. When the
+default elliptic grid cannot be built (a topology with T-junctions,
+smoothing that does not converge, a folded cell), the grid is TFI, the
+result says why (`mesher.why`) and `settings.json` names TFI; an algorithm
+that `mesher.block` names is never replaced. `--paraview`
 adds `volume.vtu` and `--gmsh` adds `mesh.msh`; with the same algorithm the
 files are those of `block.grid`.
 

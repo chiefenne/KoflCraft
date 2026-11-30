@@ -455,6 +455,9 @@ fn resolve_surface(
 /// The grid of a block topology and the settings it was built with.
 pub struct BlockResolved {
     pub algorithm: VolumeAlgorithm,
+    /// The algorithm is the default, not set by `mesher.block`: when the
+    /// elliptic grid cannot be built, the build takes TFI and says why.
+    pub defaulted: bool,
     pub handoff: HandoffFormat,
     pub extra: duct::ExtraFiles,
     pub settings: MeshSettings,
@@ -515,6 +518,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
                 .unwrap_or("")
         )));
     }
+    let defaulted = s.mesher.block.is_none();
     let algorithm = s
         .mesher
         .block
@@ -539,6 +543,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
     };
     Ok(BlockResolved {
         algorithm,
+        defaulted,
         handoff,
         extra,
         settings: written,

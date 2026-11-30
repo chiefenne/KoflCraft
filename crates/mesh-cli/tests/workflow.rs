@@ -1588,4 +1588,52 @@ fn kofl_mesh_builds_a_block_topology() {
     assert!(!work.path().join("refused").exists());
     let estimate = work.run(&["--check", "mesh", "elbow.json", "e"]);
     assert_eq!(estimate["cells"], mesh["report"]["cells"], "{estimate}");
+    // a T-junction topology has no elliptic grid yet: the default takes
+    // TFI and says why, its settings name TFI and rebuild it; an elliptic
+    // grid the settings name is refused, never replaced
+    write(
+        "tee.json",
+        serde_json::json!({"format": "koflcraft.block-topology", "format_version": "1.0",
+            "vertices": [[0,0,0],[1,0,0],[1,2,0],[0,2,0],[0,0,1],[1,0,1],[1,2,1],[0,2,1],
+                         [1,1,0],[1,1,1],[2,0,0],[2,1,0],[2,2,0],[2,0,1],[2,1,1],[2,2,1]],
+            "blocks": [{"vertices": [0,1,2,3,4,5,6,7], "cells": [2,4,1]},
+                       {"vertices": [1,10,11,8,5,13,14,9], "cells": [2,2,1]},
+                       {"vertices": [8,11,12,2,9,14,15,6], "cells": [2,2,1]}],
+            "junctions": [{"edge": [1,2], "through": [8]}, {"edge": [5,6], "through": [9]}],
+            "patches": [{"name": "inlet", "role": "inlet", "faces": [[0,3,7,4]]},
+                        {"name": "outlet", "role": "outlet", "faces": [[10,11,14,13],[11,12,15,14]]},
+                        {"name": "walls", "role": "wall", "faces": [[0,1,5,4],[1,10,13,5],[3,2,6,7],
+                            [2,12,15,6],[0,1,2,3],[1,10,11,8],[8,11,12,2],[4,5,6,7],[5,13,14,9],[9,14,15,6]]}]}),
+    );
+    let tee = work.run(&["mesh", "tee.json", "tee"]);
+    assert!(
+        tee["mesher"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("T-junctions"),
+        "{tee}"
+    );
+    assert_eq!(tee["report"]["volume_algorithm"]["kind"], "tfi");
+    let written: Value =
+        serde_json::from_slice(&fs::read(work.path().join("tee/settings.json")).unwrap()).unwrap();
+    assert_eq!(written["mesher"]["block"]["kind"], "tfi");
+    let again = work.run(&[
+        "mesh",
+        "tee.json",
+        "tee-2",
+        "--settings",
+        "tee/settings.json",
+    ]);
+    assert!(again["mesher"].get("why").is_none(), "{again}");
+    assert_eq!(
+        fs::read(work.path().join("tee/foehncraft.vtkhdf")).unwrap(),
+        fs::read(work.path().join("tee-2/foehncraft.vtkhdf")).unwrap()
+    );
+    write(
+        "elliptic.json",
+        serde_json::json!({"mesher": {"block": {"kind": "elliptic"}}}),
+    );
+    let error = work.fail(&["mesh", "tee.json", "tee-3", "--settings", "elliptic.json"]);
+    assert_eq!(error["code"], "generation_failed", "{error}");
+    assert!(!work.path().join("tee-3").exists());
 }

@@ -11,7 +11,8 @@
 
 use std::path::Path;
 
-use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile};
+use mesh_engine::ErrorCode;
+use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile, VolumeAlgorithm};
 use mesh_engine::duct::{self, Mode, PatchMap};
 use std::collections::BTreeMap;
 
@@ -187,30 +188,48 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
         l.max_build_cells
     })?;
     let (dir, name) = ctx.target(&i.output)?;
-    let report = block::generate_with(
-        &p.file,
-        &p.resolved.algorithm,
-        p.resolved.handoff,
-        p.resolved.extra,
-        &dir,
-        &name,
-    )?;
-    let settings_file = write_into(
-        ctx,
-        &i.output,
-        "settings.json",
-        &pretty(&p.resolved.settings)?,
-    )?;
+    let r = &p.resolved;
+    let mut settings = r.settings.clone();
+    let mut why = None;
+    let report = match block::generate_with(&p.file, &r.algorithm, r.handoff, r.extra, &dir, &name)
+    {
+        // The default elliptic grid cannot be built (T-junctions, no
+        // convergence, a folded cell): TFI, said why, and the settings
+        // written with TFI so that they rebuild this mesh. An algorithm
+        // the settings name is never replaced.
+        Err(e)
+            if r.defaulted
+                && matches!(
+                    e.code,
+                    ErrorCode::GenerationFailed | ErrorCode::ValidationFailed
+                ) =>
+        {
+            let tfi = VolumeAlgorithm::Tfi;
+            let report = block::generate_with(&p.file, &tfi, r.handoff, r.extra, &dir, &name)?;
+            settings.mesher.block = Some(tfi);
+            why = Some(format!(
+                "the default elliptic grid could not be built ({}), so the grid is TFI",
+                e.message
+            ));
+            report
+        }
+        other => other?,
+    };
+    let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&settings)?)?;
     let out = i.output.trim_end_matches('/');
     let made = if p.file.interfaces.is_empty() {
         "block-structured hexahedra"
     } else {
         "block-structured hexahedra, joined into polyhedra at the non-conformal interfaces"
     };
+    let mut mesher = json!({"default": "block", "made": made});
+    if let Some(why) = why {
+        mesher["why"] = json!(why);
+    }
     Ok(json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,
         "output": i.output,
-        "mesher": {"default": "block", "made": made},
+        "mesher": mesher,
         "patches": "the topology",
         "size_basis": {"from": "the topology: its cell counts and spacings (block.set_count, block.set_distribution)"},
         "settings": settings_file,
@@ -523,7 +542,7 @@ fn fill_regions(
         ) {
             // a wrong mesher.regions is the engineer's to fix, not a reason
             // to mesh polyhedral
-            Err(e) if e.code == mesh_engine::ErrorCode::InvalidArguments => return Err(e.into()),
+            Err(e) if e.code == ErrorCode::InvalidArguments => return Err(e.into()),
             other => other.map_err(|e| e.message),
         }
     } else {

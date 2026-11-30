@@ -1113,7 +1113,7 @@ pub fn grid(
         return Err(EngineError::new(
             ErrorCode::GenerationFailed,
             format!(
-                "elliptic smoothing did not converge in {} iterations (last change {:e} of the shortest edge); raise max_iterations or use kind tfi",
+                "elliptic smoothing did not converge in {} iterations (last change {:e} of the shortest edge); raise max_iterations or use kind tfi (for kofl mesh: \"mesher\": {{\"block\": {{\"kind\": \"tfi\"}}}} in the settings)",
                 s.iterations, s.last_change
             ),
         ));
