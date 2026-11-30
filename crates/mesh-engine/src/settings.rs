@@ -19,6 +19,7 @@ use crate::duct::{
 };
 use std::collections::BTreeMap;
 
+use crate::block::VolumeAlgorithm;
 use crate::fill::{FillOptions, RegionMesher};
 use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
@@ -35,9 +36,9 @@ pub struct MeshSettings {
     pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_version: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub size: SizeSettings,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub layers: LayerSettings,
     #[serde(default)]
     pub mesher: MesherSettings,
@@ -46,8 +47,12 @@ pub struct MeshSettings {
     pub shells: Vec<ShellConfig>,
     #[serde(default)]
     pub output: OutputSettings,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub advanced: AdvancedSettings,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// How fine the mesh is: each level is √2 finer than the one before.
@@ -132,13 +137,17 @@ pub enum MesherKind {
     /// cuts; the whole domain polyhedral when no sweep fits or the join
     /// fails (maintainer, 2026-11-30).
     Auto,
+    /// The block grid of a block topology (the geometry is the topology).
+    Block,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MesherSettings {
-    #[serde(default)]
-    pub default: MesherKind,
+    /// `polyhedral` when absent for a surface, `block` for a block
+    /// topology.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<MesherKind>,
     /// The polyhedral core: `median_dual` (default), `hex_core` or
     /// `voronoi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +159,10 @@ pub struct MesherSettings {
     /// region `sweep` or `polyhedral`, every other region `polyhedral`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<usize, RegionMesher>,
+    /// `block`: the volume algorithm of the grid (default: elliptic with
+    /// orthogonal walls and wall sliding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<VolumeAlgorithm>,
 }
 
 /// The swept sections of `mesher.default: auto`.
@@ -282,6 +295,16 @@ pub fn resolve(
     patch_map: &PatchMap,
     settings: &MeshSettings,
 ) -> Result<Resolved, EngineError> {
+    check_format(settings)?;
+    if settings.mesher.default == Some(MesherKind::Block) || settings.mesher.block.is_some() {
+        return Err(invalid(
+            "mesher.default block meshes a block topology: give the topology (block.template writes one) as the geometry",
+        ));
+    }
+    resolve_surface(data, patch_map, settings)
+}
+
+fn check_format(settings: &MeshSettings) -> Result<(), EngineError> {
     if let Some(f) = &settings.format
         && f != SETTINGS_FORMAT
     {
@@ -297,6 +320,14 @@ pub fn resolve(
             format!("settings format_version {v}: this build reads {SETTINGS_VERSION}"),
         ));
     }
+    Ok(())
+}
+
+fn resolve_surface(
+    data: &[u8],
+    patch_map: &PatchMap,
+    settings: &MeshSettings,
+) -> Result<Resolved, EngineError> {
     let s = settings;
     positive("size.min", s.size.min)?;
     positive("size.max", s.size.max)?;
@@ -421,6 +452,99 @@ pub fn resolve(
     })
 }
 
+/// The grid of a block topology and the settings it was built with.
+pub struct BlockResolved {
+    pub algorithm: VolumeAlgorithm,
+    pub handoff: HandoffFormat,
+    pub extra: duct::ExtraFiles,
+    pub settings: MeshSettings,
+}
+
+/// The default grid of a block topology (maintainer card, 2026-11-30):
+/// elliptic smoothing with orthogonal walls whose nodes slide along curved
+/// walls, as the gallery grids.
+pub fn default_block_algorithm() -> VolumeAlgorithm {
+    VolumeAlgorithm::Elliptic {
+        wall_orthogonality: true,
+        wall_sliding: true,
+        max_iterations: None,
+    }
+}
+
+/// The settings of a block topology: the topology holds the blocks, the
+/// cell counts and spacings, so the keys of the surface meshers (`size`,
+/// `layers`, `shells`, `advanced`, `mesher.core`, `sweep`, `regions`) are
+/// refused, naming the tool that sets the counts.
+pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineError> {
+    check_format(settings)?;
+    let s = settings;
+    let not_here = |key: &str| {
+        Err(invalid(format!(
+            "{key} does not apply to a block topology: its cell counts and spacings are set in the topology (kofl call block.set_count, block.set_distribution)"
+        )))
+    };
+    if s.size != SizeSettings::default() {
+        return not_here("size");
+    }
+    if s.layers != LayerSettings::default() {
+        return not_here("layers");
+    }
+    if !s.shells.is_empty() {
+        return not_here("shells");
+    }
+    if s.advanced != AdvancedSettings::default() {
+        return not_here("advanced");
+    }
+    if s.mesher.core.is_some() {
+        return not_here("mesher.core");
+    }
+    if !s.mesher.sweep.is_empty() {
+        return not_here("mesher.sweep");
+    }
+    if !s.mesher.regions.is_empty() {
+        return not_here("mesher.regions");
+    }
+    if let Some(m) = s.mesher.default
+        && m != MesherKind::Block
+    {
+        return Err(invalid(format!(
+            "mesher.default {}: a block topology is meshed by the block mesher (mesher.default block)",
+            serde_json::to_value(m)
+                .unwrap_or_default()
+                .as_str()
+                .unwrap_or("")
+        )));
+    }
+    let algorithm = s
+        .mesher
+        .block
+        .clone()
+        .unwrap_or_else(default_block_algorithm);
+    let handoff = s.output.handoff.unwrap_or_default();
+    let extra = s.output.extra_files();
+    let written = MeshSettings {
+        format: Some(SETTINGS_FORMAT.into()),
+        format_version: Some(SETTINGS_VERSION),
+        mesher: MesherSettings {
+            default: Some(MesherKind::Block),
+            block: Some(algorithm.clone()),
+            ..MesherSettings::default()
+        },
+        output: OutputSettings {
+            handoff: Some(handoff),
+            paraview: Some(extra.paraview),
+            gmsh: Some(extra.gmsh),
+        },
+        ..MeshSettings::default()
+    };
+    Ok(BlockResolved {
+        algorithm,
+        handoff,
+        extra,
+        settings: written,
+    })
+}
+
 /// The sweep fill of `auto`: the layer stack of the partition (one stack
 /// for the whole mesh, maintainer 2026-11-30), the cells around by level.
 /// What the fill and its join cannot do yet is refused with the key.
@@ -430,7 +554,7 @@ fn sweep_fill(
     s: &MeshSettings,
 ) -> Result<Option<FillOptions>, EngineError> {
     let w = &s.mesher.sweep;
-    if s.mesher.default != MesherKind::Auto {
+    if s.mesher.default != Some(MesherKind::Auto) {
         if !w.is_empty() {
             return Err(invalid(
                 "mesher.sweep sets the swept sections of mesher.default auto",
@@ -533,7 +657,7 @@ fn written_out(
             yield_on: p.layers_yield.clone(),
         },
         mesher: MesherSettings {
-            default: s.mesher.default,
+            default: Some(s.mesher.default.unwrap_or_default()),
             core: Some(scaffold.core),
             sweep: fill
                 .map(|f| SweepSettings {
@@ -543,6 +667,7 @@ fn written_out(
                 })
                 .unwrap_or_default(),
             regions: s.mesher.regions.clone(),
+            block: None,
         },
         shells: p.shells.clone(),
         output: OutputSettings {

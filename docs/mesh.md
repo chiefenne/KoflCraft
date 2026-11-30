@@ -9,6 +9,7 @@ kofl mesh pipe.stl mesh-fine --level fine         # finer: medium and fine, each
 kofl mesh pipe.stl mesh-2 --settings mesh/settings.json
 kofl mesh pipe.stl mesh-hex --mesher auto         # hexahedra where a sweep fits, polyhedra in the rest
 kofl mesh pipe.stl plan --plan                    # only the plan of auto: which region gets hexahedra
+kofl mesh elbow.json mesh-block                   # a block topology: the block grid
 kofl --check mesh pipe.stl mesh                   # the estimate only: cells, memory, files
 ```
 
@@ -33,9 +34,10 @@ change is always one edit away from a mesh you know.
 
 ## Geometry
 
-Today `kofl mesh` reads a closed STL; MurmelCraft surface files and block
-topologies follow. The patches (which facets are inlet, outlet or wall) come
-from, in this order:
+`kofl mesh` reads a closed STL or a block topology (`.json`, see
+[below](#block-topologies)); MurmelCraft surface files follow. The patches
+of an STL (which facets are inlet, outlet or wall) come from, in this
+order:
 
 1. `--patches FILE`, a patch map from the `patch.*` tools;
 2. `<name>.patches.json` or `patches.json` beside the STL, if it was made
@@ -76,11 +78,12 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
-| `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)) (`--mesher`) |
+| `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)); `block` for a block topology, the only mesher it takes ([below](#block-topologies)) (`--mesher`) |
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32 |
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
+| `mesher.block` | `block`: the grid algorithm, `{"kind": "elliptic", "wall_sliding": true}` (default) or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` takes them |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
@@ -154,6 +157,35 @@ polyhedra, so whether they join is checked when meshing.
 other than `median_dual`, or the Voronoi and hex-core keys of `advanced`
 yet; they are refused with their key. The estimate (`--check`) counts the
 polyhedral mesh of the whole domain.
+
+## Block topologies
+
+A block topology (`koflcraft.block-topology`, written by `block.template`
+and changed with the `block.*` tools, [block-mesher.md](block-mesher.md))
+is a geometry of its own: it holds the blocks, their cell counts and
+spacings, and the patches with their roles. `kofl mesh` meshes it with the
+block mesher:
+
+```sh
+kofl call block.template --input template.json   # writes elbow.json
+kofl mesh elbow.json mesh                        # foehncraft.vtkhdf and the JSON files
+kofl mesh elbow.json mesh-2 --settings mesh/settings.json
+```
+
+The default grid is elliptic: transfinite interpolation, then smoothing
+with orthogonal grid lines and the first spacing kept at the walls, the
+wall nodes sliding along curved walls (as the [gallery](gallery/block.md)
+grids). `mesher.block` picks another algorithm, for example
+`{"mesher": {"block": {"kind": "tfi"}}}` for a quick look. `--paraview`
+adds `volume.vtu` and `--gmsh` adds `mesh.msh`; with the same algorithm the
+files are those of `block.grid`.
+
+The settings of a topology take only `mesher` and `output`. To change the
+cells, edit the topology (`kofl call block.set_count`,
+`block.set_distribution`, `block.move_vertex`) and its patches
+(`block.set_patch`); `--level`, `--min-size`, `--max-size`, `--patches`,
+`--plan` and the keys `size`, `layers`, `shells` and `advanced` are refused
+for a topology, naming the tool that sets them.
 
 ## From an assistant
 

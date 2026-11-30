@@ -1481,3 +1481,111 @@ fn kofl_mesh_plan_shows_the_regions_and_settings_switch_them() {
     let error = work.fail(&["mesh", "elbow.stl", "e", "--plan", "--mesher", "polyhedral"]);
     assert_eq!(error["code"], "invalid_arguments");
 }
+
+/// Keep rule (SW-18). Invariant (maintainer cards, 2026-11-30): `kofl mesh`
+/// meshes a block topology with the block mesher, writing the solver mesh
+/// only by default, with an elliptic grid whose wall nodes slide unless
+/// `mesher.block` names another algorithm. With the same algorithm it
+/// writes the files of `block.grid`, and the settings it writes build the
+/// same mesh again. The cell counts, spacings and patches are the
+/// topology's: the size flags, a patch map and --plan are refused, naming
+/// the tool that sets them, and nothing is written.
+#[test]
+fn kofl_mesh_builds_a_block_topology() {
+    let work = WorkDirectory::new();
+    let write = |name: &str, value: serde_json::Value| {
+        fs::write(work.path().join(name), value.to_string()).unwrap();
+    };
+    write(
+        "template.json",
+        serde_json::json!({"config": {"template": "elbow", "radius": 0.5,
+            "core_cells": 4, "radial_cells": 4, "axial_cells": 12,
+            "wall_spacing": 0.01, "bend_radius": 1.5, "angle": 90,
+            "inlet_length": 1, "outlet_length": 1}, "output": "elbow.json"}),
+    );
+    work.run(&["call", "block.template", "--input", "template.json"]);
+    let mesh = work.run(&["mesh", "elbow.json", "m"]);
+    assert_eq!(mesh["mesher"]["default"], "block", "{mesh}");
+    assert_eq!(mesh["report"]["volume_algorithm"]["kind"], "elliptic");
+    assert_eq!(mesh["report"]["volume_algorithm"]["wall_sliding"], true);
+    let mut files: Vec<String> = fs::read_dir(work.path().join("m"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "foehncraft.vtkhdf",
+            "mesh-evidence.json",
+            "report.json",
+            "settings.json"
+        ]
+    );
+    let written: Value =
+        serde_json::from_slice(&fs::read(work.path().join("m/settings.json")).unwrap()).unwrap();
+    assert_eq!(written["mesher"]["default"], "block");
+    assert!(written.get("size").is_none(), "{written}");
+    work.run(&[
+        "mesh",
+        "elbow.json",
+        "again",
+        "--settings",
+        "m/settings.json",
+    ]);
+    assert_eq!(
+        fs::read(work.path().join("m/foehncraft.vtkhdf")).unwrap(),
+        fs::read(work.path().join("again/foehncraft.vtkhdf")).unwrap()
+    );
+    // the files of block.grid with the same algorithm
+    write(
+        "grid.json",
+        serde_json::json!({"topology": "elbow.json", "output": "grid",
+            "algorithm": {"kind": "elliptic", "wall_sliding": true}}),
+    );
+    work.run(&["call", "block.grid", "--input", "grid.json"]);
+    work.run(&[
+        "mesh",
+        "elbow.json",
+        "viewer",
+        "--handoff",
+        "vtu",
+        "--paraview",
+        "--gmsh",
+    ]);
+    for file in ["foehncraft.vtu", "volume.vtu", "mesh.msh", "report.json"] {
+        assert_eq!(
+            fs::read(work.path().join("grid").join(file)).unwrap(),
+            fs::read(work.path().join("viewer").join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    write(
+        "tfi.json",
+        serde_json::json!({"mesher": {"block": {"kind": "tfi"}}}),
+    );
+    let tfi = work.run(&["mesh", "elbow.json", "tfi", "--settings", "tfi.json"]);
+    assert_eq!(tfi["report"]["volume_algorithm"]["kind"], "tfi");
+    // what the topology sets is refused, naming its tool
+    write("layers.json", serde_json::json!({"layers": {"count": 3}}));
+    for (args, tool) in [
+        (&["--level", "fine"][..], "block.set_count"),
+        (&["--min-size", "0.1"][..], "block.set_count"),
+        (&["--patches", "patches.json"][..], "block.set_patch"),
+        (&["--plan"][..], "block.list"),
+        (&["--mesher", "auto"][..], "--mesher block"),
+        (&["--settings", "layers.json"][..], "block.set_count"),
+    ] {
+        let mut line = vec!["mesh", "elbow.json", "refused"];
+        line.extend_from_slice(args);
+        let error = work.fail(&line);
+        assert_eq!(error["code"], "invalid_arguments", "{args:?}");
+        assert!(
+            error["message"].as_str().unwrap().contains(tool),
+            "{args:?}: {error}"
+        );
+    }
+    assert!(!work.path().join("refused").exists());
+    let estimate = work.run(&["--check", "mesh", "elbow.json", "e"]);
+    assert_eq!(estimate["cells"], mesh["report"]["cells"], "{estimate}");
+}

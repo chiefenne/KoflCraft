@@ -936,6 +936,26 @@ pub fn generate(
     dir: &MeshDirectory,
     name: &OsStr,
 ) -> Result<Value, EngineError> {
+    generate_with(
+        file,
+        algorithm,
+        crate::handoff::HandoffFormat::Vtu,
+        crate::duct::ExtraFiles::ALL,
+        dir,
+        name,
+    )
+}
+
+/// [`generate`] with the solver mesh in `handoff` and the viewer files
+/// (`volume.vtu`, `mesh.msh`) only as `extra` asks (`kofl mesh`).
+pub fn generate_with(
+    file: &TopologyFile,
+    algorithm: &VolumeAlgorithm,
+    handoff_format: crate::handoff::HandoffFormat,
+    extra: crate::duct::ExtraFiles,
+    dir: &MeshDirectory,
+    name: &OsStr,
+) -> Result<Value, EngineError> {
     let (grid, smoothing) = grid(file, algorithm)?;
     let (mut report, handoff, structure) = validate(file, &grid)?;
     report["volume_algorithm"] = json!(algorithm);
@@ -947,36 +967,48 @@ pub fn generate(
     let mut bundle = dir
         .bundle(name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
-    if file.interfaces.is_empty() {
-        bundle
-            .stream("volume.vtu", |w| mesh_io::block::write_volume(&grid, w))
-            .map_err(fail)?;
-        bundle
-            .stream("mesh.msh", |w| {
-                mesh_io::block::write_gmsh(&grid, &handoff.patches, mesh_io::GmshVersion::V4_1, w)
-            })
-            .map_err(fail)?;
-    } else {
-        // non-conformal interfaces (BS-16): the joined polyhedral mesh
-        bundle
-            .stream("volume.vtu", |w| {
-                crate::handoff::HandoffFormat::Vtu.write(&handoff, &[], w)
-            })
-            .map_err(fail)?;
-        bundle
-            .stream("mesh.msh", |w| {
-                mesh_io::block_join::write_gmsh_joined(
-                    &grid,
-                    &handoff,
-                    mesh_io::GmshVersion::V4_1,
-                    w,
-                )
-            })
-            .map_err(fail)?;
+    if extra.paraview {
+        if file.interfaces.is_empty() {
+            bundle
+                .stream("volume.vtu", |w| mesh_io::block::write_volume(&grid, w))
+                .map_err(fail)?;
+        } else {
+            // non-conformal interfaces (BS-16): the joined polyhedral mesh
+            bundle
+                .stream("volume.vtu", |w| {
+                    crate::handoff::HandoffFormat::Vtu.write(&handoff, &[], w)
+                })
+                .map_err(fail)?;
+        }
+    }
+    if extra.gmsh {
+        if file.interfaces.is_empty() {
+            bundle
+                .stream("mesh.msh", |w| {
+                    mesh_io::block::write_gmsh(
+                        &grid,
+                        &handoff.patches,
+                        mesh_io::GmshVersion::V4_1,
+                        w,
+                    )
+                })
+                .map_err(fail)?;
+        } else {
+            bundle
+                .stream("mesh.msh", |w| {
+                    mesh_io::block_join::write_gmsh_joined(
+                        &grid,
+                        &handoff,
+                        mesh_io::GmshVersion::V4_1,
+                        w,
+                    )
+                })
+                .map_err(fail)?;
+        }
     }
     bundle
-        .stream(crate::handoff::FOEHNCRAFT_VTU, |w| {
-            crate::handoff::HandoffFormat::Vtu.write(
+        .stream(handoff_format.file_name(), |w| {
+            handoff_format.write(
                 &handoff,
                 &[("koflcraft_algorithm", algorithm_name(algorithm).to_string())],
                 w,
