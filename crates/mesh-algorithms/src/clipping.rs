@@ -3,13 +3,11 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 
-use mesh_core::geometry::{AxisAlignedBox, BoxSide, FacetId, PatchId, Plane, Vec3};
-use mesh_geometry::ConvexSurface;
+use mesh_core::geometry::{AxisAlignedBox, BoxSide, Plane, Vec3};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FaceSource {
     Boundary(BoxSide),
-    Surface { facet: FacetId, patch: PatchId },
     Bisector { other_site: usize },
     Cut,
 }
@@ -39,24 +37,6 @@ pub struct ConvexPolyhedron {
 }
 
 impl ConvexPolyhedron {
-    pub(crate) fn from_surface(surface: &ConvexSurface) -> Self {
-        Self {
-            vertices: surface.normalized_vertices().to_vec(),
-            faces: surface
-                .facets()
-                .iter()
-                .enumerate()
-                .map(|(index, facet)| Polygon {
-                    vertices: facet.triangle.vertices.to_vec(),
-                    source: FaceSource::Surface {
-                        facet: FacetId(index),
-                        patch: facet.triangle.patch,
-                    },
-                })
-                .collect(),
-        }
-    }
-
     pub fn from_box(bounds: AxisAlignedBox) -> Self {
         let min = bounds.min();
         let max = bounds.max();

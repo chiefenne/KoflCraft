@@ -462,13 +462,11 @@ impl HandoffMesh {
         Ok(mesh)
     }
 
-    /// Build from KoflCraft's canonical mesh (box and STL meshes): every
-    /// face from its owner, and boundary faces by patch
-    /// index (`BoxSide` order for boxes, the surface patch for STL).
+    /// Build from KoflCraft's canonical box mesh: every face from its
+    /// owner, and boundary faces by patch index in `BoxSide` order.
     pub fn from_mesh(mesh: &Mesh, patches: Vec<Patch>) -> Result<Self, HandoffError> {
         Self::from_mesh_with(mesh, patches, &|adjacency| match adjacency {
             FaceAdjacency::Boundary { patch, .. } => Some(patch as usize),
-            FaceAdjacency::Surface { patch, .. } => Some(patch.0),
             FaceAdjacency::Interior { .. } => None,
         })
     }

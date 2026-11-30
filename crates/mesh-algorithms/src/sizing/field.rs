@@ -12,8 +12,7 @@
 //! gradient limiting (Persson 2006) for sources given as distance fields:
 //! the limited field of a source with size `h_i` on a set `S_i` is exactly
 //! `h_i + β·dist(x, S_i)`, so no background grid is needed. Distances are
-//! Euclidean, which equals the distance through the domain for the convex
-//! domains of M2.
+//! Euclidean, not measured through the domain.
 
 use std::fmt;
 use std::sync::Arc;
@@ -110,8 +109,8 @@ pub enum Shape {
         start_radius: f64,
         end_radius: f64,
     },
-    /// Primitives with their own sizes and reaches, derived from the
-    /// surface (GRD-04); the distance is the reach distance.
+    /// Primitives with their own sizes and reaches (a shell's own sizes);
+    /// the distance is the reach distance.
     Weighted(Arc<WeightedSet>),
 }
 
@@ -225,14 +224,11 @@ fn frustum_distance(t: f64, rho: f64, length: f64, ra: f64, rb: f64) -> f64 {
 }
 
 /// Whether a source is a datum object (GRD-02), a coordinate region
-/// (GRD-03), derived from the surface (GRD-04) or a shell's own sizes.
+/// (GRD-03) or a shell's own sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
     Datum,
     Region,
-    Curvature,
-    Gap,
-    FeatureEdges,
     /// A zero-thickness shell's own sizes (SHL-01), see
     /// [`crate::shell_surface::size_items`].
     Shell,
@@ -243,9 +239,6 @@ impl SourceKind {
         match self {
             Self::Datum => "datum",
             Self::Region => "region",
-            Self::Curvature => "curvature",
-            Self::Gap => "gap",
-            Self::FeatureEdges => "feature_edges",
             Self::Shell => "shell",
         }
     }
@@ -327,7 +320,7 @@ impl SizeField {
                     || set.smallest().unwrap_or(max_size) != source.size
                 {
                     return Err(fail(
-                        "derived sizes must lie between min_size and max_size, the smallest being the size",
+                        "weighted sizes must lie between min_size and max_size, the smallest being the size",
                     ));
                 }
             }
@@ -423,20 +416,7 @@ impl SizeField {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SizingError {
     Field(String),
-    Source {
-        name: String,
-        message: String,
-    },
-    /// Rejection sampling did not place the seeds within its budget.
-    SamplingBudget {
-        placed: usize,
-        target: usize,
-    },
-    TooManySeeds {
-        target: usize,
-        limit: usize,
-    },
-    Voronoi(crate::voronoi::VoronoiError),
+    Source { name: String, message: String },
 }
 
 impl fmt::Display for SizingError {
@@ -444,16 +424,6 @@ impl fmt::Display for SizingError {
         match self {
             Self::Field(message) => write!(f, "size field: {message}"),
             Self::Source { name, message } => write!(f, "size source {name}: {message}"),
-            Self::SamplingBudget { placed, target } => write!(
-                f,
-                "seed sampling placed {placed} of {target} seeds within its budget; \
-                 the ratio of max_size to the smallest size is too large"
-            ),
-            Self::TooManySeeds { target, limit } => write!(
-                f,
-                "the size field asks for {target} seeds, more than the limit of {limit}"
-            ),
-            Self::Voronoi(error) => write!(f, "seed relaxation: {error}"),
         }
     }
 }

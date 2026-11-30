@@ -17,28 +17,20 @@ mod report;
 pub mod settings;
 pub mod sizing;
 pub mod skeleton;
-mod stl;
 
 use std::fmt;
 
 use serde::Serialize;
 
 pub use artifact::{
-    ALGORITHM, BoxBounds, BuildEvidence, MeshArtifact, MeshConfig, SCHEMA_VERSION,
-    SURFACE_ARTIFACT_VERSION, build_mesh,
+    ALGORITHM, BoxBounds, BuildEvidence, MeshArtifact, MeshConfig, SCHEMA_VERSION, build_mesh,
 };
-pub use assembly::{
-    GeneratedMesh, GenerationError, RELATIVE_WELD_TOLERANCE, generate_mesh, generate_surface_mesh,
-};
+pub use assembly::{GeneratedMesh, GenerationError, RELATIVE_WELD_TOLERANCE, generate_mesh};
 pub use export::{Export, ExportData, ExportFormat, Written, export_mesh, prepare_export};
 pub use mesh_io::{FILE_HASH, GmshVersion, MeshDirectory, file_digest};
 pub use report::{
     CellReport, DomainReport, FaceReport, MeshCheck, MeshReport, check_mesh, inspect_domain,
     mesh_report,
-};
-pub use stl::{
-    StlDomainReport, StlMeshConfig, StlPatchReport, build_stl_mesh, inspect_stl_domain,
-    stl_site_count,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

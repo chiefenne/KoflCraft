@@ -95,11 +95,35 @@ fn settings_that_cannot_build_are_refused_with_their_key() {
         {"kind": "datum", "name": "a", "shape": {"type": "point", "point": [1.0, 1.0, 0.5]}, "size": 0.05, "distance": 0.3}
     ]}});
     assert!(refused(twice).contains("two size sources"));
+    // a region is a box, slab or cylinder; frames must exist and have axes
+    let source = |extra: Value| {
+        let mut v = json!({"kind": "region", "name": "r", "size": 0.05,
+            "shape": {"type": "box", "min": [0.0, 0.0, 0.0], "max": [0.5, 0.5, 0.5]}});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    let sphere =
+        source(json!({"shape": {"type": "sphere", "centre": [0.5, 0.5, 0.5], "radius": 0.1}}));
+    assert!(refused(json!({"size": {"sources": [sphere]}})).contains("box, slab or cylinder"));
+    let nowhere = source(json!({"frame": "nowhere"}));
+    assert!(refused(json!({"size": {"sources": [nowhere]}})).contains("unknown frame"));
+    let tilted = json!({"size": {"sources": [source(json!({"frame": "f"}))],
+        "frames": [{"name": "f", "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 1.0, 0.0], "y_axis": [2.0, 2.0, 0.0]}]}});
+    assert!(refused(tilted).contains("nonparallel"));
     // unknown keys never pass silently
     assert!(serde_json::from_value::<MeshSettings>(json!({"layer": {"count": 3}})).is_err());
     assert!(
         serde_json::from_value::<MeshSettings>(json!({"mesher": {"default": "tetrahedral"}}))
             .is_err()
+    );
+    // the sizes of the removed convex STL mesher are not size sources
+    let gap = json!({"size": {"sources": [{"kind": "gap", "name": "g", "cells_across": 3}]}});
+    let e = serde_json::from_value::<MeshSettings>(gap).unwrap_err();
+    assert!(
+        e.to_string().contains("expected `datum` or `region`"),
+        "{e}"
     );
 }
 

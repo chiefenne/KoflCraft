@@ -157,10 +157,6 @@ pub enum BoxSide {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PatchId(pub usize);
 
-/// Index into the surface domain's boundary triangle table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FacetId(pub usize);
-
 impl BoxSide {
     pub const ALL: [Self; 6] = [
         Self::XMin,

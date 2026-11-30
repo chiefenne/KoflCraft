@@ -1,8 +1,7 @@
-//! Geometry-derived size sources (GRD-04): wall curvature, gaps between
-//! opposite walls, and feature edges of a closed triangulated surface.
-//!
-//! Each source becomes a set of weighted primitives (triangles or segments,
-//! each with its own size and reach). The source asks for
+//! Sizes carried by the walls of a closed triangulated surface: the wall
+//! remesh, the scaffold and the shells describe their sizes as weighted
+//! primitives (triangles or segments, each with its own size and reach).
+//! A set of them asks for
 //!
 //! h(x) = min_k [ h_k + r · max(0, dist(x, P_k) − reach_k − d) ]
 //!
@@ -11,17 +10,9 @@
 //! minimum is too. A bounding-volume hierarchy with the smallest size and the
 //! largest reach of each node prunes the minimum exactly (branch and bound).
 //!
-//! The estimators and their benchmark are in `research/grd-04-geometry-sizing.md`:
-//!
-//! - curvature: the edge-based curvature tensor of the normal cycle
-//!   (Cohen-Steiner & Morvan 2003), averaged over the smooth vertex ring of
-//!   each facet; size = angle / κ_max;
-//! - gaps: the local thickness at a wall point is the diameter of the largest
-//!   ball tangent to the wall there that the opposite walls leave free (the
-//!   medial ball of the shrinking-ball method, Ma, Bae & Choi 2012), exact in
-//!   closed form for a convex domain; size = thickness / cells across;
-//! - features: edges whose facet normals turn more than the feature angle
-//!   (the dihedral-angle rule, Botsch et al. 2010).
+//! The wall curvature is the edge-based curvature tensor of the normal cycle
+//! (Cohen-Steiner & Morvan 2003), averaged over the smooth vertex ring of
+//! each facet (`research/grd-04-geometry-sizing.md`).
 
 use mesh_core::geometry::Vec3;
 use mesh_geometry::ClosedSurface;
@@ -492,165 +483,6 @@ pub fn largest_eigenvalue(m: [f64; 6]) -> f64 {
     q + 2.0 * p * phi.cos()
 }
 
-/// How the local thickness of a gap is measured at a wall point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Thickness {
-    /// The diameter of the largest ball tangent to the wall at the point
-    /// that the opposite walls leave free (medial ball).
-    MedialBall,
-    /// The distance along the inward normal to the opposite wall (ray cast).
-    NormalRay,
-}
-
-/// Planes of a convex surface for exact thickness queries.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConvexPlanes {
-    normals: Vec<Vec3>,
-    offsets: Vec<f64>,
-}
-
-impl ConvexPlanes {
-    pub fn new(geometry: &SurfaceGeometry) -> Self {
-        let offsets = (0..geometry.triangles.len())
-            .map(|f| geometry.normals[f].dot(geometry.vertices[geometry.triangles[f][0]]))
-            .collect();
-        Self {
-            normals: geometry.normals.clone(),
-            offsets,
-        }
-    }
-
-    /// The local thickness at `p` on a wall with outward normal `n`.
-    /// Only walls facing it count: their normals make an angle above
-    /// 180° − `wedge_angle` with `n`, so walls that meet at an interior angle
-    /// below `wedge_angle` form a gap and a cube edge does not. For a convex
-    /// domain the answer is exact: the ball centred at p − r·n lies inside
-    /// every opposite half-space when r ≤ D_g / (1 − n·n_g), with D_g the
-    /// distance of p from plane g; the ray leaves through plane g at
-    /// D_g / (−n·n_g). `None` when no wall faces it.
-    pub fn thickness(&self, p: Vec3, n: Vec3, wedge_angle: f64, method: Thickness) -> Option<f64> {
-        let limit = -wedge_angle.cos();
-        let mut best = f64::INFINITY;
-        for (g, &m) in self.normals.iter().enumerate() {
-            let c = n.dot(m);
-            if c >= limit {
-                continue;
-            }
-            let d = (self.offsets[g] - m.dot(p)).max(0.0);
-            let t = match method {
-                Thickness::MedialBall => 2.0 * d / (1.0 - c),
-                Thickness::NormalRay => d / -c,
-            };
-            best = best.min(t);
-        }
-        best.is_finite().then_some(best)
-    }
-}
-
-/// Primitives of a curvature source: each facet with κ > 0 asks for
-/// `angle / κ`, clamped to `[min_size, max_size]`; facets at `max_size`
-/// are left out because they ask for nothing.
-pub fn curvature_primitives(
-    geometry: &SurfaceGeometry,
-    angle: f64,
-    feature_angle: f64,
-    min_size: f64,
-    max_size: f64,
-) -> Vec<Weighted> {
-    normal_cycle_curvature(geometry, feature_angle)
-        .into_iter()
-        .enumerate()
-        .filter(|&(_, k)| k > 0.0)
-        .map(|(f, k)| Weighted {
-            primitive: Primitive::Triangle(geometry.corners(f)),
-            size: (angle / k).clamp(min_size, max_size),
-            reach: 0.0,
-        })
-        .filter(|w| w.size < max_size)
-        .collect()
-}
-
-/// Primitives of a feature-edge source: each edge sharper than
-/// `feature_angle` asks for `size`.
-pub fn feature_primitives(
-    geometry: &SurfaceGeometry,
-    feature_angle: f64,
-    size: f64,
-) -> Vec<Weighted> {
-    geometry
-        .edges
-        .iter()
-        .filter(|e| e.angle > feature_angle)
-        .map(|e| Weighted {
-            primitive: Primitive::Segment(e.vertices.map(|v| geometry.vertices[v])),
-            size,
-            reach: 0.0,
-        })
-        .collect()
-}
-
-/// The gap source's settings.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GapOptions {
-    pub cells_across: f64,
-    pub wedge_angle: f64,
-    pub method: Thickness,
-    pub min_size: f64,
-    pub max_size: f64,
-}
-
-/// Facets are split in four until the thickness varies by at most this
-/// ratio over a piece, or the depth limit is reached.
-const GAP_RATIO: f64 = 1.1;
-const GAP_DEPTH: usize = 5;
-
-/// Primitives of a gap source: every wall piece asks for its smallest
-/// thickness / `cells_across`, held over half the thickness so the size
-/// reaches across the gap. The thickness is concave along a facet of a
-/// convex domain (a minimum of affine functions), so its minimum over a
-/// piece is at a corner: the size is exact on the corners and conservative
-/// inside.
-pub fn gap_primitives(
-    geometry: &SurfaceGeometry,
-    planes: &ConvexPlanes,
-    options: GapOptions,
-) -> Vec<Weighted> {
-    let mut out = Vec::new();
-    for f in 0..geometry.triangles.len() {
-        let n = geometry.normals[f];
-        let thickness = |p: Vec3| planes.thickness(p, n, options.wedge_angle, options.method);
-        let mut stack = vec![(geometry.corners(f), 0usize)];
-        while let Some((tri, depth)) = stack.pop() {
-            let values: Vec<Option<f64>> = tri.iter().map(|&p| thickness(p)).collect();
-            let known: Vec<f64> = values.iter().flatten().copied().collect();
-            if known.is_empty() {
-                continue;
-            }
-            let lo = known.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = known.iter().copied().fold(0.0, f64::max);
-            let uneven = known.len() < 3 || hi > GAP_RATIO * lo;
-            if uneven && depth < GAP_DEPTH {
-                let [a, b, c] = tri;
-                let (ab, bc, ca) = ((a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0);
-                stack.push(([a, ab, ca], depth + 1));
-                stack.push(([ab, b, bc], depth + 1));
-                stack.push(([ca, bc, c], depth + 1));
-                stack.push(([ab, bc, ca], depth + 1));
-                continue;
-            }
-            let size = (lo / options.cells_across).clamp(options.min_size, options.max_size);
-            if size < options.max_size {
-                out.push(Weighted {
-                    primitive: Primitive::Triangle(tri),
-                    size,
-                    reach: lo / 2.0,
-                });
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,60 +613,5 @@ mod tests {
                 .iter()
                 .all(|&k| k == 0.0)
         );
-        assert_eq!(feature_primitives(&cube, feature, 0.1).len(), 12);
-        assert_eq!(feature_primitives(&cylinder, feature, 0.1).len(), 96);
-    }
-
-    // Keep rule (SW-18): the medial-ball and ray thickness are exact on a
-    // slab and a sphere, cube edges are not gaps, and a gap source on a thin
-    // slab asks for thickness / cells across over the whole gap. A sign error
-    // in the plane distance, the wrong opposite-wall test or a missing reach
-    // breaks this.
-    #[test]
-    fn thickness_and_gap_sizes() {
-        let wedge = 45f64.to_radians();
-        let slab = cuboid(Vec3::new(1.0, 1.0, 0.1));
-        let planes = ConvexPlanes::new(&slab);
-        let top = Vec3::new(0.0, 0.0, 1.0);
-        for method in [Thickness::MedialBall, Thickness::NormalRay] {
-            for p in [Vec3::new(0.5, 0.5, 0.1), Vec3::new(0.999, 0.001, 0.1)] {
-                let t = planes.thickness(p, top, wedge, method).unwrap();
-                assert!((t - 0.1).abs() < 1e-12, "{method:?} {t}");
-            }
-        }
-        // A side wall at x = 1: the opposite wall is x = 0, not the top.
-        let t = planes
-            .thickness(
-                Vec3::new(1.0, 0.5, 0.099),
-                Vec3::new(1.0, 0.0, 0.0),
-                wedge,
-                Thickness::MedialBall,
-            )
-            .unwrap();
-        assert!((t - 1.0).abs() < 1e-12);
-        let sphere = icosphere(0.5, 2);
-        let planes_s = ConvexPlanes::new(&sphere);
-        let c = sphere.centroid(0);
-        let t = planes_s
-            .thickness(c, sphere.normals[0], wedge, Thickness::MedialBall)
-            .unwrap();
-        assert!((t - 1.0).abs() < 0.03, "{t}");
-        let options = GapOptions {
-            cells_across: 4.0,
-            wedge_angle: wedge,
-            method: Thickness::MedialBall,
-            min_size: 0.001,
-            max_size: 0.2,
-        };
-        let pieces = gap_primitives(&slab, &planes, options);
-        // Top and bottom ask for 0.025 over the gap; the sides are 1 apart.
-        let thin: Vec<_> = pieces.iter().filter(|w| w.size < 0.1).collect();
-        assert_eq!(thin.len(), 4);
-        for w in thin {
-            assert!((w.size - 0.025).abs() < 1e-12 && (w.reach - 0.05).abs() < 1e-12);
-        }
-        let set = WeightedSet::new(pieces);
-        let middle = set.envelope(Vec3::new(0.5, 0.5, 0.05), 0.3, 0.0, 0.2);
-        assert!((middle - 0.025).abs() < 1e-12);
     }
 }

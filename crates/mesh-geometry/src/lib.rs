@@ -4,11 +4,10 @@ pub mod patches;
 mod stl;
 
 pub use patches::FacetGeometry;
-pub use stl::{StlOptions, import_closed_stl, import_stl};
+pub use stl::{StlOptions, import_closed_stl};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::Deref;
 
 use mesh_core::geometry::{AxisAlignedBox, PatchId, Plane, Vec3};
 
@@ -30,7 +29,6 @@ pub struct Facet {
 }
 
 /// One connected triangular shell with paired, oppositely wound edges and positive signed volume.
-/// Convexity and geometric intersection checks belong to the conversion to `ConvexSurface`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClosedSurface {
     vertices: Vec<Vec3>,
@@ -222,96 +220,8 @@ impl ClosedSurface {
     }
 }
 
-/// A closed surface whose facets support a convex volume.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConvexSurface(ClosedSurface);
-
-impl ConvexSurface {
-    pub fn new(
-        vertices: Vec<Vec3>,
-        triangles: Vec<SurfaceTriangle>,
-        patch_names: Vec<String>,
-    ) -> Result<Self, SurfaceError> {
-        ClosedSurface::new(vertices, triangles, patch_names)?.try_into()
-    }
-
-    pub fn contains_interior(&self, point: Vec3) -> bool {
-        let point = (point - self.bounds.min()) / self.bounds.extent().max_abs_component();
-        self.facets
-            .iter()
-            .all(|facet| facet.plane.signed_distance(point) < 0.0)
-    }
-}
-
-impl Deref for ConvexSurface {
-    type Target = ClosedSurface;
-
-    fn deref(&self) -> &ClosedSurface {
-        &self.0
-    }
-}
-
-impl TryFrom<ClosedSurface> for ConvexSurface {
-    type Error = SurfaceError;
-
-    fn try_from(surface: ClosedSurface) -> Result<Self, SurfaceError> {
-        let points = surface.normalized_vertices();
-        let facets = surface.facets();
-        let origin = vertex_mean(points);
-        for (index, facet) in facets.iter().enumerate() {
-            if facet.plane.signed_distance(origin) >= 0.0
-                || points
-                    .iter()
-                    .any(|&v| facet.plane.signed_distance(v) > RELATIVE_SURFACE_TOLERANCE)
-            {
-                return Err(SurfaceError::NonConvexFacet(index));
-            }
-        }
-        for (index, facet) in facets.iter().enumerate() {
-            let a = facet.triangle.vertices.map(|id| points[id]);
-            for (other_index, other) in facets[..index].iter().enumerate() {
-                let b = other.triangle.vertices.map(|id| points[id]);
-                if facet.plane.normal().dot(other.plane.normal()) > 0.0
-                    && a.iter().all(|&p| {
-                        other.plane.signed_distance(p).abs() <= RELATIVE_SURFACE_TOLERANCE
-                    })
-                    && b.iter().all(|&p| {
-                        facet.plane.signed_distance(p).abs() <= RELATIVE_SURFACE_TOLERANCE
-                    })
-                    && coplanar_overlap(a, b, facet.plane.normal())
-                {
-                    return Err(SurfaceError::OverlappingFacets {
-                        first: other_index,
-                        second: index,
-                    });
-                }
-            }
-        }
-        Ok(Self(surface))
-    }
-}
-
 fn vertex_mean(points: &[Vec3]) -> Vec3 {
     points.iter().fold(Vec3::ZERO, |sum, &v| sum + v) / points.len() as f64
-}
-
-fn coplanar_overlap(a: [Vec3; 3], b: [Vec3; 3], normal: Vec3) -> bool {
-    for vertices in [a, b] {
-        for i in 0..3 {
-            let edge = vertices[(i + 1) % 3] - vertices[i];
-            let axis = normal.cross(edge / edge.length());
-            let ([amin, amax], [bmin, bmax]) = (projection(a, axis), projection(b, axis));
-            if amax.min(bmax) - amin.max(bmin) <= RELATIVE_SURFACE_TOLERANCE {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn projection(triangle: [Vec3; 3], axis: Vec3) -> [f64; 2] {
-    let [a, b, c] = triangle.map(|v| v.dot(axis));
-    [a.min(b).min(c), a.max(b).max(c)]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,11 +242,6 @@ pub enum SurfaceError {
     },
     Disconnected,
     InvalidVolume,
-    NonConvexFacet(usize),
-    OverlappingFacets {
-        first: usize,
-        second: usize,
-    },
     InvalidStl {
         line: Option<usize>,
         reason: &'static str,
@@ -374,12 +279,6 @@ impl fmt::Display for SurfaceError {
             Self::InvalidVolume => f.write_str(
                 "surface must enclose a positive representable volume with outward winding",
             ),
-            Self::NonConvexFacet(id) => {
-                write!(f, "surface facet {id} is not a convex supporting plane")
-            }
-            Self::OverlappingFacets { first, second } => {
-                write!(f, "surface facets {first} and {second} overlap")
-            }
             Self::InvalidStl {
                 line: Some(line),
                 reason,

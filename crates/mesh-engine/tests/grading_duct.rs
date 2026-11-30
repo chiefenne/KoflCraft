@@ -63,7 +63,7 @@ fn run(
 /// 25 %), well below the other core cells, and the report names each source
 /// with its achieved sizes. A grading that does not reach the wall remesh
 /// or the scaffold refinement leaves the zones at the background size; the
-/// convex-path tests do not run the duct mesher.
+/// unit tests of the field do not run the mesher.
 #[test]
 fn datum_and_region_refine_the_duct_core() {
     let (stl, ducts) = pipe();
@@ -93,28 +93,18 @@ fn datum_and_region_refine_the_duct_core() {
     assert!(v["volume_scaffold"]["build"].get("grading").is_none());
 }
 
-/// A derived (convex-surface) source is refused on the duct path, with the reason.
+/// A size of the removed convex STL mesher (curvature, gap, feature edges)
+/// is refused, naming the kinds there are.
 #[test]
-fn derived_sources_are_refused_on_the_duct_path() {
+fn only_datum_and_region_sources_exist() {
     let (stl, ducts) = pipe();
     let (plan, _) = duct::setup(&stl, &ducts, options()).unwrap();
     let mut v = serde_json::to_value(&plan).unwrap();
     v["volume_scaffold"]["build"]["grading"] =
         serde_json::json!({"sources": [{"kind": "gap", "name": "g", "cells_across": 3}]});
-    let plan: duct::Partition = serde_json::from_value(v).unwrap();
-    let dir = std::env::temp_dir().join(format!("kofl-grading-{}-derived", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let d = MeshDirectory::open(&dir).unwrap();
-    let e = duct::generate(
-        &stl,
-        &ducts,
-        &plan,
-        &d,
-        std::ffi::OsStr::new("m"),
-        mesh_engine::handoff::HandoffFormat::Vtu,
-    )
-    .unwrap_err();
-    assert!(e.message.contains("only datum and region"), "{e}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let e = serde_json::from_value::<duct::Partition>(v).err().unwrap();
+    assert!(
+        e.to_string().contains("expected `datum` or `region`"),
+        "{e}"
+    );
 }

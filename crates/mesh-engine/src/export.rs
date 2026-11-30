@@ -2,15 +2,15 @@ use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::str::FromStr;
 
+use mesh_core::geometry::AxisAlignedBox;
 use mesh_core::geometry::BoxSide;
 use mesh_core::mesh::Mesh;
 use mesh_io::handoff::{
-    HandoffMesh, POLYMESH_FILES, PatchRole, patches_from_names, write_polymesh, write_polymesh_file,
+    HandoffMesh, POLYMESH_FILES, patches_from_names, write_polymesh, write_polymesh_file,
 };
-use mesh_io::{ExportError, GmshVersion, StreamError, write_gmsh_domain, write_vtu_domain};
-use mesh_quality::{MeshDomain, validate_domain};
+use mesh_io::{ExportError, GmshVersion, StreamError, write_gmsh, write_vtu};
+use mesh_quality::validate_mesh;
 
-use crate::artifact::ArtifactDomain;
 use crate::handoff::HandoffFormat;
 use crate::{EngineError, ErrorCode, MeshArtifact, MeshDirectory};
 
@@ -71,7 +71,7 @@ pub enum Written {
 /// gathered by [`Export::to_memory`].
 pub struct Export {
     format: ExportFormat,
-    domain: ArtifactDomain,
+    domain: AxisAlignedBox,
     mesh: Mesh,
     /// The face-based mesh of the FoehnCraft and OpenFOAM formats.
     handoff: Option<HandoffMesh>,
@@ -95,9 +95,9 @@ pub fn prepare_export(
 ) -> Result<Export, EngineError> {
     let (domain, mesh) = artifact.verified_connectivity()?;
     let handoff = match format {
-        ExportFormat::FoehnCraft | ExportFormat::FoehnCraftVtkhdf | ExportFormat::OpenFoam => Some(
-            artifact_handoff(domain.as_domain(), &mesh, artifact.patch_roles())?,
-        ),
+        ExportFormat::FoehnCraft | ExportFormat::FoehnCraftVtkhdf | ExportFormat::OpenFoam => {
+            Some(artifact_handoff(domain, &mesh)?)
+        }
         ExportFormat::Vtu | ExportFormat::Gmsh(_) => None,
     };
     let build = artifact.build();
@@ -198,12 +198,9 @@ impl Export {
                 Err(e)
             }
         };
-        let domain = self.domain.as_domain();
         match self.format {
-            ExportFormat::Vtu => keep(write_vtu_domain(domain, &self.mesh, out)),
-            ExportFormat::Gmsh(version) => {
-                keep(write_gmsh_domain(domain, &self.mesh, version, out))
-            }
+            ExportFormat::Vtu => keep(write_vtu(self.domain, &self.mesh, out)),
+            ExportFormat::Gmsh(version) => keep(write_gmsh(self.domain, &self.mesh, version, out)),
             ExportFormat::FoehnCraft | ExportFormat::FoehnCraftVtkhdf => {
                 let handoff_format = if self.format == ExportFormat::FoehnCraft {
                     HandoffFormat::Vtu
@@ -222,25 +219,12 @@ impl Export {
     }
 }
 
-/// The hand-off mesh; patch roles from a patch map replace the roles the
-/// names suggest (BC-04).
-fn artifact_handoff(
-    domain: MeshDomain<'_>,
-    mesh: &Mesh,
-    roles: Option<&[PatchRole]>,
-) -> Result<HandoffMesh, EngineError> {
-    validate_domain(domain, mesh).map_err(|e| EngineError::new(ErrorCode::ValidationFailed, e))?;
-    let names: Vec<String> = match domain {
-        MeshDomain::Box(_) => BoxSide::ALL.iter().map(|s| s.name().to_string()).collect(),
-        MeshDomain::Surface(surface) => surface.patch_names().to_vec(),
-    };
-    let mut patches = patches_from_names(&names);
-    if let Some(roles) = roles {
-        for (patch, role) in patches.iter_mut().zip(roles) {
-            patch.role = *role;
-        }
-    }
-    HandoffMesh::from_mesh(mesh, patches)
+/// The hand-off mesh of a box: its six sides, with the roles their names
+/// suggest.
+fn artifact_handoff(domain: AxisAlignedBox, mesh: &Mesh) -> Result<HandoffMesh, EngineError> {
+    validate_mesh(domain, mesh).map_err(|e| EngineError::new(ErrorCode::ValidationFailed, e))?;
+    let names: Vec<String> = BoxSide::ALL.iter().map(|s| s.name().to_string()).collect();
+    HandoffMesh::from_mesh(mesh, patches_from_names(&names))
         .map_err(|e| EngineError::new(ErrorCode::InvalidConnectivity, e))
 }
 

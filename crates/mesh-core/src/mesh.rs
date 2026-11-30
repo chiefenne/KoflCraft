@@ -2,40 +2,27 @@
 
 use std::fmt;
 
-use crate::geometry::{BoxSide, FacetId, PatchId, Vec3};
+use crate::geometry::{BoxSide, Vec3};
 
 /// A face is stored once, with its vertices wound outward from its owner.
 /// The neighbour sees the reverse winding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FaceAdjacency {
-    Interior {
-        owner: usize,
-        neighbour: usize,
-    },
-    Boundary {
-        owner: usize,
-        patch: BoxSide,
-    },
-    Surface {
-        owner: usize,
-        patch: PatchId,
-        facet: FacetId,
-    },
+    Interior { owner: usize, neighbour: usize },
+    Boundary { owner: usize, patch: BoxSide },
 }
 
 impl FaceAdjacency {
     pub fn owner(self) -> usize {
         match self {
-            Self::Interior { owner, .. }
-            | Self::Boundary { owner, .. }
-            | Self::Surface { owner, .. } => owner,
+            Self::Interior { owner, .. } | Self::Boundary { owner, .. } => owner,
         }
     }
 
     pub fn neighbour(self) -> Option<usize> {
         match self {
             Self::Interior { neighbour, .. } => Some(neighbour),
-            Self::Boundary { .. } | Self::Surface { .. } => None,
+            Self::Boundary { .. } => None,
         }
     }
 }

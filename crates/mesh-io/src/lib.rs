@@ -12,7 +12,7 @@ pub mod viewer;
 pub mod vtkhdf;
 
 pub use directory::{BLOCK, Bundle, Content, FILE_HASH, MeshDirectory, StreamError, file_digest};
-pub use gmsh::{write_gmsh, write_gmsh_domain};
+pub use gmsh::write_gmsh;
 pub use msh::GmshVersion;
 
 use std::collections::BTreeSet;
@@ -21,7 +21,7 @@ use std::io::{self, Write};
 
 use mesh_core::geometry::{AxisAlignedBox, BoxSide, Vec3};
 use mesh_core::mesh::{FaceAdjacency, Mesh};
-use mesh_quality::{MeshDomain, ValidationError, validate_domain, validate_mesh};
+use mesh_quality::{ValidationError, validate_mesh};
 
 /// The five output streams for an OpenFOAM `constant/polyMesh` directory.
 pub struct PolyMeshWriters<'a> {
@@ -94,7 +94,6 @@ fn serialize_openfoam(mesh: &Mesh, out: PolyMeshWriters<'_>) -> io::Result<()> {
             FaceAdjacency::Boundary { patch, .. } => {
                 patches[patch as usize].push(face);
             }
-            FaceAdjacency::Surface { .. } => unreachable!("box validation checks boundary labels"),
         }
     }
     internal.sort_unstable();
@@ -156,15 +155,7 @@ pub fn write_vtu(
     mesh: &Mesh,
     out: &mut dyn Write,
 ) -> Result<(), ExportError> {
-    write_vtu_domain(MeshDomain::Box(domain), mesh, out)
-}
-
-pub fn write_vtu_domain(
-    domain: MeshDomain<'_>,
-    mesh: &Mesh,
-    out: &mut dyn Write,
-) -> Result<(), ExportError> {
-    validate_domain(domain, mesh).map_err(ExportError::Validation)?;
+    validate_mesh(domain, mesh).map_err(ExportError::Validation)?;
     serialize_vtu(mesh, out).map_err(ExportError::Io)
 }
 

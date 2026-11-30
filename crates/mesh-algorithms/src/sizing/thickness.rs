@@ -13,8 +13,7 @@
 //! r = |q − p|² / (2 (q − p)·u). Here the closest point is exact on the
 //! triangles (a bounding-volume hierarchy), not on point samples.
 //!
-//! Only opposite walls count, as for the convex gap source of
-//! `sizing::surface`: a facet stops the ball when its normal makes an angle
+//! Only opposite walls count: a facet stops the ball when its normal makes an angle
 //! above 180° − `wedge_angle` with n. Without this rule the thickness would
 //! collapse to zero at every sharp edge (the local feature size does), and
 //! the facets of a curved wall next to p would stop the ball early.

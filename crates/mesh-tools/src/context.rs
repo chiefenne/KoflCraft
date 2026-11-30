@@ -15,7 +15,6 @@ use crate::diag::Diagnostic;
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub max_sites: usize,
-    pub max_surface_facets: usize,
     pub max_file_bytes: usize,
     pub max_duct_facets: usize,
     pub max_duct_layers: usize,
@@ -39,7 +38,6 @@ impl Limits {
     pub fn mcp() -> Self {
         Self {
             max_sites: 20_000,
-            max_surface_facets: 2048,
             max_file_bytes: 8 * 1024 * 1024,
             max_duct_facets: 100_000,
             max_duct_layers: 4,

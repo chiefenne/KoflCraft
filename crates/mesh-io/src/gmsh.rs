@@ -3,8 +3,7 @@ use std::io::Write;
 use mesh_core::geometry::{AxisAlignedBox, BoxSide, Vec3};
 use mesh_core::mesh::{FaceAdjacency, Mesh};
 use mesh_quality::{
-    MeshDomain, MeshMetrics, RELATIVE_CONSERVATION_TOLERANCE, RELATIVE_GEOMETRY_TOLERANCE,
-    validate_domain,
+    MeshMetrics, RELATIVE_CONSERVATION_TOLERANCE, RELATIVE_GEOMETRY_TOLERANCE, validate_mesh,
 };
 
 use crate::ExportError;
@@ -18,22 +17,10 @@ pub fn write_gmsh(
     version: GmshVersion,
     out: &mut dyn Write,
 ) -> Result<(), ExportError> {
-    write_gmsh_domain(MeshDomain::Box(domain), mesh, version, out)
-}
-
-pub fn write_gmsh_domain(
-    domain: MeshDomain<'_>,
-    mesh: &Mesh,
-    version: GmshVersion,
-    out: &mut dyn Write,
-) -> Result<(), ExportError> {
-    let metrics = validate_domain(domain, mesh).map_err(ExportError::Validation)?;
-    let patch_names: Vec<_> = match domain {
-        MeshDomain::Box(_) => BoxSide::ALL.into_iter().map(BoxSide::name).collect(),
-        MeshDomain::Surface(surface) => surface.patch_names().iter().map(String::as_str).collect(),
-    };
+    let metrics = validate_mesh(domain, mesh).map_err(ExportError::Validation)?;
+    let patch_names: Vec<_> = BoxSide::ALL.into_iter().map(BoxSide::name).collect();
     let mut points = mesh.vertices().to_vec();
-    let scale = domain.bounds().extent().max_abs_component();
+    let scale = domain.extent().max_abs_component();
     let triangles = triangulate_faces(mesh, &metrics, &mut points, scale);
     let cell_centres = points.len();
     points.extend(metrics.cells.iter().map(|cell| cell.centroid));
@@ -67,7 +54,6 @@ pub fn write_gmsh_domain(
                     FaceAdjacency::Boundary { patch, .. } => {
                         boundary.push((patch as usize, [a, b, c]))
                     }
-                    FaceAdjacency::Surface { patch, .. } => boundary.push((patch.0, [a, b, c])),
                     FaceAdjacency::Interior { .. } => {}
                 }
             }
