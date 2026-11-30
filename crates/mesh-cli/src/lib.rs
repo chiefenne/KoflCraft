@@ -22,6 +22,9 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
+  kofl mesh GEOMETRY.stl NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
+            [--level coarse|medium|fine] [--min-size X] [--max-size X]
+            [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl generate-duct SURFACE.stl PATCHES.json PARTITION.json bulk|layered|polyhedral NEW_OUTPUT_DIR [--handoff vtu|vtkhdf]
@@ -34,6 +37,11 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl export ARTIFACT.json vtu|gmsh|gmsh-2.2|foehncraft|foehncraft-vtkhdf OUTPUT
   kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
 
+`kofl mesh` builds every mesh from a geometry and a settings file
+(`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
+writes the solver mesh, report.json, mesh-evidence.json and the
+settings it used (every choice filled in) as settings.json; --paraview
+and --gmsh add the viewer files.
 A bundle hands its mesh to FoehnCraft as the blocked binary
 foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
 `--check` prints the estimate of a build command (`mesh.estimate`:
@@ -211,6 +219,9 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
                 json!({ "script": text(script)?, "keep_going": true }),
             )
         }
+        ("mesh", [geometry, output, flags @ ..]) => {
+            C("mesh.build", mesh_input(geometry, output, flags)?)
+        }
         ("inspect", [config]) => C("domain.inspect", json!({ "config": read_json(config)? })),
         ("generate", [config, artifact]) => C(
             "mesh.generate",
@@ -262,4 +273,49 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         input["handoff"] = json!(format);
     }
     Ok(request)
+}
+
+/// The input of `mesh.build` from `kofl mesh GEOMETRY OUT [flags]`.
+fn mesh_input(
+    geometry: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "geometry": text(geometry)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, tail @ ..] = rest {
+        let flag = text(flag)?;
+        let (key, value, tail) = match (flag, tail) {
+            ("--paraview", _) => ("paraview", json!(true), tail),
+            ("--gmsh", _) => ("gmsh", json!(true), tail),
+            (_, [value, tail @ ..]) => {
+                let value = text(value)?;
+                let number = || {
+                    value.parse::<f64>().map(|v| json!(v)).map_err(|_| {
+                        Diagnostic::new("invalid_arguments", format!("{value} is not a number"))
+                    })
+                };
+                let (key, value) = match flag {
+                    "--settings" => ("settings", json!(value)),
+                    "--patches" => ("patches", json!(value)),
+                    "--level" => ("level", json!(value)),
+                    "--min-size" => ("min_size", number()?),
+                    "--max-size" => ("max_size", number()?),
+                    "--handoff" => ("handoff", json!(value)),
+                    _ => return Err(usage()),
+                };
+                (key, value, tail)
+            }
+            _ => return Err(usage()),
+        };
+        if input.get(key).is_some() {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!("{flag} given twice"),
+            ));
+        }
+        input[key] = value;
+        rest = tail;
+    }
+    Ok(input)
 }

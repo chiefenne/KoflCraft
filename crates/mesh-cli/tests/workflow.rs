@@ -1114,3 +1114,164 @@ fn hex_core_fills_the_furnace_bulk_with_cubes() {
     let walls = report["patch_areas"]["walls"].as_f64().unwrap();
     assert!(walls > 0.);
 }
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// Keep rule (SW-18). Invariant: `kofl mesh` is the one meshing command
+/// and builds exactly what the old polyhedral route built: at `--level
+/// fine` its partition (and so every file) equals `mesh.setup_duct` with
+/// the defaults plus `generate-duct … polyhedral`, and the settings.json it
+/// writes, every choice filled in, builds the same mesh again. A resolver
+/// that drops or renames a setting (sizes, layers, core, scaffold keys)
+/// changes the partition digest; no other test compares the two routes.
+#[test]
+fn kofl_mesh_equals_the_polyhedral_route_and_its_settings_rebuild_it() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
+    let work = WorkDirectory::new();
+    fs::copy(fixture.join("elbow.stl"), work.path().join("elbow.stl")).unwrap();
+    fs::copy(
+        fixture.join("patches.json"),
+        work.path().join("patches.json"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("setup.json"),
+        r#"{"surface": "elbow.stl", "patches": "patches.json", "output": "partition.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "mesh.setup_duct", "--input", "setup.json"]);
+    let old = work.run(&[
+        "generate-duct",
+        "elbow.stl",
+        "patches.json",
+        "partition.json",
+        "polyhedral",
+        "old",
+    ]);
+    // the patch map beside the STL is found by its digest
+    let fine = work.run(&[
+        "mesh",
+        "elbow.stl",
+        "fine",
+        "--level",
+        "fine",
+        "--paraview",
+        "--gmsh",
+    ]);
+    assert_eq!(fine["patches"], "patches.json");
+    assert_eq!(
+        fine["report"]["config_sha256"],
+        old["report"]["config_sha256"]
+    );
+    for file in ["volume.vtu", "walls.vtu", "mesh.msh", "foehncraft.vtkhdf"] {
+        assert_eq!(
+            fs::read(work.path().join("fine").join(file)).unwrap(),
+            fs::read(work.path().join("old").join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    // the default level is coarse: sizes twice those of fine; the bundle
+    // holds the solver mesh and the JSON files only (maintainer,
+    // 2026-11-30: ParaView and Gmsh files on request)
+    let coarse = work.run(&["mesh", "elbow.stl", "coarse"]);
+    let mut files: Vec<String> = fs::read_dir(work.path().join("coarse"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "foehncraft.vtkhdf",
+            "mesh-evidence.json",
+            "report.json",
+            "settings.json"
+        ]
+    );
+    let settings = read_json(&work.path().join("coarse/settings.json"));
+    assert_eq!(settings["format"], "koflcraft.mesh-settings");
+    assert_eq!(settings["size"]["level"], "coarse");
+    assert_eq!(settings["mesher"]["default"], "polyhedral");
+    let fine_settings = read_json(&work.path().join("fine/settings.json"));
+    let ratio =
+        settings["size"]["max"].as_f64().unwrap() / fine_settings["size"]["max"].as_f64().unwrap();
+    assert!((ratio - 2.0).abs() < 0.02, "{ratio}");
+    assert!(
+        coarse["report"]["polyhedra"].as_i64().unwrap()
+            < fine["report"]["polyhedra"].as_i64().unwrap() / 2
+    );
+    let again = work.run(&[
+        "mesh",
+        "elbow.stl",
+        "again",
+        "--settings",
+        "coarse/settings.json",
+    ]);
+    assert_eq!(
+        again["report"]["config_sha256"],
+        coarse["report"]["config_sha256"]
+    );
+    assert_eq!(
+        read_json(&work.path().join("again/settings.json")),
+        settings
+    );
+    let evidence = read_json(&work.path().join("coarse/mesh-evidence.json"));
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
+}
+
+/// Keep rule (SW-18). Invariant: a closed domain without any opening (a
+/// cavity) is meshed with sizes from the domain itself (3 V / A, half the
+/// side of a cube), and patches without a role are refused with the fix
+/// named. Before, setup refused a map without an inlet or outlet, and no
+/// route but the convex one meshed a closed domain.
+#[test]
+fn kofl_mesh_sizes_a_closed_cavity_from_the_domain() {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("box.stl"),
+        include_bytes!("../../../test-fixtures/unit-box.stl"),
+    )
+    .unwrap();
+    // the box's solids are named west inlet, …, floor and ceiling
+    let error = work.fail(&["mesh", "box.stl", "named"]);
+    assert_eq!(error["code"], "invalid_patch_map");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("floor, ceiling"), "{message}");
+    assert!(message.contains("patch.set_role"), "{message}");
+    fs::write(
+        work.path().join("init.json"),
+        r#"{"surface": "box.stl", "output": "solids.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "patch.init", "--input", "init.json"]);
+    let mut map = read_json(&work.path().join("solids.json"));
+    let facets = map["facet_count"].as_u64().unwrap() as usize;
+    map["patches"] = serde_json::json!([{"name": "walls", "role": "wall"}]);
+    map["facet_patch"] = serde_json::json!(vec![0; facets]);
+    fs::write(
+        work.path().join("walls.json"),
+        serde_json::to_vec(&map).unwrap(),
+    )
+    .unwrap();
+    let out = work.run(&["mesh", "box.stl", "closed", "--patches", "walls.json"]);
+    assert_eq!(out["size_basis"]["length"], 0.5);
+    assert!(
+        out["size_basis"]["from"]
+            .as_str()
+            .unwrap()
+            .contains("no opening")
+    );
+    let report = &out["report"];
+    assert!((report["volume"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+    assert!(report["layer_polyhedra"].as_i64().unwrap() > 0);
+    let evidence = read_json(&work.path().join("closed/mesh-evidence.json"));
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
+    // flags are checked before anything is built
+    let error = work.fail(&["mesh", "box.stl", "x", "--level", "huge"]);
+    assert!(error["message"].as_str().unwrap().contains("coarse"));
+    let error = work.fail(&["mesh", "box.stl", "x", "--min-size", "two"]);
+    assert_eq!(error["code"], "invalid_arguments");
+    assert!(!work.path().join("x").exists());
+}

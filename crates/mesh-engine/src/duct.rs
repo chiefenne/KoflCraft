@@ -120,12 +120,12 @@ pub struct ScaffoldConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sha256: Option<String>,
+    pub(crate) sha256: Option<String>,
     /// Build the scaffold in Rust from the STL: remesh the wall onto it to a
     /// chord tolerance, then tetrahedralize and refine the interior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<ScaffoldBuild>,
-    max_relative_geometry_error: f64,
+    pub(crate) max_relative_geometry_error: f64,
     /// Largest allowed sampled distance between the scaffold wall and the
     /// STL wall, both ways, in model units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,6 +399,23 @@ pub enum Mode {
     Polyhedral,
 }
 
+/// The viewer files a bundle holds beside the solver mesh and the JSON
+/// files: the ParaView files (`volume.vtu`, one VTU per patch group and
+/// `mesh.vtm`) and the Gmsh `mesh.msh`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtraFiles {
+    pub paraview: bool,
+    pub gmsh: bool,
+}
+
+impl ExtraFiles {
+    /// Every file, as `generate-duct` writes them.
+    pub const ALL: Self = Self {
+        paraview: true,
+        gmsh: true,
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
     data: &[u8],
@@ -409,6 +426,33 @@ pub fn generate(
     dir: &MeshDirectory,
     name: &OsStr,
     handoff_format: HandoffFormat,
+) -> Result<Value, EngineError> {
+    generate_with(
+        data,
+        patch_map,
+        plan,
+        mode,
+        scaffold_data,
+        dir,
+        name,
+        handoff_format,
+        ExtraFiles::ALL,
+    )
+}
+
+/// [`generate`] with only the `extra` viewer files beside the solver mesh,
+/// `report.json` and `mesh-evidence.json`.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with(
+    data: &[u8],
+    patch_map: &PatchMap,
+    plan: &Partition,
+    mode: Mode,
+    scaffold_data: Option<&[u8]>,
+    dir: &MeshDirectory,
+    name: &OsStr,
+    handoff_format: HandoffFormat,
+    extra: ExtraFiles,
 ) -> Result<Value, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let start = Instant::now();
@@ -849,30 +893,37 @@ pub fn generate(
         .bundle(name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
     let mesh_ref = &mesh;
-    let mut files: Vec<(&str, mesh_io::Content<'_>)> = vec![
-        (
+    let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
+    if extra.paraview {
+        files.push((
             "volume.vtu",
             Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(mesh_ref, w)),
-        ),
-        (
+        ));
+    }
+    if extra.gmsh {
+        files.push((
             "mesh.msh",
             Box::new(move |w: &mut dyn std::io::Write| {
                 mesh_io::duct::gmsh(mesh_ref, mesh_io::GmshVersion::V4_1, w)
             }),
-        ),
-        (
+        ));
+    }
+    if extra.paraview {
+        files.push((
             "mesh.vtm",
             Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::channel::MULTIBLOCK)),
-        ),
-    ];
-    for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
-        .into_iter()
-        .enumerate()
-    {
-        files.push((
-            file,
-            Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::patch(mesh_ref, i + 1, w)),
         ));
+        for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
+            .into_iter()
+            .enumerate()
+        {
+            files.push((
+                file,
+                Box::new(move |w: &mut dyn std::io::Write| {
+                    mesh_io::duct::patch(mesh_ref, i + 1, w)
+                }),
+            ));
+        }
     }
     let report_bytes = &report_json;
     files.push((
@@ -1242,12 +1293,21 @@ pub fn setup(
         .filter(|((_, role), a)| role != "wall" && **a > 0.)
         .map(|(_, &a)| a)
         .fold(f64::INFINITY, f64::min);
-    if !smallest.is_finite() {
-        return Err(invalid(
-            "setup sizes the mesh from the smallest inlet or outlet; the map has none",
-        ));
-    }
-    let r = (smallest / std::f64::consts::PI).sqrt();
+    // Without an opening (a closed cavity) the length is 3 V / A, the
+    // radius of a sphere and half the side of a cube: the same cells across
+    // the domain as across a pipe of that radius.
+    let r = if smallest.is_finite() {
+        (smallest / std::f64::consts::PI).sqrt()
+    } else {
+        let area: f64 = areas.iter().sum();
+        let volume = surface.volume();
+        if !(area > 0.0 && volume > 0.0) {
+            return Err(invalid(
+                "setup sizes the mesh from the smallest opening or the domain's volume and area; both are zero",
+            ));
+        }
+        3.0 * volume / area
+    };
     let h = r * k;
     let layers = options.layers.unwrap_or(3);
     let first_thickness = options.first_thickness.unwrap_or(h / 312.5);

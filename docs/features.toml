@@ -15,6 +15,21 @@
 # in CI (for example the acceptance runner).
 
 [[feature]]
+id = "mesh-command"
+title = "One meshing command: `kofl mesh` and `mesh.build` with one settings file (AG-22)"
+requirements = ["AG-22"]
+grade = "partial"
+how = "On the elbow `kofl mesh --level fine` gives the partition and every file of `mesh.setup_duct` plus `generate-duct … polyhedral` byte for byte; the settings.json a build writes resolves to the same partition and rebuilds the same mesh, also with every section set (sizes, sources, layers, core, shells, output, advanced); a closed box without openings is sized from 3 V / A; patches without a role, bad keys and values are refused with the key named; the default bundle holds only the solver mesh and the JSON files"
+tests = [
+  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_equals_the_polyhedral_route_and_its_settings_rebuild_it",
+  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_sizes_a_closed_cavity_from_the_domain",
+  "crates/mesh-engine/tests/settings.rs::written_settings_resolve_to_the_same_partition",
+  "crates/mesh-engine/tests/settings.rs::settings_that_cannot_build_are_refused_with_their_key",
+]
+commands = []
+gaps = "Closed STL and the polyhedral mesher only: MurmelCraft surface files, `mesher.default: auto` (hexahedra where a sweep fits), `--plan` with per-region choice and block topologies follow; the old build commands still exist until they are removed"
+
+[[feature]]
 id = "m1-box"
 title = "M1 box clipped Voronoi, validation, VTU and Gmsh export, CLI and MCP"
 requirements = ["M1-01", "M1-11"]
