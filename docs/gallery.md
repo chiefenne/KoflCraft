@@ -20,7 +20,7 @@ number.
 | Page | What it covers | Examples |
 |---|---|---|
 | [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), elliptic smoothing with wall sliding, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b |
-| [Polyhedral and layered meshes](gallery/polyhedral.md) | Voronoi and median-dual meshes: a box, a channel, analytic sweeps, a convex STL with a size field, an elbow in three modes, the Manifold duct (by hand and from a bare STL), FoehnCraft's furnace with one and seven tubes, yielding layers, a hex core, and a pipe with a baffle, a plate and a probe made tool by tool | M1, M1b, M1c, M2, M3, 26, 30, 57, 57b, 60, 70 |
+| [Polyhedral and layered meshes](gallery/polyhedral.md) | Voronoi and median-dual meshes: a box, a box STL with local sizes, an elbow polyhedral and with `--mesher auto`, the Manifold duct (by hand and from a bare STL), FoehnCraft's furnace with one and seven tubes, yielding layers, a hex core, and a pipe with a baffle, a plate and a probe made tool by tool | M1, M2, M3, 26, 30, 57, 57b, 60, 70 |
 | [README slideshow](gallery/readme-tour.md) | the Manifold duct (polyhedral core, prism layers) as still images with captions | — |
 
 ## All examples by number
@@ -28,10 +28,8 @@ number.
 | # | Example | Page |
 |---|---|---|
 | M1 | [Four Voronoi cells in a box](gallery/polyhedral.md#box) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
-| M1b | [A layered channel](gallery/polyhedral.md#channel) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
-| M1c | [A graded pipe and block](gallery/polyhedral.md#sweep) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
-| M2 | [A convex STL with a size field](gallery/polyhedral.md#convex-stl) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
-| M3 | [One elbow, three modes](gallery/polyhedral.md#elbow) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
+| M2 | [A box STL with local sizes](gallery/polyhedral.md#box-sizes) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
+| M3 | [The elbow, polyhedral and auto](gallery/polyhedral.md#elbow) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
 | 26 | [The Manifold duct](gallery/polyhedral.md#manifold) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
 | 30 | [From a bare STL](gallery/polyhedral.md#bare-stl) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
 | 37 | [A channel with two-sided wall clustering](gallery/block.md#channel) | [Block-structured meshes](gallery/block.md) |

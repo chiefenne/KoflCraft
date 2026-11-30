@@ -30,52 +30,41 @@ SCRIPTS = {
 kofl generate test-fixtures/box-4.json out/box.json
 kofl export out/box.json vtu out/box.vtu
 """,
-    "channel": """
-kofl generate-channel test-fixtures/straight-channel.json out/channel --handoff vtu
-""",
-    "sweep": """
-kofl generate-sweep test-fixtures/analytic/pipe.json out/sweep-pipe --handoff vtu
-kofl generate-sweep test-fixtures/analytic/block.json out/sweep-block --handoff vtu
-""",
-    "convex-stl": """
-kofl generate-stl test-fixtures/unit-box.stl test-fixtures/stl-size-field.json out/stl.json
-kofl export out/stl.json vtu out/stl.vtu
+    "box-sizes": """
+B=examples/gallery/polyhedral/box-sizes
+kofl mesh test-fixtures/unit-box.stl out/box-sizes --patches $B/patches.json --settings $B/settings.json --handoff vtu
 """,
     "elbow": """
 E=test-fixtures/elbow
-kofl generate-duct $E/elbow.stl $E/patches.json $E/partition.json bulk out/elbow-bulk --handoff vtu
-kofl generate-duct $E/elbow.stl $E/patches.json $E/partition.json layered out/elbow-layered --handoff vtu
-kofl generate-duct $E/elbow.stl $E/patches.json $E/partition.json polyhedral out/elbow-polyhedral --handoff vtu
+kofl mesh $E/elbow.stl out/elbow --level fine --handoff vtu
+kofl mesh $E/elbow.stl out/elbow-auto --mesher auto --handoff vtu
 """,
     "manifold": """
 M=test-fixtures/manifold
-kofl generate-duct $M/manifold.stl $M/patches.json $M/partition.json polyhedral out/manifold --handoff vtu
+kofl mesh $M/manifold.stl out/manifold --patches $M/patches.json --settings $M/settings.json --handoff vtu
 """,
     "bare-stl": """
 mkdir -p out/bare && cp test-fixtures/manifold/manifold.stl out/bare/ && cd out/bare
 echo '{"surface": "manifold.stl", "output": "ports.json"}' > detect.json
 kofl call patch.detect_ports --input detect.json
-echo '{"surface": "manifold.stl", "patches": "ports.json", "output": "partition.json", "size_factor": 2}' > setup.json
-kofl call mesh.setup_duct --input setup.json
-kofl generate-duct manifold.stl ports.json partition.json polyhedral mesh --handoff vtu
+kofl mesh manifold.stl mesh --patches ports.json --handoff vtu
 """,
     "furnace": """
 F=test-fixtures/furnace
-kofl generate-duct $F/furnace.stl $F/furnace.patches.json $F/partition.json polyhedral out/furnace --handoff vtu
+kofl mesh $F/furnace.stl out/furnace --patches $F/furnace.patches.json --settings $F/settings.json --handoff vtu
 """,
     "furnace-variants": """
 F=test-fixtures/furnace V=examples/gallery/polyhedral/furnace-variants
-kofl generate-duct $F/furnace.stl $F/furnace.patches.json $V/partition-yield.json polyhedral out/furnace-yield --handoff vtu
-kofl generate-duct $F/furnace.stl $F/furnace.patches.json $V/partition-hex-core.json polyhedral out/furnace-hex-core --handoff vtu
+kofl mesh $F/furnace.stl out/furnace-yield --patches $F/furnace.patches.json --settings $V/settings-yield.json --handoff vtu
+kofl mesh $F/furnace.stl out/furnace-hex-core --patches $F/furnace.patches.json --settings $V/settings-hex-core.json --handoff vtu
 """,
     "furnace-7": """
 mkdir -p out/furnace-7-input && cd out/furnace-7-input
 sed 's/"Mesh.MeshSizeFromCurvature", 24/"Mesh.MeshSizeFromCurvature", 48/' \\
   ../../test-fixtures/furnace/make_furnace.py > make_furnace7.py
 python3 make_furnace7.py furnace-7.stl 7
-python3 ../../examples/gallery/polyhedral/furnace-7/set_sha256.py furnace-7.stl \\
-  ../../examples/gallery/polyhedral/furnace-7/partition-7.json partition-7.json
-kofl generate-duct furnace-7.stl furnace-7.patches.json partition-7.json polyhedral ../furnace-7 --handoff vtu
+kofl mesh furnace-7.stl ../furnace-7 --patches furnace-7.patches.json \\
+  --settings ../../examples/gallery/polyhedral/furnace-7/settings-7.json --handoff vtu
 """,
     "pipe-shells": """
 mkdir -p out/pipe-shells && cp examples/gallery/polyhedral/pipe-shells/* out/pipe-shells/ && cd out/pipe-shells
@@ -86,11 +75,10 @@ kofl call patch.rename --input name-out.json      # opening_2 -> outlet
 kofl call patch.set_role --input role-in.json
 kofl call patch.set_role --input role-out.json    # -> patches.json
 kofl call bc.skeleton --input skeleton.json       # -> case.toml for FoehnCraft
-kofl call mesh.setup_duct --input setup.json      # -> partition.json
-kofl call shell.add --input baffle.json           # -> partition-1.json
-kofl call shell.add --input plate.json            # -> partition-2.json
-kofl call grading.add --input probe.json          # -> partition-3.json
-kofl generate-duct pipe.stl patches.json partition-3.json polyhedral mesh --handoff vtu
+kofl call shell.add --input baffle.json           # -> settings-1.json
+kofl call shell.add --input plate.json            # -> settings-2.json
+kofl call grading.add --input probe.json          # -> settings.json
+kofl mesh pipe.stl mesh --patches patches.json --settings settings.json --level fine --handoff vtu
 """,
 }
 
@@ -116,22 +104,13 @@ SHOTS = {
     "box": ("poly_box", [
         ("box.vtu", [FACES, std("front_right_top"), FIT]),
     ]),
-    "channel": ("poly_channel", [
-        ("channel/foehncraft.vtu", [PATCH, std("front_right_top"), FIT]),
-        ("channel/foehncraft.vtu", [TYPE, std("front_right_top"), clip("y"), FIT]),
-    ]),
-    "sweep": ("poly_sweep", [
-        ("sweep-pipe/foehncraft.vtu", [TYPE, std("left"), clip("x", mode="flat"), FIT, zoom(1.8, (0.0, 0.45))]),
-        ("sweep-block/foehncraft.vtu", [TYPE, std("front_right_top"), clip("y"), FIT]),
-    ]),
-    "convex-stl": ("poly_convex_stl", [
-        ("stl.vtu", [FACES, std("front_right_top"), clip("z"), FIT]),
-        ("stl.vtu", [FACES, std("top"), clip("z", 0.25 - 0.5, "flat"), FIT]),
+    "box-sizes": ("poly_box_sizes", [
+        ("box-sizes/foehncraft.vtu", [TYPE, std("front_right_top"), clip("z"), FIT]),
+        ("box-sizes/foehncraft.vtu", [TYPE, std("top"), clip("z", 0.25 - 0.5, "flat"), FIT]),
     ]),
     "elbow": ("poly_elbow", [
-        ("elbow-bulk/foehncraft.vtu", [TYPE, std("top"), clip("z", mode="flat"), FIT]),
-        ("elbow-layered/foehncraft.vtu", [TYPE, std("top"), clip("z", mode="flat"), FIT]),
-        ("elbow-polyhedral/foehncraft.vtu", [TYPE, std("top"), clip("z", mode="flat"), FIT]),
+        ("elbow/foehncraft.vtu", [TYPE, std("top"), clip("z", mode="flat"), FIT]),
+        ("elbow-auto/foehncraft.vtu", [TYPE, std("top"), clip("z", mode="flat"), FIT]),
     ]),
     "manifold": ("poly_manifold", [
         ("manifold/foehncraft.vtu", [PATCH, std("front_right_top"), FIT]),
@@ -164,10 +143,8 @@ NEEDS = {"furnace-variants": "furnace"}
 # what an entry writes into out/; removed before it runs again
 OUTPUTS = {
     "box": ["box.json", "box.vtu"],
-    "channel": ["channel"],
-    "sweep": ["sweep-pipe", "sweep-block"],
-    "convex-stl": ["stl.json", "stl.vtu"],
-    "elbow": ["elbow-bulk", "elbow-layered", "elbow-polyhedral"],
+    "box-sizes": ["box-sizes"],
+    "elbow": ["elbow", "elbow-auto"],
     "manifold": ["manifold"],
     "bare-stl": ["bare"],
     "furnace": ["furnace"],

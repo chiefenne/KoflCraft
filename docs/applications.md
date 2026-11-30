@@ -42,9 +42,9 @@ opening, fills it, cuts away the tubes, sheets and baffles, keeps the
 piece that touches both air nozzles and writes its surface as an STL.
 From there on it is KoflCraft: `patch.detect_ports` finds the two nozzle
 caps, `patch.rename` gives them the names of the STEP file's cap faces
-(`air_inlet`, `air_outlet`), `mesh.setup_duct` writes the partition (here
-`size_factor` 4: four times coarser than the default sizes) and
-`generate-duct` meshes.
+(`air_inlet`, `air_outlet`) and `kofl mesh` meshes with the sizes of
+`settings.json` (four times coarser than the sizes of level `fine`, twice
+as coarse as the default level).
 
 ```
 mkdir -p out/heat-exchanger && cd out/heat-exchanger
@@ -54,8 +54,7 @@ cp ../../examples/gallery/applications/heat-exchanger/*.json .
 kofl call patch.detect_ports --input detect.json     # air_inlet and air_outlet are the two caps found
 kofl call patch.rename --input rename-inlet.json
 kofl call patch.rename --input rename-outlet.json    # -> patches.json
-kofl call mesh.setup_duct --input setup.json         # -> partition.json
-kofl generate-duct shell_side.stl patches.json partition.json polyhedral mesh --handoff vtu
+kofl mesh shell_side.stl mesh --patches patches.json --settings settings.json --handoff vtu
 ```
 
 Check:
@@ -88,7 +87,7 @@ roof, a burner disc of 0.5 m diameter in the front wall and a rectangular
 opening in the back wall, both flush with their walls. Five layers (first
 2 mm, growth 1.2) grow on every wall except the two side walls the tubes
 pass through, where the tube layers run straight into the wall
-(`"no_layers": ["sides"]`). The geometry and patches (`walls`, `front`,
+(`"layers": {"none_on": ["sides"]}`). The geometry and patches (`walls`, `front`,
 `tubes`, `sides`, `burner`, `outlet`) come from the fixture's Gmsh script
 ([fixture](../test-fixtures/furnace/README.md)); entry 57b on the
 [polyhedral page](gallery/polyhedral.md#furnace-7) is the same mesh.
@@ -98,9 +97,8 @@ mkdir -p out/furnace-7-input && cd out/furnace-7-input
 sed 's/"Mesh.MeshSizeFromCurvature", 24/"Mesh.MeshSizeFromCurvature", 48/' \
   ../../test-fixtures/furnace/make_furnace.py > make_furnace7.py
 python3 make_furnace7.py furnace-7.stl 7
-python3 ../../examples/gallery/polyhedral/furnace-7/set_sha256.py furnace-7.stl \
-  ../../examples/gallery/polyhedral/furnace-7/partition-7.json partition-7.json
-kofl generate-duct furnace-7.stl furnace-7.patches.json partition-7.json polyhedral ../furnace-7 --handoff vtu
+kofl mesh furnace-7.stl ../furnace-7 --patches furnace-7.patches.json \
+  --settings ../../examples/gallery/polyhedral/furnace-7/settings-7.json --handoff vtu
 ```
 
 Check: 170,542 STL facets; 222,715 cells, 156,355 of them in the layers;
@@ -124,7 +122,7 @@ blocks is [gallery 67](gallery/block.md#multi-element).
 ```
 cd examples/gallery/block/multi-element
 kofl call block.template --input template.json
-kofl call block.grid --input grid.json           # algorithm elliptic
+kofl mesh three.json three-mesh --settings settings.json --paraview   # elliptic
 ```
 
 Check: 40 blocks, 3,432 cells; the layout optimiser brings the largest

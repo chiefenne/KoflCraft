@@ -21,8 +21,9 @@ To make them again:
 
 How it works:
 
-- [make-tour.sh](make-tour.sh) meshes the Manifold (`generate-duct …
-  polyhedral`) and skips the mesh when it is already there.
+- [make-tour.sh](make-tour.sh) meshes the Manifold (`kofl mesh` with the
+  fixture's patch map and settings) and skips the mesh when it is already
+  there.
 - [tour.py](tour.py) holds the slides: for each one a `murmel run
   --script` file opens the mesh, sets the colouring, the clip plane and the
   camera with the same tools as the window's controls, and ends with

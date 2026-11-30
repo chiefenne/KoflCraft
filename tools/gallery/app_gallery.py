@@ -29,8 +29,7 @@ cp ../../examples/gallery/applications/heat-exchanger/*.json .
 kofl call patch.detect_ports --input detect.json     # air_inlet and air_outlet are the two caps found
 kofl call patch.rename --input rename-inlet.json
 kofl call patch.rename --input rename-outlet.json    # -> patches.json
-kofl call mesh.setup_duct --input setup.json         # -> partition.json
-kofl generate-duct shell_side.stl patches.json partition.json polyhedral mesh --handoff vtu
+kofl mesh shell_side.stl mesh --patches patches.json --settings settings.json --handoff vtu
 """
 pg.OUTPUTS["heat-exchanger"] = ["heat-exchanger"]
 
