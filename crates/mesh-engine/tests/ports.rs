@@ -95,25 +95,39 @@ fn detection_and_setup_on_the_cooling_jacket() {
     assert_eq!(v2["volume_scaffold"]["build"]["max_size"], 1.92);
 }
 
-/// Keep: a patch map with two inlets, or a role other than inlet, outlet
-/// and wall, is refused by the duct input, with the reason. (A map with no
-/// inlet or outlet cap is fine: flush openings grow layers.)
+/// Keep: a patch map with two inlets is refused as caps (a cap id takes
+/// one), with the hint to list them under no_layers, and by default the
+/// setup does exactly that; a role other than inlet, outlet, wall and
+/// symmetry is refused with the reason. (A map with no inlet or outlet cap
+/// is fine: flush openings grow layers.)
 #[test]
 fn duct_input_refuses_maps_with_two_inlets_or_other_roles() {
     let s = PatchSurface::import(JACKET, None).unwrap();
     let d = s.detect_ports(PortOptions::default()).unwrap();
     let mut map = s.port_map(&d, 0, 1).unwrap();
-    map.patches[2].role = PatchRole::Inlet;
+    let i = map
+        .patches
+        .iter()
+        .position(|p| p.role == PatchRole::Outlet)
+        .unwrap();
+    map.patches[i].role = PatchRole::Inlet;
+    let ducts: DuctPatches = serde_json::from_value(serde_json::to_value(&map).unwrap()).unwrap();
+    let caps = SetupOptions {
+        openings_without_layers: Some(false),
+        ..SetupOptions::default()
+    };
+    let e = duct::setup(JACKET, &ducts, caps).err().unwrap();
+    assert!(
+        e.message.contains("at most one inlet") && e.message.contains("no_layers"),
+        "{}",
+        e.message
+    );
+    let (plan, _) = duct::setup(JACKET, &ducts, SetupOptions::default()).unwrap();
+    assert_eq!(plan.no_layers.len(), 2);
+    map.patches[i].role = PatchRole::Interface;
     let ducts: DuctPatches = serde_json::from_value(serde_json::to_value(&map).unwrap()).unwrap();
     let e = duct::setup(JACKET, &ducts, SetupOptions::default())
         .err()
         .unwrap();
-    assert!(
-        e.message.contains("at most one inlet and one outlet"),
-        "{}",
-        e.message
-    );
-    map.patches[2].role = PatchRole::Symmetry;
-    let ducts: DuctPatches = serde_json::from_value(serde_json::to_value(&map).unwrap()).unwrap();
-    assert!(duct::setup(JACKET, &ducts, SetupOptions::default()).is_err());
+    assert!(e.message.contains("role interface"), "{}", e.message);
 }

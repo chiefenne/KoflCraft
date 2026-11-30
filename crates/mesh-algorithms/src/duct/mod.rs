@@ -5,6 +5,7 @@ mod convex;
 mod front;
 mod hex_join;
 mod intersection;
+pub mod opening_slab;
 mod polyhedral;
 pub(crate) mod shell;
 mod symbolic;

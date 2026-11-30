@@ -98,9 +98,11 @@ fn check_shells(r: &serde_json::Value, x0: f64) {
 // The shells take their own default sizes (an eighth of their narrow
 // width, half that on the free edges): the 4 x 3 plate gets hundreds of
 // triangles instead of the 12 of the interior size, and the baffle, whose
-// wall line ends 0.05 from a kink of the 48-gon, stays above 15 degrees
+// wall line ended 0.05 from a kink of the 48-gon, stays above 25 degrees
 // (4.5 degrees before the shell was graded from its wall-line edges and
-// those were split).
+// those were split; above 15 with the splits; 33 since the remesh releases
+// a corner on such a stub of its line, 2026-11-29, so the wall line needs
+// no split).
 #[test]
 fn a_half_baffle_and_a_plate_in_the_scaffold() {
     let r = pipe_with_shells("median_dual");
@@ -118,11 +120,7 @@ fn a_half_baffle_and_a_plate_in_the_scaffold() {
     }
     let angle = |s: &serde_json::Value| s["min_triangle_angle_degrees"].as_f64().unwrap();
     let (baffle, plate) = (&shells[0], &shells[1]);
-    assert!(angle(baffle) > 15.0, "{baffle}");
-    assert!(
-        baffle["achieved"]["wall_line_splits"].as_u64().unwrap() > 0,
-        "{baffle}"
-    );
+    assert!(angle(baffle) > 25.0, "{baffle}");
     assert!(angle(plate) > 30.0, "{plate}");
     assert!(plate["shell_triangles"].as_u64().unwrap() > 200, "{plate}");
     // the plate's width is 3: size 3 / 8

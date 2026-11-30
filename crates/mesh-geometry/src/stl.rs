@@ -52,6 +52,26 @@ pub fn import_closed_stl(
     ClosedSurface::new(surface.vertices, surface.triangles, surface.patch_names)
 }
 
+/// Build a closed shell from facets given as corner coordinates and a
+/// patch name each (a surface file), welded and numbered exactly as
+/// [`import_closed_stl`] numbers the same facets read from an STL: corners
+/// with the same coordinates (`-0` as `0`) are one vertex, in first-seen
+/// order; patches in the order first met.
+pub fn closed_surface_from_facets<'a>(
+    facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
+    facet_limit: Option<usize>,
+) -> Result<ClosedSurface, SurfaceError> {
+    let mut surface = IndexedSurface::default();
+    let options = StlOptions {
+        facet_patches: None,
+        facet_limit,
+    };
+    for (points, name) in facets {
+        surface.add(points, name, options)?;
+    }
+    ClosedSurface::new(surface.vertices, surface.triangles, surface.patch_names)
+}
+
 #[derive(Default)]
 struct IndexedSurface {
     vertices: Vec<Vec3>,

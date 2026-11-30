@@ -34,16 +34,22 @@ change is always one edit away from a mesh you know.
 
 ## Geometry
 
-`kofl mesh` reads a closed STL or a block topology (`.json`, see
-[below](#block-topologies)); MurmelCraft surface files follow. The patches
-of an STL (which facets are inlet, outlet or wall) come from, in this
-order:
+`kofl mesh` reads a closed STL, a MurmelCraft surface file (`.vtkhdf`,
+the STL with the patches and roles you picked in MurmelCraft) or a block
+topology (`.json`, see [below](#block-topologies)). The patches (which
+facets are inlet, outlet, wall or symmetry) come from, in this order:
 
 1. `--patches FILE`, a patch map from the `patch.*` tools;
-2. `<name>.patches.json` or `patches.json` beside the STL, if it was made
-   for this STL (its `source_sha256` matches);
-3. the STL's solid names: a solid named `inlet…`, `outlet…` or `…wall…`
-   gets that role.
+2. `<name>.patches.json` or `patches.json` beside the geometry, if it was
+   made for it (its `source_sha256` matches);
+3. the patches of a surface file, or the STL's solid names: a solid named
+   `inlet…`, `outlet…` or `…wall…` gets that role.
+
+A model may have several inlets and outlets and symmetry planes. Then the
+wall layers run straight into every opening and symmetry plane, and each
+opening gets layers along the flow instead (`layers.openings`); the
+settings.json of the build lists the openings under `layers.none_on`
+([details](nonconvex-duct.md#several-openings-and-symmetry-planes)).
 
 Every patch needs a role. A patch without one is refused with the command
 that gives it one (`kofl call patch.set_role`); for a bare STL,
@@ -61,7 +67,8 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
   "format_version": 1,
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
-                "none_on": [], "yield_on": [] },
+                "none_on": [], "yield_on": [],
+                "openings": { "count": 3, "growth": 1.0 } },
   "mesher":   { "default": "polyhedral", "core": "median_dual",
                 "sweep": { "cells_around": 16, "core_fraction": 0.5 } },
   "shells":   [],
@@ -78,6 +85,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
+| `layers.openings.count`, `.first_height`, `.growth` | layers along the flow at each opening without wall layers (a model with a symmetry plane or several inlets or outlets): how many (default 3, 0 turns them off), the height at the opening (default: the opening's cell size), the growth into the domain (default 1) |
 | `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)); `block` for a block topology, the only mesher it takes ([below](#block-topologies)) (`--mesher`) |
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32 |

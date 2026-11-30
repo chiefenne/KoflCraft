@@ -4,7 +4,7 @@ pub mod patches;
 mod stl;
 
 pub use patches::FacetGeometry;
-pub use stl::{StlOptions, import_closed_stl};
+pub use stl::{StlOptions, closed_surface_from_facets, import_closed_stl};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -676,6 +676,15 @@ const CHECK_CHUNK: usize = 2048;
 /// Cells per chunk of a re-check after splits (a few thousand cells).
 const RECHECK_CHUNK: usize = 256;
 
+/// The cells that fail the solver rules (see [`SolverRules`]).
+pub(super) fn failing_cells(p: &[Vec3], cells: &[Cell]) -> Result<Vec<usize>, String> {
+    Ok(solver_rules_and_volumes(p, cells)?
+        .2
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect())
+}
+
 /// The solver rules and each cell's volume as the solver takes it (the sum
 /// of its face pyramids), with the failing cells and the cells they share a
 /// face with.
@@ -1089,6 +1098,36 @@ fn poly_volume(poly: &Polyhedron, points: &[Vec3]) -> Result<(f64, f64), &'stati
     ))
 }
 
+/// Relative area and volume tolerance of a build with a curved patch
+/// without layers (see [`check_with_interface_count`]): about (t / R)^2
+/// for a layer stack of height t sliding on a patch of radius R. Such a
+/// patch is the cut of an opening slab ([`super::opening_slab`]), inside
+/// the domain; the finished mesh is checked against the STL again.
+const CURVED_SLIP_TOLERANCE: f64 = 1e-3;
+
+/// Whether two edge-adjacent facets of one patch without layers turn
+/// against each other (the patch is curved).
+fn curved_slip(surface: &ClosedSurface, patches: &[usize]) -> bool {
+    let facets = surface.facets();
+    let mut by_edge = std::collections::HashMap::new();
+    for (f, facet) in facets.iter().enumerate() {
+        if !super::is_slip(patches[f]) {
+            continue;
+        }
+        let [a, b, c] = facet.triangle.vertices;
+        for e in [(a, b), (b, c), (c, a)] {
+            by_edge.insert(e, f);
+        }
+    }
+    by_edge.iter().any(|(&(a, b), &f)| {
+        by_edge.get(&(b, a)).is_some_and(|&g| {
+            patches[g] == patches[f]
+                && facets[f].plane.normal().dot(facets[g].plane.normal())
+                    < 1.0 - super::front::PORT_NORMAL_SLACK
+        })
+    })
+}
+
 /// Area of a boundary face from its vector area. For a planar face this is
 /// the area also when the face is not convex, where a sum of unsigned fan
 /// triangles counts a notch twice.
@@ -1228,11 +1267,23 @@ pub(super) fn check_with_interface_count(
     for (facet, &patch) in surface.facets().iter().zip(patches) {
         expected[patch - 1] += facet.normalized_area * scale * scale;
     }
+    // Where a patch without layers is curved (the cut of an opening slab),
+    // the vertices that slide on it move along its tangent plane, and the
+    // border vertices between it and a planar one along a chord of their
+    // curved border: the patches without layers and the volume change by
+    // second-order amounts.
+    let curved = curved_slip(surface, patches);
+    let slip_tolerance = if curved { CURVED_SLIP_TOLERANCE } else { 1e-9 };
     for (i, (&a, &e)) in areas.iter().zip(&expected).enumerate() {
         if a == 0. && e == 0. {
             continue; // an id no facet uses (no inlet cap, say)
         }
-        if !a.is_finite() || !e.is_finite() || e <= 0. || (a / e - 1.).abs() >= 1e-9 {
+        let tolerance = if super::is_slip(i + 1) {
+            slip_tolerance
+        } else {
+            1e-9
+        };
+        if !a.is_finite() || !e.is_finite() || e <= 0. || (a / e - 1.).abs() >= tolerance {
             return Err(format!(
                 "patch {} area {a} differs from STL area {e}",
                 i + 1
@@ -1345,7 +1396,7 @@ pub(super) fn check_with_interface_count(
             measured.elapsed().as_secs_f64()
         );
     }
-    if !volume.is_finite() || (volume / surface.volume() - 1.).abs() >= 1e-9 {
+    if !volume.is_finite() || (volume / surface.volume() - 1.).abs() >= slip_tolerance {
         return Err(format!(
             "mesh volume {volume} differs from STL volume {}",
             surface.volume()

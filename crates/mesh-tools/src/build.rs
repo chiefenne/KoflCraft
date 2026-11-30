@@ -83,8 +83,10 @@ fn has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }
 
-fn is_stl(path: &str) -> bool {
-    has_extension(path, "stl")
+/// A closed STL or a MurmelCraft surface file (`.vtkhdf`, facets and
+/// patches in one file).
+fn is_surface(path: &str) -> bool {
+    has_extension(path, "stl") || has_extension(path, "vtkhdf")
 }
 
 /// A `.json` geometry is a block topology (or refused as one).
@@ -301,29 +303,35 @@ fn check_roles(map: &PatchMap, from: &str) -> Result<(), Diagnostic> {
 }
 
 pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnostic> {
-    if !is_stl(&i.geometry) {
+    if !is_surface(&i.geometry) {
         return Err(Diagnostic::new(
             "invalid_arguments",
             format!(
-                "{}: kofl mesh reads a closed STL or a block topology (.json, written by block.template); MurmelCraft surface files follow",
+                "{}: kofl mesh reads a closed STL, a MurmelCraft surface file (.vtkhdf) or a block topology (.json, written by block.template)",
                 i.geometry
             ),
         )
         .with_path(&i.geometry));
     }
     let stl = ctx.read(&i.geometry)?;
-    let digest = settings::source_digest(&stl);
+    let digest = settings::source_digest(&stl)?;
     let (patches_from, map) = match &i.patches {
         Some(path) => (path.clone(), json_file::<PatchMap>(ctx, path)?),
         None => match sibling_map(ctx, &i.geometry, &digest) {
             Some(found) => found,
-            None => {
-                let surface = PatchSurface::import(&stl, None)?;
-                let map = serde_json::to_value(surface.initial_map())
-                    .and_then(serde_json::from_value::<PatchMap>)
-                    .map_err(|e| Diagnostic::new("serialization_failed", e))?;
-                ("the STL solid names".to_string(), map)
-            }
+            None => match mesh_engine::surface::embedded_patch_map(&stl)? {
+                Some(map) => (
+                    "the patches of the surface file".to_string(),
+                    PatchMap::Map(map),
+                ),
+                None => {
+                    let surface = PatchSurface::import(&stl, None)?;
+                    let map = serde_json::to_value(surface.initial_map())
+                        .and_then(serde_json::from_value::<PatchMap>)
+                        .map_err(|e| Diagnostic::new("serialization_failed", e))?;
+                    ("the STL solid names".to_string(), map)
+                }
+            },
         },
     };
     check_roles(&map, &patches_from)?;

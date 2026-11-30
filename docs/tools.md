@@ -159,7 +159,7 @@ Action `read`, version 1.
 
 | Field | Required | Schema |
 |---|---|---|
-| `patches` | yes | string |
+| `patches` | no | string |
 | `surface` | yes | string |
 
 ### Output
@@ -187,7 +187,7 @@ Action `write-files`, version 1.
 | `name` | yes | string |
 | `normal` | yes | array |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `point` | yes | array |
 | `role` | no | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `surface` | yes | string |
@@ -220,7 +220,7 @@ Action `write-files`, version 1.
 | `min` | yes | array |
 | `name` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `role` | no | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `surface` | yes | string |
 | `within` | no | array |
@@ -250,7 +250,7 @@ Action `write-files`, version 1.
 | `max_angle_deg` | yes | number |
 | `name` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `role` | no | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `surface` | yes | string |
 | `within` | no | array |
@@ -279,7 +279,7 @@ Action `write-files`, version 1.
 | `feature_angle_deg` | yes | number |
 | `name` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `role` | no | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `seed_facet` | no | integer |
 | `seed_point` | no | array |
@@ -420,7 +420,7 @@ Action `write-files`, version 1.
 | `names` | no | array |
 | `output` | yes | string |
 | `patch` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `surface` | yes | string |
 
 ### Output
@@ -447,7 +447,7 @@ Action `write-files`, version 1.
 | `merge` | yes | array |
 | `name` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `role` | no | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `surface` | yes | string |
 
@@ -474,7 +474,7 @@ Action `write-files`, version 1.
 |---|---|---|
 | `from` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `surface` | yes | string |
 | `to` | yes | string |
 
@@ -501,7 +501,7 @@ Action `write-files`, version 1.
 |---|---|---|
 | `name` | yes | string |
 | `output` | yes | string |
-| `patches` | yes | string |
+| `patches` | no | string |
 | `role` | yes | one of `wall`, `inlet`, `outlet`, `symmetry`, `interface`, `unspecified` |
 | `surface` | yes | string |
 

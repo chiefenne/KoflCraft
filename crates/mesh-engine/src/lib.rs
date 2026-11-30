@@ -17,6 +17,7 @@ mod report;
 pub mod settings;
 pub mod sizing;
 pub mod skeleton;
+pub mod surface;
 
 use std::fmt;
 

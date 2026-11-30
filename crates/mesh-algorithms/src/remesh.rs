@@ -101,6 +101,8 @@ pub struct Remeshed {
 pub struct RemeshStats {
     pub feature_edges: usize,
     pub corners: usize,
+    /// Corners released on a stub of their feature line.
+    pub released_corners: usize,
     pub splits: usize,
     pub collapses: usize,
     /// Flips that made an edge locally Delaunay on the surface.
@@ -335,6 +337,54 @@ fn shape(t: [Vec3; 3]) -> f64 {
         return 0.0;
     }
     2.0 * 3f64.sqrt() * normal(t).length() / l2
+}
+
+/// Distance from `p` to the segment `a`-`b`.
+fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = b - a;
+    let l2 = d.dot(d);
+    let s = if l2 > 0.0 {
+        ((p - a).dot(d) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p - (a + d * s)).length()
+}
+
+/// Releases a corner that sits on a stub of its feature line: the next
+/// corner along the line is closer than `SHORT` times the target, and
+/// moving the corner onto it shifts the line by less than the tolerance.
+/// A tessellation can leave such a stub where two pipes meet (2.4e-4 on
+/// the T-junction fixture, against a 0.013 target), and two fixed corners
+/// that close keep a sliver edge no round can collapse; the wall layers and
+/// the cells on it then shrink to the stub. Only a corner on one line (two
+/// feature edges) is released, never a meeting of lines or a locked vertex,
+/// and never both ends of one stub.
+fn release_stub_corners(w: &mut Work<'_>) {
+    for a in 0..w.p.len() {
+        if !w.corner[a] || w.locked[a] {
+            continue;
+        }
+        let lines: Vec<usize> = w
+            .neighbours(a)
+            .into_iter()
+            .filter(|&u| w.feature.contains(&key(a, u)))
+            .collect();
+        if lines.len() != 2 {
+            continue;
+        }
+        for k in 0..2 {
+            let (b, u) = (lines[k], lines[1 - k]);
+            if !w.corner[b] || (w.p[a] - w.p[b]).length() >= SHORT * w.edge_target(a, b) {
+                continue;
+            }
+            if segment_distance(w.p[a], w.p[u], w.p[b]) <= w.opts.tolerance {
+                w.corner[a] = false;
+                w.stats.released_corners += 1;
+                break;
+            }
+        }
+    }
 }
 
 /// Edges below this share of their target length count as not converged.
@@ -1062,6 +1112,7 @@ pub fn remesh_lines(
     for v in 0..vertices.len() {
         w.refresh(v);
     }
+    release_stub_corners(&mut w);
     w.stats.feature_edges = w.feature.len();
     w.stats.min_gap = thickness_stats.min_gap;
     w.stats.min_wall = thickness_stats.min_wall;
