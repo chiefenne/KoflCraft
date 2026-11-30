@@ -22,8 +22,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
-  kofl mesh GEOMETRY.stl NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
-            [--level coarse|medium|fine] [--mesher polyhedral|auto]
+  kofl mesh GEOMETRY.stl|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
+            [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--plan]
   kofl inspect CONFIG.json
@@ -46,7 +46,10 @@ and --gmsh add the viewer files. `--mesher auto` puts hexahedra where a
 sweep fits and polyhedra in the rest (polyhedral everywhere, with the
 reason, when that fails); it writes its plan (plan.svg, plan.json and
 mesher.regions in settings.json) beside the mesh, and `--plan` writes
-only the plan.
+only the plan. A block topology (`block.template` writes one) as the
+geometry is meshed by the block mesher (mesher.block: the grid
+algorithm, elliptic with wall sliding by default); its cell counts and
+patches are set in the topology with the `block.*` tools.
 A bundle hands its mesh to FoehnCraft as the blocked binary
 foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
 `--check` prints the estimate of a build command (`mesh.estimate`:

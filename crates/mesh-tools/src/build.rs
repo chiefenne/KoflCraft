@@ -5,18 +5,21 @@
 //!
 //! It builds closed STL surfaces with the polyhedral mesher (median-dual
 //! core and wall layers) or, with `mesher.default: auto`, with hexahedra
-//! where a sweep fits and polyhedra in the rest; the surface file and
-//! block topologies join the same tool.
+//! where a sweep fits and polyhedra in the rest, and block topologies
+//! (`koflcraft.block-topology`) with the block mesher; the surface file
+//! joins the same tool.
 
 use std::path::Path;
 
+use mesh_engine::ErrorCode;
+use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile, VolumeAlgorithm};
 use mesh_engine::duct::{self, Mode, PatchMap};
 use std::collections::BTreeMap;
 
 use mesh_engine::fill::{self, RegionMesher};
 use mesh_engine::handoff::HandoffFormat;
 use mesh_engine::patches::{PatchRole, PatchSurface};
-use mesh_engine::settings::{self, Level, MeshSettings, MesherKind, Resolved};
+use mesh_engine::settings::{self, BlockResolved, Level, MeshSettings, MesherKind, Resolved};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,7 +30,7 @@ use crate::mesh::{Run, decode, json_file};
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildInput {
-    /// A closed STL.
+    /// A closed STL or a block topology (`koflcraft.block-topology`).
     pub geometry: String,
     /// The new bundle directory.
     pub output: String,
@@ -74,10 +77,168 @@ pub(crate) struct Prepared {
     pub resolved: Resolved,
 }
 
-fn is_stl(path: &str) -> bool {
+fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path)
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("stl"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
+fn is_stl(path: &str) -> bool {
+    has_extension(path, "stl")
+}
+
+/// A `.json` geometry is a block topology (or refused as one).
+pub(crate) fn is_topology(path: &str) -> bool {
+    has_extension(path, "json")
+}
+
+/// A block topology and its settings: the topology holds the blocks, the
+/// cell counts and the patches, so what sizes or names a surface mesh is
+/// refused here, naming the tool that sets it in the topology.
+pub(crate) struct PreparedBlock {
+    pub file: TopologyFile,
+    pub resolved: BlockResolved,
+}
+
+pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlock, Diagnostic> {
+    let value: Value = json_file(ctx, &i.geometry)?;
+    let format = value["format"].as_str().unwrap_or("");
+    if format != TOPOLOGY_FORMAT {
+        let what = if format.is_empty() {
+            "has no format".to_string()
+        } else {
+            format!("is {format}")
+        };
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "{}: kofl mesh reads a closed STL or a block topology ({TOPOLOGY_FORMAT}, written by block.template), and this file {what}",
+                i.geometry
+            ),
+        )
+        .with_path(&i.geometry));
+    }
+    let file: TopologyFile = serde_json::from_value(value)
+        .map_err(|e| Diagnostic::new("invalid_json", e).with_path(&i.geometry))?;
+    let counts = "its cell counts and spacings are set in the topology (kofl call block.set_count, block.set_distribution)";
+    for (flag, given, why) in [
+        (
+            "--patches",
+            i.patches.is_some(),
+            "its patches and their roles are set in the topology (kofl call block.set_patch)",
+        ),
+        ("--level", i.level.is_some(), counts),
+        ("--min-size", i.min_size.is_some(), counts),
+        ("--max-size", i.max_size.is_some(), counts),
+        (
+            "--plan",
+            i.plan == Some(true),
+            "its blocks are the plan (kofl call block.list)",
+        ),
+    ] {
+        if given {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!("{flag} does not apply to a block topology: {why}"),
+            ));
+        }
+    }
+    if let Some(m) = i.mesher
+        && m != MesherKind::Block
+    {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "--mesher {}: a block topology is meshed by the block mesher (--mesher block, or leave it out)",
+                serde_json::to_value(m)
+                    .unwrap_or_default()
+                    .as_str()
+                    .unwrap_or("")
+            ),
+        ));
+    }
+    let mut s: MeshSettings = match &i.settings {
+        Some(path) => json_file(ctx, path)?,
+        None => MeshSettings::default(),
+    };
+    if let Some(m) = i.mesher {
+        s.mesher.default = Some(m);
+    }
+    if i.handoff.is_some() {
+        s.output.handoff = i.handoff;
+    }
+    if i.paraview.is_some() {
+        s.output.paraview = i.paraview;
+    }
+    if i.gmsh.is_some() {
+        s.output.gmsh = i.gmsh;
+    }
+    let resolved = settings::resolve_block(&s)?;
+    Ok(PreparedBlock { file, resolved })
+}
+
+pub(crate) fn block_cells(i: &BuildInput, file: &TopologyFile) -> Result<usize, Diagnostic> {
+    block::cell_count(file).map_err(|e| Diagnostic::from(e).with_path(&i.geometry))
+}
+
+/// `kofl mesh TOPOLOGY OUT`: the block grid in the settings' algorithm.
+fn build_block(i: &BuildInput, ctx: &Context) -> Run {
+    let p = prepare_block(i, ctx)?;
+    ctx.limit("block cells", block_cells(i, &p.file)?, |l| {
+        l.max_build_cells
+    })?;
+    let (dir, name) = ctx.target(&i.output)?;
+    let r = &p.resolved;
+    let mut settings = r.settings.clone();
+    let mut why = None;
+    let report = match block::generate_with(&p.file, &r.algorithm, r.handoff, r.extra, &dir, &name)
+    {
+        // The default elliptic grid cannot be built (T-junctions, no
+        // convergence, a folded cell): TFI, said why, and the settings
+        // written with TFI so that they rebuild this mesh. An algorithm
+        // the settings name is never replaced.
+        Err(e)
+            if r.defaulted
+                && matches!(
+                    e.code,
+                    ErrorCode::GenerationFailed | ErrorCode::ValidationFailed
+                ) =>
+        {
+            let tfi = VolumeAlgorithm::Tfi;
+            let report = block::generate_with(&p.file, &tfi, r.handoff, r.extra, &dir, &name)?;
+            settings.mesher.block = Some(tfi);
+            why = Some(format!(
+                "the default elliptic grid could not be built ({}), so the grid is TFI",
+                e.message
+            ));
+            report
+        }
+        other => other?,
+    };
+    let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&settings)?)?;
+    let out = i.output.trim_end_matches('/');
+    let made = if p.file.interfaces.is_empty() {
+        "block-structured hexahedra"
+    } else {
+        "block-structured hexahedra, joined into polyhedra at the non-conformal interfaces"
+    };
+    let mut mesher = json!({"default": "block", "made": made});
+    if let Some(why) = why {
+        mesher["why"] = json!(why);
+    }
+    Ok(json!({
+        "schema_version": mesh_engine::SCHEMA_VERSION,
+        "output": i.output,
+        "mesher": mesher,
+        "patches": "the topology",
+        "size_basis": {"from": "the topology: its cell counts and spacings (block.set_count, block.set_distribution)"},
+        "settings": settings_file,
+        "report": report,
+        "next": format!(
+            "Open {out}/{} in MurmelCraft or hand it to FoehnCraft. To change the grid, edit the topology (kofl call block.set_count, block.set_distribution, block.move_vertex) or mesher.block in {out}/settings.json, and run kofl mesh again with --settings; output.paraview and output.gmsh (or --paraview, --gmsh) add the viewer files.",
+            p.resolved.handoff.file_name()
+        ),
+    }))
 }
 
 /// The patch map beside the geometry that belongs to it, if any.
@@ -131,7 +292,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         return Err(Diagnostic::new(
             "invalid_arguments",
             format!(
-                "{}: kofl mesh reads a closed STL for now; MurmelCraft surface files and block topologies follow",
+                "{}: kofl mesh reads a closed STL or a block topology (.json, written by block.template); MurmelCraft surface files follow",
                 i.geometry
             ),
         )
@@ -162,16 +323,24 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         s.size.level = i.level;
     }
     if let Some(m) = i.mesher {
-        s.mesher.default = m;
+        s.mesher.default = Some(m);
     }
     if i.plan == Some(true) {
-        if i.mesher == Some(MesherKind::Polyhedral) {
+        if let Some(m) = i.mesher
+            && m != MesherKind::Auto
+        {
             return Err(Diagnostic::new(
                 "invalid_arguments",
-                "--plan shows the regions of --mesher auto; a polyhedral mesh has one region",
+                format!(
+                    "--plan shows the regions of --mesher auto; --mesher {} has none",
+                    serde_json::to_value(m)
+                        .unwrap_or_default()
+                        .as_str()
+                        .unwrap_or("")
+                ),
             ));
         }
-        s.mesher.default = MesherKind::Auto;
+        s.mesher.default = Some(MesherKind::Auto);
     }
     if i.min_size.is_some() {
         s.size.min = i.min_size;
@@ -373,7 +542,7 @@ fn fill_regions(
         ) {
             // a wrong mesher.regions is the engineer's to fix, not a reason
             // to mesh polyhedral
-            Err(e) if e.code == mesh_engine::ErrorCode::InvalidArguments => return Err(e.into()),
+            Err(e) if e.code == ErrorCode::InvalidArguments => return Err(e.into()),
             other => other.map_err(|e| e.message),
         }
     } else {
@@ -432,6 +601,9 @@ fn plan_only(
 
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
+    if is_topology(&i.geometry) {
+        return build_block(&i, ctx);
+    }
     let p = prepare(&i, ctx)?;
     let only_plan = i.plan == Some(true);
     let (dir, name) = ctx.target(&i.output)?;

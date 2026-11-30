@@ -178,3 +178,54 @@ fn auto_takes_the_layer_stack_and_cells_around_by_level() {
     let plate = json!([{"name": "plate", "polygon": [[0.2, 0.0, 0.0], [0.2, 1.0, 0.0], [0.2, 1.0, 1.0], [0.2, 0.0, 1.0]]}]);
     assert!(auto(json!({"shells": plate})).contains("shells"));
 }
+
+/// Keep (maintainer cards, 2026-11-30): a block topology keeps its cell
+/// counts, spacings and patches; its settings take only `mesher.block`
+/// (elliptic with wall sliding by default) and `output`, refuse every key
+/// of the surface meshers with the tool that sets it in the topology, and
+/// the written settings resolve to themselves. A surface refuses the block
+/// mesher.
+#[test]
+fn block_settings_keep_the_counts_in_the_topology() {
+    use mesh_engine::block::VolumeAlgorithm;
+    let r = settings::resolve_block(&MeshSettings::default()).unwrap();
+    assert_eq!(
+        r.algorithm,
+        VolumeAlgorithm::Elliptic {
+            wall_orthogonality: true,
+            wall_sliding: true,
+            max_iterations: None
+        }
+    );
+    assert!(!r.extra.paraview && !r.extra.gmsh);
+    let again = settings::resolve_block(&r.settings).unwrap();
+    assert_eq!(again.settings, r.settings);
+    let written = serde_json::to_value(&r.settings).unwrap();
+    assert_eq!(written["mesher"]["default"], "block");
+    assert!(written.get("size").is_none(), "{written}");
+    let tfi =
+        settings::resolve_block(&settings(json!({"mesher": {"block": {"kind": "tfi"}}}))).unwrap();
+    assert_eq!(tfi.algorithm, VolumeAlgorithm::Tfi);
+    let block = |v: Value| match settings::resolve_block(&settings(v)) {
+        Ok(_) => panic!("accepted"),
+        Err(e) => e.message,
+    };
+    for (v, key) in [
+        (json!({"size": {"level": "fine"}}), "size"),
+        (json!({"layers": {"count": 3}}), "layers"),
+        (json!({"advanced": {"rate": 0.3}}), "advanced"),
+        (json!({"mesher": {"core": "voronoi"}}), "mesher.core"),
+        (
+            json!({"mesher": {"regions": {"1": "sweep"}}}),
+            "mesher.regions",
+        ),
+    ] {
+        let message = block(v);
+        assert!(message.starts_with(key), "{message}");
+        assert!(message.contains("block.set_count"), "{message}");
+    }
+    assert!(block(json!({"mesher": {"default": "auto"}})).contains("mesher.default block"));
+    assert!(block(json!({"format_version": 2})).contains("format_version"));
+    assert!(refused(json!({"mesher": {"default": "block"}})).contains("block topology"));
+    assert!(refused(json!({"mesher": {"block": {"kind": "tfi"}}})).contains("block topology"));
+}

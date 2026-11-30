@@ -5,7 +5,7 @@ builds multi-block hexahedral meshes of classic CFD shapes: channels,
 pipes, elbows and airfoils. A **block topology** (`koflcraft.block-topology`
 1.0, a JSON file) holds the vertices, the hexahedral blocks with their cell
 counts, the edge curves and spacing laws and the boundary patches.
-`block.grid` turns it into a validated mesh. Everything runs through the
+`kofl mesh` turns it into a validated mesh ([mesh.md](mesh.md#block-topologies)). Everything runs through the
 tool registry, so the same calls work from `kofl call`, from a journal
 script and from an agent over MCP ([tools.md](tools.md)).
 
@@ -43,23 +43,26 @@ not exist yet.
    kofl call block.list --input check.json
    ```
 
-3. Build the grid. `grid.json`:
-
-   ```json
-   {"topology": "naca2412.json", "output": "naca2412-mesh",
-    "algorithm": {"kind": "elliptic", "wall_sliding": true}}
-   ```
+3. Build the grid:
 
    ```
-   kofl call block.grid --input grid.json
+   kofl mesh naca2412.json naca2412-mesh
    ```
 
-   The directory `naca2412-mesh` holds `foehncraft.vtu` (read by
-   FoehnCraft's `foehn mesh` and by MurmelCraft), `mesh.msh` (Gmsh MSH
-   4.1), `volume.vtu`, `report.json` (per block: cells, Jacobians, aspect
-   ratio; wall angles before and after smoothing) and `mesh-evidence.json`
-   with the BLAKE3 hash of every file. A grid with a non-positive corner
+   The directory `naca2412-mesh` holds `foehncraft.vtkhdf` (read by
+   FoehnCraft's `foehn mesh` and by MurmelCraft), `report.json` (per
+   block: cells, Jacobians, aspect ratio; wall angles before and after
+   smoothing), `mesh-evidence.json` with the BLAKE3 hash of every file and
+   `settings.json`. `--paraview` adds `volume.vtu`, `--gmsh` adds
+   `mesh.msh` (Gmsh MSH 4.1) and `--handoff vtu` writes `foehncraft.vtu`
+   instead. The grid is elliptic with wall sliding unless `mesher.block` in
+   the settings names another algorithm. A grid with a non-positive corner
    Jacobian, a gap or a volume error is refused, never written.
+
+   `kofl call block.grid` with `{"topology": "naca2412.json", "output":
+   "naca2412-mesh", "algorithm": {"kind": "elliptic", "wall_sliding":
+   true}}` builds the same files, with every viewer file, until it is
+   retired in favour of `kofl mesh`.
 
 ## Templates
 
@@ -86,7 +89,11 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
 
 ## Grid algorithms
 
-- `{"kind": "tfi"}` (default): transfinite interpolation of faces and
+`kofl mesh` takes the algorithm from `mesher.block` in its settings
+(default `{"kind": "elliptic", "wall_sliding": true}`), `block.grid` from
+its `algorithm` (default TFI).
+
+- `{"kind": "tfi"}`: transfinite interpolation of faces and
   blocks from the edge curves and laws.
 - `{"kind": "elliptic"}`: TFI, then Thompson–Thames–Mastin smoothing of
   every node off the boundary, across block faces, with orthogonality and
