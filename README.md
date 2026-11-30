@@ -44,8 +44,8 @@ airfoil. The earlier Manifold slideshow is on the
 > **Status: release 0.3.2 (tag `v0.3.2`).** Milestone M1
 > is done and verified: clipped Voronoi polyhedra in a box, validated,
 > exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
-> MCP server. Convex STL meshing with size control (M2), nonconvex ducts with
-> prism layers carried out to the ports (M3 to M5) and a block-structured
+> MCP server. STL input with size sources and boundary patches (M2), nonconvex
+> ducts with prism layers carried out to the ports (M3 to M5) and a block-structured
 > mesher (MB1) work as prototypes, each graded with its gaps on the
 > [status page](docs/status.md). New in 0.3.0: a region proposal for
 > block-dominant meshing and the sweep fill, which meshes swept pipes with
@@ -121,10 +121,10 @@ The guiding targets are:
   sites, clipped by their nearest sites with a completeness test, every
   cell closed, every interior face matched, volume and patch areas
   conserved; repeatable to the bit.
-- **Convex STL domains (M2).** STL import and checks, size fields from
-  datum objects (points, planes, boxes, spheres, cylinders, cones) and
-  coordinate regions, sizes from wall curvature, gaps and feature edges,
-  density-weighted CVT seeding.
+- **STL input and size sources (M2).** STL import and checks, and size
+  sources from datum objects (points, planes, boxes, spheres, cylinders,
+  cones) and coordinate regions that refine a `kofl mesh` build where you
+  say.
 - **Boundary patches.** `patch.*` tools on any closed STL (planes, boxes,
   normals, feature-angle growing, split, merge, rename, roles), port
   detection on a bare STL, patch proposals, and a FoehnCraft case skeleton

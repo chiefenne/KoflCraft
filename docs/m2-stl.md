@@ -20,41 +20,26 @@ ASCII `solid` labels supply patch names. Binary facets and unnamed ASCII solids 
 
 `kofl mesh` takes datum objects and coordinate regions in `size.sources`
 (and their frames in `size.frames`), as `grading.add` writes them
-([mesh.md](mesh.md#editing-the-settings-with-tools)); the polyhedral
-mesher sizes its wall itself and refuses the derived kinds below
-(curvature, gap, feature edges). The rest of this section describes the
-size field as the convex STL mesher used it ([example](../test-fixtures/stl-size-field.json)): the sources are the same,
-the field's limits and the derived kinds were its own. The size h is the edge of the equivalent cube, cbrt(cell volume).
+([mesh.md](mesh.md#editing-the-settings-with-tools)). Each source has a
+unique `name`; the field is the minimum over all sources, clamped to the
+build's `size.min` and `size.max`, and grows away from a source at the
+build's `advanced.rate` (GRD-05). The polyhedral mesher sizes its wall
+itself: curvature by the chord tolerance, narrow gaps by `thickness`.
 
 | Field | Meaning |
 |---|---|
-| `min_size`, `max_size` | Bounds of h; `max_size` is also the size where no source applies |
-| `gradation` | Largest neighbour size ratio; the field's slope is capped at `gradation - 1` |
-| `relaxation_iterations` | Lloyd (CVT) iterations, default 20 |
 | `frames` | Named coordinate systems: `name`, `origin`, `x_axis`, `y_axis` (`z = x × y`); `global` is predefined |
-| `sources` | Datum objects, coordinate regions and geometry-derived sources, each with a unique `name` |
+| `sources` | Datum objects and coordinate regions, each with a unique `name` |
 
-A **datum** (`"kind": "datum"`, GRD-02) has a `shape`, a `size`, an optional `distance` within which the size holds (default 0), an optional `growth` ratio beyond it (default and cap: the gradation) and an optional `frame`. Shapes: `point` (`point`), `segment` (`start`, `end`), `plane` (`point`, `normal`; two-sided), `box` (`min`, `max`), `slab` (`axis` x/y/z, `min`, `max`), `sphere` (`centre`, `radius`), `cylinder` (`start`, `end`, `radius`) and `cone` (`start`, `end`, `start_radius`, `end_radius`). Bodies are solid. A **region** (`"kind": "region"`, GRD-03) is a `box`, `slab` or `cylinder` in a frame with a `size` inside it.
-
-Three sources are derived from the STL itself (GRD-04, [note](../research/grd-04-geometry-sizing.md)). Each takes the optional `distance` and `growth` of a datum; sizes below `min_size` are held at it and reported.
-
-| Kind | Fields | Size near the wall |
-|---|---|---|
-| `curvature` | `angle` (degrees, at most 90), optional `feature_angle` (default 30) | `angle` / κ_max: one cell spans at most `angle` of the wall normal's turn. κ_max is the largest principal curvature of each facet from the normal-cycle tensor over its smooth vertex ring; edges sharper than `feature_angle` are features and do not count |
-| `gap` | `cells_across` (at least 1), optional `wedge_angle` (degrees, default 45, at most 90) | local thickness / `cells_across`, held across the whole gap. The thickness at a wall point is the diameter of the largest ball touching the wall there that the opposite walls leave free; walls count as opposite when they face each other or meet at an interior angle below `wedge_angle`, so a box's 90° edges are not gaps |
-| `feature_edges` | `size`, optional `feature_angle` (default 30) | `size` along every edge whose facet normals turn more than `feature_angle` |
+A **datum** (`"kind": "datum"`, GRD-02) has a `shape`, a `size`, an optional `distance` within which the size holds (default 0), an optional `growth` ratio beyond it (default and cap: 1 + `advanced.rate`) and an optional `frame`. Shapes: `point` (`point`), `segment` (`start`, `end`), `plane` (`point`, `normal`; two-sided), `box` (`min`, `max`), `slab` (`axis` x/y/z, `min`, `max`), `sphere` (`centre`, `radius`), `cylinder` (`start`, `end`, `radius`) and `cone` (`start`, `end`, `start_radius`, `end_radius`). Bodies are solid. A **region** (`"kind": "region"`, GRD-03) is a `box`, `slab` or `cylinder` in a frame with a `size` inside it.
 
 ```json
-{"kind": "gap", "name": "slot", "cells_across": 4}
+{"kind": "datum", "name": "probe", "shape": {"type": "point", "point": [0.5, 0.2, 0.0]}, "size": 0.02, "distance": 0.05}
 ```
 
-Per derived source the `sizing` block adds `derived`: the method, the number of facets, facet pieces or edges that ask for a size, how many of them are held at `min_size`, and for a gap the cells crossed along the inward wall normal at up to 2,000 wall samples (quantiles), the samples counted and those below `cells_across`. A source's `cells` are the cells within one cell size of the wall (plus `distance`). The result lists held pieces and samples below the target as limitations.
+The build report gives each source's achieved cell sizes (GRD-08). Distances are Euclidean, not measured through the domain.
 
-The field is the minimum over all sources, clamped to `[min_size, max_size]`. The seed count is the volume integral of h⁻³; `kofl --check` and `mesh.estimate` report it exactly. Seeds are drawn from the field with the config's `seed` (default 0) and relaxed into a density-weighted centroidal Voronoi tessellation; the choice and its benchmark are in [research/m2-size-control.md](../research/m2-size-control.md). The artifact stores the placed sites, so checks and exports work as with explicit sites.
-
-The result and the artifact carry a `sizing` block: the field as given, the seed count, the iterations, the size ratio cbrt(V)/h and the neighbour size ratio (quantiles), the interior faces whose neighbour ratio exceeds the gradation, and per source the target, the achieved sizes and the number of cells it governs (GRD-08). The gradation bounds the field, not each pair of cells: about one face in ten exceeds it on the fixture, and the result lists that as a limitation.
-
-Limits: datum objects from STL surfaces are open. The derived sources use Euclidean distances and a closed-form thickness, exact for the convex domains of M2; nonconvex domains (M4) need distances through the domain. On a tapering gap a few per cent of the wall samples get one cell fewer than asked, because cells are discrete. Each cell is clipped by its nearest sites only (ALG-04, [note](../research/alg-04-neighbour-clipping.md)), so a relaxation iteration costs about O(N log N); a field may ask for at most 200,000 seeds, and the MCP site limit applies to the seed count.
+The convex STL mesher also had sizes derived from the STL (curvature, gap and feature-edge sources, GRD-04) and a seeded centroidal Voronoi placement; both went with it on 2026-11-30, and a settings file that names one is refused with the kinds there are. The design notes stay as records: [m2-size-control.md](../research/m2-size-control.md), [grd-04-geometry-sizing.md](../research/grd-04-geometry-sizing.md).
 
 ## Boundary patches
 
@@ -109,6 +94,6 @@ To chain patch calls over MCP, make the write root a read root too, so a call ca
 
 ## Verification
 
-`cargo test --release --locked -p mesh-engine --test patches` checks the patch tools against the Manifold ports recorded by hand, the exact evidence on the boxes, the map checks and the names and roles in every export. `cargo test --release --locked -p mesh-engine --test size_field` builds graded meshes on both fixtures and checks the achieved sizes, determinism, the estimate and the evidence digest. `cargo test --locked --test stl_workflow` compares each unit-box STL cell with the analytic reference, checks boundary patch areas, verifies binary STL with explicit labels, and exercises the skewed fixture plus malformed surfaces. `cargo m1 --require-gmsh` includes these tests in the workspace regression suite.
+`cargo test --release --locked -p mesh-engine --test patches` checks the patch tools against the Manifold ports recorded by hand, the exact evidence on the boxes, the map checks and the names and roles in every file of a `kofl mesh` build. `cargo test --locked --test stl_import` imports the unit box, verifies binary STL with explicit labels and exercises malformed surfaces. `cargo m1 --require-gmsh` includes these tests in the workspace regression suite.
 
 The [Manifold pipe-and-box case](../test-fixtures/manifold/README.md) checks its inlet, outlet and wall labels through the same import.

@@ -371,15 +371,14 @@ impl MeshSettings {
 fn check_sources(grading: &Grading) -> Result<(), EngineError> {
     let mut sizes = Vec::new();
     for source in &grading.sources {
-        if let Some(size) = source.size() {
-            if !(size.is_finite() && size > 0.0) {
-                return Err(EngineError::new(
-                    ErrorCode::InvalidSizeField,
-                    format!("size source {}: size must be positive", source.name()),
-                ));
-            }
-            sizes.push(size);
+        let size = source.size();
+        if !(size.is_finite() && size > 0.0) {
+            return Err(EngineError::new(
+                ErrorCode::InvalidSizeField,
+                format!("size source {}: size must be positive", source.name()),
+            ));
         }
+        sizes.push(size);
     }
     let min_size = sizes.iter().copied().fold(f64::INFINITY, f64::min);
     let max_size = sizes.iter().copied().fold(0.0, f64::max);
@@ -392,11 +391,10 @@ fn check_sources(grading: &Grading) -> Result<(), EngineError> {
         min_size,
         max_size,
         gradation: 1.4,
-        relaxation_iterations: None,
         frames: grading.frames.clone(),
         sources: grading.sources.clone(),
     }
-    .explicit_field()
+    .field()
     .map(|_| ())
 }
 

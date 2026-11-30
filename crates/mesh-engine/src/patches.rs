@@ -9,7 +9,7 @@
 //! the names already are hand-off names, MSH 4.1, the viewing VTU, the
 //! FoehnCraft VTU and OpenFOAM all carry the same names.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use mesh_core::geometry::Vec3;
 use mesh_geometry::{ClosedSurface, FacetGeometry, StlOptions, import_closed_stl};
@@ -782,24 +782,6 @@ fn assign(
             removed,
         },
     ))
-}
-
-/// The roles of a surface's patches (in the surface's order) from a map.
-pub(crate) fn roles_by_name(map: &PatchMap, names: &[String]) -> Vec<PatchRole> {
-    let roles: BTreeMap<&str, PatchRole> = map
-        .patches
-        .iter()
-        .map(|p| (p.name.as_str(), p.role))
-        .collect();
-    names
-        .iter()
-        .map(|n| {
-            roles
-                .get(n.as_str())
-                .copied()
-                .unwrap_or(PatchRole::Unspecified)
-        })
-        .collect()
 }
 
 fn finite(p: [f64; 3], what: &str) -> Result<Vec3, EngineError> {

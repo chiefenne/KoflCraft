@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use mesh_core::geometry::Vec3;
-use mesh_geometry::{ClosedSurface, ConvexSurface, StlOptions, SurfaceError, import_closed_stl};
+use mesh_geometry::{ClosedSurface, StlOptions, import_closed_stl};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -111,10 +111,6 @@ fn manifold_has_two_exterior_ports_and_feature_walls() {
         assert_port_facets(&shell, port);
     }
     assert_port_rims_and_wall_features(&shell, &fixture);
-    assert!(matches!(
-        ConvexSurface::try_from(shell),
-        Err(SurfaceError::NonConvexFacet(_))
-    ));
 }
 
 fn assert_port_facets(shell: &ClosedSurface, port: &Port) {

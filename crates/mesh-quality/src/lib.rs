@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use mesh_core::geometry::{AxisAlignedBox, BoxSide, FacetId, Vec3};
+use mesh_core::geometry::{AxisAlignedBox, BoxSide, Vec3};
 use mesh_core::mesh::{FaceAdjacency, Mesh};
-use mesh_geometry::ConvexSurface;
 
 /// Relative to the box's longest side.
 pub const RELATIVE_GEOMETRY_TOLERANCE: f64 = 8192.0 * f64::EPSILON;
@@ -41,21 +40,6 @@ pub struct MeshMetrics {
     pub domain_volume: f64,
 }
 
-#[derive(Clone, Copy)]
-pub enum MeshDomain<'a> {
-    Box(AxisAlignedBox),
-    Surface(&'a ConvexSurface),
-}
-
-impl MeshDomain<'_> {
-    pub fn bounds(self) -> AxisAlignedBox {
-        match self {
-            Self::Box(bounds) => bounds,
-            Self::Surface(surface) => surface.bounds(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationError {
     DomainScale,
@@ -64,7 +48,6 @@ pub enum ValidationError {
     Cell { cell: usize, reason: &'static str },
     BoundaryClosure,
     PatchArea { patch: BoxSide },
-    FacetArea { facet: FacetId },
     VolumeConservation,
 }
 
@@ -79,9 +62,6 @@ impl fmt::Display for ValidationError {
             Self::Cell { cell, reason } => write!(f, "cell {cell}: {reason}"),
             Self::BoundaryClosure => f.write_str("boundary edges must have two opposite uses"),
             Self::PatchArea { patch } => write!(f, "{patch:?} area disagrees with the box"),
-            Self::FacetArea { facet } => {
-                write!(f, "boundary area disagrees with surface facet {}", facet.0)
-            }
             Self::VolumeConservation => f.write_str("total cell volume disagrees with the domain"),
         }
     }
@@ -91,24 +71,13 @@ impl std::error::Error for ValidationError {}
 
 /// Check a packed mesh against its prescribed domain and compute finite-volume metrics.
 /// All geometry checks run in box-relative coordinates.
-pub fn validate_mesh(domain: AxisAlignedBox, mesh: &Mesh) -> Result<MeshMetrics, ValidationError> {
-    validate_domain(MeshDomain::Box(domain), mesh)
-}
-
-pub fn validate_domain(
-    domain: MeshDomain<'_>,
-    mesh: &Mesh,
-) -> Result<MeshMetrics, ValidationError> {
-    let bounds = domain.bounds();
+pub fn validate_mesh(bounds: AxisAlignedBox, mesh: &Mesh) -> Result<MeshMetrics, ValidationError> {
     let origin = bounds.min();
     let scale = bounds.extent().max_abs_component();
     let extent = bounds.extent() / scale;
     let area_scale = scale * scale;
     let volume_scale = area_scale * scale;
-    let (expected_volume, boundary_slots) = match domain {
-        MeshDomain::Box(_) => (extent.x * extent.y * extent.z, BoxSide::ALL.len()),
-        MeshDomain::Surface(surface) => (surface.normalized_volume(), surface.facets().len()),
-    };
+    let expected_volume = extent.x * extent.y * extent.z;
     let domain_volume = expected_volume * volume_scale;
     if !domain_volume.is_normal() || !volume_scale.is_normal() {
         return Err(ValidationError::DomainScale);
@@ -133,24 +102,13 @@ pub fn validate_domain(
                 reason: "outside the domain bounds",
             });
         }
-        if let MeshDomain::Surface(surface) = domain
-            && surface
-                .facets()
-                .iter()
-                .any(|facet| facet.plane.signed_distance(*point) > tol)
-        {
-            return Err(ValidationError::Vertex {
-                vertex,
-                reason: "outside the convex surface",
-            });
-        }
     }
 
     let mut faces = Vec::with_capacity(mesh.face_count());
     let mut used = vec![false; points.len()];
     let mut face_keys = BTreeSet::new();
     let mut boundary_edges = EdgeUses::new();
-    let mut patch_areas = vec![0.0; boundary_slots];
+    let mut patch_areas = [0.0; BoxSide::ALL.len()];
     let mut boundary_face_count = 0;
     for face in 0..mesh.face_count() {
         let ids = mesh.face_vertices(face).unwrap();
@@ -168,15 +126,8 @@ pub fn validate_domain(
         let metrics = face_metrics(&points, ids, face)?;
         let adjacency = mesh.face_adjacency(face).unwrap();
         if adjacency.neighbour().is_none() {
-            let (slot, facing) = boundary_projection(
-                domain,
-                extent,
-                adjacency,
-                face,
-                metrics.normal,
-                ids,
-                &points,
-            )?;
+            let (slot, facing) =
+                boundary_projection(extent, adjacency, face, metrics.normal, ids, &points)?;
             patch_areas[slot] += metrics.area * facing;
             boundary_face_count += 1;
             add_edges(&mut boundary_edges, ids, false);
@@ -192,27 +143,14 @@ pub fn validate_domain(
     if !closed(&boundary_edges) {
         return Err(ValidationError::BoundaryClosure);
     }
-    match domain {
-        MeshDomain::Box(_) => {
-            let expected_areas = [
-                extent.y * extent.z,
-                extent.x * extent.z,
-                extent.x * extent.y,
-            ];
-            for patch in BoxSide::ALL {
-                if !conserved(patch_areas[patch as usize], expected_areas[patch.axis()]) {
-                    return Err(ValidationError::PatchArea { patch });
-                }
-            }
-        }
-        MeshDomain::Surface(surface) => {
-            for (index, (facet, area)) in surface.facets().iter().zip(patch_areas).enumerate() {
-                if !conserved(area, facet.normalized_area) {
-                    return Err(ValidationError::FacetArea {
-                        facet: FacetId(index),
-                    });
-                }
-            }
+    let expected_areas = [
+        extent.y * extent.z,
+        extent.x * extent.z,
+        extent.x * extent.y,
+    ];
+    for patch in BoxSide::ALL {
+        if !conserved(patch_areas[patch as usize], expected_areas[patch.axis()]) {
+            return Err(ValidationError::PatchArea { patch });
         }
     }
 
@@ -285,7 +223,6 @@ pub fn validate_domain(
 }
 
 fn boundary_projection(
-    domain: MeshDomain<'_>,
     extent: Vec3,
     adjacency: FaceAdjacency,
     face: usize,
@@ -298,55 +235,25 @@ fn boundary_projection(
         face,
         reason: "incorrect boundary patch, position, or winding",
     };
-    match (domain, adjacency) {
-        (MeshDomain::Box(_), FaceAdjacency::Boundary { patch, .. }) => {
-            let axis = patch.axis();
-            let component = [normal.x, normal.y, normal.z][axis];
-            let (facing, offset) = if patch.is_max() {
-                (component, [extent.x, extent.y, extent.z][axis])
-            } else {
-                (-component, 0.0)
-            };
-            if facing <= 0.0
-                || ids.iter().any(|&id| {
-                    let Vec3 { x, y, z } = points[id];
-                    ([x, y, z][axis] - offset).abs() > tol
-                })
-            {
-                return Err(error);
-            }
-            Ok((patch as usize, facing))
-        }
-        (MeshDomain::Surface(surface), FaceAdjacency::Surface { patch, facet, .. }) => {
-            let boundary = surface.facets().get(facet.0).ok_or(error)?;
-            let plane = boundary.plane;
-            let facing = normal.dot(plane.normal());
-            if patch != boundary.triangle.patch
-                || facing <= 0.0
-                || ids
-                    .iter()
-                    .any(|&id| plane.signed_distance(points[id]).abs() > tol)
-            {
-                return Err(error);
-            }
-            let [a, b, c] = boundary
-                .triangle
-                .vertices
-                .map(|id| surface.normalized_vertices()[id]);
-            for (start, end) in [(a, b), (b, c), (c, a)] {
-                let edge = end - start;
-                let inward = plane.normal().cross(edge / edge.length());
-                if ids
-                    .iter()
-                    .any(|&id| (points[id] - start).dot(inward) < -tol)
-                {
-                    return Err(error);
-                }
-            }
-            Ok((facet.0, facing))
-        }
-        _ => Err(error),
+    let FaceAdjacency::Boundary { patch, .. } = adjacency else {
+        return Err(error);
+    };
+    let axis = patch.axis();
+    let component = [normal.x, normal.y, normal.z][axis];
+    let (facing, offset) = if patch.is_max() {
+        (component, [extent.x, extent.y, extent.z][axis])
+    } else {
+        (-component, 0.0)
+    };
+    if facing <= 0.0
+        || ids.iter().any(|&id| {
+            let Vec3 { x, y, z } = points[id];
+            ([x, y, z][axis] - offset).abs() > tol
+        })
+    {
+        return Err(error);
     }
+    Ok((patch as usize, facing))
 }
 
 fn face_metrics(

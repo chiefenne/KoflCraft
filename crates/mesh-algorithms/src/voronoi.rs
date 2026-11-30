@@ -1,4 +1,4 @@
-//! Clipped Voronoi cells in a box or a convex surface. Each cell is clipped
+//! Clipped Voronoi cells in a box. Each cell is clipped
 //! by the bisectors of its nearest sites until the security radius proves
 //! it complete (ALG-04, ALG-13); the exhaustive all-pairs construction of
 //! M1 stays as the reference ([`Strategy::AllPairs`]).
@@ -8,7 +8,6 @@ use std::fmt;
 use crate::clipping::{ClipError, ConvexPolyhedron, FaceSource};
 use crate::neighbours::KdTree;
 use mesh_core::geometry::{AxisAlignedBox, Plane, Vec3};
-use mesh_geometry::ConvexSurface;
 
 /// Signed-distance tolerance expressed as a fraction of the box's longest side.
 pub const RELATIVE_CLIP_TOLERANCE: f64 = 64.0 * f64::EPSILON;
@@ -54,37 +53,6 @@ pub fn clipped_voronoi_with(
                     0.0
                 };
                 Some((Vec3::new(n[0], n[1], n[2]), c))
-            }
-            _ => None,
-        },
-    )
-}
-
-/// Clip a convex triangulated shell by the same site bisectors as the analytic box.
-pub fn clipped_surface_voronoi(
-    surface: &ConvexSurface,
-    sites: &[Vec3],
-) -> Result<Vec<ConvexPolyhedron>, VoronoiError> {
-    clipped_surface_voronoi_with(surface, sites, Strategy::Nearest)
-}
-
-/// [`clipped_surface_voronoi`] with a chosen clipping strategy.
-pub fn clipped_surface_voronoi_with(
-    surface: &ConvexSurface,
-    sites: &[Vec3],
-    strategy: Strategy,
-) -> Result<Vec<ConvexPolyhedron>, VoronoiError> {
-    let bounds = surface.bounds();
-    let sites = prepare_sites(bounds, sites, |site| surface.contains_interior(site))?;
-    clipped_cells(
-        bounds,
-        ConvexPolyhedron::from_surface(surface),
-        &sites,
-        strategy,
-        &|source| match source {
-            FaceSource::Surface { facet, .. } => {
-                let plane = surface.facets().get(facet.0)?.plane;
-                Some((plane.normal(), -plane.signed_distance(Vec3::ZERO)))
             }
             _ => None,
         },
@@ -314,13 +282,6 @@ fn solve3(rows: &[(Vec3, f64)]) -> Option<Vec3> {
 /// Apply the input checks used by the clipping backend.
 pub fn validate_sites(domain: AxisAlignedBox, sites: &[Vec3]) -> Result<(), VoronoiError> {
     prepare_sites(domain, sites, |site| domain.contains_interior(site)).map(|_| ())
-}
-
-pub fn validate_surface_sites(surface: &ConvexSurface, sites: &[Vec3]) -> Result<(), VoronoiError> {
-    prepare_sites(surface.bounds(), sites, |site| {
-        surface.contains_interior(site)
-    })
-    .map(|_| ())
 }
 
 fn prepare_sites(

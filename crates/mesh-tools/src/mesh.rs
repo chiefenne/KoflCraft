@@ -74,9 +74,6 @@ pub struct ExportInput {
 fn artifact(ctx: &Context, path: &str) -> Result<MeshArtifact, Diagnostic> {
     let artifact: MeshArtifact = json_file(ctx, path)?;
     sites(ctx, artifact.config().sites.len())?;
-    if let Some(n) = artifact.surface_facet_count() {
-        ctx.limit("STL facets", n, |l| l.max_surface_facets)?;
-    }
     Ok(artifact)
 }
 

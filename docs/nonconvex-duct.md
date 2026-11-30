@@ -111,7 +111,7 @@ The report's `scaffold` object names the source (`rust_remesh_delaunay_v1`), the
 
 ## Local sizes: datum objects and coordinate regions
 
-`size.sources` refines the mesh where you say, without touching the rest (GRD-02, GRD-03). A **datum object** (`kind: datum`: point, segment, plane, box, slab, sphere, cylinder or cone) holds `size` within `distance` of it and grows away from it at the build's `advanced.rate`; a **coordinate region** (`kind: region`: box, slab or cylinder) holds `size` inside it. Shapes may be given in a named frame (`size.frames`). Both the wall remesh and the interior refinement follow the smaller of their own size and the grading, so a datum that touches the wall refines the wall there too. The sources are those of the STL size field ([m2-stl](m2-stl.md)); the surface-derived kinds (curvature, gap, feature edges) are refused here because the duct sizes its wall itself (chord tolerance, `thickness`).
+`size.sources` refines the mesh where you say, without touching the rest (GRD-02, GRD-03). A **datum object** (`kind: datum`: point, segment, plane, box, slab, sphere, cylinder or cone) holds `size` within `distance` of it and grows away from it at the build's `advanced.rate`; a **coordinate region** (`kind: region`: box, slab or cylinder) holds `size` inside it. Shapes may be given in a named frame (`size.frames`). Both the wall remesh and the interior refinement follow the smaller of their own size and the grading, so a datum that touches the wall refines the wall there too. The fields are described in [m2-stl](m2-stl.md#size-sources); the wall sizes itself (chord tolerance, `thickness`).
 
 The simplest way is the grading tools, which read a settings file (or
 none) and write a new one:

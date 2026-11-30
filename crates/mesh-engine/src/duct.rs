@@ -314,15 +314,14 @@ impl Grading {
             min_size: self
                 .sources
                 .iter()
-                .filter_map(|s| s.size())
+                .map(|s| s.size())
                 .fold(build.min_size, f64::min),
             max_size: build.max_size,
             gradation: 1.0 + build.rate,
-            relaxation_iterations: None,
             frames: self.frames.clone(),
             sources: self.sources.clone(),
         };
-        config.explicit_field()
+        config.field()
     }
 
     /// Add a datum or region source, and the frame it names when that is

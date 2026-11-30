@@ -451,12 +451,11 @@ pub static TOOLS: &[Tool] = &[
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
-            let field = schemas::size_field();
-            let sources = &field["properties"]["sources"]["items"]["oneOf"];
+            let grading = schemas::grading_listing();
             schemas::input(
                 json!({"settings": schemas::path(), "output": schemas::path(),
-                       "source": {"oneOf": [sources[0], sources[1]]},
-                       "frame": field["properties"]["frames"]["items"]}),
+                       "source": grading["properties"]["sources"]["items"],
+                       "frame": grading["properties"]["frames"]["items"]}),
                 &["settings", "frame"],
             )
         },

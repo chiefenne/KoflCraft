@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use mesh_algorithms::clipping::{ConvexPolyhedron, FaceSource};
-use mesh_algorithms::voronoi::{VoronoiError, clipped_surface_voronoi, clipped_voronoi};
+use mesh_algorithms::voronoi::{VoronoiError, clipped_voronoi};
 use mesh_core::geometry::{AxisAlignedBox, Vec3};
 use mesh_core::mesh::{ConnectivityError, FaceAdjacency, Mesh};
-use mesh_geometry::ConvexSurface;
-use mesh_quality::{MeshDomain, MeshMetrics, ValidationError, validate_domain};
+use mesh_quality::{MeshMetrics, ValidationError, validate_mesh};
 
 /// Relative to the box's longest side.
 pub const RELATIVE_WELD_TOLERANCE: f64 = 2048.0 * f64::EPSILON;
@@ -35,23 +34,8 @@ pub fn generate_mesh(
     sites: &[Vec3],
 ) -> Result<GeneratedMesh, GenerationError> {
     let cells = clipped_voronoi(domain, sites).map_err(GenerationError::Clip)?;
-    certify(MeshDomain::Box(domain), &cells)
-}
-
-pub fn generate_surface_mesh(
-    surface: &ConvexSurface,
-    sites: &[Vec3],
-) -> Result<GeneratedMesh, GenerationError> {
-    let cells = clipped_surface_voronoi(surface, sites).map_err(GenerationError::Clip)?;
-    certify(MeshDomain::Surface(surface), &cells)
-}
-
-fn certify(
-    domain: MeshDomain<'_>,
-    cells: &[ConvexPolyhedron],
-) -> Result<GeneratedMesh, GenerationError> {
-    let mesh = reconcile(domain.bounds(), cells)?;
-    let metrics = validate_domain(domain, &mesh).map_err(GenerationError::Validation)?;
+    let mesh = reconcile(domain, &cells)?;
+    let metrics = validate_mesh(domain, &mesh).map_err(GenerationError::Validation)?;
     Ok(GeneratedMesh { mesh, metrics })
 }
 
@@ -118,11 +102,6 @@ fn reconcile(domain: AxisAlignedBox, cells: &[ConvexPolyhedron]) -> Result<Mesh,
             let ids = face.vertices().iter().map(|&vertex| local_ids[vertex]);
             let face_adjacency = match face.source() {
                 FaceSource::Boundary(patch) => FaceAdjacency::Boundary { owner: cell, patch },
-                FaceSource::Surface { facet, patch } => FaceAdjacency::Surface {
-                    owner: cell,
-                    patch,
-                    facet,
-                },
                 FaceSource::Bisector { other_site } if cell < other_site => {
                     if pending
                         .insert((cell, other_site), adjacency.len())

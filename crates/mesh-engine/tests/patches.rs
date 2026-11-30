@@ -1,15 +1,14 @@
 //! Boundary patches defined after import (BC-01, BC-02, BC-04, BC-06).
 
+use mesh_engine::duct::{self, ExtraFiles, PatchMap as DuctPatches, SetupOptions};
+use mesh_engine::handoff::{FOEHNCRAFT_VTU, HandoffFormat, MESH_EVIDENCE};
 use mesh_engine::patches::{
     Contain, PatchMap, PatchRole, PatchSurface, Selection, Target, merge, rename, set_role,
 };
-use mesh_engine::{
-    ErrorCode, ExportData, ExportFormat, StlMeshConfig, build_stl_mesh, export_mesh,
-};
+use mesh_engine::{ErrorCode, MeshDirectory};
 
 const UNIT_BOX: &[u8] = include_bytes!("../../../test-fixtures/unit-box.stl");
 const SKEWED_BOX: &[u8] = include_bytes!("../../../test-fixtures/skewed-box.stl");
-const SITES: &str = include_str!("../../../test-fixtures/stl-sites.json");
 const MANIFOLD: &[u8] = include_bytes!("../../../test-fixtures/manifold/manifold.stl");
 const MANIFOLD_PORTS: &str = include_str!("../../../test-fixtures/manifold/patches.json");
 
@@ -283,11 +282,10 @@ fn invalid_maps_and_empty_operations_are_diagnosed() {
 }
 
 /// Keep rule (SW-18). Invariant: a mesh built with a patch map carries the
-/// map's names in MSH 4.1 physical groups, the FoehnCraft VTU and OpenFOAM
-/// `boundary`, and the map's roles in the VTU, the OpenFOAM patch types and
-/// the evidence, also where a role differs from what the name suggests. A
-/// change that drops the saved roles or renames patches on the way breaks
-/// it; the FoehnCraft round trip only compares KoflCraft with itself.
+/// map's names in the MSH 4.1 physical groups and the FoehnCraft VTU, and
+/// the map's roles in the VTU and the evidence. A change that drops the
+/// roles or renames patches on the way breaks it; the FoehnCraft round trip
+/// only compares KoflCraft with itself.
 #[test]
 fn patch_map_names_and_roles_reach_every_export() {
     let s = PatchSurface::import(UNIT_BOX, None).unwrap();
@@ -304,28 +302,36 @@ fn patch_map_names_and_roles_reach_every_export() {
         )
         .unwrap();
     let (map, _) = set_role(&map, "inflow", PatchRole::Inlet).unwrap();
-    let rest: Vec<String> = ["south_wall", "north_wall", "floor"]
+    let rest: Vec<String> = ["south_wall", "north_wall", "floor", "ceiling"]
         .map(String::from)
         .into();
     let (map, _) = merge(&map, &rest, "walls", Some(PatchRole::Wall)).unwrap();
-    let (map, _) = set_role(&map, "ceiling", PatchRole::Symmetry).unwrap();
-    assert_eq!(names(&map), ["east_outlet", "walls", "ceiling", "inflow"]);
+    assert_eq!(names(&map), ["east_outlet", "walls", "inflow"]);
 
-    let config: StlMeshConfig = serde_json::from_str(SITES).unwrap();
-    let artifact = build_stl_mesh(UNIT_BOX, config.clone(), None, Some(&map)).unwrap();
-    let text = |format| match export_mesh(&artifact, format).unwrap() {
-        ExportData::Gmsh(b) | ExportData::FoehnCraft(b) | ExportData::Vtu(b) => {
-            vec![("file".to_string(), String::from_utf8(b).unwrap())]
-        }
-        ExportData::Bundle(files) => files
-            .into_iter()
-            .map(|(n, b)| (n.to_string(), String::from_utf8(b).unwrap()))
-            .collect(),
-    };
+    let ducts: DuctPatches = serde_json::from_value(serde_json::to_value(&map).unwrap()).unwrap();
+    let (plan, _) = duct::setup(UNIT_BOX, &ducts, SetupOptions::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("kofl-patch-exports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    duct::generate_with(
+        UNIT_BOX,
+        &ducts,
+        &plan,
+        &d,
+        std::ffi::OsStr::new("m"),
+        HandoffFormat::Vtu,
+        ExtraFiles {
+            paraview: false,
+            gmsh: true,
+        },
+    )
+    .unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.join("m").join(name)).unwrap();
     let mut expected: Vec<&str> = names(&map);
     expected.sort_unstable();
 
-    let msh = &text(ExportFormat::Gmsh(mesh_engine::GmshVersion::V4_1))[0].1;
+    let msh = read("mesh.msh");
     let section = msh.split("$PhysicalNames\n").nth(1).unwrap();
     let section = section.split("$EndPhysicalNames").next().unwrap();
     let mut groups: Vec<&str> = section
@@ -337,7 +343,7 @@ fn patch_map_names_and_roles_reach_every_export() {
     groups.sort_unstable();
     assert_eq!(groups, expected);
 
-    let vtu = &text(ExportFormat::FoehnCraft)[0].1;
+    let vtu = read(FOEHNCRAFT_VTU);
     let strings = |name: &str| -> Vec<String> {
         let body = vtu.split(&format!("Name=\"{name}\"")).nth(1).unwrap();
         let body = body.split('>').nth(1).unwrap().split('<').next().unwrap();
@@ -359,37 +365,13 @@ fn patch_map_names_and_roles_reach_every_export() {
     for (name, role) in [
         ("east_outlet", "outlet"),
         ("walls", "wall"),
-        ("ceiling", "symmetry"),
         ("inflow", "inlet"),
     ] {
         let i = vtu_names.iter().position(|n| n == name).unwrap();
         assert_eq!(vtu_roles[i], role, "{name}");
     }
 
-    let foam = text(ExportFormat::OpenFoam);
-    let boundary = &foam.iter().find(|(n, _)| n == "boundary").unwrap().1;
-    for (name, kind) in [
-        ("east_outlet", "patch"),
-        ("walls", "wall"),
-        ("ceiling", "symmetry"),
-        ("inflow", "patch"),
-    ] {
-        let block = boundary.split(&format!("    {name}\n")).nth(1).unwrap();
-        assert!(
-            block
-                .trim_start()
-                .starts_with(&format!("{{\n        type        {kind};")),
-            "{name}"
-        );
-    }
-    let evidence: serde_json::Value = serde_json::from_str(
-        &foam
-            .iter()
-            .find(|(n, _)| n == "mesh-evidence.json")
-            .unwrap()
-            .1,
-    )
-    .unwrap();
+    let evidence: serde_json::Value = serde_json::from_str(&read(MESH_EVIDENCE)).unwrap();
     let inflow = evidence["patches"]
         .as_array()
         .unwrap()
@@ -402,20 +384,5 @@ fn patch_map_names_and_roles_reach_every_export() {
             .to_string()
             .contains("no boundary-condition role")
     );
-
-    // the saved roles are covered by the artifact digests
-    let mut edited = serde_json::to_value(&artifact).unwrap();
-    edited["surface"]["patch_roles"][0] = "wall".into();
-    let edited: mesh_engine::MeshArtifact = serde_json::from_value(edited).unwrap();
-    let e = export_mesh(&edited, ExportFormat::FoehnCraft)
-        .err()
-        .unwrap();
-    assert_eq!(e.code, ErrorCode::DigestMismatch);
-    let _ = config;
-
-    // a map and facet_patches together are refused
-    let mut both: StlMeshConfig = serde_json::from_str(SITES).unwrap();
-    both.facet_patches = Some(vec!["a".into(); 12]);
-    let e = build_stl_mesh(UNIT_BOX, both, None, Some(&map)).unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidPatchMap);
+    let _ = std::fs::remove_dir_all(&dir);
 }

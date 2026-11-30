@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use mesh_core::geometry::{PatchId, Vec3};
 
-use crate::{ClosedSurface, ConvexSurface, SurfaceError, SurfaceTriangle};
+use crate::{ClosedSurface, SurfaceError, SurfaceTriangle};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StlOptions<'a> {
@@ -11,12 +11,7 @@ pub struct StlOptions<'a> {
     pub facet_limit: Option<usize>,
 }
 
-/// Read a convex STL shell. Geometry is oriented by facet vertex winding.
-pub fn import_stl(bytes: &[u8], options: StlOptions<'_>) -> Result<ConvexSurface, SurfaceError> {
-    import_closed_stl(bytes, options)?.try_into()
-}
-
-/// Read and check a closed STL shell for surface analysis, including nonconvex inputs.
+/// Read and check a closed STL shell. Geometry is oriented by facet vertex winding.
 pub fn import_closed_stl(
     bytes: &[u8],
     options: StlOptions<'_>,

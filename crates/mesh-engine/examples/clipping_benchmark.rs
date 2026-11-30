@@ -12,10 +12,9 @@
 use std::time::Instant;
 
 use mesh_algorithms::clipping::{ConvexPolyhedron, FaceSource};
-use mesh_algorithms::voronoi::{Strategy, clipped_surface_voronoi_with, clipped_voronoi_with};
+use mesh_algorithms::voronoi::{Strategy, clipped_voronoi_with};
 use mesh_core::geometry::{AxisAlignedBox, Vec3};
-use mesh_engine::{generate_mesh, generate_surface_mesh};
-use mesh_geometry::{StlOptions, import_stl};
+use mesh_engine::generate_mesh;
 
 /// Largest site count the all-pairs reference is run for.
 const ALL_PAIRS_MAX: usize = 16_000;
@@ -104,44 +103,5 @@ fn main() {
                 equal.map_or("—", |e| if e { "yes" } else { "NO" }),
             );
         }
-    }
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-fixtures/");
-    let bytes = std::fs::read(format!("{root}skewed-box.stl")).expect("fixture");
-    let surface = import_stl(&bytes, StlOptions::default()).expect("surface");
-    for &n in &[1_000, 4_000, 16_000] {
-        // uniform in the bounds, kept where inside the surface
-        let b = surface.bounds();
-        let s: Vec<Vec3> = sites(4 * n, false, 7)
-            .into_iter()
-            .map(|p| b.min() + b.extent().mul_each(p))
-            .filter(|&p| surface.contains_interior(p))
-            .take(n)
-            .collect();
-        let t = Instant::now();
-        let fast = clipped_surface_voronoi_with(&surface, &s, Strategy::Nearest).expect("nearest");
-        let fast_time = t.elapsed().as_secs_f64();
-        let t = Instant::now();
-        let slow = clipped_surface_voronoi_with(&surface, &s, Strategy::AllPairs).expect("all");
-        let slow_time = t.elapsed().as_secs_f64();
-        let mean = fast.iter().map(|c| neighbours(c).len()).sum::<usize>() as f64 / s.len() as f64;
-        let t = Instant::now();
-        generate_surface_mesh(&surface, &s).expect("valid mesh");
-        let build = t.elapsed().as_secs_f64();
-        println!(
-            "| skewed box STL | {} | uniform | {slow_time:.3} | {fast_time:.3} | {:.0}× | {} | {mean:.1} | {build:.3} |",
-            s.len(),
-            slow_time / fast_time,
-            if same(&fast, &slow) { "yes" } else { "NO" },
-        );
-    }
-}
-
-trait MulEach {
-    fn mul_each(self, other: Vec3) -> Vec3;
-}
-
-impl MulEach for Vec3 {
-    fn mul_each(self, o: Vec3) -> Vec3 {
-        Vec3::new(self.x * o.x, self.y * o.y, self.z * o.z)
     }
 }
