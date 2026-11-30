@@ -1,7 +1,7 @@
 //! The face-based mesh KoflCraft hands to FoehnCraft (requirements section
 //! 16): points, faces with owner and neighbour, named boundary patches with
 //! a role, and named cell zones. Every mesh type of KoflCraft (box, STL,
-//! channel, sweep, duct) converts into it, and the FoehnCraft writers (the
+//! polyhedral, swept, block) converts into it, and the FoehnCraft writers (the
 //! single-file VTU of FC-02 and the OpenFOAM `polyMesh` of FC-03) and the
 //! round-trip check of FC-06 work on it alone.
 //!
@@ -462,8 +462,8 @@ impl HandoffMesh {
         Ok(mesh)
     }
 
-    /// Build from KoflCraft's canonical mesh (box and STL meshes, the
-    /// channel): every face from its owner, and boundary faces by patch
+    /// Build from KoflCraft's canonical mesh (box and STL meshes): every
+    /// face from its owner, and boundary faces by patch
     /// index (`BoxSide` order for boxes, the surface patch for STL).
     pub fn from_mesh(mesh: &Mesh, patches: Vec<Patch>) -> Result<Self, HandoffError> {
         Self::from_mesh_with(mesh, patches, &|adjacency| match adjacency {

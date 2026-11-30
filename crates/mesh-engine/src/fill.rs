@@ -1075,7 +1075,7 @@ pub fn write(
     }
     if extra.paraview {
         bundle
-            .stream("mesh.vtm", |w| w.write_all(mesh_io::channel::MULTIBLOCK))
+            .stream("mesh.vtm", |w| w.write_all(mesh_io::viewer::MULTIBLOCK))
             .map_err(fail)?;
         for (group, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
             .into_iter()

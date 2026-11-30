@@ -1014,7 +1014,7 @@ pub fn generate_with(
     if extra.paraview {
         files.push((
             "mesh.vtm",
-            Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::channel::MULTIBLOCK)),
+            Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::viewer::MULTIBLOCK)),
         ));
         for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
             .into_iter()
