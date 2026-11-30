@@ -2,7 +2,7 @@
 //! SHL-03).
 
 use mesh_engine::MeshDirectory;
-use mesh_engine::duct::{self, Mode, PatchMap as DuctPatches, SetupOptions};
+use mesh_engine::duct::{self, PatchMap as DuctPatches, SetupOptions};
 use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
 use mesh_engine::proposals::ProposalOptions;
 use serde_json::json;
@@ -42,8 +42,6 @@ fn pipe_with_shells(core: &str) -> serde_json::Value {
         &stl,
         &ducts,
         &plan,
-        Mode::Polyhedral,
-        None,
         &d,
         std::ffi::OsStr::new("m"),
         mesh_engine::handoff::HandoffFormat::Vtu,

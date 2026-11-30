@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "source_sha256": "6dd86f401b079a43df8b391833fd526536c4727c559abad9c13b1f0c2070aff0",
-  "regions": [],
   "volume_scaffold": {
     "build": {
       "tolerance": 0.005,

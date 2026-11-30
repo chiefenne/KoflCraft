@@ -255,7 +255,6 @@ fn fixture_settings_resolve_to_the_fixture_partitions() {
                 .unwrap(),
         )
         .unwrap();
-        want.as_object_mut().unwrap().remove("regions");
         if dir == "manifold" {
             want["volume_scaffold"]["build"]["thickness"] =
                 json!({"across": 1.0, "min_size": 0.325, "wedge_angle": 45.0});

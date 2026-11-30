@@ -459,10 +459,7 @@ fn resolve_surface(
         .volume_scaffold
         .as_mut()
         .ok_or_else(|| invalid("setup wrote no scaffold"))?;
-    let build = scaffold
-        .build
-        .as_mut()
-        .ok_or_else(|| invalid("setup wrote no scaffold build"))?;
+    let build = &mut scaffold.build;
     if let Some(v) = s.size.min {
         build.min_size = v;
     }
@@ -731,10 +728,7 @@ fn written_out(
         .volume_scaffold
         .as_ref()
         .ok_or_else(|| invalid("no scaffold"))?;
-    let b = scaffold
-        .build
-        .as_ref()
-        .ok_or_else(|| invalid("no scaffold build"))?;
+    let b = &scaffold.build;
     let (frames, sources) = b
         .grading
         .as_ref()

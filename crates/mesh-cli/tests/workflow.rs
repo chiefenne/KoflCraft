@@ -1217,9 +1217,11 @@ fn hex_core_fills_the_furnace_bulk_with_cubes() {
 }
 
 /// Keep rule (SW-18). Invariant: `kofl mesh` builds what the old
-/// polyhedral route built: at `--level fine` its partition has the digest
+/// polyhedral route built: at `--level fine` its partition is the one
 /// that `mesh.setup_duct` with the defaults plus `generate-duct …
-/// polyhedral` gave before they were removed (2026-11-30), and the
+/// polyhedral` gave before they were removed (2026-11-30; digest
+/// e1216250… while the digest still took the empty `regions` and the
+/// `mode`, which the engine clean-up removed with nothing else), and the
 /// settings.json it writes, every choice filled in, builds the same mesh
 /// again. A resolver that drops or renames a setting (sizes, layers, core,
 /// scaffold keys) or a changed default changes the digest.
@@ -1239,7 +1241,7 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     assert_eq!(fine["patches"], "patches.json");
     assert_eq!(
         fine["report"]["config_sha256"],
-        "e121625078083b91815c07345634f0e242bc862aa61d59e3acacd47d9beab7e1"
+        "e362291753e6c91b965e53c24dadc5559d2bc14298b60a27df1927acbdda6835"
     );
     for file in ["volume.vtu", "walls.vtu", "mesh.msh", "foehncraft.vtkhdf"] {
         assert!(work.path().join("fine").join(file).is_file(), "{file}");

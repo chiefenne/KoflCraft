@@ -78,18 +78,12 @@ pub(crate) fn cells(
             let p = crate::build::prepare(&i, ctx)?;
             basis = if p.resolved.fill.is_some() {
                 AUTO_BASIS
-            } else if p.resolved.partition.wall_columns(duct::Mode::Polyhedral) {
+            } else if p.resolved.partition.wall_columns() {
                 COLUMN_BASIS
             } else {
                 SPLIT_BASIS
             };
-            duct::cell_count(
-                &p.stl,
-                &p.map,
-                &p.resolved.partition,
-                duct::Mode::Polyhedral,
-                None,
-            )?
+            duct::cell_count(&p.stl, &p.map, &p.resolved.partition)?
         }
         "journal.replay" => {
             let (n, b) = replay_cells(input, ctx)?;

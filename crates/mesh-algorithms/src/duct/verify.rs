@@ -1089,25 +1089,6 @@ fn poly_volume(poly: &Polyhedron, points: &[Vec3]) -> Result<(f64, f64), &'stati
     ))
 }
 
-pub(super) fn check(
-    surface: &ClosedSurface,
-    patches: &[usize],
-    p: &[Vec3],
-    cells: &[Cell],
-    boundary: &[BoundaryFace],
-    layers: usize,
-) -> Result<Measurements, String> {
-    check_with_interface_count(
-        surface,
-        patches,
-        p,
-        cells,
-        boundary,
-        layers,
-        patches.iter().filter(|&&p| super::is_wall(p)).count(),
-    )
-}
-
 /// Area of a boundary face from its vector area. For a planar face this is
 /// the area also when the face is not convex, where a sum of unsigned fan
 /// triangles counts a notch twice.

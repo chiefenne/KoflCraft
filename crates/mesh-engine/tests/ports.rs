@@ -78,7 +78,6 @@ fn detection_and_setup_on_the_cooling_jacket() {
     );
 
     let v = serde_json::to_value(&plan).unwrap();
-    assert_eq!(v["regions"], serde_json::json!([]));
     // Keep: the tolerance is not r/500 = 0.008 here. The jacket's cylinders
     // are 96-sided, so its own facets are 0.035 off the round wall, and a
     // tolerance below that makes the remesher chase the facet lines and
