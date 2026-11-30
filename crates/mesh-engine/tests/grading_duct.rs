@@ -103,5 +103,8 @@ fn only_datum_and_region_sources_exist() {
     v["volume_scaffold"]["build"]["grading"] =
         serde_json::json!({"sources": [{"kind": "gap", "name": "g", "cells_across": 3}]});
     let e = serde_json::from_value::<duct::Partition>(v).err().unwrap();
-    assert!(e.to_string().contains("expected `datum` or `region`"), "{e}");
+    assert!(
+        e.to_string().contains("expected `datum` or `region`"),
+        "{e}"
+    );
 }
