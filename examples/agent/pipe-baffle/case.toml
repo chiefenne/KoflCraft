@@ -1,4 +1,4 @@
-# FoehnCraft boundary-condition skeleton, written by KoflCraft 0.3.0 (BC-05).
+# FoehnCraft boundary-condition skeleton, written by KoflCraft 0.3.2 (BC-05).
 #
 # KoflCraft names the patches and their types; it sets no physical value.
 # Fill in every TODO with FoehnCraft (`foehn case check` lists what is missing).
@@ -7,7 +7,7 @@
 case_format = "0.7"
 
 [mesh]
-file = "foehncraft.vtu"
+file = "mesh/foehncraft.vtu"
 
 # TODO [fluid]: density (kg/m³) and viscosity (Pa s).
 

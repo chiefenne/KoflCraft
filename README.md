@@ -69,19 +69,20 @@ airfoil. The earlier Manifold slideshow is on the
 
 One sentence in a chat with an AI assistant connected to KoflCraft's MCP
 server (`kofl mcp`). The STL had no names. The assistant split it into a
-wall and two openings (`patch.propose`), named them inlet and outlet, sized
-the mesh from the pipe radius, added the baffle as a zero-thickness wall
-(`shell.add`), checked the estimate, built the mesh and wrote the
-FoehnCraft case skeleton (`bc.skeleton`): **31,882 cells with three prism
-layers, 0 inverted faces, in 21 s**, and a `case.toml` with only the inlet
-velocity, the outlet pressure and the fluid left to fill in.
+wall and two openings (`patch.propose`), named them inlet and outlet,
+added the baffle as a zero-thickness wall to the mesh settings
+(`shell.add`), checked the estimate, built the mesh with `mesh.build`
+(`kofl mesh`, sized from the pipe radius) and wrote the FoehnCraft case
+skeleton (`bc.skeleton`): **19,097 cells with three prism layers, 0
+inverted faces, in 23 s**, and a `case.toml` with only the inlet velocity,
+the outlet pressure and the fluid left to fill in.
 
 <p align="center">
   <a href="docs/chats.md#pipe-baffle"><img src="docs/figures/chats/chat_pipe_baffle.jpg" alt="Left: the pipe with its walls hidden: the inlet disc, the outlet disc and the half-disc baffle between them, coloured by patch. Right: a flat cut along the pipe axis coloured by cell type: prism layers along the wall, polyhedra in the core, the baffle as a thin line from the wall to the axis." width="800" height="250"></a>
 </p>
 
-<sub>The transcript, with the assistant's slips and the two things the
-tools could not do yet, and three more chats (a NACA 2412 C-grid for y+
+<sub>The transcript, with the thing the tools could not do yet (the
+baffle in `case.toml`), and three more chats (a NACA 2412 C-grid for y+
 about 1, the Manifold with hexahedra in its pipes, the seven-tube furnace
 over the server's limits with the engineer's approval):
 [docs/chats.md](docs/chats.md). Connect your own assistant:
@@ -411,10 +412,10 @@ and ask, for example:
 > hexahedra wherever the pipes allow it and polyhedra in the rest, all in
 > one mesh for FoehnCraft."*
 
-The assistant picks the tools (block templates and the first-cell height
-for the airfoil; region proposals, the estimate and the sweep fill for
-the Manifold), checks the mesh and answers with the cell counts and the
-worst cells. Both chats are recorded, with every call and what came back,
+The assistant picks the tools (a block template and the first-cell
+height for the airfoil; the plan of `--mesher auto`, the estimate and the
+build for the Manifold), checks the mesh and answers with the cell counts
+and the worst cells. Both chats are recorded, with every call and what came back,
 in [docs/chats.md](docs/chats.md#naca-yplus); the mesh opens in
 [MurmelCraft](https://github.com/chiefenne/MurmelCraft).
 

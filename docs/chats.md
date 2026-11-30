@@ -7,13 +7,16 @@ shows four recorded chats, each from one sentence of an engineer to a mesh
 that FoehnCraft can read.
 
 Each chat lists the calls the assistant made and what came back, its slips
-included. The assistant (Claude) drove `kofl mcp` of release 0.3.0 through
+included. The assistant (Claude) drove `kofl mcp` (version 0.3.2, with the
+one meshing command `mesh.build`, which is `kofl mesh`) through
 [`tools/agent/mcp_host.py`](../tools/agent/mcp_host.py), a minimal MCP host
-that records every call. The engineer's lines were written for the
-recording; the calls, numbers and refusals are as the server gave them. The
-server's own journal of each chat is in
-[`examples/agent/`](../examples/agent/README.md), with the commands to replay
-it. The pictures are the meshes of the chats in
+that records every call. The chats were recorded again on 2026-11-30, when
+`kofl mesh` replaced the separate build tools; the first recordings
+(release 0.3.0) are in the history of this page. The engineer's lines were
+written for the recording; the calls, numbers and refusals are as the
+server gave them. The server's own journal of each chat is in
+[`examples/agent/`](../examples/agent/README.md), with the commands to
+replay it. The pictures are the meshes of the chats in
 [MurmelCraft](https://github.com/chiefenne/MurmelCraft), made by
 [`tools/agent/render_chats.py`](../tools/agent/render_chats.py).
 
@@ -33,27 +36,26 @@ it. The pictures are the meshes of the chats in
 The STL is bare: one shell of 384 triangles, no names
 ([make_pipe.py](../examples/gallery/polyhedral/pipe-shells/make_pipe.py)).
 
-<img src="figures/chats/chat_pipe_baffle.jpg" alt="Left: the pipe from outside with its walls hidden: the inlet disc, the outlet disc and the half-disc baffle between them, coloured by patch. Right: a flat cut along the pipe axis coloured by cell type: prism layers along the wall, polyhedra in the core, the baffle as a thin line from the wall to the axis." width="800" height="250">
+<img src="figures/chats/chat_pipe_baffle.jpg" alt="Left: the pipe from outside with its walls hidden: the inlet disc, the outlet disc and the half-disc baffle between them, coloured by patch. Right: a flat cut along the pipe axis coloured by cell type: thin layers along the wall, polyhedra in the core, finer cells along the baffle from the wall to the axis." width="800" height="250">
 
 | # | Calls | What came back |
 |---|---|---|
-| 1 | `domain.inspect_stl` | **refused** (`TOOL002`, missing field `config`): the wrong tool, it checks the configuration of a convex STL mesh |
-| 2 | `patch.propose` | three faces: a cylinder of radius 5.000 and length 40 (`walls`) and two flat discs at z = 0 and z = 40 (`opening_1`, `opening_2`, opening score 0.9996), each 78.48 in area; next step: give the openings a role |
-| 3–6 | `patch.rename` ×2, `patch.set_role` ×2 | `opening_1` (z = 0) is the `inlet`, `opening_2` the `outlet` → `patches.json` |
-| 7 | `mesh.setup_duct` | `partition.json`: 3 layers, first 0.016, growth 1.4, cell sizes 0.13 to 1.2, all from the port radius 4.998 |
-| 8 | `shell.add` | the baffle, a square from x = −9 to 0 across the pipe at z = 24 (it may reach past the wall), sides `baffle` and `baffle_back` → `partition-baffle.json` |
-| 9 | `mesh.estimate` | 30,672 cells (`exact`), about 126 MB of memory and 63 MB of files |
-| 10 | `mesh.generate_duct`, polyhedral, `vtu` | **31,882 cells** in 21 s, 0 inverted faces, closure 2.4·10⁻¹⁴, volume 0.099 % below the STL; each side of the baffle 405 faces and 39.24 in area (half the disc is 39.27) |
-| 11 | `bc.skeleton` | `case.toml`: `inlet` velocity-inlet (TODO `normal_velocity`), `outlet` static-pressure-outlet (TODO `pressure`), `walls` wall, TODO density and viscosity |
-| 12 | `mesh.report` on the mesh folder | **refused** (`IO003`, expected a regular file): it reads saved box artifacts; the duct's numbers are in `mesh/report.json` and `mesh/mesh-evidence.json` |
+| 1 | `patch.propose` | three faces: a cylinder of radius 5.000 and length 40 (`walls`) and two flat discs at z = 0 and z = 40 (`opening_1`, `opening_2`, opening score 0.9996), each 78.48 in area; next step: give the openings a role |
+| 2–5 | `patch.rename` ×2, `patch.set_role` ×2 | `opening_1` (z = 0) is the `inlet`, `opening_2` the `outlet` → `patches.json` |
+| 6 | `shell.add` | the baffle, a square from x = −9 to 0 across the pipe at z = 24 (it may reach past the wall), sides `baffle` and `baffle_back`, into a new mesh settings file → `settings.json` |
+| 7 | `mesh.estimate` of `mesh.build` | 9 s: 17,703 cells (exact before the cells split at reentrant edges), about 73 MB of memory and 36 MB of files |
+| 8 | `mesh.build` with `patches.json`, `settings.json`, `vtu` | **19,097 cells** in 23 s at the default level `coarse` (cells 0.26 to 2.4 from the port radius 4.998, 3 layers, first 0.032, growth 1.4), 0 inverted faces, closure 1.2·10⁻¹⁴, volume 0.16 % below the STL; each side of the baffle 295 faces and 39.15 in area (half the disc is 39.27). The wall at chord tolerance 0.02 missed the STL volume by 0.234 % (limit 0.2 %), so it was remeshed at 0.0141 (`size_basis.wall_tolerance`), and `mesh/settings.json` keeps that tolerance |
+| 9 | `bc.skeleton` with `mesh` `mesh/foehncraft.vtu` | `case.toml`: `inlet` velocity-inlet (TODO `normal_velocity`), `outlet` static-pressure-outlet (TODO `pressure`), `walls` wall, TODO density and viscosity |
 
-The assistant's answer: *the mesh is in `mesh/foehncraft.vtu`, 31,882
-cells with three prism layers on the pipe wall and polyhedra in the core;
-the baffle is a zero-thickness wall with the patches `baffle` and
+The assistant's answer: *the mesh is in `mesh/foehncraft.vtu`, 19,097
+cells with three layers on the pipe wall and polyhedra in the core; the
+baffle is a zero-thickness wall with the patches `baffle` and
 `baffle_back`. In `case.toml` fill in the inlet velocity, the outlet
 pressure and the fluid. Note: `bc.skeleton` does not know the baffle yet,
 so I added `[boundary.baffle]` and `[boundary.baffle_back]` as walls by
-hand; and the estimate was 4 % low (30,672 for 31,882 cells).*
+hand. The mesh is at the level `coarse`, a first look; `"size": {"level":
+"medium"}` or `"fine"` in `settings.json` refines it, and the estimate was
+7 % low (17,703 for 19,097 cells).*
 
 <a id="naca-yplus"></a>
 ## 2. A NACA 2412 C-grid for y+ about 1
@@ -70,19 +72,18 @@ y = y+ · c / (Re · u_τ/U) ≈ 9·10⁻⁶ m; it chose 1·10⁻⁵ m.
 | # | Calls | What came back |
 |---|---|---|
 | 1 | `block.template` `airfoil_cgrid`, NACA 2412, far field and wake 20 chords, 120 cells along the surface, 60 off it, 40 in the wake, `wall_spacing` 1·10⁻⁵ | six blocks, 19,200 cells, the topology checked (`naca.json`) |
-| 2 | `block.grid` elliptic with wall sliding | **failed** after 183 s (`MESH003`): elliptic smoothing did not converge in 10,000 iterations; the fix says raise `max_iterations` or use TFI |
-| 3 | `block.grid` TFI | 0.3 s: **19,200 hexahedra**, every corner Jacobian positive, 0 inverted faces, volume 0.019 % from the analytic one, min scaled Jacobian 0.48, wall angle 14.6° mean and 60.2° at most, patches `airfoil_wall`, `inlet`, `outlet` and the two `symmetry` sides |
-| 4 | `block.grid` elliptic without wall sliding | **failed** after 185 s (`MESH003`), last change 0.025 of the shortest edge |
-| 5 | `block.grid` elliptic with wall sliding, `max_iterations` 30,000 | **failed** after 583 s (`MESH003`), last change 0.012 |
-| 6–7 | `block.template` with `wall_spacing` 1·10⁻⁴, `block.grid` elliptic with wall sliding | **failed** after 176 s (`MESH003`): not the first spacing alone |
+| 2 | `mesh.build` of `naca.json` with `paraview` | 203 s: the default grid (elliptic with wall sliding) did not converge in 10,000 iterations, so the build fell back to **TFI on its own** and said why (`mesher.why`, and a limitation): **19,200 hexahedra**, every corner Jacobian positive, 0 inverted faces, volume 0.019 % from the analytic one, min scaled Jacobian 0.48, wall angle 14.6° mean and 60.2° at most, patches `airfoil_wall`, `inlet`, `outlet` and the two `symmetry` sides; `naca-mesh/settings.json` says `"block": {"kind": "tfi"}` |
 
-The assistant's answer: *the TFI grid in `naca-tfi/` is valid and has
-the 10 µm first cell (y+ about 1), but its cells meet the wall at up to 60°
-near the block corners. The elliptic smoother, which would make them
-orthogonal, does not converge on this grid, at 10 µm or at 0.1 mm, with a
-far field 20 chords out; the gallery's C-grid (far field 5 chords, 1 mm)
-does converge ([gallery 44b](gallery/block.md#naca-cgrid)). Use the TFI grid
-for a first run, or try a closer far field for the smoothed one.*
+The assistant's answer: *the grid in `naca-mesh/` (`foehncraft.vtkhdf`
+for FoehnCraft, `volume.vtu` for ParaView) is valid and has the 10 µm
+first cell (y+ about 1), but it is the TFI grid: its cells meet the wall
+at up to 60° near the block corners. The elliptic smoother, which would
+make them orthogonal, did not converge on this grid with a far field 20
+chords out; the gallery's C-grid (far field 5 chords, 1 mm) does
+([gallery 44b](gallery/block.md#naca-cgrid)). Use the TFI grid for a first
+run, or let me try a closer far field, or more iterations
+(`"mesher": {"block": {"kind": "elliptic", "wall_sliding": true,
+"max_iterations": 30000}}` in a settings file).*
 
 <a id="manifold-sweep"></a>
 ## 3. The Manifold with hexahedra in the pipes
@@ -91,20 +92,23 @@ for a first run, or try a closer far field for the smoothed one.*
 > polyhedra in the rest, all in one mesh."*
 
 The Manifold's STL and patch map (`inlet`, `outlet`, `walls`) are in
-[test-fixtures/manifold](../test-fixtures/manifold/README.md).
+[test-fixtures/manifold](../test-fixtures/manifold/README.md); `kofl mesh`
+finds the patch map `patches.json` beside the STL.
 
-<img src="figures/chats/chat_manifold_sweep.jpg" alt="Left: a flat cut through the Manifold coloured by cell type: hexahedra in the two pipes, polyhedra in the box between them. Right: a close-up where both pipes meet the box: hexahedra up to the cut, finer polyhedra behind it, then the box." width="800" height="250">
+<img src="figures/chats/chat_manifold_sweep.jpg" alt="Left: a flat cut through the Manifold coloured by cell type: hexahedra in the two pipes, polyhedra in the box between them. Right: a close-up where both pipes meet the box: hexahedra up to the cut, a short polyhedral piece behind it, then the box." width="800" height="250">
 
 | # | Calls | What came back |
 |---|---|---|
-| 1 | `regions.propose` with a picture | 15 s: a tet scaffold (110,103 tetrahedra), the wall distance and the inlet-to-outlet potential; three regions: the chamber as a `box` (72.3 % of the volume), two pipes as `sweep` (11.1 % and 16.6 %); the second pass finds sweeps for 42 % of the domain inside the box. Nothing meshed yet |
-| 2 | `mesh.estimate` for `regions.fill` | **refused** (`TOOL002`, no estimate for regions.fill): the sweep fill has no estimate yet |
-| 3 | `regions.fill` | 34 s: **132,520 cells**, 69,632 hexahedra in the two pipes (min scaled Jacobian 0.70) and 62,888 polyhedra in the box, joined conformally at two calm planar cuts; 0 inverted faces, closure 1.9·10⁻¹⁴, volume 0.17 % below the STL. Non-orthogonality: 23.5° between hexahedra, 48.2° at the cuts, 87.7° between polyhedra (393 faces above 70°) |
+| 1 | `mesh.build` with `mesher` `auto` and `plan` | 25 s, the plan only (`plan/plan.svg`, `plan/plan.json`): region 0, the chamber, a `box` (65.7 % of the volume) gets polyhedra; regions 1 and 2, the two pipes, are sweeps (16.9 % and 16.6 %, 6,480 and 9,840 hexahedra, O-grids); region 3, a remainder of 0.9 %, polyhedra. `plan/settings.json` holds the plan (`mesher.regions`). Nothing meshed yet |
+| 2 | `mesh.estimate` of `mesh.build` with `plan/settings.json` | 14 s: 58,060 cells, the polyhedral mesh of the whole domain; the estimate says that a swept mesh differs (its basis names the Manifold at coarse: 37,094 swept and polyhedral) |
+| 3 | `mesh.build` with `plan/settings.json`, `vtu` | 33 s: **37,094 cells**, 16,320 hexahedra in the two pipes (min scaled Jacobian 0.70) and 20,774 polyhedra in the rest, joined conformally at the cuts; 0 inverted faces, closure 2.7·10⁻¹⁴, volume 0.65 % below the STL (the swept sections are polygons of 16 sides). Non-orthogonality: 17.7° between hexahedra, 46.0° at the cuts, 88.8° between polyhedra (2,886 faces above 70°) |
 
 The assistant's answer: *one conformal mesh, `mesh/foehncraft.vtu`: the
-pipes are swept O-grids with five wall layers, the box is polyhedral. The
-worst cells are inside the box (87.7°), not at the joins (48.2°); if your
-solver struggles there, the box is where to refine.*
+pipes are swept O-grids with three wall layers, the box is polyhedral. The
+worst cells are inside the box (88.8°, 2,886 faces above 70°), not at the
+joins (46.0°); if your solver struggles there, the box is where to look.
+The mesh is at the level `coarse`; `plan/plan.svg` shows which part got
+which cells, and `mesher.regions` in the settings changes it.*
 
 <a id="furnace-7"></a>
 ## 4. The seven-tube furnace: a limit, a policy and an approval
@@ -120,12 +124,11 @@ and a question to the engineer before a build over the limits.
 
 | # | Calls | What came back |
 |---|---|---|
-| 1 | `patch.list` | **refused** (`IO003`, file exceeds the size limit): the server reads at most 8 MiB per file. The assistant asked the engineer to raise the limit in a policy file outside the write root (below) and to restart the server with `--policy` |
+| 1 | `patch.list` | **refused** (`IO003`, file exceeds the size limit): the server reads at most 8 MiB per file (the fix text, "Outputs must be new", is wrong for this case). The assistant asked the engineer to raise the limit in a policy file outside the write root (below) and to restart the server with `--policy` |
 | 2 | `patch.list` | six patches, every facet in one: `walls`, `front`, `tubes` (7 regions, 149,948 facets), `sides` (2 regions), `burner` (inlet), `outlet` |
-| 3 | `mesh.setup_duct` with `layers` 5, `first_thickness` 0.002, `growth` 1.2 | `partition.json`, sizes 0.0065 to 0.06 m from the smaller port radius (the burner, 0.25 m) |
-| — | (file edit) | `mesh.setup_duct` has no field for walls without layers, so the assistant wrote `partition-sides.json` with `"no_layers": ["sides"]` added: the tube layers run straight into the side walls |
-| 4 | `mesh.estimate` (on `partition.json`) | 54 s: 468,672 cells (`exact`), 1.9 GB of memory, 960 MB of files |
-| 5 | `mesh.generate_duct`, polyhedral, `vtu` | **the server asked**: *"This build is over the MCP limits. Start it anyway? mesh.generate_duct would build 421687 cells and write about 863 MB (limits: 500000 cells, 1073 MB); mcp accepts at most 100000 source facets, got 170542"*. The engineer said yes (the journal holds the refused try, `TOOL008`, and the approved run); 252 s: **421,688 cells**, 272,820 of them in the layers, 0 inverted faces, volume 0.006 % above the STL, the wall within 0.55 mm of the STL both ways; the result carries the limitation *built over the MCP limits with approval* |
+| — | (file edit) | the assistant wrote `settings.json`: `"layers": {"count": 5, "first_height": 0.002, "growth": 1.2, "none_on": ["sides"]}`, so the tube layers run straight into the side walls |
+| 3 | `mesh.estimate` | **refused** (`TOOL008`): the server takes at most 100,000 source facets; a read tool cannot ask, so the assistant went on to the build, which asks |
+| 4 | `mesh.build` with `settings.json`, `vtu` | **the server asked**: *"This build is over the MCP limits. Start it anyway? mesh.build would build 221422 cells and write about 453 MB (limits: 500000 cells, 1073 MB); mcp accepts at most 100000 source facets, got 170542"*. The engineer said yes (the journal holds the refused try, `TOOL008`, and the approved run); 148 s: **221,422 cells**, 160,750 of them in the layers, 0 inverted faces, volume 0.008 % above the STL, the wall within 0.74 mm of the STL both ways; the wall was remeshed once with a tighter tolerance (0.000706 for 0.000999: it missed the STL by 0.257 %); the result carries the limitation *built over the MCP limits with approval* |
 
 The policy file the engineer wrote (`kofl-mcp.toml`, next to the project
 folder, not inside it):
@@ -137,13 +140,12 @@ folder, not inside it):
 max_file_bytes = 16777216
 ```
 
-The assistant's answer: *421,688 cells with five layers on the walls, the
-front, the tubes and the openings, none on the two side walls. It is about
-twice the cells of the gallery mesh (222,715), because `mesh.setup_duct`
-sizes the cells from the burner radius; the gallery partition uses coarser
-core cells. Two things to know: the estimate of the files was 863 MB, the
-files on disk are 1.9 GB (`foehncraft.vtu` 741 MB, `mesh.msh` 1.19 GB);
-and the approval held for this one build only.*
+The assistant's answer: *221,422 cells with five layers on the walls, the
+front, the tubes and the openings, none on the two side walls, at the
+default level `coarse` (cells 0.013 to 0.12 m from the burner radius,
+0.25 m). The hand-off `foehncraft.vtu` is 340 MB (the estimate said about
+453 MB); no ParaView or Gmsh files unless you ask. The approval held for
+this one build only.*
 
 <a id="record-your-own"></a>
 ## Record your own
@@ -156,7 +158,7 @@ cd ~/cfd/pipe
 python3 tools/agent/mcp_host.py serve /tmp/kofl.sock transcript.jsonl -- \
     kofl mcp --read-root ~/cfd/pipe --write-root ~/cfd/pipe --journal journal.jsonl
 python3 tools/agent/mcp_host.py call /tmp/kofl.sock patch.propose '{"surface": "pipe.stl", "output": "proposed.json"}'
-python3 tools/agent/mcp_host.py call /tmp/kofl.sock mesh.generate_duct '{...}' --approve yes
+python3 tools/agent/mcp_host.py call /tmp/kofl.sock mesh.build '{"geometry": "pipe.stl", "output": "mesh"}' --approve yes
 python3 tools/agent/mcp_host.py stop /tmp/kofl.sock
 ```
 

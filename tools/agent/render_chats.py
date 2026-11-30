@@ -3,7 +3,7 @@
     MURMEL=/path/to/murmel python3 tools/agent/render_chats.py <chats dir> [chat ...]
 
 <chats dir> holds one folder per chat with the outputs of its calls
-(pipe/mesh, naca/naca-tfi, manifold/mesh). The pictures are written by
+(pipe/mesh, naca/naca-mesh, manifold/mesh). The pictures are written by
 MurmelCraft's headless export.image, as for the gallery
 (tools/gallery/block_gallery.py), into docs/figures/chats/.
 """
@@ -40,7 +40,7 @@ def main():
     from PIL import Image
 
     chats = Path(sys.argv[1]).resolve()
-    naca = (chats / "naca" / "mesh-name").read_text().strip() if (chats / "naca" / "mesh-name").exists() else "naca-tfi"
+    naca = (chats / "naca" / "mesh-name").read_text().strip() if (chats / "naca" / "mesh-name").exists() else "naca-mesh"
     FIGURES.mkdir(parents=True, exist_ok=True)
     for chat in sys.argv[2:] or list(SHOTS):
         figure, shots = SHOTS[chat]

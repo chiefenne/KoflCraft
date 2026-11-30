@@ -1,0 +1,1 @@
+- **Example chats on `kofl mesh`**: the four recorded chats (pipe with a baffle, NACA 2412 C-grid, Manifold with hexahedra in the pipes, seven-tube furnace over the MCP limits) are recorded again with `mesh.build`, with new journals, pictures and numbers; the pipe chat's journal replays with every call the same.
