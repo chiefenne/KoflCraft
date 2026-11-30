@@ -100,6 +100,14 @@ cube). At level `fine` the largest cell is about a quarter of that length,
 the first layer about 1/312 of it; `coarse` doubles every size. The result's
 `size_basis` names the length and where it came from.
 
+The chord tolerance doubles too, and on a round pipe a coarse wall can then
+miss the STL's volume or a patch area by more than the limit (0.2 %,
+`advanced.max_relative_geometry_error`). The wall is then remeshed with the
+tolerance divided by sqrt(2), at most twice, before the volume is built;
+`size_basis.wall_tolerance` says why and with which tolerance, and the
+written `settings.json` keeps it, so a build from it gives the same mesh.
+Where the wall passes, nothing changes.
+
 At `--level fine` with no other setting, `kofl mesh` builds the mesh the
 former `mesh.setup_duct` and `generate-duct … polyhedral` built (byte for
 byte when they were removed). The polyhedral mesher behind it is described

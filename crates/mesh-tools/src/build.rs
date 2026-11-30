@@ -457,6 +457,30 @@ fn polyhedral(
     )?)
 }
 
+/// The wall tolerance a build tightened (the scaffold of a polyhedral
+/// mesh, or of the polyhedra behind the cuts of an auto mesh; of several
+/// shells there, the tightest), if it did.
+fn wall_tolerance(report: &Value) -> Option<&Value> {
+    let surfaces = &report["remainder"]["surface"];
+    let behind_cuts = match surfaces.as_array() {
+        Some(all) => all.iter().collect(),
+        None => vec![surfaces],
+    };
+    std::iter::once(&report["scaffold"]["build"]["wall_tolerance"])
+        .chain(
+            behind_cuts
+                .into_iter()
+                .map(|s| &s["scaffold"]["wall_tolerance"]),
+        )
+        .filter(|w| w["used"].is_f64())
+        .min_by(|a, b| {
+            a["used"]
+                .as_f64()
+                .partial_cmp(&b["used"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
 /// Whether the domain has an inlet and an outlet, which the flow potential
 /// of the sweeps runs between.
 fn flows(map: &PatchMap) -> bool {
@@ -640,6 +664,13 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
         },
     };
     let mut settings = p.resolved.settings.clone();
+    let mut size_basis = p.resolved.size_basis.clone();
+    // a wall remeshed with a tighter tolerance: settings.json keeps the
+    // tolerance used, so building with it gives the same mesh
+    if let Some(w) = wall_tolerance(&built.report) {
+        settings.advanced.tolerance = w["used"].as_f64();
+        size_basis["wall_tolerance"] = w.clone();
+    }
     let mut files = Vec::new();
     if let Some(plan) = &built.plan {
         settings.mesher.regions = plan.regions.clone();
@@ -675,7 +706,7 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
         "output": i.output,
         "mesher": built.mesher,
         "patches": p.patches_from,
-        "size_basis": p.resolved.size_basis,
+        "size_basis": size_basis,
         "settings": settings_file,
         "report": built.report,
         "next": next,
