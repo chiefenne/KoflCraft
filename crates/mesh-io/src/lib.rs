@@ -8,6 +8,7 @@ mod gmsh;
 pub mod handoff;
 pub mod hdf5;
 mod msh;
+pub mod viewer;
 pub mod vtkhdf;
 
 pub use directory::{BLOCK, Bundle, Content, FILE_HASH, MeshDirectory, StreamError, file_digest};

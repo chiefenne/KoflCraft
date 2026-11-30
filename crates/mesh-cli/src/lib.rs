@@ -23,8 +23,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl diag codes
   kofl info
   kofl mesh GEOMETRY.stl NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
-            [--level coarse|medium|fine] [--min-size X] [--max-size X]
-            [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
+            [--level coarse|medium|fine] [--mesher polyhedral|auto]
+            [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl generate-duct SURFACE.stl PATCHES.json PARTITION.json bulk|layered|polyhedral NEW_OUTPUT_DIR [--handoff vtu|vtkhdf]
@@ -41,7 +41,9 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
 writes the solver mesh, report.json, mesh-evidence.json and the
 settings it used (every choice filled in) as settings.json; --paraview
-and --gmsh add the viewer files.
+and --gmsh add the viewer files. `--mesher auto` puts hexahedra where a
+sweep fits and polyhedra in the rest (polyhedral everywhere, with the
+reason, when that fails).
 A bundle hands its mesh to FoehnCraft as the blocked binary
 foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
 `--check` prints the estimate of a build command (`mesh.estimate`:
@@ -299,6 +301,7 @@ fn mesh_input(
                     "--settings" => ("settings", json!(value)),
                     "--patches" => ("patches", json!(value)),
                     "--level" => ("level", json!(value)),
+                    "--mesher" => ("mesher", json!(value)),
                     "--min-size" => ("min_size", number()?),
                     "--max-size" => ("max_size", number()?),
                     "--handoff" => ("handoff", json!(value)),

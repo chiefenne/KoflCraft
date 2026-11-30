@@ -19,15 +19,18 @@ id = "mesh-command"
 title = "One meshing command: `kofl mesh` and `mesh.build` with one settings file (AG-22)"
 requirements = ["AG-22"]
 grade = "partial"
-how = "On the elbow `kofl mesh --level fine` gives the partition and every file of `mesh.setup_duct` plus `generate-duct … polyhedral` byte for byte; the settings.json a build writes resolves to the same partition and rebuilds the same mesh, also with every section set (sizes, sources, layers, core, shells, output, advanced); a closed box without openings is sized from 3 V / A; patches without a role, bad keys and values are refused with the key named; the default bundle holds only the solver mesh and the JSON files"
+how = "On the elbow `kofl mesh --level fine` gives the partition and every file of `mesh.setup_duct` plus `generate-duct … polyhedral` byte for byte; the settings.json a build writes resolves to the same partition and rebuilds the same mesh, also with every section set (sizes, sources, layers, core, shells, output, advanced); a closed box without openings is sized from 3 V / A; patches without a role, bad keys and values are refused with the key named; the default bundle holds only the solver mesh and the JSON files. `--mesher auto` sweeps the elbow from port to port (16 cells around at coarse, the settings' layer stack, rebuilt identically from its settings.json) and joins the swept Manifold pipes to a polyhedral box sized from the settings; a domain without inlet and outlet falls back to polyhedral with the reason"
 tests = [
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_equals_the_polyhedral_route_and_its_settings_rebuild_it",
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_sizes_a_closed_cavity_from_the_domain",
   "crates/mesh-engine/tests/settings.rs::written_settings_resolve_to_the_same_partition",
   "crates/mesh-engine/tests/settings.rs::settings_that_cannot_build_are_refused_with_their_key",
+  "crates/mesh-engine/tests/settings.rs::auto_takes_the_layer_stack_and_cells_around_by_level",
+  "crates/mesh-engine/tests/fill.rs::manifold_box_takes_the_sizes_of_the_settings",
+  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_auto_sweeps_where_it_fits_and_says_why_not",
 ]
 commands = []
-gaps = "Closed STL and the polyhedral mesher only: MurmelCraft surface files, `mesher.default: auto` (hexahedra where a sweep fits), `--plan` with per-region choice and block topologies follow; the old build commands still exist until they are removed"
+gaps = "Closed STL only: MurmelCraft surface files, `--plan` with per-region choice and block topologies follow; auto does not take shells, layers.none_on/yield_on or other cores yet, merges the patches of one role (inlet, outlet, walls) and its estimate counts the polyhedral mesh; the old build commands still exist until they are removed"
 
 [[feature]]
 id = "m1-box"

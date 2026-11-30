@@ -967,6 +967,7 @@ pub(crate) fn mesh_surface(
     build: ScaffoldBuild,
     steps: &[f64],
     max_relative_geometry_error: f64,
+    max_wall_deviation: Option<f64>,
 ) -> Result<(duct::DuctMesh, mesh_geometry::ClosedSurface, Option<Value>), EngineError> {
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
     let spec = ScaffoldConfig {
@@ -974,7 +975,7 @@ pub(crate) fn mesh_surface(
         sha256: None,
         build: Some(build),
         max_relative_geometry_error,
-        max_wall_deviation: None,
+        max_wall_deviation,
         core: CoreKind::MedianDual,
         lloyd_iterations: None,
         wall_join: WallJoinKind::default(),

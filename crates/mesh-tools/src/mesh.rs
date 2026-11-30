@@ -396,7 +396,26 @@ pub(crate) fn limitations(id: &str, output: &Value) -> Vec<String> {
             }
             l.push("flow accuracy on this mesh is untested".into());
         }
+        "mesh.build" if report.get("validity").is_some() => {
+            // auto: the sweep fill's own limitations and its volume
+            if let Some(a) = report["limitations"].as_array() {
+                l.extend(a.iter().filter_map(|v| v.as_str().map(str::to_string)));
+            }
+            if let (Some(v), Some(s)) = (
+                report["validity"]["total_volume"].as_f64(),
+                report["scaffold"]["stl_volume"].as_f64(),
+            ) {
+                l.push(format!(
+                    "meshed volume differs from the STL by {:.3} % (the swept sections are polygons of cells_around sides)",
+                    100.0 * (v / s - 1.0)
+                ));
+            }
+            l.push("geometry outside the validated elbow and Manifold fixtures is untested".into());
+        }
         "mesh.generate_duct" | "mesh.build" => {
+            if let Some(why) = output["mesher"]["why"].as_str() {
+                l.push(format!("mesher auto meshed the domain polyhedral: {why}"));
+            }
             if let (Some(v), Some(s)) =
                 (report["volume"].as_f64(), report["source_volume"].as_f64())
             {

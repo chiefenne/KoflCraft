@@ -102,3 +102,61 @@ fn settings_that_cannot_build_are_refused_with_their_key() {
             .is_err()
     );
 }
+
+/// Keep (maintainer cards, 2026-11-30): `mesher.default: auto` takes the
+/// one layer stack of the settings and 16, 24 or 32 cells around a section
+/// by level; its written settings name the sweep keys and resolve to the
+/// same fill again. What the fill cannot take yet is refused with its key,
+/// never ignored, and the sweep keys need auto.
+#[test]
+fn auto_takes_the_layer_stack_and_cells_around_by_level() {
+    for (level, around) in [("coarse", 16), ("medium", 24), ("fine", 32)] {
+        let s = settings(json!({"size": {"level": level}, "mesher": {"default": "auto"}}));
+        let r = settings::resolve(STL, &patches(), &s).unwrap();
+        let f = r.fill.expect("auto fills");
+        assert_eq!(f.cells_around, around);
+        assert_eq!(f.layers, r.partition.layers);
+        assert_eq!(f.growth, r.partition.growth);
+        assert_eq!(f.first_height, Some(r.partition.first_thickness));
+        assert!(f.join);
+        assert_eq!(r.settings.mesher.sweep.cells_around, Some(around));
+        let again = settings::resolve(STL, &patches(), &r.settings).unwrap();
+        assert_eq!(again.settings, r.settings);
+        assert_eq!(again.fill, r.fill);
+    }
+    let s = settings(json!({"mesher": {"default": "auto",
+        "sweep": {"cells_around": 20, "core_fraction": 0.4, "axial_size": 0.05}}}));
+    let f = settings::resolve(STL, &patches(), &s)
+        .unwrap()
+        .fill
+        .unwrap();
+    assert_eq!(
+        (f.cells_around, f.core_fraction, f.axial_size),
+        (20, 0.4, Some(0.05))
+    );
+    // polyhedral writes no sweep keys
+    let r = settings::resolve(STL, &patches(), &MeshSettings::default()).unwrap();
+    assert!(r.fill.is_none());
+    let written = serde_json::to_value(&r.settings).unwrap();
+    assert!(written["mesher"].get("sweep").is_none(), "{written}");
+    assert!(refused(json!({"mesher": {"sweep": {"cells_around": 16}}})).contains("mesher.sweep"));
+    let auto = |extra: Value| {
+        let mut v = json!({"mesher": {"default": "auto"}});
+        for (k, x) in extra.as_object().unwrap() {
+            if k == "mesher" {
+                for (kk, xx) in x.as_object().unwrap() {
+                    v["mesher"][kk] = xx.clone();
+                }
+            } else {
+                v[k] = x.clone();
+            }
+        }
+        refused(v)
+    };
+    assert!(auto(json!({"mesher": {"sweep": {"cells_around": 18}}})).contains("multiple of 4"));
+    assert!(auto(json!({"mesher": {"sweep": {"core_fraction": 1.5}}})).contains("core_fraction"));
+    assert!(auto(json!({"mesher": {"core": "voronoi"}})).contains("mesher.core"));
+    assert!(auto(json!({"layers": {"none_on": ["walls"]}})).contains("layers.none_on"));
+    let plate = json!([{"name": "plate", "polygon": [[0.2, 0.0, 0.0], [0.2, 1.0, 0.0], [0.2, 1.0, 1.0], [0.2, 0.0, 1.0]]}]);
+    assert!(auto(json!({"shells": plate})).contains("shells"));
+}

@@ -7,6 +7,7 @@ settings, not of the command: there is one command and one settings file.
 kofl mesh pipe.stl mesh                           # all automatic, level coarse
 kofl mesh pipe.stl mesh-fine --level fine         # finer: medium and fine, each sqrt(2) finer
 kofl mesh pipe.stl mesh-2 --settings mesh/settings.json
+kofl mesh pipe.stl mesh-hex --mesher auto         # hexahedra where a sweep fits, polyhedra in the rest
 kofl --check mesh pipe.stl mesh                   # the estimate only: cells, memory, files
 ```
 
@@ -20,8 +21,9 @@ The output directory holds what a solver needs:
 | `settings.json` | the settings of this mesh with every choice written out |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
-`outlet.vtu`, `mesh.vtm`) and `--gmsh` adds `mesh.msh` (MSH 4.1). MurmelCraft
-opens `foehncraft.vtkhdf` directly.
+`outlet.vtu`, `mesh.vtm`) and `--gmsh` adds `mesh.msh` (MSH 4.1; hexahedra
+stay hexahedra, polyhedra are written as pyramids and tetrahedra from their
+centroid). MurmelCraft opens `foehncraft.vtkhdf` directly.
 
 **To change a mesh, edit its `settings.json` and run again with
 `--settings`.** The file of the last run builds the same mesh again, so a
@@ -56,7 +58,8 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
                 "none_on": [], "yield_on": [] },
-  "mesher":   { "default": "polyhedral", "core": "median_dual" },
+  "mesher":   { "default": "polyhedral", "core": "median_dual",
+                "sweep": { "cells_around": 16, "core_fraction": 0.5 } },
   "shells":   [],
   "output":   { "handoff": "vtkhdf", "paraview": false, "gmsh": false },
   "advanced": { "tolerance": 0.0023, "rate": 0.4, "rim_size": 0.038 }
@@ -71,8 +74,10 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
-| `mesher.default` | `polyhedral`: a polyhedral core with wall layers everywhere. Hexahedra where a sweep fits (`auto`) follow |
+| `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)) (`--mesher`) |
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
+| `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32 |
+| `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` takes them |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
@@ -93,8 +98,40 @@ At `--level fine` with no other setting, `kofl mesh` builds exactly the mesh
 of `mesh.setup_duct` with its defaults followed by `generate-duct …
 polyhedral` (same partition, same files).
 
+## Mesher auto
+
+`--mesher auto` (`"mesher": {"default": "auto"}`) meshes the pipes of a
+domain with hexahedra and the rest with polyhedra, in one conformal mesh:
+
+1. the domain is split into regions along the flow from the inlets to the
+   outlets (as `regions.propose` does, see
+   [research/sweep-fill.md](../research/sweep-fill.md)); a region that is a
+   pipe of one section (round, rectangular, or a transition between them)
+   is a sweep;
+2. each sweep is filled with an O-grid (an H-grid for rectangular sections)
+   along the flow, with `mesher.sweep.cells_around` cells around and the
+   wall layers of `layers`; a sweep that meets the rest of the domain ends
+   at a flat cut;
+3. the rest (boxes, junctions, the parts behind the cuts) is meshed with
+   polyhedra and the sizes of `size` and `advanced`, as a polyhedral mesh
+   is; the cut faces keep the pipe's spacing, and the two meshes share
+   their points there.
+
+The whole mesh has one layer stack, the one of `layers`. When no part of
+the domain fits a sweep, or the polyhedra cannot be built or joined, the
+whole domain is meshed polyhedral and the result says why
+(`mesher.made`, `mesher.why`); `kofl mesh` never hands over a part of a
+mesh. A domain without an inlet and an outlet has no flow to sweep along
+and is meshed polyhedral.
+
+`auto` does not take `shells`, `layers.none_on`, `layers.yield_on`, a core
+other than `median_dual`, or the Voronoi and hex-core keys of `advanced`
+yet; they are refused with their key. The estimate (`--check`) counts the
+polyhedral mesh of the whole domain.
+
 ## From an assistant
 
 The MCP server has the same command as the tool `mesh.build`: `geometry`,
-`output`, and optionally `patches`, `settings`, `level`, `min_size`,
-`max_size`, `handoff`, `paraview` and `gmsh` ([tools.md](tools.md)).
+`output`, and optionally `patches`, `settings`, `level`, `mesher`,
+`min_size`, `max_size`, `handoff`, `paraview` and `gmsh`
+([tools.md](tools.md)).

@@ -44,6 +44,11 @@ const SPLIT_BASIS: &str = "exact before cells are split at reentrant wall edges 
     break the solver rules, which needs the built layers (median dual: 35 on the elbow fixture, \
     11 core cells and 24 corner prisms of the wall layers)";
 
+/// `cells_basis` of `kofl mesh --mesher auto`.
+const AUTO_BASIS: &str = "the polyhedral mesh of the whole domain, which auto builds when no sweep \
+    fits; where the pipes are swept the count differs either way (coarse: elbow 5,281 polyhedral, \
+    19,200 swept; Manifold 59,012 polyhedral, 37,094 swept and polyhedral)";
+
 /// `cells_basis` of a Voronoi core with wall columns.
 const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built Voronoi core, \
     counted as two cells per wall triangle and layer (built: 0.76 on the elbow fixture, 2.08 on \
@@ -110,7 +115,11 @@ pub(crate) fn cells(
         "mesh.build" => {
             let i: crate::build::BuildInput = decode(input)?;
             let p = crate::build::prepare(&i, ctx)?;
-            basis = SPLIT_BASIS;
+            basis = if p.resolved.fill.is_some() {
+                AUTO_BASIS
+            } else {
+                SPLIT_BASIS
+            };
             duct::cell_count(
                 &p.stl,
                 &p.map,
