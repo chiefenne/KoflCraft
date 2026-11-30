@@ -8,6 +8,7 @@ mod gmsh;
 pub mod handoff;
 pub mod hdf5;
 mod msh;
+pub mod picture;
 pub mod viewer;
 pub mod vtkhdf;
 

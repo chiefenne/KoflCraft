@@ -25,6 +25,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mesh GEOMETRY.stl NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
+            [--plan]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl generate-duct SURFACE.stl PATCHES.json PARTITION.json bulk|layered|polyhedral NEW_OUTPUT_DIR [--handoff vtu|vtkhdf]
@@ -43,7 +44,9 @@ writes the solver mesh, report.json, mesh-evidence.json and the
 settings it used (every choice filled in) as settings.json; --paraview
 and --gmsh add the viewer files. `--mesher auto` puts hexahedra where a
 sweep fits and polyhedra in the rest (polyhedral everywhere, with the
-reason, when that fails).
+reason, when that fails); it writes its plan (plan.svg, plan.json and
+mesher.regions in settings.json) beside the mesh, and `--plan` writes
+only the plan.
 A bundle hands its mesh to FoehnCraft as the blocked binary
 foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
 `--check` prints the estimate of a build command (`mesh.estimate`:
@@ -290,6 +293,7 @@ fn mesh_input(
         let (key, value, tail) = match (flag, tail) {
             ("--paraview", _) => ("paraview", json!(true), tail),
             ("--gmsh", _) => ("gmsh", json!(true), tail),
+            ("--plan", _) => ("plan", json!(true), tail),
             (_, [value, tail @ ..]) => {
                 let value = text(value)?;
                 let number = || {

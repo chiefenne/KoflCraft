@@ -510,7 +510,14 @@ fn manifold_box_takes_the_sizes_of_the_settings() {
     let r = settings::resolve(&stl, &patches, &s).unwrap();
     let opts = r.fill.expect("auto fills");
     assert_eq!(opts.cells_around, 16);
-    let f = fill_with(&stl, &map, opts, r.partition.volume_scaffold.as_ref()).unwrap();
+    let f = fill_with(
+        &stl,
+        &map,
+        opts,
+        r.partition.volume_scaffold.as_ref(),
+        &r.regions,
+    )
+    .unwrap();
     assert_eq!(incomplete(&f), None, "{}", f.report["remainder"]);
     let b = &f.report["remainder"]["surface"]["build"];
     let w = &r.settings;

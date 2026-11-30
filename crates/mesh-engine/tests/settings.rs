@@ -140,6 +140,24 @@ fn auto_takes_the_layer_stack_and_cells_around_by_level() {
     let written = serde_json::to_value(&r.settings).unwrap();
     assert!(written["mesher"].get("sweep").is_none(), "{written}");
     assert!(refused(json!({"mesher": {"sweep": {"cells_around": 16}}})).contains("mesher.sweep"));
+    assert!(
+        refused(json!({"mesher": {"regions": {"1": "polyhedral"}}})).contains("mesher.regions")
+    );
+    // the regions of a plan pass through, numbered as in the plan
+    let s = settings(
+        json!({"mesher": {"default": "auto", "regions": {"1": "polyhedral", "2": "sweep"}}}),
+    );
+    let r = settings::resolve(STL, &patches(), &s).unwrap();
+    assert_eq!(r.regions.len(), 2);
+    let written = serde_json::to_value(&r.settings).unwrap();
+    assert_eq!(
+        written["mesher"]["regions"],
+        json!({"1": "polyhedral", "2": "sweep"})
+    );
+    assert!(
+        serde_json::from_value::<MeshSettings>(json!({"mesher": {"regions": {"1": "hex"}}}))
+            .is_err()
+    );
     let auto = |extra: Value| {
         let mut v = json!({"mesher": {"default": "auto"}});
         for (k, x) in extra.as_object().unwrap() {
