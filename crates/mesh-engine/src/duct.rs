@@ -413,6 +413,11 @@ const MAX_REMESH_ITERATIONS: usize = 50;
 const MAX_SCAFFOLD_POINTS: usize = 2_000_000;
 /// Shortest wall edge (share of the model extent) a scaffold is built on.
 const WALL_EDGE_FLOOR: f64 = 1e-7;
+/// Times the wall is remeshed with its chord tolerance divided by √2 when
+/// it misses the STL's volume or a patch area by more than the build's
+/// limit: a coarse first look should not fail on a round pipe, and where
+/// the wall passes nothing changes.
+const WALL_TOLERANCE_RETRIES: usize = 2;
 
 /// The polyhedral core of a scaffold mesh.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -870,7 +875,7 @@ pub fn generate_with(
         let volume_error = shell.volume() / surface.volume() - 1.;
         if volume_error.abs() > limit {
             return Err(invalid(&format!(
-                "remeshed volume differs from the STL by {:.3}% (limit {:.3}%); a smaller build tolerance or a larger max_relative_geometry_error helps",
+                "remeshed volume differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 100. * volume_error,
                 100. * limit
             )));
@@ -882,7 +887,7 @@ pub fn generate_with(
             .find(|&(_, (&a, &b))| a > 0. && (b / a - 1.).abs() > limit)
         {
             return Err(invalid(&format!(
-                "remeshed area of patch {:?} differs from the STL by {:.3}% (limit {:.3}%); a smaller build tolerance or a larger max_relative_geometry_error helps",
+                "remeshed area of patch {:?} differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 names[i].0,
                 100. * (b / a - 1.),
                 100. * limit
@@ -1923,29 +1928,51 @@ fn load_scaffold(
                 ),
                 None => (base_v, base_t, base_keep, base_group, &[][..]),
             };
-            let wall = remesh::remesh_lines(
-                source_v,
-                source_t,
-                source_keep,
-                source_group,
-                remesh::RemeshOptions {
-                    tolerance: b.tolerance,
-                    min_size: b.min_size,
-                    max_size: b.max_size,
-                    rate: b.rate,
-                    feature_angle: b.feature_angle.to_radians(),
-                    iterations: b.iterations,
-                    rim_size: b.rim_size,
-                    thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-                        across: t.across,
-                        min_size: t.min_size,
-                        wedge_angle: t.wedge_angle.to_radians(),
-                    }),
-                },
-                field.as_ref(),
-                lines,
-            )
-            .map_err(validated)?;
+            // a wall that misses the STL's volume or a patch area by more
+            // than the build's limit is remeshed with a tighter chord
+            // tolerance; the volume mesh's own check stays the judge
+            let mut tolerance = b.tolerance;
+            let mut misses = Vec::new();
+            let wall = loop {
+                let wall = remesh::remesh_lines(
+                    source_v,
+                    source_t,
+                    source_keep,
+                    source_group,
+                    remesh::RemeshOptions {
+                        tolerance,
+                        min_size: b.min_size,
+                        max_size: b.max_size,
+                        rate: b.rate,
+                        feature_angle: b.feature_angle.to_radians(),
+                        iterations: b.iterations,
+                        rim_size: b.rim_size,
+                        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
+                            across: t.across,
+                            min_size: t.min_size,
+                            wedge_angle: t.wedge_angle.to_radians(),
+                        }),
+                    },
+                    field.as_ref(),
+                    lines,
+                )
+                .map_err(validated)?;
+                let miss = wall_miss(
+                    (source_v, source_t, source_group),
+                    (&wall.vertices, &wall.triangles, &wall.group),
+                );
+                if miss <= spec.max_relative_geometry_error
+                    || misses.len() == WALL_TOLERANCE_RETRIES
+                {
+                    break wall;
+                }
+                misses.push(miss);
+                // three digits, as the settings write it, so a build from
+                // the written settings remeshes with the same tolerance
+                let v = tolerance / std::f64::consts::SQRT_2;
+                let digits = 10f64.powi(3 - v.log10().ceil() as i32);
+                tolerance = (v * digits).round() / digits;
+            };
             let remesh_seconds = start.elapsed().as_secs_f64();
             if mesh_algorithms::trace_enabled() {
                 let w = wall.stats;
@@ -1970,7 +1997,7 @@ fn load_scaffold(
                 return Err(EngineError::new(
                     ErrorCode::ValidationFailed,
                     format!(
-                        "the remeshed wall has edges down to {:.2e} (model size {extent:.3}, wall sizes {} to {}), far below what the volume mesh can follow; the remesh could not reconcile the wall with a fixed edge, often a port or patch edge much longer than the wall size. Check the ports and patches, or try another size_factor.",
+                        "the remeshed wall has edges down to {:.2e} (model size {extent:.3}, wall sizes {} to {}), far below what the volume mesh can follow; the remesh could not reconcile the wall with a fixed edge, often a port or patch edge much longer than the wall size. Check the ports and patches, or try another level.",
                         wall.stats.min_edge, b.min_size, b.max_size
                     ),
                 ));
@@ -2073,9 +2100,7 @@ fn load_scaffold(
                     "octree_seconds": hex_seconds,
                 })
             });
-            Ok((
-                scaffold,
-                Some(json!({
+            let mut report = json!({
                     "hex_core": hex_report,
                     "settings": b,
                     "wall_triangles": tags.iter().filter(|&&t| duct::is_wall(t)).count(),
@@ -2096,10 +2121,24 @@ fn load_scaffold(
                     "tetrahedra": st.tetrahedra,
                     "remesh_seconds": remesh_seconds,
                     "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
-                })),
-                core,
-                shell_stats,
-            ))
+            });
+            if !misses.is_empty() {
+                report["wall_tolerance"] = json!({
+                    "set": b.tolerance,
+                    "used": tolerance,
+                    "misses": misses,
+                    "limit": spec.max_relative_geometry_error,
+                    "why": format!(
+                        "the wall at tolerance {} missed the STL by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
+                        b.tolerance,
+                        100. * misses[0],
+                        100. * spec.max_relative_geometry_error,
+                        tolerance,
+                        if misses.len() > 1 { "twice" } else { "once" }
+                    ),
+                });
+            }
+            Ok((scaffold, Some(report), core, shell_stats))
         }
         _ => Err(invalid(
             "volume scaffold needs exactly one of file or build",
@@ -2240,6 +2279,40 @@ fn build_field(
     SizeField::new(sources, min_size, b.max_size, 1.0 + b.rate)
         .map(Some)
         .map_err(|e| EngineError::new(ErrorCode::InvalidSizeField, format!("{e:?}")))
+}
+
+/// How far a remeshed wall misses the surface it was remeshed from: the
+/// larger of the relative volume error and the worst relative area error
+/// of a patch (the tags summed per patch, as the volume mesh's own check
+/// does).
+fn wall_miss(
+    source: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
+    wall: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
+) -> f64 {
+    let measure = |(v, t, g): (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize])| {
+        let mut volume = 0.0;
+        let mut areas = std::collections::BTreeMap::new();
+        for (tri, &tag) in t.iter().zip(g) {
+            let [a, b, c] = tri.map(|i| v[i]);
+            volume += a.dot((b - a).cross(c - a)) / 6.0;
+            *areas.entry(duct::patch_index(tag)).or_insert(0.0) +=
+                0.5 * (b - a).cross(c - a).length();
+        }
+        (volume, areas)
+    };
+    let (v0, a0) = measure(source);
+    let (v1, a1) = measure(wall);
+    let mut miss = if v0 != 0.0 {
+        (v1 / v0 - 1.0).abs()
+    } else {
+        0.0
+    };
+    for (patch, a) in &a0 {
+        if *a > 0.0 {
+            miss = miss.max((a1.get(patch).copied().unwrap_or(0.0) / a - 1.0).abs());
+        }
+    }
+    miss
 }
 
 /// The largest sampled distance from the scaffold wall to the STL wall and

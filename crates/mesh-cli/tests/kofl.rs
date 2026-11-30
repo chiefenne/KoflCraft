@@ -1116,3 +1116,110 @@ fn grading_tools_add_list_and_remove_sources() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// The round pipe of the gallery and the chats (radius 5, length 40, a
+/// 96-gon wall of long strips, fan caps) as ASCII STL.
+fn pipe_stl() -> String {
+    let (r, l, n) = (5.0_f64, 40.0_f64, 96);
+    let point = |i: usize, z: f64| {
+        let a = std::f64::consts::TAU * (i % n) as f64 / n as f64;
+        [r * a.cos(), r * a.sin(), z]
+    };
+    let mut facets = Vec::new();
+    for i in 0..n {
+        let (b0, b1, t0, t1) = (
+            point(i, 0.0),
+            point(i + 1, 0.0),
+            point(i, l),
+            point(i + 1, l),
+        );
+        facets.extend([
+            [b0, b1, t1],
+            [b0, t1, t0],
+            [[0.0, 0.0, 0.0], b1, b0],
+            [[0.0, 0.0, l], t0, t1],
+        ]);
+    }
+    let mut s = String::from("solid pipe\n");
+    for [a, b, c] in facets {
+        let (u, w) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let nrm = [
+            u[1] * w[2] - u[2] * w[1],
+            u[2] * w[0] - u[0] * w[2],
+            u[0] * w[1] - u[1] * w[0],
+        ];
+        let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+        s += &format!(
+            "facet normal {:e} {:e} {:e}\nouter loop\n",
+            nrm[0] / len,
+            nrm[1] / len,
+            nrm[2] / len
+        );
+        for p in [a, b, c] {
+            s += &format!("vertex {:e} {:e} {:e}\n", p[0], p[1], p[2]);
+        }
+        s += "endloop\nendfacet\n";
+    }
+    s + "endsolid pipe\n"
+}
+
+/// Invariant: a wall that misses the STL's volume
+/// at the default level is remeshed with a tighter chord tolerance instead
+/// of failing the build, the result says why, and the written settings
+/// keep the tolerance used, so building with them gives the same mesh
+/// without a retry. A retry that is dropped fails the first build (the
+/// round pipe at coarse misses by 0.23 %, limit 0.2 %); settings that kept
+/// the set tolerance retry again or differ. No other test meshes a round
+/// pipe at coarse.
+#[test]
+fn a_coarse_round_pipe_retries_its_wall_and_settings_keep_the_tolerance() {
+    let dir = fresh("coarse-pipe");
+    std::fs::write(dir.join("pipe.stl"), pipe_stl()).unwrap();
+    std::fs::write(
+        dir.join("detect.json"),
+        r#"{"surface": "pipe.stl", "output": "ports.json"}"#,
+    )
+    .unwrap();
+    let (ok, e) = kofl_in(
+        &dir,
+        &["call", "patch.detect_ports", "--input", "detect.json"],
+    );
+    assert!(ok, "{e}");
+    let (ok, first) = kofl_in(&dir, &["mesh", "pipe.stl", "m1", "--patches", "ports.json"]);
+    assert!(ok, "{first}");
+    let w = &first["size_basis"]["wall_tolerance"];
+    let (set, used) = (w["set"].as_f64().unwrap(), w["used"].as_f64().unwrap());
+    assert!(used < set, "{w}");
+    assert!(
+        w["misses"][0].as_f64().unwrap() > w["limit"].as_f64().unwrap(),
+        "{w}"
+    );
+    assert!(w["why"].as_str().unwrap().contains("divided by √2"), "{w}");
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("m1/settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["advanced"]["tolerance"].as_f64(), Some(used));
+    let (ok, second) = kofl_in(
+        &dir,
+        &[
+            "mesh",
+            "pipe.stl",
+            "m2",
+            "--patches",
+            "ports.json",
+            "--settings",
+            "m1/settings.json",
+        ],
+    );
+    assert!(ok, "{second}");
+    assert!(second["size_basis"]["wall_tolerance"].is_null(), "{second}");
+    let evidence = |m: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join(m).join("mesh-evidence.json")).unwrap())
+            .unwrap()
+    };
+    let (a, b) = (evidence("m1"), evidence("m2"));
+    assert_eq!(a["summary"]["cells"], b["summary"]["cells"]);
+    assert_eq!(a["file_hash"], b["file_hash"]);
+}
