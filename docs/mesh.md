@@ -8,6 +8,7 @@ kofl mesh pipe.stl mesh                           # all automatic, level coarse
 kofl mesh pipe.stl mesh-fine --level fine         # finer: medium and fine, each sqrt(2) finer
 kofl mesh pipe.stl mesh-2 --settings mesh/settings.json
 kofl mesh pipe.stl mesh-hex --mesher auto         # hexahedra where a sweep fits, polyhedra in the rest
+kofl mesh pipe.stl plan --plan                    # only the plan of auto: which region gets hexahedra
 kofl --check mesh pipe.stl mesh                   # the estimate only: cells, memory, files
 ```
 
@@ -19,9 +20,10 @@ The output directory holds what a solver needs:
 | `report.json` | sizes, cell counts, layer thicknesses, volume and patch areas against the STL |
 | `mesh-evidence.json` | the validation: closed cells, matching faces, no inverted face, digests of every file |
 | `settings.json` | the settings of this mesh with every choice written out |
+| `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
-`outlet.vtu`, `mesh.vtm`) and `--gmsh` adds `mesh.msh` (MSH 4.1; hexahedra
+`outlet.vtu`, `mesh.vtm`, and with auto `plan.vtu`) and `--gmsh` adds `mesh.msh` (MSH 4.1; hexahedra
 stay hexahedra, polyhedra are written as pyramids and tetrahedra from their
 centroid). MurmelCraft opens `foehncraft.vtkhdf` directly.
 
@@ -78,6 +80,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32 |
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
+| `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` takes them |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
@@ -124,6 +127,29 @@ whole domain is meshed polyhedral and the result says why
 mesh. A domain without an inlet and an outlet has no flow to sweep along
 and is meshed polyhedral.
 
+### The plan
+
+Every auto run writes its plan beside the mesh, and `kofl mesh GEOMETRY
+OUT --plan` writes only the plan (no mesh; on the Manifold 12 s instead of
+20 s):
+
+- `plan.svg`, a picture of the domain from four sides: blue regions get
+  hexahedra, orange ones polyhedra, each with its number, and a line per
+  region with its share of the volume and, for a pipe region that is not
+  swept, why;
+- `plan.json`, the same as a table (`regions`: number, kind, volume share,
+  centre, mesher, hexahedra);
+- `settings.json` with `mesher.regions` filled in for every region.
+
+To change the plan, edit `mesher.regions` in that `settings.json` (a pipe
+region `sweep` or `polyhedral`) and run `kofl mesh GEOMETRY NEW_OUT
+--settings OUT/settings.json`. Unchanged, these settings build the same
+mesh as auto without them. A number the plan does not have, or `sweep` for
+a region that is not a pipe, is refused. With `--paraview` the plan also
+comes as `plan.vtu` (the surface with the cell data `Region` and
+`Hexahedra`) for MurmelCraft or ParaView. `--plan` does not mesh the
+polyhedra, so whether they join is checked when meshing.
+
 `auto` does not take `shells`, `layers.none_on`, `layers.yield_on`, a core
 other than `median_dual`, or the Voronoi and hex-core keys of `advanced`
 yet; they are refused with their key. The estimate (`--check`) counts the
@@ -133,5 +159,5 @@ polyhedral mesh of the whole domain.
 
 The MCP server has the same command as the tool `mesh.build`: `geometry`,
 `output`, and optionally `patches`, `settings`, `level`, `mesher`,
-`min_size`, `max_size`, `handoff`, `paraview` and `gmsh`
+`min_size`, `max_size`, `handoff`, `paraview`, `gmsh` and `plan`
 ([tools.md](tools.md)).

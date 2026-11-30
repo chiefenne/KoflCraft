@@ -420,7 +420,7 @@ pub static TOOLS: &[Tool] = &[
         id: "mesh.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL; its patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, `core_fraction`, `axial_size`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`.",
+        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL; its patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -432,15 +432,16 @@ pub static TOOLS: &[Tool] = &[
                        "mesher": {"enum": ["polyhedral", "auto"]},
                        "min_size": size, "max_size": size,
                        "handoff": {"enum": ["vtu", "vtkhdf"]},
-                       "paraview": {"type": "boolean"}, "gmsh": {"type": "boolean"}}),
+                       "paraview": {"type": "boolean"}, "gmsh": {"type": "boolean"},
+                       "plan": {"type": "boolean"}}),
                 &[
                     "patches", "settings", "level", "mesher", "min_size", "max_size", "handoff",
-                    "paraview", "gmsh",
+                    "paraview", "gmsh", "plan",
                 ],
             )
         },
         output_schema: || {
-            schemas::object_schema(json!({
+            let mut schema = schemas::object_schema(json!({
                 "schema_version": {"const": 1}, "output": {"type": "string"},
                 "mesher": {
                     "type": "object",
@@ -457,8 +458,24 @@ pub static TOOLS: &[Tool] = &[
                 "patches": {"type": "string"},
                 "size_basis": {"type": "object"},
                 "settings": schemas::object_schema(json!({"path": {"type": "string"}, "blake3": {"type": "string"}})),
-                "report": {"type": "object"}, "next": {"type": "string"}
-            }))
+                "report": {"type": ["object", "null"]}, "next": {"type": "string"},
+                "plan": schemas::object_schema(json!({
+                    "regions": {"type": "array", "items": {"type": "object"}},
+                    "files": {"type": "array", "items": {"type": "object"}},
+                })),
+            }));
+            // the plan comes with auto only
+            schema["required"] = json!([
+                "schema_version",
+                "output",
+                "mesher",
+                "patches",
+                "size_basis",
+                "settings",
+                "report",
+                "next"
+            ]);
+            schema
         },
         run: build::build,
     },

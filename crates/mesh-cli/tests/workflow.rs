@@ -1321,6 +1321,8 @@ fn kofl_mesh_auto_sweeps_where_it_fits_and_says_why_not() {
         [
             "foehncraft.vtkhdf",
             "mesh-evidence.json",
+            "plan.json",
+            "plan.svg",
             "report.json",
             "settings.json"
         ]
@@ -1351,6 +1353,9 @@ fn kofl_mesh_auto_sweeps_where_it_fits_and_says_why_not() {
             "mesh.msh",
             "mesh.vtm",
             "outlet.vtu",
+            "plan.json",
+            "plan.svg",
+            "plan.vtu",
             "report.json",
             "settings.json",
             "volume.vtu",
@@ -1401,5 +1406,78 @@ fn kofl_mesh_auto_sweeps_where_it_fits_and_says_why_not() {
     );
     assert!(closed["report"]["layer_polyhedra"].as_i64().unwrap() > 0);
     let error = work.fail(&["mesh", "box.stl", "x", "--mesher", "tetrahedral"]);
+    assert_eq!(error["code"], "invalid_arguments");
+}
+
+/// Keep rule (SW-18). Invariant (maintainer cards, 2026-11-30): `kofl mesh
+/// --plan` writes only the plan of auto (a light picture, plan.json and
+/// settings.json with the mesher of every region) and no mesh; the
+/// settings it writes build the same mesh as auto without them, and
+/// `mesher.regions` switches a pipe region to polyhedral. A region that is
+/// not a pipe cannot be set to sweep, an unknown region number is refused,
+/// and neither falls back to polyhedral: they are the engineer's to fix.
+#[test]
+fn kofl_mesh_plan_shows_the_regions_and_settings_switch_them() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
+    let work = WorkDirectory::new();
+    fs::copy(fixture.join("elbow.stl"), work.path().join("elbow.stl")).unwrap();
+    fs::copy(
+        fixture.join("patches.json"),
+        work.path().join("patches.json"),
+    )
+    .unwrap();
+    let plan = work.run(&["mesh", "elbow.stl", "plan", "--plan"]);
+    assert_eq!(plan["mesher"]["made"], "plan only, no mesh");
+    assert!(plan["report"].is_null());
+    let rows = plan["plan"]["regions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["mesher"], "sweep");
+    let mut files: Vec<String> = fs::read_dir(work.path().join("plan"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["plan.json", "plan.svg", "settings.json"]);
+    let svg = fs::read_to_string(work.path().join("plan/plan.svg")).unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("data:image/png;base64,"));
+    assert!(svg.len() < 1_000_000, "{} bytes", svg.len());
+    let settings = read_json(&work.path().join("plan/settings.json"));
+    assert_eq!(settings["mesher"]["default"], "auto");
+    assert_eq!(
+        settings["mesher"]["regions"],
+        serde_json::json!({"0": "sweep"})
+    );
+    // the plan's settings build what auto builds
+    let from_plan = work.run(&["mesh", "elbow.stl", "a", "--settings", "plan/settings.json"]);
+    let auto = work.run(&["mesh", "elbow.stl", "b", "--mesher", "auto"]);
+    assert_eq!(from_plan["mesher"], auto["mesher"]);
+    assert_eq!(
+        fs::read(work.path().join("a/foehncraft.vtkhdf")).unwrap(),
+        fs::read(work.path().join("b/foehncraft.vtkhdf")).unwrap()
+    );
+    let with = |name: &str, regions: Value| {
+        let mut s = settings.clone();
+        s["mesher"]["regions"] = regions;
+        fs::write(work.path().join(name), serde_json::to_vec(&s).unwrap()).unwrap();
+    };
+    with("poly.json", serde_json::json!({"0": "polyhedral"}));
+    let poly = work.run(&["mesh", "elbow.stl", "c", "--settings", "poly.json"]);
+    assert_eq!(poly["mesher"]["made"], "polyhedral everywhere");
+    assert!(
+        poly["mesher"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("every pipe region polyhedral"),
+        "{}",
+        poly["mesher"]
+    );
+    with("unknown.json", serde_json::json!({"5": "sweep"}));
+    let error = work.fail(&["mesh", "elbow.stl", "d", "--settings", "unknown.json"]);
+    assert!(
+        error["message"].as_str().unwrap().contains("region 5"),
+        "{error}"
+    );
+    assert!(!work.path().join("d").exists());
+    let error = work.fail(&["mesh", "elbow.stl", "e", "--plan", "--mesher", "polyhedral"]);
     assert_eq!(error["code"], "invalid_arguments");
 }

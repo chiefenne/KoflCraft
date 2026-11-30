@@ -11,7 +11,9 @@
 use std::path::Path;
 
 use mesh_engine::duct::{self, Mode, PatchMap};
-use mesh_engine::fill;
+use std::collections::BTreeMap;
+
+use mesh_engine::fill::{self, RegionMesher};
 use mesh_engine::handoff::HandoffFormat;
 use mesh_engine::patches::{PatchRole, PatchSurface};
 use mesh_engine::settings::{self, Level, MeshSettings, MesherKind, Resolved};
@@ -57,6 +59,10 @@ pub struct BuildInput {
     /// Overrides `output.gmsh`: also write `mesh.msh`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsh: Option<bool>,
+    /// Only the plan of `auto` (which region gets hexahedra, which
+    /// polyhedra): `plan.svg`, `plan.json` and `settings.json`, no mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
 }
 
 /// What a build runs on.
@@ -158,6 +164,15 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     if let Some(m) = i.mesher {
         s.mesher.default = m;
     }
+    if i.plan == Some(true) {
+        if i.mesher == Some(MesherKind::Polyhedral) {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                "--plan shows the regions of --mesher auto; a polyhedral mesh has one region",
+            ));
+        }
+        s.mesher.default = MesherKind::Auto;
+    }
     if i.min_size.is_some() {
         s.size.min = i.min_size;
     }
@@ -184,10 +199,61 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
 }
 
 /// What a build made: the mesher's report, which mesher made the mesh
-/// and, when auto meshed the domain polyhedral, why.
+/// and, when auto meshed the domain polyhedral, why; with auto, the plan
+/// (a row per region) and the mesher of every region for settings.json.
 struct Built {
     report: Value,
     mesher: Value,
+    plan: Option<Plan>,
+}
+
+/// The plan of an auto build.
+struct Plan {
+    rows: Vec<Value>,
+    svg: String,
+    /// `plan.vtu`, with the ParaView files.
+    vtu: Option<Vec<u8>>,
+    regions: BTreeMap<usize, RegionMesher>,
+}
+
+impl Plan {
+    fn of(
+        f: &fill::Filled,
+        geometry: &str,
+        note: &str,
+        paraview: bool,
+    ) -> Result<Self, Diagnostic> {
+        let rows = fill::plan(&f.report);
+        let regions = rows
+            .iter()
+            .filter_map(|r| {
+                let id = r["region"].as_u64()? as usize;
+                let m = if r["mesher"] == "sweep" {
+                    RegionMesher::Sweep
+                } else {
+                    RegionMesher::Polyhedral
+                };
+                Some((id, m))
+            })
+            .collect();
+        let svg = fill::plan_picture(
+            &f.view,
+            &rows,
+            &format!("Plan of {geometry}: hexahedra (blue) and polyhedra (orange)"),
+            note,
+        );
+        let vtu = if paraview {
+            Some(fill::plan_vtu(&f.view, &rows)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            rows,
+            svg,
+            vtu,
+            regions,
+        })
+    }
 }
 
 /// The polyhedral mesh of the whole domain.
@@ -226,22 +292,11 @@ fn flows(map: &PatchMap) -> bool {
 fn auto(
     p: &Prepared,
     opts: fill::FillOptions,
+    geometry: &str,
     dir: &mesh_engine::MeshDirectory,
     name: &std::ffi::OsStr,
 ) -> Result<Built, Diagnostic> {
-    let map =
-        serde_json::to_value(&p.map).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    let filled = if flows(&p.map) {
-        fill::fill_with(
-            &p.stl,
-            &map,
-            opts,
-            p.resolved.partition.volume_scaffold.as_ref(),
-        )
-        .map_err(|e| e.message)
-    } else {
-        Err("a sweep follows the flow from an inlet to an outlet, and this domain has no inlet or no outlet".into())
-    };
+    let filled = fill_regions(p, opts)?;
     let reason = match &filled {
         Ok(f) => fill::incomplete(f),
         Err(e) => Some(e.clone()),
@@ -265,6 +320,7 @@ fn auto(
                 .as_array()
                 .map_or(0, |a| a.iter().filter_map(|s| s["cells"].as_u64()).sum());
             let polyhedra = f.report["remainder"]["cells"].as_u64().unwrap_or(0);
+            let plan = Plan::of(&f, geometry, "", p.resolved.extra.paraview)?;
             Ok(Built {
                 mesher: json!({
                     "default": "auto",
@@ -274,10 +330,16 @@ fn auto(
                     "polyhedra": polyhedra,
                 }),
                 report: f.report,
+                plan: Some(plan),
             })
         }
-        (_, reason) => {
+        (filled, reason) => {
             let reason = reason.unwrap_or_default();
+            let note = format!("The whole domain was meshed polyhedral: {reason}");
+            let plan = filled
+                .ok()
+                .map(|f| Plan::of(&f, geometry, &note, p.resolved.extra.paraview))
+                .transpose()?;
             let report = polyhedral(p, dir, name)?;
             Ok(Built {
                 mesher: json!({
@@ -286,42 +348,155 @@ fn auto(
                     "why": reason,
                 }),
                 report,
+                plan,
             })
         }
     }
 }
 
+/// The sweep fill of `auto` with the settings' sizes and region choice;
+/// `Err` holds why the domain cannot be filled (a wrong `mesher.regions`
+/// is refused instead: it is the engineer's to fix).
+fn fill_regions(
+    p: &Prepared,
+    opts: fill::FillOptions,
+) -> Result<Result<fill::Filled, String>, Diagnostic> {
+    let map =
+        serde_json::to_value(&p.map).map_err(|e| Diagnostic::new("serialization_failed", e))?;
+    let filled = if flows(&p.map) {
+        match fill::fill_with(
+            &p.stl,
+            &map,
+            opts,
+            p.resolved.partition.volume_scaffold.as_ref(),
+            &p.resolved.regions,
+        ) {
+            // a wrong mesher.regions is the engineer's to fix, not a reason
+            // to mesh polyhedral
+            Err(e) if e.code == mesh_engine::ErrorCode::InvalidArguments => return Err(e.into()),
+            other => other.map_err(|e| e.message),
+        }
+    } else {
+        Err("a sweep follows the flow from an inlet to an outlet, and this domain has no inlet or no outlet".into())
+    };
+    Ok(filled)
+}
+
+/// Write a small file into the bundle directory `output`.
+fn write_into(ctx: &Context, output: &str, file: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
+    let path = format!("{}/{file}", output.trim_end_matches('/'));
+    let (bundle, name) = ctx.target(&path)?;
+    bundle
+        .write_new(&name, bytes)
+        .map_err(|e| Diagnostic::new("io_error", e).with_path(&path))?;
+    Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
+}
+
+fn pretty(v: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
+    let mut bytes =
+        serde_json::to_vec_pretty(v).map_err(|e| Diagnostic::new("serialization_failed", e))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// `--plan`: the regions of auto and the mesher each gets, no mesh. The
+/// remainder is not meshed (the join is checked when meshing).
+fn plan_only(
+    p: &Prepared,
+    opts: fill::FillOptions,
+    geometry: &str,
+) -> Result<(Value, Option<Plan>), Diagnostic> {
+    let preview = fill::FillOptions {
+        join: false,
+        ..opts
+    };
+    Ok(match fill_regions(p, preview)? {
+        Ok(f) => {
+            let plan = Plan::of(
+                &f,
+                geometry,
+                "To change it, edit mesher.regions in settings.json (a pipe region sweep or polyhedral) and run kofl mesh with --settings.",
+                p.resolved.extra.paraview,
+            )?;
+            (
+                json!({"default": "auto", "made": "plan only, no mesh"}),
+                Some(plan),
+            )
+        }
+        Err(why) => (
+            json!({"default": "auto", "made": "plan only, no mesh", "why": format!("auto would mesh the whole domain polyhedral: {why}")}),
+            None,
+        ),
+    })
+}
+
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
     let p = prepare(&i, ctx)?;
+    let only_plan = i.plan == Some(true);
     let (dir, name) = ctx.target(&i.output)?;
     let built = match p.resolved.fill {
-        Some(opts) => auto(&p, opts, &dir, &name)?,
+        Some(opts) if only_plan => {
+            let (mesher, plan) = plan_only(&p, opts, &i.geometry)?;
+            dir.bundle(&name)
+                .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?
+                .finish();
+            Built {
+                report: Value::Null,
+                mesher,
+                plan,
+            }
+        }
+        Some(opts) => auto(&p, opts, &i.geometry, &dir, &name)?,
         None => Built {
             report: polyhedral(&p, &dir, &name)?,
             mesher: json!({"default": "polyhedral", "made": "polyhedral everywhere"}),
+            plan: None,
         },
     };
-    let mut bytes = serde_json::to_vec_pretty(&p.resolved.settings)
-        .map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    bytes.push(b'\n');
-    let settings_path = format!("{}/settings.json", i.output.trim_end_matches('/'));
-    let (bundle, file) = ctx.target(&settings_path)?;
-    bundle
-        .write_new(&file, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(&settings_path))?;
-    Ok(json!({
+    let mut settings = p.resolved.settings.clone();
+    let mut files = Vec::new();
+    if let Some(plan) = &built.plan {
+        settings.mesher.regions = plan.regions.clone();
+        files.push(write_into(ctx, &i.output, "plan.svg", plan.svg.as_bytes())?);
+        if let Some(vtu) = &plan.vtu {
+            files.push(write_into(ctx, &i.output, "plan.vtu", vtu)?);
+        }
+        let doc = json!({
+            "format": "koflcraft.mesh-plan",
+            "format_version": 1,
+            "geometry": i.geometry,
+            "mesher": built.mesher,
+            "regions": plan.rows,
+        });
+        files.push(write_into(ctx, &i.output, "plan.json", &pretty(&doc)?)?);
+    }
+    let bytes = pretty(&settings)?;
+    let settings_file = write_into(ctx, &i.output, "settings.json", &bytes)?;
+    let out = i.output.trim_end_matches('/');
+    let next = if only_plan {
+        format!(
+            "Open {out}/plan.svg: blue regions get hexahedra, orange ones polyhedra. To change a region, edit mesher.regions in {out}/settings.json; then run kofl mesh {} NEW_OUTPUT_DIR --settings {out}/settings.json.",
+            i.geometry
+        )
+    } else {
+        format!(
+            "Open {out}/{} in MurmelCraft or hand it to FoehnCraft. To change the mesh, edit {out}/settings.json and run kofl mesh again with --settings; output.paraview and output.gmsh (or --paraview, --gmsh) add the viewer files.",
+            p.resolved.handoff.file_name()
+        )
+    };
+    let mut result = json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,
         "output": i.output,
         "mesher": built.mesher,
         "patches": p.patches_from,
         "size_basis": p.resolved.size_basis,
-        "settings": { "path": settings_path, "blake3": mesh_engine::file_digest(&bytes) },
+        "settings": settings_file,
         "report": built.report,
-        "next": format!(
-            "Open {}/{} in MurmelCraft or hand it to FoehnCraft. To change the mesh, edit {settings_path} and run kofl mesh again with --settings; output.paraview and output.gmsh (or --paraview, --gmsh) add the viewer files.",
-            i.output.trim_end_matches('/'),
-            p.resolved.handoff.file_name()
-        ),
-    }))
+        "next": next,
+    });
+    if let Some(plan) = built.plan {
+        result["plan"] = json!({ "regions": plan.rows, "files": files });
+    }
+    Ok(result)
 }

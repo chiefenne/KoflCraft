@@ -17,7 +17,9 @@ use crate::duct::{
     self, CoreKind, Grading, HexCoreConfig, Partition, PatchMap, SetupOptions, ShellConfig,
     ThicknessBuild, WallJoinKind,
 };
-use crate::fill::FillOptions;
+use std::collections::BTreeMap;
+
+use crate::fill::{FillOptions, RegionMesher};
 use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
 use crate::{EngineError, ErrorCode};
@@ -144,6 +146,10 @@ pub struct MesherSettings {
     /// The swept sections of `auto`.
     #[serde(default, skip_serializing_if = "SweepSettings::is_empty")]
     pub sweep: SweepSettings,
+    /// `auto`: the mesher of a region of the plan, by its number: a pipe
+    /// region `sweep` or `polyhedral`, every other region `polyhedral`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regions: BTreeMap<usize, RegionMesher>,
 }
 
 /// The swept sections of `mesher.default: auto`.
@@ -239,6 +245,8 @@ pub struct Resolved {
     /// The sweep fill of `mesher.default: auto`; its polyhedra take the
     /// sizes of `partition` (`volume_scaffold.build`).
     pub fill: Option<FillOptions>,
+    /// `auto`: the regions the engineer gave a mesher (`mesher.regions`).
+    pub regions: BTreeMap<usize, RegionMesher>,
     /// `{length, from}`: the length every derived size is a fraction of.
     pub size_basis: Value,
 }
@@ -408,6 +416,7 @@ pub fn resolve(
         handoff,
         extra,
         fill,
+        regions: s.mesher.regions.clone(),
         size_basis: json!({"length": length, "from": from, "level": level, "factor": level.factor()}),
     })
 }
@@ -425,6 +434,11 @@ fn sweep_fill(
         if !w.is_empty() {
             return Err(invalid(
                 "mesher.sweep sets the swept sections of mesher.default auto",
+            ));
+        }
+        if !s.mesher.regions.is_empty() {
+            return Err(invalid(
+                "mesher.regions sets the regions of mesher.default auto",
             ));
         }
         return Ok(None);
@@ -528,6 +542,7 @@ fn written_out(
                     axial_size: f.axial_size,
                 })
                 .unwrap_or_default(),
+            regions: s.mesher.regions.clone(),
         },
         shells: p.shells.clone(),
         output: OutputSettings {

@@ -9,6 +9,7 @@
 //! cuts) is not meshed yet: that is the polyhedral mesher with the
 //! conformal join at the cuts (next step).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use mesh_algorithms::duct::{self, DuctMesh};
@@ -79,9 +80,28 @@ impl Default for FillOptions {
     }
 }
 
+/// The mesher the engineer chose for one region of the plan
+/// (`mesher.regions`): a pipe region can be swept or meshed polyhedral,
+/// every other region is polyhedral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionMesher {
+    Sweep,
+    Polyhedral,
+}
+
+/// The boundary of the analysis mesh, each triangle with its region: what
+/// the plan picture shows.
+pub struct PlanView {
+    pub points: Vec<Vec3>,
+    pub triangles: Vec<[usize; 3]>,
+    pub region: Vec<usize>,
+}
+
 /// The swept cells and the report.
 pub struct Filled {
     pub report: Value,
+    pub view: PlanView,
     /// The swept cells as one conforming mesh (walls, ports, and the cuts as
     /// interface patches); `None` when no sweep could be filled.
     pub mesh: Option<HandoffMesh>,
@@ -143,7 +163,7 @@ pub fn non_orthogonality(mesh: &HandoffMesh, swept_cells: usize) -> [(f64, usize
 /// Fill the sweep regions of an STL with its patch map; the polyhedra
 /// behind the cuts take their sizes from the cut spacing alone.
 pub fn fill(stl: &[u8], map: &Value, opts: FillOptions) -> Result<Filled, EngineError> {
-    fill_with(stl, map, opts, None)
+    fill_with(stl, map, opts, None, &BTreeMap::new())
 }
 
 /// [`fill`] whose polyhedra behind the cuts take the sizes of `sizes`
@@ -151,11 +171,15 @@ pub fn fill(stl: &[u8], map: &Value, opts: FillOptions) -> Result<Filled, Engine
 /// polyhedral mesh): its tolerance, rate, grading, thickness, feature
 /// angle, iterations and geometry limits, its smallest size down to and
 /// largest size up to the cut spacing, which stays fixed at the caps.
+/// `choice` names regions by their number in the report: a pipe region set
+/// to polyhedral is not swept; a region that is not a pipe cannot be set to
+/// sweep, and an unknown number is refused (`InvalidArguments`).
 pub fn fill_with(
     stl: &[u8],
     map: &Value,
     opts: FillOptions,
     sizes: Option<&ScaffoldConfig>,
+    choice: &BTreeMap<usize, RegionMesher>,
 ) -> Result<Filled, EngineError> {
     let a: Analysis = analyse(stl, map, opts.region)?;
     let t1 = Instant::now();
@@ -168,6 +192,26 @@ pub fn fill_with(
         opts.region.classify,
     );
     let classify_seconds = t1.elapsed().as_secs_f64();
+    for (&id, &m) in choice {
+        let Some(r) = c.regions.get(id) else {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "mesher.regions names region {id}, and the plan of this geometry has regions 0 to {}",
+                    c.regions.len().saturating_sub(1)
+                ),
+            ));
+        };
+        if m == RegionMesher::Sweep && r.kind != Kind::Sweep {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "mesher.regions sets region {id} to sweep, but it is a {}, not a pipe; only pipe regions can be swept",
+                    r.kind.name()
+                ),
+            ));
+        }
+    }
     // the STL's wall triangles for projection
     let walls: Vec<Primitive> = a
         .surface
@@ -184,6 +228,10 @@ pub fn fill_with(
         let mut skipped = Vec::new();
         for (i, r) in c.regions.iter().enumerate() {
             if r.kind != Kind::Sweep {
+                continue;
+            }
+            if choice.get(&i) == Some(&RegionMesher::Polyhedral) {
+                skipped.push(json!({"region": i, "reason": "mesher.regions meshes it polyhedral"}));
                 continue;
             }
             let region: Vec<bool> = c.tet_region.iter().map(|&t| t == i).collect();
@@ -554,7 +602,127 @@ pub fn fill_with(
             "total": a.start.elapsed().as_secs_f64(),
         },
     });
-    Ok(Filled { report, mesh })
+    let view = plan_view(&a.mesh, &c.tet_region);
+    Ok(Filled { report, view, mesh })
+}
+
+/// The boundary triangles of the analysis mesh with the region of the
+/// tetrahedron behind each.
+fn plan_view(mesh: &mesh_algorithms::fields::TetMesh, tet_region: &[usize]) -> PlanView {
+    let mut index: std::collections::HashMap<[usize; 3], usize> = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(k, (f, _))| {
+            let mut key = *f;
+            key.sort_unstable();
+            (key, k)
+        })
+        .collect();
+    let mut region = vec![0; mesh.faces.len()];
+    for (t, tet) in mesh.tets.iter().enumerate() {
+        for a in 0..4 {
+            if let Some(k) = index.remove(&mesh_algorithms::fields::face_key(tet, a)) {
+                region[k] = tet_region[t];
+            }
+        }
+    }
+    PlanView {
+        points: mesh.points.clone(),
+        triangles: mesh.faces.iter().map(|(f, _)| *f).collect(),
+        region,
+    }
+}
+
+/// The plan surface as a VTU: cell data `Region` (its number) and
+/// `Hexahedra` (1 where the region is swept).
+pub fn plan_vtu(view: &PlanView, rows: &[Value]) -> Result<Vec<u8>, EngineError> {
+    let swept: Vec<usize> =
+        view.region
+            .iter()
+            .map(|&r| {
+                usize::from(rows.iter().any(|row| {
+                    row["region"].as_u64() == Some(r as u64) && row["mesher"] == "sweep"
+                }))
+            })
+            .collect();
+    let mut out = Vec::new();
+    mesh_io::picture::surface_vtu(
+        &view.points,
+        &view.triangles,
+        &[("Region", &view.region), ("Hexahedra", &swept)],
+        &mut out,
+    )
+    .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
+    Ok(out)
+}
+
+/// Colours of the plan: blues for swept regions, oranges for polyhedral.
+const SWEPT: [[u8; 3]; 4] = [
+    [47, 111, 176],
+    [94, 155, 213],
+    [31, 78, 121],
+    [127, 179, 224],
+];
+const POLY: [[u8; 3]; 4] = [
+    [217, 130, 43],
+    [232, 163, 61],
+    [181, 101, 29],
+    [240, 178, 107],
+];
+
+/// The plan picture (SVG): the domain from four sides, each region in the
+/// colour of its mesher (blue: hexahedra, orange: polyhedra) with its
+/// number, and a line per region.
+pub fn plan_picture(view: &PlanView, rows: &[Value], title: &str, note: &str) -> String {
+    let n = rows.len().max(1);
+    let mut colours = vec![[160, 160, 160]; n];
+    let mut labels = Vec::new();
+    let mut legend = Vec::new();
+    for (k, row) in rows.iter().enumerate() {
+        let id = row["region"].as_u64().unwrap_or(k as u64) as usize;
+        let swept = row["mesher"] == "sweep";
+        let c = if swept { SWEPT[id % 4] } else { POLY[id % 4] };
+        if id < colours.len() {
+            colours[id] = c;
+        }
+        if let Some(p) = row["centroid"].as_array() {
+            let q: Vec<f64> = p.iter().filter_map(Value::as_f64).collect();
+            if q.len() == 3 {
+                labels.push((id.to_string(), Vec3::new(q[0], q[1], q[2])));
+            }
+        }
+        let share = 100.0 * row["volume_share"].as_f64().unwrap_or(0.0);
+        let text = if swept {
+            format!(
+                "{id}: hexahedra (sweep), {share:.0} % of the volume, {} hexahedra",
+                row["hexahedra"]
+            )
+        } else {
+            format!(
+                "{id}: polyhedra ({}), {share:.0} % of the volume{}",
+                row["kind"].as_str().unwrap_or("region"),
+                row["why"]
+                    .as_str()
+                    .filter(|_| row["kind"] == "sweep")
+                    .map(|w| format!(": {w}"))
+                    .unwrap_or_default()
+            )
+        };
+        legend.push((Some(c), text));
+    }
+    if !note.is_empty() {
+        legend.push((None, note.to_string()));
+    }
+    mesh_io::picture::svg(&mesh_io::picture::Scene {
+        points: &view.points,
+        triangles: &view.triangles,
+        group: &view.region,
+        colours: &colours,
+        labels: &labels,
+        title,
+        legend: &legend,
+    })
 }
 
 /// The polyhedral mesh of one closed shell behind the cuts, the patch id
@@ -782,7 +950,13 @@ pub fn incomplete(filled: &Filled) -> Option<String> {
     let r = &filled.report;
     let Some(mesh) = &filled.mesh else {
         let refused = r["not_swept"].as_array().map_or(0, Vec::len);
-        return Some(if refused > 0 {
+        let chosen = r["not_swept"].as_array().is_some_and(|a| {
+            a.iter()
+                .all(|n| n["reason"] == "mesher.regions meshes it polyhedral")
+        });
+        return Some(if refused > 0 && chosen {
+            "mesher.regions meshes every pipe region polyhedral".into()
+        } else if refused > 0 {
             format!(
                 "no sweep could be filled ({refused} sweep regions refused, the first: {})",
                 r["not_swept"][0]["reason"]
@@ -825,6 +999,45 @@ pub fn incomplete(filled: &Filled) -> Option<String> {
         }
     }
     None
+}
+
+/// The plan of a fill (`kofl mesh --plan`): every region by its number
+/// with its kind, volume share, centre and the mesher it gets (`sweep`:
+/// hexahedra, `polyhedral`), with the reason where a pipe region is not
+/// swept.
+pub fn plan(report: &Value) -> Vec<Value> {
+    let empty = Vec::new();
+    let sweeps = report["sweeps"].as_array().unwrap_or(&empty);
+    let not_swept = report["not_swept"].as_array().unwrap_or(&empty);
+    report["regions"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .map(|r| {
+            let id = &r["id"];
+            let swept = sweeps.iter().find(|s| s["region"] == *id);
+            let refused = not_swept.iter().find(|s| s["region"] == *id);
+            let kind = r["kind"].as_str().unwrap_or("region");
+            let mut row = json!({
+                "region": id,
+                "kind": kind,
+                "volume_share": r["volume_share"],
+                "centroid": r["centroid"],
+                "mesher": if swept.is_some() { "sweep" } else { "polyhedral" },
+            });
+            match (swept, refused) {
+                (Some(s), _) => {
+                    row["hexahedra"] = s["cells"].clone();
+                    row["section"] = s["section"]["kind"].clone();
+                }
+                (None, Some(n)) => row["why"] = n["reason"].clone(),
+                (None, None) => {
+                    row["why"] = json!(format!("a {kind}, not a pipe: polyhedra"));
+                }
+            }
+            row
+        })
+        .collect()
 }
 
 /// Write a filled mesh into the new directory `name`: the solver mesh
