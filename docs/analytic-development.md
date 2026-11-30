@@ -1,22 +1,19 @@
 # Block and straight-pipe development meshes
 
-These are the primary cases for core spacing, wall-layer growth and open-patch inspection. Coordinates and lengths are in millimetres. Rust generates both meshes directly from their analytic dimensions.
+**A record.** This prototype (`generate-sweep`) went with the one meshing
+command (AG-22, 2026-11-30); the page keeps its method and results. Today a
+pipe is meshed by `kofl mesh` ([mesh.md](mesh.md)): polyhedral, with
+hexahedra swept along it (`--mesher auto`), or as a block topology
+(`block.template` `pipe_ogrid`).
+
+These were the primary cases for core spacing, wall-layer growth and open-patch inspection. Coordinates and lengths are in millimetres. Rust generates both meshes directly from their analytic dimensions.
 
 | Case | Geometry and patches | Core spacing | Wall layers, starting at the wall |
 |---|---|---:|---|
 | Block | 100 × 100 × 10 mm. The 100 × 100 mm face at z = 0 is the inlet. The other five faces are walls. | 1.00 mm | Five, starting at 0.38 mm, growing by 1.20 |
 | Pipe | Diameter 50 mm, length 150 mm, centred on the x-axis. The inlet is at x = 0 and the outlet at x = 150 mm. | 1.25 mm | Five, starting at 0.48 mm, growing by 1.20 |
 
-## Generate and inspect
-
-From the repository root, choose a new output directory for each run.
-
-```sh
-cargo build --locked --release -p mesh-cli
-mkdir -p target/development-meshes
-target/release/mesh-cli generate-sweep test-fixtures/analytic/block.json target/development-meshes/block
-target/release/mesh-cli generate-sweep test-fixtures/analytic/pipe.json target/development-meshes/pipe
-```
+## Inspect
 
 Open `inlet.vtu` in ParaView, select **Surface With Edges**, and color by **LayerIndex**. Zero identifies the core. Layers 1 through 5 count inward from the wall. The inlet is a separately tagged section needed to close the volume mesh. Open `walls.vtu` alone for an unobstructed view into the opening. Open `mesh.vtm` for the volume and named surface patches. In the block, a longitudinal slice also shows the layers growing off the blind end.
 

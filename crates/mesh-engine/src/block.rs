@@ -31,8 +31,8 @@ const MULTI_ELEMENT_DECAY: f64 = 0.8;
 /// The sweeps the elliptic smoother may take on a multi-element airfoil.
 const MULTI_ELEMENT_ITERATIONS: usize = 40_000;
 
-/// The volume algorithm of `block.grid` (BS-09), a choice separate from
-/// the topology.
+/// The volume algorithm of a block mesh (BS-09, `mesher.block` of `kofl
+/// mesh`), a choice separate from the topology.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VolumeAlgorithm {
@@ -928,7 +928,7 @@ fn validation(message: impl std::fmt::Display) -> EngineError {
 }
 
 /// Build, validate and write a block-structured mesh into the new
-/// directory `name` (`block.grid`): `volume.vtu`, `mesh.msh` (MSH 4.1),
+/// directory `name`: `volume.vtu`, `mesh.msh` (MSH 4.1),
 /// `foehncraft.vtu`, `report.json` and `mesh-evidence.json`.
 pub fn generate(
     file: &TopologyFile,
@@ -1041,6 +1041,13 @@ fn algorithm_name(algorithm: &VolumeAlgorithm) -> &'static str {
 /// The patches with the role `wall` (given, or from the name).
 pub(crate) fn wall_patches(file: &TopologyFile) -> Vec<usize> {
     role_patches(file, PatchRole::Wall)
+}
+
+/// Whether the topology has a patch with the role wall (given, or from the
+/// name): the elliptic grid keeps the wall spacing and slides the wall
+/// nodes only there.
+pub fn has_wall(file: &TopologyFile) -> bool {
+    !wall_patches(file).is_empty()
 }
 
 /// The patches with a role (given, or from the name).

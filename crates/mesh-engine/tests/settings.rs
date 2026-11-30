@@ -29,7 +29,7 @@ fn refused(v: Value) -> String {
 
 /// Keep rule (SW-18). Invariant: the settings written out next to a mesh
 /// resolve to the same partition again, whatever was set, and an empty
-/// file is the coarse level of `mesh.setup_duct`. A key the resolver reads
+/// file is the coarse level of the default setup (`duct::setup`). A key the resolver reads
 /// but does not write out (or writes under another name) breaks the
 /// rebuild; the CLI test checks one default run only.
 #[test]
@@ -228,4 +228,40 @@ fn block_settings_keep_the_counts_in_the_topology() {
     assert!(block(json!({"format_version": 2})).contains("format_version"));
     assert!(refused(json!({"mesher": {"default": "block"}})).contains("block topology"));
     assert!(refused(json!({"mesher": {"block": {"kind": "tfi"}}})).contains("block topology"));
+}
+
+/// Keep (one meshing command, 2026-11-30): the settings fixtures of the
+/// Manifold and the furnace resolve to the partitions their tests and the
+/// regression ladder used with the old `generate-duct` (the regions of the
+/// tetrahedral benchmarks aside). The one difference: `kofl mesh` always
+/// sizes gaps and thin walls (`advanced.thickness`, smallest size half of
+/// `size.min`), which the Manifold partition did not. A key the fixture
+/// names but the resolver ignores, or a default that changes, breaks it.
+#[test]
+fn fixture_settings_resolve_to_the_fixture_partitions() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures");
+    for (dir, stl, map) in [
+        ("manifold", "manifold.stl", "patches.json"),
+        ("furnace", "furnace.stl", "furnace.patches.json"),
+    ] {
+        let read = |f: &str| std::fs::read(root.join(dir).join(f)).unwrap();
+        let map: DuctPatches = serde_json::from_slice(&read(map)).unwrap();
+        let s: MeshSettings = serde_json::from_slice(&read("settings.json")).unwrap();
+        let resolved = settings::resolve(&read(stl), &map, &s).unwrap();
+        let got = serde_json::to_value(&resolved.partition).unwrap();
+        // the partition with the defaults it left out written out
+        let mut want: Value = serde_json::to_value(
+            serde_json::from_slice::<mesh_engine::duct::Partition>(&read("partition.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        want.as_object_mut().unwrap().remove("regions");
+        if dir == "manifold" {
+            want["volume_scaffold"]["build"]["thickness"] =
+                json!({"across": 1.0, "min_size": 0.325, "wedge_angle": 45.0});
+        }
+        for (key, value) in want.as_object().unwrap() {
+            assert_eq!(&got[key], value, "{dir}: {key}");
+        }
+    }
 }

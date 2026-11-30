@@ -1,14 +1,13 @@
 //! The block-structured tools (`block.*`, BS-03, BS-04, BS-05, BS-14): a
 //! template writes a topology file, `block.check` reads one and reports
-//! counts and chains or every issue, `block.grid` builds and validates the
-//! hexahedral mesh into a new directory. The edit tools (`block.set_*`,
+//! counts and chains or every issue, and `kofl mesh TOPOLOGY OUT`
+//! (`mesh.build`) builds and validates the hexahedral mesh into a new
+//! directory. The edit tools (`block.set_*`,
 //! `block.move_vertex`) read a topology, apply one edit and write a new,
 //! checked topology, so every step is journalled and replayable (BS-04);
 //! `block.list` only reads.
 
-use mesh_engine::block::{
-    self, CurveFile, DistributionFile, TemplateConfig, TopologyFile, VolumeAlgorithm,
-};
+use mesh_engine::block::{self, CurveFile, DistributionFile, TemplateConfig, TopologyFile};
 use mesh_engine::block_edit::{self, Edit};
 use mesh_engine::patches::PatchRole;
 use serde::{Deserialize, Serialize};
@@ -31,16 +30,6 @@ pub struct TemplateInput {
 #[serde(deny_unknown_fields)]
 pub struct CheckInput {
     pub topology: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GridInput {
-    pub topology: String,
-    pub output: String,
-    /// The volume algorithm; TFI when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub algorithm: Option<VolumeAlgorithm>,
 }
 
 pub(crate) fn topology(ctx: &Context, path: &str) -> Result<TopologyFile, Diagnostic> {
@@ -68,21 +57,6 @@ pub(crate) fn check(input: Value, ctx: &Context) -> Run {
         "format_version": crate::FORMAT_VERSION,
         "topology": i.topology,
         "check": check,
-    }))
-}
-
-pub(crate) fn grid(input: Value, ctx: &Context) -> Run {
-    let i: GridInput = decode(input)?;
-    let file = topology(ctx, &i.topology)?;
-    let cells = block::cell_count(&file).map_err(|e| Diagnostic::from(e).with_path(&i.topology))?;
-    ctx.limit("block cells", cells, |l| l.max_build_cells)?;
-    let (dir, name) = ctx.target(&i.output)?;
-    let report = block::generate(&file, &i.algorithm.unwrap_or_default(), &dir, &name)?;
-    Ok(json!({
-        "format": BLOCK_RESULT_FORMAT,
-        "format_version": crate::FORMAT_VERSION,
-        "output": i.output,
-        "report": report,
     }))
 }
 

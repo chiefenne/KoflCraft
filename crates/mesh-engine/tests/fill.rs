@@ -1,4 +1,4 @@
-//! Sweep fill (`regions.fill`) on the elbow (a square duct with a mitre
+//! Sweep fill (`kofl mesh --mesher auto`) on the elbow (a square duct with a mitre
 //! bend), the Manifold (two round pipes on a box) and a box with three round
 //! pipes, alone and joined to the polyhedral mesh of the box.
 

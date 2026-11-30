@@ -2,23 +2,8 @@
 //! hand from the engine's types. The inputs are the same for every front
 //! end; configurations are given inline, files by path.
 
-use mesh_engine::{SCHEMA_VERSION, SURFACE_ARTIFACT_VERSION};
+use mesh_engine::SCHEMA_VERSION;
 use serde_json::{Value, json};
-
-pub(crate) fn sweep_schema() -> Value {
-    let positive = json!({"type":"number","exclusiveMinimum":0});
-    let growth = json!({"type":"number","minimum":1});
-    let block = object_schema(json!({
-        "kind":{"const":"block"},"dimensions_mm":{"type":"array","minItems":3,"maxItems":3,"items":positive},
-        "inlet":{"enum":["x_min","y_min","z_min"]}
-    }));
-    let pipe =
-        object_schema(json!({"kind":{"const":"pipe"},"diameter_mm":positive,"length_mm":positive}));
-    object_schema(
-        json!({"schema_version":{"const":SCHEMA_VERSION},"geometry":{"oneOf":[block,pipe]},"core_spacing_mm":positive,
-        "wall_layers":{"type":"integer","minimum":1},"first_layer_mm":positive,"layer_growth":growth,"max_neighbour_size_ratio":growth}),
-    )
-}
 
 pub(crate) fn point() -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
@@ -45,24 +30,6 @@ pub(crate) fn mesh_config() -> Value {
             "sites": { "type": "array", "items": point, "minItems": 1 },
             "fixture_id": { "type": ["string", "null"] },
             "seed": { "type": ["integer", "null"], "minimum": 0 }
-        }
-    })
-}
-
-pub(crate) fn stl_config() -> Value {
-    let config = mesh_config();
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["schema_version"],
-        "description": "Give either `sites` or a `size_field` that places them (ALG-05).",
-        "properties": {
-            "schema_version": config["properties"]["schema_version"],
-            "sites": config["properties"]["sites"],
-            "size_field": size_field(),
-            "fixture_id": config["properties"]["fixture_id"],
-            "seed": config["properties"]["seed"],
-            "facet_patches": { "type": ["array", "null"], "items": { "type": "string" } }
         }
     })
 }
@@ -156,17 +123,6 @@ pub(crate) fn size_field() -> Value {
     )
 }
 
-pub(crate) fn channel_config() -> Value {
-    let positive = json!({"type": "number", "exclusiveMinimum": 0});
-    object_schema(json!({
-        "schema_version": {"const": SCHEMA_VERSION},
-        "length": positive, "width": positive, "height": positive,
-        "layers": {"type":"integer", "minimum":1},
-        "axial_cells": {"type":"integer", "minimum":1},
-        "first_thickness": positive, "growth": positive
-    }))
-}
-
 /// An object schema with every property required, unless `optional`.
 pub(crate) fn input(properties: Value, optional: &[&str]) -> Value {
     let required: Vec<_> = properties
@@ -216,66 +172,6 @@ pub(crate) fn output_schema(name: &str) -> Value {
         "generate_mesh" => {
             object_schema(json!({ "schema_version": version, "artifact": string, "build": build }))
         }
-        "inspect_stl_domain" => object_schema(json!({
-            "schema_version": version,
-            "bounds": object_schema(json!({ "min": point, "max": point })),
-            "site_count": count, "facet_count": count, "vertex_count": count, "volume": number,
-            "patches": { "type": "array", "items": input(json!({
-                "name": string, "role": role(), "facets": count, "area": number
-            }), &["role"]) },
-            "fixture_id": fixture, "seed": seed, "algorithm": string
-        })),
-        "generate_duct" => {
-            let numbers = json!({"type":"array","items":number});
-            let duct = object_schema(json!({
-                "schema_version":version,"algorithm":string,"mode":{"enum":["bulk","layered","polyhedral"]},
-                "source_sha256":digest,"config_sha256":digest,"regions":count,"source_facets":count,"scaffold_volume":{"type":["number","null"]},"stl_patch_areas":object_schema(json!({"inlet":number,"outlet":number,"walls":number})),
-                "patches":{"type":"array","items":object_schema(json!({"id":count,"name":string,"role":{"enum":["inlet","outlet","wall"]},"layered":{"type":"boolean"},"stl_area":number,"area":number}))},
-                "tetrahedra":count,"polyhedra":count,"layer_polyhedra":count,"core_sphericity":{"anyOf":[object_schema(json!({"minimum":number,"p05":number,"median":number})),{"type":"null"}]},"polyhedron_face_range":{"type":["array","null"], "items":count,"minItems":2,"maxItems":2},"prism_core_faces":count,"prisms":count,"source_volume":number,"volume":number,
-                "minimum_cell_volume":number,"minimum_tet_mean_ratio":{"type":["number","null"]},"tetrahedra_below_mean_ratio_0_1":count,
-                "minimum_wedge_jacobian":{"type":["number","null"]},"minimum_kernel_clearance":{"type":["number","null"]},
-                "patch_areas":object_schema(json!({"inlet":number,"outlet":number,"walls":number})),
-                "port_areas_by_layer":object_schema(json!({"inlet":numbers,"outlet":numbers})),
-                "thicknesses":numbers,"normal_thickness_ranges":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":number}},
-                "generation_seconds":number
-            }));
-            object_schema(json!({"schema_version":version,"output":string,"report":duct}))
-        }
-        "generate_sweep" => {
-            let numbers = json!({"type":"array","items":number});
-            object_schema(
-                json!({"schema_version":version,"output":string,"report":object_schema(json!({
-                    "schema_version":version,"algorithm":string,"config":sweep_schema(),"cells":count,"core_cells":count,"wall_layer_cells":count,
-                    "axial_intervals":count,"core_axial_intervals":count,"cross_section_core_cells":count,
-                    "core_cell_size_mm":object_schema(json!({"min":number,"median":number,"max":number})),
-                    "neighbour_size_ratio":object_schema(json!({"p95_cell_max":number,"max":number,"limit":number})),
-                    "max_internal_non_orthogonality_deg":number,"max_internal_skewness":number,"wall_thicknesses_mm":numbers,
-                    "inlet_area_by_layer_mm2":numbers,"outlet_area_by_layer_mm2":{"type":["array","null"],"items":number},"volume_mm3":number,
-                    "analytic_volume_mm3":number,"relative_geometry_volume_error":number,"profile_sides":count
-                }))}),
-            )
-        }
-        "generate_channel" => {
-            let numbers = json!({"type":"array","items":number});
-            let port = object_schema(json!({
-                "faces": count, "core_area": number, "layer_areas": numbers, "total_area": number
-            }));
-            object_schema(json!({
-                "schema_version": version, "output": string,
-                "report": object_schema(json!({
-                    "cells": count, "prisms": count, "core_cells": count, "total_volume": number,
-                    "minimum_cell_volume": number, "wall_distances": numbers, "inlet": port, "outlet": port
-                }))
-            }))
-        }
-        "generate_stl_mesh" => input(
-            json!({
-                "schema_version": version, "artifact_schema_version": { "const": SURFACE_ARTIFACT_VERSION },
-                "artifact": string, "build": build,
-                "sizing": { "type": "object", "description": "Present when a size field placed the sites: the seeding and the achieved sizes per source (GRD-08)" }
-            }),
-            &["sizing"],
-        ),
         "check_mesh" => check,
         "mesh_report" => {
             let cell = object_schema(json!({
@@ -430,7 +326,7 @@ pub(crate) fn patch_detect_ports() -> Value {
     schema
 }
 
-/// `grading.list`: the sources and frames of a partition.
+/// `grading.list`: the sources and frames of mesh settings.
 pub(crate) fn grading_listing() -> Value {
     let field = size_field();
     object_schema(json!({
@@ -439,7 +335,7 @@ pub(crate) fn grading_listing() -> Value {
     }))
 }
 
-/// `grading.add` and `grading.remove`: the new partition and its sources.
+/// `grading.add` and `grading.remove`: the new settings file and its sources.
 pub(crate) fn grading_result() -> Value {
     let string = json!({ "type": "string" });
     object_schema(json!({
@@ -450,7 +346,7 @@ pub(crate) fn grading_result() -> Value {
     }))
 }
 
-/// A zero-thickness shell of a duct partition (SHL-01).
+/// A zero-thickness shell in mesh settings (SHL-01).
 pub(crate) fn shell_config() -> Value {
     let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
     let mut schema = input(
@@ -466,7 +362,7 @@ pub(crate) fn shell_config() -> Value {
     schema
 }
 
-/// `shell.list`: the shells of a partition with their sizes.
+/// `shell.list`: the shells of mesh settings with their sizes.
 pub(crate) fn shell_listing() -> Value {
     let size = json!({"type": ["number", "null"]});
     let string = json!({"type": "string"});
@@ -484,7 +380,7 @@ pub(crate) fn shell_listing() -> Value {
     }))
 }
 
-/// `shell.add` and `shell.remove`: the new partition and its shells.
+/// `shell.add` and `shell.remove`: the new settings file and its shells.
 pub(crate) fn shell_result() -> Value {
     let string = json!({ "type": "string" });
     object_schema(json!({
@@ -547,18 +443,6 @@ pub(crate) fn bc_skeleton() -> Value {
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": {"type": "string", "pattern": "^[a-f0-9]{64}$"} })) },
         "patches": {"type": "array", "items": patch},
         "needs_role": names()
-    }))
-}
-
-pub(crate) fn duct_setup_result() -> Value {
-    let number = json!({ "type": "number" });
-    let string = json!({ "type": "string" });
-    object_schema(json!({
-        "format": {"const": "koflcraft.duct-setup"}, "format_version": string,
-        "output": string,
-        "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": {"type": "string"} })) },
-        "port_radius": number, "size_factor": number,
-        "partition": {"type": "object"}, "note": string
     }))
 }
 
@@ -699,18 +583,6 @@ pub(crate) fn block_template() -> Value {
         &["corners"],
     );
     json!({"oneOf": [channel, pipe, elbow, airfoil, multi, triangle, tetrahedron]})
-}
-
-/// The volume algorithm of `block.grid` (BS-09).
-pub(crate) fn block_algorithm() -> Value {
-    let tfi = input(json!({"kind": {"const": "tfi"}}), &[]);
-    let elliptic = input(
-        json!({"kind": {"const": "elliptic"}, "wall_orthogonality": {"type": "boolean"},
-               "wall_sliding": {"type": "boolean"},
-               "max_iterations": {"type": "integer", "minimum": 1}}),
-        &["wall_orthogonality", "wall_sliding", "max_iterations"],
-    );
-    json!({"oneOf": [tfi, elliptic]})
 }
 
 /// A block edge by its two vertex indices.

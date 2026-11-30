@@ -27,14 +27,12 @@ script = """
 cp $ROOT/test-fixtures/elbow/elbow.stl .
 echo '{"surface": "elbow.stl", "output": "ports.json"}' > detect.json
 kofl call patch.detect_ports --input detect.json > /dev/null
-echo '{"surface": "elbow.stl", "patches": "ports.json", "output": "partition.json"}' > setup.json
-kofl call mesh.setup_duct --input setup.json > /dev/null
-kofl generate-duct elbow.stl ports.json partition.json polyhedral mesh > report.json
+kofl mesh elbow.stl mesh --patches ports.json --level fine > report.json
 """
 
 [[case]]
 name = "manifold-bare-stl"
-title = "Manifold from a bare STL (automatic, size factor 2)"
+title = "Manifold from a bare STL (automatic, level coarse)"
 sets = ["pr", "full"]
 seconds = 90
 memory_mib = 2800
@@ -44,9 +42,7 @@ script = """
 cp $ROOT/test-fixtures/manifold/manifold.stl .
 echo '{"surface": "manifold.stl", "output": "ports.json"}' > detect.json
 kofl call patch.detect_ports --input detect.json > /dev/null
-echo '{"surface": "manifold.stl", "patches": "ports.json", "output": "partition.json", "size_factor": 2}' > setup.json
-kofl call mesh.setup_duct --input setup.json > /dev/null
-kofl generate-duct manifold.stl ports.json partition.json polyhedral mesh > report.json
+kofl mesh manifold.stl mesh --patches ports.json > report.json
 """
 
 [[case]]
@@ -59,7 +55,7 @@ output = "mesh"
 cells = [130797, 144567]
 script = """
 M=$ROOT/test-fixtures/manifold
-kofl generate-duct $M/manifold.stl $M/patches.json $M/partition.json polyhedral mesh > report.json
+kofl mesh $M/manifold.stl mesh --patches $M/patches.json --settings $M/settings.json > report.json
 """
 
 [[case]]
@@ -75,8 +71,7 @@ G=$ROOT/examples/gallery/polyhedral/furnace-7
 sed 's/"Mesh.MeshSizeFromCurvature", 24/"Mesh.MeshSizeFromCurvature", 48/' \
   $ROOT/test-fixtures/furnace/make_furnace.py > make_furnace7.py
 python3 make_furnace7.py furnace-7.stl 7 > /dev/null
-python3 $G/set_sha256.py furnace-7.stl $G/partition-7.json partition-7.json
-kofl generate-duct furnace-7.stl furnace-7.patches.json partition-7.json polyhedral mesh > report.json
+kofl mesh furnace-7.stl mesh --patches furnace-7.patches.json --settings $G/settings-7.json > report.json
 """
 
 [[case]]
@@ -94,8 +89,7 @@ cp $A/*.json .
 kofl call patch.detect_ports --input detect.json > /dev/null
 kofl call patch.rename --input rename-inlet.json > /dev/null
 kofl call patch.rename --input rename-outlet.json > /dev/null
-kofl call mesh.setup_duct --input setup.json > /dev/null
-kofl generate-duct shell_side.stl patches.json partition.json polyhedral mesh > report.json
+kofl mesh shell_side.stl mesh --patches patches.json --settings settings.json > report.json
 """
 
 [[case]]
@@ -109,7 +103,7 @@ cells = [3260, 3604]
 script = """
 cp $ROOT/examples/gallery/block/multi-element/*.json .
 kofl call block.template --input template.json > /dev/null
-kofl call block.grid --input grid.json > /dev/null
+kofl mesh three.json three-mesh --settings settings.json > /dev/null
 """
 
 [[case]]
@@ -122,7 +116,7 @@ output = "wedge-after"
 cells = [260, 288]
 script = """
 cp $ROOT/examples/gallery/block/triangle-split/*.json .
-kofl call block.grid --input grid-before.json > /dev/null
+kofl mesh wedge.json wedge-before --settings settings.json > /dev/null
 kofl call block.optimize_layout --input optimize.json > /dev/null
-kofl call block.grid --input grid-after.json > /dev/null
+kofl mesh wedge-split.json wedge-after --settings settings.json > /dev/null
 """

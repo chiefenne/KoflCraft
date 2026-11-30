@@ -44,7 +44,8 @@ fn detection_recovers_the_hand_recorded_manifold_ports() {
 /// annular shell, two blocks, two bent pipes; genus 1) the two pipe end caps
 /// are the two best candidates, 96-gons of radius 4 facing away from the
 /// jacket, far ahead of the block faces; the written map passes BC-06 and
-/// `generate-duct` reads it, and the setup sizes follow the port radius.
+/// `kofl mesh --patches` reads it, and the setup sizes follow the port
+/// radius.
 #[test]
 fn detection_and_setup_on_the_cooling_jacket() {
     let s = PatchSurface::import(JACKET, None).unwrap();

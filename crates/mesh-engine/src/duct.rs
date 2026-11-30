@@ -113,6 +113,110 @@ impl ShellConfig {
         })
     }
 }
+
+/// Check the zero-thickness shell `shell` against the `shells` there are
+/// (SHL-01): its name and `<name>_back` must be free, the polygon planar,
+/// convex and counter-clockwise about the `name` side, the sizes positive,
+/// and the shell may not touch another (not supported yet).
+pub fn check_shell(shells: &[ShellConfig], shell: &ShellConfig) -> Result<(), EngineError> {
+    let invalid = |m: String| EngineError::new(ErrorCode::InvalidArguments, m);
+    let name = shell.name.as_str();
+    if name.is_empty() || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(invalid(
+            "a shell name must be nonempty, without spaces or control characters".into(),
+        ));
+    }
+    let sides = |n: &str| [n.to_string(), format!("{n}_back")];
+    for other in shells {
+        if sides(&other.name).iter().any(|o| sides(name).contains(o)) {
+            return Err(invalid(format!(
+                "shell {} exists (its sides are {} and {}_back); remove it first or pick another name",
+                other.name, other.name, other.name
+            )));
+        }
+    }
+    let polygon: Vec<mesh_core::geometry::Vec3> =
+        shell.polygon.iter().map(|&p| vector(p)).collect();
+    shell_surface::check_polygon(&polygon).map_err(|e| invalid(format!("shell {name}: {e}")))?;
+    for (v, what) in [(shell.size, "size"), (shell.edge_size, "edge_size")] {
+        if v.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
+            return Err(invalid(format!("shell {name}: {what} must be positive")));
+        }
+    }
+    for other in shells {
+        let theirs: Vec<mesh_core::geometry::Vec3> =
+            other.polygon.iter().map(|&p| vector(p)).collect();
+        if shell_surface::polygons_touch(&polygon, &theirs).unwrap_or(false) {
+            return Err(invalid(format!(
+                "shell {name} touches shell {}; shells that meet are not supported yet",
+                other.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The shells as `shell.list` shows them: name, sides, polygon and its
+/// area, and the sizes (`sizes`: those a build would use, when known).
+pub fn list_shells(shells: &[ShellConfig], sizes: Vec<Option<ShellSizes>>) -> Value {
+    let listed: Vec<Value> = shells
+        .iter()
+        .zip(sizes)
+        .map(|(s, z)| {
+            let polygon: Vec<mesh_core::geometry::Vec3> =
+                s.polygon.iter().map(|&p| vector(p)).collect();
+            let mut n = mesh_core::geometry::Vec3::ZERO;
+            for i in 0..polygon.len() {
+                n = n
+                    + (polygon[i] - polygon[0])
+                        .cross(polygon[(i + 1) % polygon.len()] - polygon[0]);
+            }
+            let area = n.length() / 2.0;
+            let normal = if area > 0.0 { n / (2.0 * area) } else { n };
+            let (size, size_from, edge, edge_from) = match z {
+                Some(z) => (
+                    json!(z.size),
+                    if z.size_set {
+                        "set"
+                    } else {
+                        "default: max_size or narrow width / 8"
+                    },
+                    json!(z.edge_size),
+                    if z.edge_size_set {
+                        "set"
+                    } else {
+                        "default: size / 2"
+                    },
+                ),
+                None => (
+                    json!(s.size),
+                    if s.size.is_some() {
+                        "set"
+                    } else {
+                        "default (give `geometry` to see it)"
+                    },
+                    json!(s.edge_size),
+                    if s.edge_size.is_some() {
+                        "set"
+                    } else {
+                        "default (give `geometry` to see it)"
+                    },
+                ),
+            };
+            json!({
+                "name": s.name,
+                "sides": {"front": s.name, "back": format!("{}_back", s.name)},
+                "polygon": s.polygon,
+                "normal": [normal.x, normal.y, normal.z],
+                "polygon_area": area,
+                "size": size, "size_from": size_from,
+                "edge_size": edge, "edge_size_from": edge_from,
+            })
+        })
+        .collect();
+    json!({ "shells": listed })
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScaffoldConfig {
@@ -225,6 +329,58 @@ impl Grading {
             sources: self.sources.clone(),
         };
         config.explicit_field()
+    }
+
+    /// Add a datum or region source, and the frame it names when that is
+    /// new (GRD-08): the name must be free and a frame of the same name
+    /// must have the same axes.
+    pub fn add(
+        &mut self,
+        source: crate::sizing::SourceConfig,
+        frame: Option<crate::sizing::FrameConfig>,
+    ) -> Result<(), EngineError> {
+        let invalid = |m: String| EngineError::new(ErrorCode::InvalidSizeField, m);
+        if self.sources.iter().any(|s| s.name() == source.name()) {
+            return Err(invalid(format!(
+                "a size source {} exists; remove it first or pick another name",
+                source.name()
+            )));
+        }
+        if let Some(f) = frame {
+            match self.frames.iter().find(|g| g.name == f.name) {
+                Some(g) if *g != f => {
+                    return Err(invalid(format!("frame {} exists with other axes", f.name)));
+                }
+                Some(_) => {}
+                None => self.frames.push(f),
+            }
+        }
+        self.sources.push(source);
+        Ok(())
+    }
+
+    /// Remove the source `name`; frames no source uses any more go too.
+    pub fn remove(&mut self, name: &str) -> Result<(), EngineError> {
+        let before = self.sources.len();
+        self.sources.retain(|s| s.name() != name);
+        if self.sources.len() == before {
+            let known: Vec<&str> = self.sources.iter().map(|s| s.name()).collect();
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                if known.is_empty() {
+                    format!("no size source {name}; there are none")
+                } else {
+                    format!("no size source {name}; there are {}", known.join(", "))
+                },
+            ));
+        }
+        let used: Vec<String> = self
+            .sources
+            .iter()
+            .filter_map(|s| s.frame().map(str::to_string))
+            .collect();
+        self.frames.retain(|f| used.contains(&f.name));
+        Ok(())
     }
 }
 
@@ -409,7 +565,7 @@ pub struct ExtraFiles {
 }
 
 impl ExtraFiles {
-    /// Every file, as `generate-duct` writes them.
+    /// Every file: the viewer files and Gmsh.
     pub const ALL: Self = Self {
         paraview: true,
         gmsh: true,
@@ -2227,18 +2383,6 @@ fn grading_evidence(field: &mesh_algorithms::sizing::SizeField, mesh: &duct::Duc
 }
 
 impl Partition {
-    fn build_mut(&mut self) -> Result<&mut ScaffoldBuild, EngineError> {
-        self.volume_scaffold
-            .as_mut()
-            .and_then(|s| s.build.as_mut())
-            .ok_or_else(|| {
-                EngineError::new(
-                    ErrorCode::InvalidArguments,
-                    "grading needs a partition with a scaffold built in Rust (`volume_scaffold.build`, as mesh.setup_duct writes it)",
-                )
-            })
-    }
-
     /// The grading sources of the build, by name (GRD-08).
     pub fn grading(&self) -> Option<&Grading> {
         self.volume_scaffold
@@ -2247,96 +2391,11 @@ impl Partition {
             .and_then(|b| b.grading.as_ref())
     }
 
-    /// Add a datum or region source (and a frame it names, when new); the
-    /// name must be free and the field must build.
-    pub fn add_grading(
-        &mut self,
-        source: crate::sizing::SourceConfig,
-        frame: Option<crate::sizing::FrameConfig>,
-    ) -> Result<(), EngineError> {
-        let invalid = |m: String| EngineError::new(ErrorCode::InvalidSizeField, m);
-        let build = self.build_mut()?;
-        let mut grading = build.grading.clone().unwrap_or_default();
-        if grading.sources.iter().any(|s| s.name() == source.name()) {
-            return Err(invalid(format!(
-                "a grading source {} exists; remove it first or pick another name",
-                source.name()
-            )));
-        }
-        if let Some(f) = frame {
-            match grading.frames.iter().find(|g| g.name == f.name) {
-                Some(g) if *g != f => {
-                    return Err(invalid(format!("frame {} exists with other axes", f.name)));
-                }
-                Some(_) => {}
-                None => grading.frames.push(f),
-            }
-        }
-        grading.sources.push(source);
-        grading.field(build)?;
-        build.grading = Some(grading);
-        Ok(())
-    }
-
-    /// Add the zero-thickness shell `shell` (SHL-01): its name and
-    /// `<name>_back` must be free, the polygon planar, convex and
-    /// counter-clockwise about the `name` side, the sizes positive, and the
-    /// shell may not touch another (not supported yet).
+    /// Add the zero-thickness shell `shell` (SHL-01), checked as
+    /// [`check_shell`] checks it.
     pub fn add_shell(&mut self, shell: ShellConfig) -> Result<(), EngineError> {
-        let invalid = |m: String| EngineError::new(ErrorCode::InvalidArguments, m);
-        let name = shell.name.as_str();
-        if name.is_empty() || name.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(invalid(
-                "a shell name must be nonempty, without spaces or control characters".into(),
-            ));
-        }
-        let sides = |n: &str| [n.to_string(), format!("{n}_back")];
-        for other in &self.shells {
-            if sides(&other.name).iter().any(|o| sides(name).contains(o)) {
-                return Err(invalid(format!(
-                    "shell {} exists (its sides are {} and {}_back); remove it first or pick another name",
-                    other.name, other.name, other.name
-                )));
-            }
-        }
-        let polygon: Vec<mesh_core::geometry::Vec3> =
-            shell.polygon.iter().map(|&p| vector(p)).collect();
-        shell_surface::check_polygon(&polygon)
-            .map_err(|e| invalid(format!("shell {name}: {e}")))?;
-        for (v, what) in [(shell.size, "size"), (shell.edge_size, "edge_size")] {
-            if v.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
-                return Err(invalid(format!("shell {name}: {what} must be positive")));
-            }
-        }
-        for other in &self.shells {
-            let theirs: Vec<mesh_core::geometry::Vec3> =
-                other.polygon.iter().map(|&p| vector(p)).collect();
-            if shell_surface::polygons_touch(&polygon, &theirs).unwrap_or(false) {
-                return Err(invalid(format!(
-                    "shell {name} touches shell {}; shells that meet are not supported yet",
-                    other.name
-                )));
-            }
-        }
+        check_shell(&self.shells, &shell)?;
         self.shells.push(shell);
-        Ok(())
-    }
-
-    /// Remove the shell `name`.
-    pub fn remove_shell(&mut self, name: &str) -> Result<(), EngineError> {
-        let before = self.shells.len();
-        self.shells.retain(|s| s.name != name);
-        if self.shells.len() == before {
-            let known: Vec<&str> = self.shells.iter().map(|s| s.name.as_str()).collect();
-            return Err(EngineError::new(
-                ErrorCode::InvalidArguments,
-                if known.is_empty() {
-                    format!("no shell {name}; the partition has no shells")
-                } else {
-                    format!("no shell {name}; the partition has {}", known.join(", "))
-                },
-            ));
-        }
         Ok(())
     }
 
@@ -2373,93 +2432,6 @@ impl Partition {
             }
             None => vec![None; self.shells.len()],
         };
-        let shells: Vec<Value> = self
-            .shells
-            .iter()
-            .zip(sizes)
-            .map(|(s, z)| {
-                let polygon: Vec<mesh_core::geometry::Vec3> =
-                    s.polygon.iter().map(|&p| vector(p)).collect();
-                let mut n = mesh_core::geometry::Vec3::ZERO;
-                for i in 0..polygon.len() {
-                    n = n
-                        + (polygon[i] - polygon[0])
-                            .cross(polygon[(i + 1) % polygon.len()] - polygon[0]);
-                }
-                let area = n.length() / 2.0;
-                let normal = if area > 0.0 { n / (2.0 * area) } else { n };
-                let (size, size_from, edge, edge_from) = match z {
-                    Some(z) => (
-                        json!(z.size),
-                        if z.size_set {
-                            "set"
-                        } else {
-                            "default: max_size or narrow width / 8"
-                        },
-                        json!(z.edge_size),
-                        if z.edge_size_set {
-                            "set"
-                        } else {
-                            "default: size / 2"
-                        },
-                    ),
-                    None => (
-                        json!(s.size),
-                        if s.size.is_some() {
-                            "set"
-                        } else {
-                            "default (give `surface` to see it)"
-                        },
-                        json!(s.edge_size),
-                        if s.edge_size.is_some() {
-                            "set"
-                        } else {
-                            "default (give `surface` to see it)"
-                        },
-                    ),
-                };
-                json!({
-                    "name": s.name,
-                    "sides": {"front": s.name, "back": format!("{}_back", s.name)},
-                    "polygon": s.polygon,
-                    "normal": [normal.x, normal.y, normal.z],
-                    "polygon_area": area,
-                    "size": size, "size_from": size_from,
-                    "edge_size": edge, "edge_size_from": edge_from,
-                })
-            })
-            .collect();
-        Ok(json!({ "shells": shells }))
-    }
-
-    /// Remove the source `name`; frames no source uses any more go too.
-    pub fn remove_grading(&mut self, name: &str) -> Result<(), EngineError> {
-        let build = self.build_mut()?;
-        let Some(mut grading) = build.grading.clone() else {
-            return Err(EngineError::new(
-                ErrorCode::InvalidArguments,
-                "the partition has no grading",
-            ));
-        };
-        let before = grading.sources.len();
-        grading.sources.retain(|s| s.name() != name);
-        if grading.sources.len() == before {
-            let known: Vec<&str> = grading.sources.iter().map(|s| s.name()).collect();
-            return Err(EngineError::new(
-                ErrorCode::InvalidArguments,
-                format!(
-                    "no grading source {name}; the partition has {}",
-                    known.join(", ")
-                ),
-            ));
-        }
-        let used: Vec<String> = grading
-            .sources
-            .iter()
-            .filter_map(|s| s.frame().map(str::to_string))
-            .collect();
-        grading.frames.retain(|f| used.contains(&f.name));
-        build.grading = (!grading.sources.is_empty()).then_some(grading);
-        Ok(())
+        Ok(list_shells(&self.shells, sizes))
     }
 }
