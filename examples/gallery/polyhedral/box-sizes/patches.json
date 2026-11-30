@@ -1,0 +1,36 @@
+{
+  "format": "koflcraft.patch-map",
+  "format_version": "1.0",
+  "source_sha256": "018005d981b553ea4813d8617bee0ab733f4177785099df89fc29c3de3931d7e",
+  "facet_count": 12,
+  "patches": [
+    {
+      "name": "west_inlet",
+      "role": "inlet",
+      "source_name": "west inlet"
+    },
+    {
+      "name": "east_outlet",
+      "role": "outlet",
+      "source_name": "east outlet"
+    },
+    {
+      "name": "walls",
+      "role": "wall"
+    }
+  ],
+  "facet_patch": [
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2
+  ]
+}

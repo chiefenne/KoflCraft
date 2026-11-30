@@ -1,0 +1,7 @@
+{
+  "format": "koflcraft.mesh-settings",
+  "format_version": 1,
+  "size": {"min": 0.06, "max": 0.25},
+  "layers": {"count": 3, "first_height": 0.004, "growth": 1.2, "yield_on": ["sides"]},
+  "advanced": {"tolerance": 0.005, "rate": 0.4, "rim_size": 0.04, "feature_angle": 30.0, "iterations": 10, "thickness": {"across": 1.0, "min_size": 0.03, "wedge_angle": 45.0}, "max_relative_geometry_error": 0.03, "max_wall_deviation": 0.0075}
+}

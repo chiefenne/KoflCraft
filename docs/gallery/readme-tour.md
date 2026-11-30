@@ -12,8 +12,10 @@ The mesh comes from the fixture in this repository; the command is in
 ![The Manifold duct in the dark theme, coloured by patch: the inlet pipe with its bend, the box and the outlet pipe in the wall colour, the inlet cap in orange](../../assets/readme/tour/01-manifold-patches.jpg)
 
 The user-supplied Manifold STL (a pipe with a bend, a box, a rounded
-junction and an outlet pipe) meshed by `generate-duct … polyhedral`:
-229,615 cells with the inlet, outlet and wall patches.
+junction and an outlet pipe) with the inlet, outlet and wall patches. The
+stills show the polyhedral mesh of 2026-11-27 (229,615 cells, Voronoi
+core); [make-tour.sh](../../tools/readme-tour/make-tour.sh) now meshes it
+with `kofl mesh` and the fixture's settings.
 
 ## Cell types under a clip plane
 

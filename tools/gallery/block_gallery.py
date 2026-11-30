@@ -3,8 +3,8 @@
     python3 tools/gallery/block_gallery.py <kofl binary> <work dir> [entry ...]
 
 Each entry copies its inputs from examples/gallery/block/<entry>/ into
-<work dir>/<entry>/, runs the kofl calls listed below in that order and
-renders the figures into docs/figures/gallery/ with MurmelCraft's
+<work dir>/<entry>/, runs the kofl calls and `kofl mesh` runs listed below in that
+order (each mesh with --paraview, for volume.vtu) and renders the figures into docs/figures/gallery/ with MurmelCraft's
 headless export.image (MURMEL: the murmel binary, default murmel on the
 PATH; a Vulkan driver, Mesa lavapipe on a headless Linux machine) and
 Pillow (see tools/gallery/README.md).
@@ -22,28 +22,33 @@ ROOT = Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "examples" / "gallery" / "block"
 FIGURES = ROOT / "docs" / "figures" / "gallery"
 
-# entry -> list of (tool, input file)
+# entry -> list of (tool, input file), or ("mesh", [arguments of kofl mesh])
+def mesh(topology, output, settings=None):
+    args = [topology, output] + (["--settings", settings] if settings else [])
+    return ("mesh", args + ["--paraview"])
+
+
 CALLS = {
-    "channel": [("block.template", "template.json"), ("block.grid", "grid.json")],
-    "pipe": [("block.template", "template.json"), ("block.grid", "grid.json")],
-    "elbow": [("block.template", "template.json"), ("block.grid", "grid.json")],
+    "channel": [("block.template", "template.json"), mesh("channel.json", "channel-mesh", "settings.json")],
+    "pipe": [("block.template", "template.json"), mesh("pipe.json", "pipe-mesh", "settings.json")],
+    "elbow": [("block.template", "template.json"), mesh("elbow.json", "elbow-mesh", "settings.json")],
     "naca": [
         ("block.template", "template.json"),
-        ("block.grid", "grid-tfi.json"),
-        ("block.grid", "grid.json"),
+        mesh("naca.json", "naca-tfi", "settings-tfi.json"),
+        mesh("naca.json", "naca-mesh"),
     ],
-    "pipe-split": [("block.split_block", "split.json"), ("block.grid", "grid.json")],
-    "multi-element": [("block.template", "template.json"), ("block.grid", "grid.json")],
+    "pipe-split": [("block.split_block", "split.json"), mesh("pipe-split.json", "pipe-split-mesh", "settings.json")],
+    "multi-element": [("block.template", "template.json"), mesh("three.json", "three-mesh", "settings.json")],
     "triangle-split": [
-        ("block.grid", "grid-before.json"),
+        mesh("wedge.json", "wedge-before", "settings.json"),
         ("block.optimize_layout", "optimize.json"),
-        ("block.grid", "grid-after.json"),
+        mesh("wedge-split.json", "wedge-after", "settings.json"),
     ],
     "tri-center": [
         ("block.template", "template-triangle.json"),
-        ("block.grid", "grid-triangle.json"),
+        mesh("triangle.json", "triangle-mesh", "settings.json"),
         ("block.template", "template-tetrahedron.json"),
-        ("block.grid", "grid-tetrahedron.json"),
+        mesh("tetrahedron.json", "tetrahedron-mesh", "settings.json"),
     ],
 }
 # entries whose inputs come from another entry's outputs
@@ -124,12 +129,12 @@ def run(kofl, work, entry):
             shutil.copy(work / src / f, d / f)
     results = []
     for tool, inp in CALLS[entry]:
-        out = subprocess.run(
-            [kofl, "call", tool, "--input", inp], cwd=d, capture_output=True, text=True
-        )
+        args = ["mesh", *inp] if tool == "mesh" else ["call", tool, "--input", inp]
+        out = subprocess.run([kofl, *args], cwd=d, capture_output=True, text=True)
         if out.returncode != 0:
-            sys.exit(f"{entry}: {tool} {inp} failed\n{out.stdout}\n{out.stderr}")
-        results.append(json.loads(out.stdout)["result"])
+            sys.exit(f"{entry}: {' '.join(args)} failed\n{out.stdout}\n{out.stderr}")
+        # kofl mesh prints its result, kofl call an envelope around it
+        results.append(json.loads(out.stdout) if tool == "mesh" else json.loads(out.stdout)["result"])
     (d / "results.json").write_text(json.dumps(results, indent=1))
     return d, results
 

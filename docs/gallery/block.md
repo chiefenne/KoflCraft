@@ -11,7 +11,10 @@ exploded (`display.explode`), written by its headless `export.image`.
 Every entry runs from the folder of its inputs in
 [examples/gallery/block/](../../examples/gallery/block/). `kofl` is
 `target/release/kofl` (`cargo build --release -p mesh-cli`), and outputs
-must not exist yet. The whole page is made again with
+must not exist yet. A template writes the topology and `kofl mesh` builds
+its grid ([block-mesher.md](../block-mesher.md)); `--paraview` adds the
+`volume.vtu` the pictures show, and an entry's `settings.json` names the
+grid algorithm where it is not the default (elliptic with wall sliding). The whole page is made again with
 `MURMEL=/path/to/murmel python3 tools/gallery/block_gallery.py target/release/kofl target/gallery`
 ([tools/gallery](../../tools/gallery/README.md)). How to explode and colour
 your own block mesh in MurmelCraft: [recipe 76](../recipes/block.md#explode-blocks).
@@ -44,7 +47,7 @@ starts from here.
 
 ```
 kofl call block.template --input template.json   # channel/
-kofl call block.grid --input grid.json
+kofl mesh channel.json channel-mesh --settings settings.json --paraview   # TFI
 ```
 
 Check: 23,040 cells, minimum scaled Jacobian 1.0 (every cell a box),
@@ -62,7 +65,7 @@ right angles.
 
 ```
 kofl call block.template --input template.json   # pipe/
-kofl call block.grid --input grid.json           # algorithm elliptic
+kofl mesh pipe.json pipe-mesh --settings settings.json --paraview   # elliptic
 ```
 
 Check: 36,000 cells, minimum scaled Jacobian 0.707 (the core's corners),
@@ -79,7 +82,7 @@ so the wall nodes lie on the true surface.
 
 ```
 kofl call block.template --input template.json   # elbow/
-kofl call block.grid --input grid.json           # algorithm elliptic
+kofl mesh elbow.json elbow-mesh --settings settings.json --paraview   # elliptic
 ```
 
 Check: 25 blocks, 39,360 cells, minimum scaled Jacobian 0.706.
@@ -96,8 +99,8 @@ contour until the grid lines leave the wall at right angles.
 
 ```
 kofl call block.template --input template.json   # naca/
-kofl call block.grid --input grid-tfi.json       # the TFI grid, for comparison
-kofl call block.grid --input grid.json           # elliptic, wall sliding
+kofl mesh naca.json naca-tfi --settings settings-tfi.json --paraview   # the TFI grid, for comparison
+kofl mesh naca.json naca-mesh --paraview          # the default: elliptic, wall sliding
 ```
 
 Check: 8,800 cells; the largest angle between a grid line and the wall
@@ -117,7 +120,7 @@ the topology stays point-matched: five blocks become ten.
 ```
 kofl call block.template --input ../pipe/template.json   # pipe.json
 kofl call block.split_block --input split.json           # pipe-split/
-kofl call block.grid --input grid.json
+kofl mesh pipe-split.json pipe-split-mesh --settings settings.json --paraview   # TFI
 ```
 
 Check: 10 blocks, 36,000 cells (the cell count does not change).
@@ -135,7 +138,7 @@ blocks fit around the gaps.
 
 ```
 kofl call block.template --input template.json   # multi-element/
-kofl call block.grid --input grid.json           # algorithm elliptic
+kofl mesh three.json three-mesh --settings settings.json --paraview   # elliptic
 ```
 
 Check (the template's `layout` report): largest non-orthogonality of the
@@ -153,9 +156,9 @@ cells running through the neighbours to the boundary) together with the
 layout optimiser, and keeps it only where the grid measurably improves.
 
 ```
-kofl call block.grid --input grid-before.json        # triangle-split/
+kofl mesh wedge.json wedge-before --settings settings.json --paraview   # triangle-split/, TFI
 kofl call block.optimize_layout --input optimize.json
-kofl call block.grid --input grid-after.json
+kofl mesh wedge-split.json wedge-after --settings settings.json --paraview
 ```
 
 To split a block by hand instead: `kofl call block.split_triangle --input
@@ -164,9 +167,8 @@ split-by-hand.json` (`block`, `vertex` of the flat corner, optionally the
 `"triangle_splits": false` in `optimize.json`.
 
 Check (`result.layout` of `block.optimize_layout`): largest
-non-orthogonality 64.0° → 26.2°; kept: block 0 at vertex 1 (170.9°);
-skipped: a second candidate at 163.9° whose worst angle improved by less
-than 2°. Minimum scaled Jacobian 0.16 → 0.78.
+non-orthogonality 64.0° → 26.5°; kept: block 0 at vertex 1 (170.9°),
+no other candidate. Minimum scaled Jacobian 0.16 → 0.77.
 
 <a id="tri-center"></a>
 ## 71b. A triangle and a tetrahedron as hexahedra
@@ -180,9 +182,9 @@ gives one count per corner; the edge from corner i to corner j gets
 
 ```
 kofl call block.template --input template-triangle.json      # tri-center/
-kofl call block.grid --input grid-triangle.json
+kofl mesh triangle.json triangle-mesh --settings settings.json --paraview   # TFI
 kofl call block.template --input template-tetrahedron.json
-kofl call block.grid --input grid-tetrahedron.json
+kofl mesh tetrahedron.json tetrahedron-mesh --settings settings.json --paraview
 ```
 
 Check: triangle 74 cells, minimum scaled Jacobian 0.866; tetrahedron 864
