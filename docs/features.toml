@@ -243,18 +243,6 @@ commands = []
 gaps = "Shells may meet walls only: a shell over an inlet or outlet cap and shells that touch each other are refused for now; planar convex polygons only; no prism layers on the shells (SHL-04); the report names both sides, but the hand-off evidence does not pair them yet and `foehn` does not read them (FC-11); Polyhedral mode with a Rust-built median-dual scaffold (the Voronoi core takes the exact cut, which needs convex cells); the smallest shell triangle angle is 15.4 degrees on the test baffle, where the wall line ends 0.05 from a kink of the 48-gon (wall-line edges are split once at most, to keep the wall triangles beside them sound); shell sizes apply to the median-dual scaffold only (the Voronoi core's cut follows its cells); not run on the jacket, furnace or Manifold"
 
 [[feature]]
-id = "channel"
-title = "Straight channel with port-terminated layers (M3, BL-10)"
-requirements = ["BL-10"]
-grade = "partial"
-how = "Native prisms and the Gmsh core subdivision share the tagged boundary (research/open-port-layers.md)"
-tests = [
-  "tests/channel_gmsh.rs::native_channel_prisms_and_core_subdivision_share_the_tagged_boundary",
-]
-commands = []
-gaps = "Planar walls only; a prototype without a command since `kofl mesh` (AG-22): a straight channel is a block topology (`block.template` pipe or box) meshed by `kofl mesh`"
-
-[[feature]]
 id = "duct"
 title = "Nonconvex duct, polyhedral (M4/M5 prototype)"
 requirements = ["M4", "M5"]

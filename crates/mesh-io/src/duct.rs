@@ -84,7 +84,7 @@ pub fn patch(mesh: &DuctMesh, tag: usize, out: &mut dyn Write) -> io::Result<()>
         .iter()
         .filter(|f| f.patch == tag)
         .map(|f| (f.nodes.as_slice(), f.owner, mesh.cells[f.owner].layer));
-    crate::channel::write_boundary_vtu(&mesh.points, tag, faces, out)
+    crate::viewer::write_boundary_vtu(&mesh.points, tag, faces, out)
 }
 
 /// Triangles of a polygon face for Gmsh, in the ring's orientation: the

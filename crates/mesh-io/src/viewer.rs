@@ -3,13 +3,27 @@
 //! [`HandoffMesh`] (the sweep fill joined to polyhedra, the joined block
 //! mesh); the duct mesher writes the same files from its own mesh.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 
 use mesh_core::geometry::Vec3;
 
 use crate::handoff::{HandoffMesh, PatchRole};
 use crate::msh::{GmshVersion, Model};
+use crate::{end_vtu, vtu_points, write_array};
+
+/// The ParaView collection of a bundle: the volume and the three patch
+/// groups (`inlet.vtu`, `outlet.vtu`, `walls.vtu`).
+pub const MULTIBLOCK: &[u8] = br#"<?xml version="1.0"?>
+<VTKFile type="vtkMultiBlockDataSet" version="1.0" byte_order="LittleEndian">
+  <vtkMultiBlockDataSet>
+    <DataSet index="0" name="volume" file="volume.vtu"/>
+    <DataSet index="1" name="inlet" file="inlet.vtu"/>
+    <DataSet index="2" name="outlet" file="outlet.vtu"/>
+    <DataSet index="3" name="walls" file="walls.vtu"/>
+  </vtkMultiBlockDataSet>
+</VTKFile>
+"#;
 
 /// The patch group of a ParaView patch file, as the duct mesher numbers
 /// them: 1 `inlet.vtu` (inlets), 2 `outlet.vtu` (outlets), 3 `walls.vtu`
@@ -30,7 +44,7 @@ pub fn patch_vtu(mesh: &HandoffMesh, group: usize, out: &mut dyn Write) -> io::R
         .filter(|&p| patch_group(mesh.patches[p].role) == group)
         .flat_map(|p| mesh.patch_faces(p))
         .map(|f| (mesh.face(f), mesh.owner[f], 0));
-    crate::channel::write_boundary_vtu(&mesh.points, group, faces, out)
+    write_boundary_vtu(&mesh.points, group, faces, out)
 }
 
 /// The nodes of cell `c` in VTK (and Gmsh) order when it is a hexahedron:
@@ -198,4 +212,53 @@ pub fn write_gmsh_cells(
         }
     }
     model.write(version, out)
+}
+
+/// Boundary faces `(nodes, owner, layer)` of one patch group as a VTU of
+/// polygons with the cell data `PatchId`, `OwnerCellId` and `LayerIndex`.
+pub(crate) fn write_boundary_vtu<'a>(
+    vertices: &[mesh_core::geometry::Vec3],
+    patch: usize,
+    faces: impl Iterator<Item = (&'a [usize], usize, usize)>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let mut points = Vec::new();
+    let mut local_ids = BTreeMap::new();
+    let mut connectivity = Vec::new();
+    let mut offsets = Vec::new();
+    let mut types = Vec::new();
+    let mut owners = Vec::new();
+    let mut layers = Vec::new();
+    for (ring, owner, layer) in faces {
+        for &global in ring {
+            let local = *local_ids.entry(global).or_insert_with(|| {
+                points.push(vertices[global]);
+                points.len() - 1
+            });
+            connectivity.push(local);
+        }
+        offsets.push(connectivity.len());
+        types.push(match ring.len() {
+            3 => 5,
+            4 => 9,
+            _ => 7,
+        }); // VTK triangle, quad or polygon
+        owners.push(owner);
+        layers.push(layer);
+    }
+    vtu_points(&points, owners.len(), out)?;
+    write_array(out, "connectivity", &connectivity)?;
+    write_array(out, "offsets", &offsets)?;
+    crate::start_array(out, "UInt8", "types")?;
+    crate::write_ids(out, &types, false)?;
+    crate::end_array(out)?;
+    writeln!(
+        out,
+        "      </Cells>\n      <CellData Scalars=\"LayerIndex\">"
+    )?;
+    write_array(out, "PatchId", &vec![patch; owners.len()])?;
+    write_array(out, "OwnerCellId", &owners)?;
+    write_array(out, "LayerIndex", &layers)?;
+    writeln!(out, "      </CellData>")?;
+    end_vtu(out)
 }

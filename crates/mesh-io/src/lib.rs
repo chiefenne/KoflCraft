@@ -2,7 +2,6 @@
 
 pub mod block;
 pub mod block_join;
-pub mod channel;
 mod directory;
 mod gmsh;
 pub mod handoff;
@@ -20,7 +19,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 
-use mesh_algorithms::channel::ChannelCell;
 use mesh_core::geometry::{AxisAlignedBox, BoxSide, Vec3};
 use mesh_core::mesh::{FaceAdjacency, Mesh};
 use mesh_quality::{MeshDomain, ValidationError, validate_domain, validate_mesh};
@@ -167,7 +165,7 @@ pub fn write_vtu_domain(
     out: &mut dyn Write,
 ) -> Result<(), ExportError> {
     validate_domain(domain, mesh).map_err(ExportError::Validation)?;
-    serialize_vtu(mesh, None, out).map_err(ExportError::Io)
+    serialize_vtu(mesh, out).map_err(ExportError::Io)
 }
 
 fn vtu_points(points: &[Vec3], cells: usize, out: &mut dyn Write) -> io::Result<()> {
@@ -190,28 +188,13 @@ fn vtu_points(points: &[Vec3], cells: usize, out: &mut dyn Write) -> io::Result<
     Ok(())
 }
 
-fn serialize_vtu(
-    mesh: &Mesh,
-    shapes: Option<&[ChannelCell]>,
-    out: &mut dyn Write,
-) -> io::Result<()> {
+fn serialize_vtu(mesh: &Mesh, out: &mut dyn Write) -> io::Result<()> {
     vtu_points(mesh.vertices(), mesh.cell_count(), out)?;
     start_array(out, "Int64", "connectivity")?;
     let mut offsets = Vec::with_capacity(mesh.cell_count());
     let mut point_ids = BTreeSet::new();
     let mut offset = 0;
     for cell in 0..mesh.cell_count() {
-        if let Some(shapes) = shapes {
-            let nodes: &[usize] = match &shapes[cell] {
-                ChannelCell::Prism { nodes, .. } => nodes,
-                ChannelCell::Core { nodes } => nodes,
-            };
-            write_ids(out, nodes, false)?;
-            writeln!(out)?;
-            offset += nodes.len();
-            offsets.push(offset);
-            continue;
-        }
         for &face in mesh.cell_faces(cell).unwrap() {
             point_ids.extend(mesh.face_vertices(face).unwrap().iter().copied());
         }
@@ -228,10 +211,8 @@ fn serialize_vtu(
     write_array(out, "offsets", &offsets)?;
 
     start_array(out, "UInt8", "types")?;
-    let is_wedge =
-        |cell: usize| shapes.is_some_and(|s| matches!(s[cell], ChannelCell::Prism { .. }));
-    for cell in 0..mesh.cell_count() {
-        writeln!(out, "          {}", if is_wedge(cell) { 13 } else { 42 })?;
+    for _ in 0..mesh.cell_count() {
+        writeln!(out, "          42")?; // VTK polyhedron
     }
     end_array(out)?;
 
@@ -239,10 +220,6 @@ fn serialize_vtu(
     let mut face_offsets = Vec::with_capacity(mesh.cell_count());
     offset = 0;
     for cell in 0..mesh.cell_count() {
-        if is_wedge(cell) {
-            face_offsets.push(-1);
-            continue;
-        }
         let faces = mesh.cell_faces(cell).unwrap();
         write!(out, "          {}", faces.len())?;
         offset += 1;
@@ -263,15 +240,6 @@ fn serialize_vtu(
     }
     end_array(out)?;
     writeln!(out, "      </Cells>")?;
-    if let Some(shapes) = shapes {
-        writeln!(out, "      <CellData Scalars=\"LayerIndex\">")?;
-        write_array(
-            out,
-            "LayerIndex",
-            &shapes.iter().map(ChannelCell::layer).collect::<Vec<_>>(),
-        )?;
-        writeln!(out, "      </CellData>")?;
-    }
     end_vtu(out)
 }
 
@@ -311,5 +279,3 @@ fn write_ids(out: &mut dyn Write, values: &[usize], reverse: bool) -> io::Result
 }
 
 pub mod duct;
-
-pub mod sweep;

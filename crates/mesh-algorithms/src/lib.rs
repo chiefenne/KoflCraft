@@ -1,6 +1,5 @@
 pub mod block;
 pub mod cap_mesh;
-pub mod channel;
 pub mod clipping;
 pub mod delaunay;
 pub mod duct;
@@ -13,7 +12,6 @@ pub mod remesh;
 pub mod scaffold;
 pub mod shell_surface;
 pub mod sizing;
-pub mod sweep;
 pub mod voronoi;
 
 /// Progress lines on standard error when the environment variable

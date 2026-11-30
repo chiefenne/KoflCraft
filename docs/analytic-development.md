@@ -1,7 +1,9 @@
 # Block and straight-pipe development meshes
 
 **A record.** This prototype (`generate-sweep`) went with the one meshing
-command (AG-22, 2026-11-30); the page keeps its method and results. Today a
+command (AG-22, 2026-11-30), and its code, configurations and section
+script with the engine clean-up the same day (they are in the git history
+before it); the page keeps its method and results. Today a
 pipe is meshed by `kofl mesh` ([mesh.md](mesh.md)): polyhedral, with
 hexahedra swept along it (`--mesher auto`), or as a block topology
 (`block.template` `pipe_ogrid`).

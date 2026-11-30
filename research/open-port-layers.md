@@ -1,5 +1,11 @@
 # Wall layers at inlet and outlet patches
 
+**A record.** The straight-channel prototype below (`generate-channel`)
+went with the one meshing command (AG-22, 2026-11-30), and its generator,
+configuration and Gmsh regression with the engine clean-up the same day;
+the links to them point into the git history before it. Port-terminated
+layers live on in the polyhedral mesher behind `kofl mesh`.
+
 [GEO-06 and BL-10](../docs/requirements.md) separate a face’s geometric role in closing the volume from its boundary condition. The inlet and outlet caps close the STL shell for meshing. They describe openings in the flow domain and have their own named boundary roles.
 
 Wall prism layers start from the wetted walls and reach the port rim. At a planar opening, constrain the rim displacements to the port plane. Each layer then ends flush at the opening, with its end faces exposed to the flow boundary. The interior part of the opening is filled by the core cell boundary faces. Both groups of faces carry the port patch so the inlet or outlet condition applies across the entire opening. Dyedov et al. describe projecting displacements on inlet/outlet rims onto the plane of the constrained opening. [Dyedov et al., Section 5.3](https://www.ams.sunysb.edu/~jiao/papers/boundary_layer.pdf)

@@ -5,7 +5,6 @@ pub mod block_edit;
 pub mod block_insert;
 pub mod block_tet;
 pub mod block_triangle;
-pub mod channel;
 mod export;
 pub mod fill;
 pub mod handoff;
@@ -89,5 +88,3 @@ impl fmt::Display for EngineError {
 impl std::error::Error for EngineError {}
 
 pub mod duct;
-
-pub mod sweep;
