@@ -1,23 +1,19 @@
 //! `mesh.estimate` and `--check` (AG-15): what a build would make, before
-//! it runs. The cell count is exact: each generator counts its cells from
-//! the inputs (sites, the channel grid, the swept 2D section, the duct
-//! surface or scaffold) without building the volume mesh. The one exception
-//! is labelled in `cells_basis`: a polyhedral duct splits or adds a few
-//! cells at reentrant wall edges, which only the built wall layers decide,
-//! and the wall columns under a Voronoi core follow the built core, so their
-//! count is approximate. Memory and
+//! it runs. The cell count is exact where it can be: the box from its
+//! sites, a block topology from its counts, a polyhedral mesh from the
+//! surface and the scaffold without building the volume mesh. The
+//! exceptions are labelled in `cells_basis`: a polyhedral mesh splits or
+//! adds a few cells at reentrant wall edges, which only the built wall
+//! layers decide, the wall columns under a Voronoi core follow the built
+//! core, and `auto` counts the polyhedral mesh of the whole domain. Memory and
 //! output bytes are rough per-cell figures, labelled as such.
 
-use std::path::Path;
-
-use mesh_engine::duct::{self, Partition, PatchMap};
+use mesh_engine::duct;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::diag::Diagnostic;
-use crate::mesh::{
-    ChannelInput, DuctInput, GenerateInput, GenerateStlInput, SweepInput, decode, json_file,
-};
+use crate::mesh::{GenerateInput, decode};
 use crate::{Action, Context, FORMAT_VERSION, find};
 
 pub const ESTIMATE_FORMAT: &str = "koflcraft.estimate";
@@ -39,10 +35,10 @@ pub struct EstimateInput {
 
 /// `cells_basis` of a count that is exact.
 const EXACT: &str = "exact";
-/// `cells_basis` of a polyhedral duct with a volume scaffold.
+/// `cells_basis` of a polyhedral mesh.
 const SPLIT_BASIS: &str = "exact before cells are split at reentrant wall edges or where they \
-    break the solver rules, which needs the built layers (median dual: 35 on the elbow fixture, \
-    11 core cells and 24 corner prisms of the wall layers)";
+    break the solver rules, which needs the built layers (median dual: 26 on the elbow at the \
+    default level)";
 
 /// `cells_basis` of `kofl mesh --mesher auto`.
 const AUTO_BASIS: &str = "the polyhedral mesh of the whole domain, which auto builds when no sweep \
@@ -73,45 +69,6 @@ pub(crate) fn cells(
     let mut basis = EXACT;
     let n = match tool.id {
         "mesh.generate" => decode::<GenerateInput>(input)?.config.sites.len(),
-        "mesh.generate_stl" => {
-            let i: GenerateStlInput = decode(input)?;
-            let facets = ctx.limits.as_ref().map(|l| l.max_surface_facets);
-            mesh_engine::stl_site_count(&ctx.read(&i.surface)?, &i.config, facets)?
-        }
-        "mesh.generate_channel" => {
-            mesh_engine::channel::cell_count(&decode::<ChannelInput>(input)?.config)?
-        }
-        "mesh.generate_sweep" => {
-            let budget = ctx
-                .limits
-                .as_ref()
-                .map_or(usize::MAX / 1024, |l| l.max_sweep_cells);
-            mesh_engine::sweep::cell_count(&decode::<SweepInput>(input)?.config, budget)?
-        }
-        "mesh.generate_duct" => {
-            let i: DuctInput = decode(input)?;
-            let patches: PatchMap = json_file(ctx, &i.patches)?;
-            let partition: Partition = json_file(ctx, &i.partition)?;
-            let scaffold = partition
-                .scaffold_file(i.mode)
-                .map(|file| {
-                    let path = Path::new(&i.partition).with_file_name(file);
-                    ctx.read(&path.to_string_lossy())
-                })
-                .transpose()?;
-            if partition.wall_columns(i.mode) {
-                basis = COLUMN_BASIS;
-            } else if scaffold.is_some() {
-                basis = SPLIT_BASIS;
-            }
-            duct::cell_count(
-                &ctx.read(&i.surface)?,
-                &patches,
-                &partition,
-                i.mode,
-                scaffold.as_deref(),
-            )?
-        }
         "mesh.build" => {
             let i: crate::build::BuildInput = decode(input)?;
             if crate::build::is_topology(&i.geometry) {
@@ -121,6 +78,8 @@ pub(crate) fn cells(
             let p = crate::build::prepare(&i, ctx)?;
             basis = if p.resolved.fill.is_some() {
                 AUTO_BASIS
+            } else if p.resolved.partition.wall_columns(duct::Mode::Polyhedral) {
+                COLUMN_BASIS
             } else {
                 SPLIT_BASIS
             };
@@ -131,10 +90,6 @@ pub(crate) fn cells(
                 duct::Mode::Polyhedral,
                 None,
             )?
-        }
-        "block.grid" => {
-            let i: crate::block::GridInput = decode(input)?;
-            mesh_engine::block::cell_count(&crate::block::topology(ctx, &i.topology)?)?
         }
         "journal.replay" => {
             let (n, b) = replay_cells(input, ctx)?;

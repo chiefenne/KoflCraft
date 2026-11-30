@@ -191,8 +191,21 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let r = &p.resolved;
     let mut settings = r.settings.clone();
     let mut why = None;
-    let report = match block::generate_with(&p.file, &r.algorithm, r.handoff, r.extra, &dir, &name)
-    {
+    let mut algorithm = r.algorithm.clone();
+    if r.defaulted && !block::has_wall(&p.file) {
+        // Without a wall the default elliptic grid has no wall spacing to
+        // keep and no wall to slide along: smoothing only.
+        algorithm = VolumeAlgorithm::Elliptic {
+            wall_orthogonality: false,
+            wall_sliding: false,
+            max_iterations: None,
+        };
+        settings.mesher.block = Some(algorithm.clone());
+        why = Some(
+            "the topology has no wall patch, so the elliptic grid keeps no wall spacing and slides no wall nodes".to_string(),
+        );
+    }
+    let report = match block::generate_with(&p.file, &algorithm, r.handoff, r.extra, &dir, &name) {
         // The default elliptic grid cannot be built (T-junctions, no
         // convergence, a folded cell): TFI, said why, and the settings
         // written with TFI so that they rebuild this mesh. An algorithm

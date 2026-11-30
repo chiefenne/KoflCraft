@@ -1,0 +1,8 @@
+{
+  "format": "koflcraft.mesh-settings",
+  "format_version": 1,
+  "size": {"min": 0.65, "max": 6.0},
+  "layers": {"count": 3, "first_height": 0.08, "growth": 1.4},
+  "advanced": {"tolerance": 0.05, "rate": 0.4, "rim_size": 0.85,
+               "max_relative_geometry_error": 0.002, "max_wall_deviation": 0.06}
+}

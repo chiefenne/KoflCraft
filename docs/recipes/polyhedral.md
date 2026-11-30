@@ -1,8 +1,9 @@
-# Polyhedral and layered meshes
+# Polyhedral meshes
 
 Part of the [Recipes](../recipes.md): short command sequences for the
-duct mesher (`generate-duct`) and the tools around it. The modes and
-partition keys are described in [nonconvex-duct.md](../nonconvex-duct.md);
+polyhedral mesher of `kofl mesh` and the tools around it. The command and
+its settings are described in [mesh.md](../mesh.md), the mesher in
+[nonconvex-duct.md](../nonconvex-duct.md);
 pictures of complete cases are on the gallery page
 [Polyhedral and layered meshes](../gallery/polyhedral.md). `kofl` is
 `target/release/kofl`; every tool reads one JSON file, and outputs must
@@ -25,17 +26,15 @@ not exist yet (IO003: delete or rename the old one).
 ```
 echo '{"surface": "part.stl", "output": "ports.json"}' > detect.json
 kofl call patch.detect_ports --input detect.json
-echo '{"surface": "part.stl", "patches": "ports.json", "output": "partition.json"}' > setup.json
-kofl call mesh.setup_duct --input setup.json
-kofl generate-duct part.stl ports.json partition.json polyhedral mesh
+kofl mesh part.stl mesh --patches ports.json
 ```
 
 Look at `result.detection.candidates` first: the two best caps become
 inlet and outlet; pass `"inlet"` and `"outlet"` (candidate ids) to swap or
-pick others. `"size_factor": 2` in `setup.json` makes the mesh twice as
-coarse for a first look; `layers`, `first_thickness` and `growth` set the
-layers. `kofl --check generate-duct ...` gives the estimate (cells,
-memory, files) without building. Gallery [30](../gallery/polyhedral.md#bare-stl).
+pick others. The default level `coarse` is for a first look; `--level
+medium` or `fine` refines, and `layers.count`, `layers.first_height` and
+`layers.growth` in a settings file set the layers. `kofl --check mesh
+...` gives the estimate (cells, memory, files) without building. Gallery [30](../gallery/polyhedral.md#bare-stl).
 
 <a id="named-walls"></a>
 ## 57. Name walls and keep flush openings
@@ -51,11 +50,11 @@ reaches FoehnCraft as its own boundary. Gallery
 <a id="layer-ends"></a>
 ## 60. Choose how layers meet a flat wall
 
-In the partition, for a planar wall patch:
+In the settings, for a planar wall patch:
 
 ```
-"no_layers": ["sides"]       // no layers there; the other walls' layers run into it
-"layers_yield": ["sides"]    // its layers stay; crossing layers run through them
+{"layers": {"none_on": ["sides"]}}    // no layers there; the other walls' layers run into it
+{"layers": {"yield_on": ["sides"]}}   // its layers stay; crossing layers run through them
 ```
 
 A patch can't be in both. Without either, the layers of two walls mitre
@@ -81,30 +80,33 @@ its FoehnCraft type and a TODO for each value. Gallery
 ## 64. Refine where you say
 
 ```json
-{"partition": "partition.json", "output": "graded.json",
+{"settings": "mesh/settings.json", "output": "graded.json",
  "source": {"kind": "datum", "name": "probe", "size": 0.25, "distance": 1,
             "shape": {"type": "sphere", "centre": [0, 0, 32], "radius": 1}}}
 ```
 
 ```
 kofl call grading.add --input probe.json     # grading.list, grading.remove by name
+kofl mesh part.stl mesh-graded --settings graded.json
 ```
 
 A `datum` (point, segment, plane, box, slab, sphere, cylinder, cone) holds
 `size` within `distance` and grows away at the build's rate; a `region`
-(box, slab, cylinder) holds `size` inside. The build report's `grading`
+(box, slab, cylinder) holds `size` inside. Without `settings` the tool
+starts from none (all automatic). The build report's `grading`
 object gives the achieved cell sizes per source.
 
 <a id="shells"></a>
 ## 70. Add a baffle or a plate
 
 ```json
-{"partition": "partition.json", "output": "partition-1.json",
+{"output": "baffle-settings.json",
  "shell": {"name": "baffle", "polygon": [[-9, -9, 24.3], [0.7, -9, 24.3], [0.7, 9, 24.3], [-9, 9, 24.3]]}}
 ```
 
 ```
 kofl call shell.add --input baffle.json      # shell.list, shell.remove by name
+kofl mesh pipe.stl mesh-baffle --settings baffle-settings.json
 ```
 
 A planar convex polygon; the part inside the fluid is meshed, and it may

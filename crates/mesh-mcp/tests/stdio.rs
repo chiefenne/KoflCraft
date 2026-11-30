@@ -13,21 +13,15 @@ fn stdio_tools_run_the_shared_engine_and_bound_writes() {
     let work = WorkDirectory::new();
     let config: Value =
         serde_json::from_slice(include_bytes!("../../../test-fixtures/box-4.json")).unwrap();
-    let channel: Value = serde_json::from_slice(include_bytes!(
-        "../../../test-fixtures/straight-channel.json"
-    ))
-    .unwrap();
     let elbow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
-    for file in [
-        "elbow.stl",
-        "patches.json",
-        "partition.json",
-        "volume-scaffold.msh",
-    ] {
+    for file in ["elbow.stl", "patches.json"] {
         fs::copy(elbow.join(file), work.path().join(file)).unwrap();
     }
-    let mut oversized = channel.clone();
-    oversized["layers"] = json!(usize::MAX);
+    fs::write(
+        work.path().join("many-layers.json"),
+        json!({"layers": {"count": 50}}).to_string(),
+    )
+    .unwrap();
     let requests = [
         rpc(0, "tools/list", json!({})),
         rpc(
@@ -71,28 +65,29 @@ fn stdio_tools_run_the_shared_engine_and_bound_writes() {
         ),
         call(
             11,
-            "generate_channel",
-            json!({"config": channel, "output":"duct"}),
+            "mesh.build",
+            json!({"geometry": "elbow.stl", "output": "elbow", "paraview": true}),
         ),
         call(
             12,
-            "generate_channel",
-            json!({"config": oversized, "output":"over"}),
+            "mesh.build",
+            json!({"geometry": "elbow.stl", "output": "over", "settings": "many-layers.json"}),
         ),
         call(
             13,
-            "generate_duct",
-            json!({"surface":"elbow.stl","patches":"patches.json","partition":"partition.json","mode":"layered","output":"elbow"}),
+            "block.template",
+            json!({"config": {"template": "channel", "length": 2, "width": 1, "height": 1,
+                              "cells": [4, 2, 2], "wall_spacing": 0.1}, "output": "channel.json"}),
         ),
         call(
             14,
-            "generate_duct",
-            json!({"surface":"elbow.stl","patches":"patches.json","partition":"partition.json","mode":"polyhedral","output":"elbow-poly"}),
+            "mesh.build",
+            json!({"geometry": "channel.json", "output": "channel"}),
         ),
         call(
             15,
-            "generate_sweep",
-            json!({"config":{"schema_version":1,"geometry":{"kind":"pipe","diameter_mm":12,"length_mm":6},"core_spacing_mm":1.25,"wall_layers":2,"first_layer_mm":0.55,"layer_growth":1.2,"max_neighbour_size_ratio":1.4},"output":"sweep"}),
+            "mesh.build",
+            json!({"geometry": "elbow.stl", "output": "auto", "mesher": "auto"}),
         ),
     ];
     let responses = run(work.path(), &requests);
@@ -147,30 +142,38 @@ fn stdio_tools_run_the_shared_engine_and_bound_writes() {
     }
     assert!(!work.path().parent().unwrap().join("escaped.vtu").exists());
 
+    let result = |i: usize| &responses[i]["result"]["structuredContent"]["result"];
+    let poly = &result(11)["report"];
     assert_eq!(
-        responses[11]["result"]["structuredContent"]["result"]["report"]["prisms"],
-        768
+        result(11)["mesher"]["default"],
+        "polyhedral",
+        "{}",
+        responses[11]
     );
-    assert!(work.path().join("duct/inlet.vtu").is_file());
+    assert_eq!(poly["tetrahedra"], 0);
+    assert!(poly["layer_polyhedra"].as_u64().unwrap() > 0);
+    assert!(work.path().join("elbow/mesh.vtm").is_file());
+    assert!(work.path().join("elbow/foehncraft.vtkhdf").is_file());
+    // over the server's layer limit: refused, nothing written
     assert_eq!(responses[12]["result"]["isError"], true);
     assert!(!work.path().join("over").exists());
-
     assert_eq!(
-        responses[13]["result"]["structuredContent"]["result"]["report"]["prisms"],
-        120
+        responses[13]["result"]["isError"], false,
+        "{}",
+        responses[13]
     );
-    assert!(work.path().join("elbow/mesh.vtm").is_file());
-    let poly = &responses[14]["result"]["structuredContent"]["result"]["report"];
-    assert_eq!(poly["tetrahedra"], 0);
-    // median dual core (default since 2026-11-25) and the polygon prisms
-    // of its wall layers
-    assert_eq!(poly["polyhedra"], 238 + 816);
-    assert_eq!(poly["layer_polyhedra"], 816);
+    assert_eq!(
+        result(14)["mesher"]["default"],
+        "block",
+        "{}",
+        responses[14]
+    );
+    assert!(work.path().join("channel/foehncraft.vtkhdf").is_file());
+    assert_eq!(result(15)["mesher"]["default"], "auto");
     assert!(
-        responses[15]["result"]["structuredContent"]["result"]["report"]["core_cells"]
-            .as_u64()
-            .unwrap()
-            > 0
+        result(15)["mesher"]["hexahedra"].as_u64().unwrap() > 0,
+        "{}",
+        result(15)["mesher"]
     );
     let local = build_mesh(serde_json::from_value(config).unwrap()).unwrap();
     assert_eq!(build["topology_digest"], local.build().topology_digest);
@@ -227,69 +230,6 @@ fn external_symlinks_cannot_be_used_as_artifacts_or_outputs() {
             .all(|response| response["result"]["isError"] == true)
     );
     assert_eq!(fs::read(&path).unwrap(), b"keep");
-}
-
-#[test]
-fn stl_tools_reuse_check_and_export_for_a_skewed_surface() {
-    let work = WorkDirectory::new();
-    let source = include_bytes!("../../../test-fixtures/skewed-box.stl");
-    fs::write(work.path().join("skew.stl"), source).unwrap();
-    let config: Value =
-        serde_json::from_slice(include_bytes!("../../../test-fixtures/stl-sites.json")).unwrap();
-    let responses = run(
-        work.path(),
-        &[
-            rpc(
-                0,
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": { "name": "test", "version": "1" }
-                }),
-            ),
-            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            call(
-                1,
-                "inspect_stl_domain",
-                json!({ "surface": "skew.stl", "config": config }),
-            ),
-            call(
-                2,
-                "generate_stl_mesh",
-                json!({ "surface": "skew.stl", "config": config, "artifact": "stl.mesh.json" }),
-            ),
-            call(3, "check_mesh", json!({ "artifact": "stl.mesh.json" })),
-            call(
-                4,
-                "export_mesh",
-                json!({ "artifact": "stl.mesh.json", "format": "gmsh", "output": "stl.msh" }),
-            ),
-        ],
-    );
-    for response in &responses[1..] {
-        assert_eq!(response["result"]["isError"], false, "{response}");
-    }
-    assert_eq!(
-        responses[1]["result"]["structuredContent"]["result"]["patches"][0]["name"],
-        "west inlet"
-    );
-    let local =
-        mesh_engine::build_stl_mesh(source, serde_json::from_value(config).unwrap(), None, None)
-            .unwrap();
-    let actual = &responses[2]["result"]["structuredContent"]["result"];
-    assert_eq!(actual["artifact_schema_version"], 2);
-    assert_eq!(actual["build"]["mesh_digest"], local.build().mesh_digest);
-    assert_eq!(
-        responses[3]["result"]["structuredContent"]["result"]["valid"],
-        true
-    );
-    let ExportData::Gmsh(expected) =
-        export_mesh(&local, ExportFormat::Gmsh(GmshVersion::V4_1)).unwrap()
-    else {
-        panic!("expected Gmsh data");
-    };
-    assert_eq!(fs::read(work.path().join("stl.msh")).unwrap(), expected);
 }
 
 fn run(directory: &Path, requests: &[Value]) -> Vec<Value> {
@@ -351,20 +291,19 @@ fn read_and_write_roots_confine_every_call() {
     fs::write(input.path().join("skew.stl"), source).unwrap();
     fs::write(elsewhere.path().join("skew.stl"), source).unwrap();
     let config: Value =
-        serde_json::from_slice(include_bytes!("../../../test-fixtures/stl-sites.json")).unwrap();
-    let inside = input.path().join("skew.stl");
+        serde_json::from_slice(include_bytes!("../../../test-fixtures/box-4.json")).unwrap();
     let outside = elsewhere.path().join("skew.stl");
     let mut requests = INIT().to_vec();
     requests.extend([
         call(
             1,
-            "mesh.generate_stl",
-            json!({ "surface": inside, "config": config, "artifact": "m.json" }),
+            "mesh.generate",
+            json!({ "config": config, "artifact": "m.json" }),
         ),
         call(
             2,
-            "domain.inspect_stl",
-            json!({ "surface": outside, "config": config }),
+            "mesh.build",
+            json!({ "geometry": outside, "output": "m-mesh" }),
         ),
         call(
             3,

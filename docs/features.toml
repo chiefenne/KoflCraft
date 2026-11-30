@@ -19,9 +19,9 @@ id = "mesh-command"
 title = "One meshing command: `kofl mesh` and `mesh.build` with one settings file (AG-22)"
 requirements = ["AG-22"]
 grade = "partial"
-how = "On the elbow `kofl mesh --level fine` gives the partition and every file of `mesh.setup_duct` plus `generate-duct … polyhedral` byte for byte; the settings.json a build writes resolves to the same partition and rebuilds the same mesh, also with every section set (sizes, sources, layers, core, shells, output, advanced); a closed box without openings is sized from 3 V / A; patches without a role, bad keys and values are refused with the key named; the default bundle holds only the solver mesh and the JSON files. `--mesher auto` sweeps the elbow from port to port (16 cells around at coarse, the settings' layer stack, rebuilt identically from its settings.json) and joins the swept Manifold pipes to a polyhedral box sized from the settings; a domain without inlet and outlet falls back to polyhedral with the reason. `--plan` writes only the plan (a 35 KB picture of the Manifold's regions, plan.json, settings.json with `mesher.regions`), whose settings build the same mesh; switching a region to polyhedral is honoured and wrong region numbers are refused. A block topology as geometry gets the elliptic grid with wall sliding and the solver mesh only; with the same algorithm `kofl mesh` writes the files of `block.grid` byte for byte, its settings.json rebuilds the same mesh, a T-junction topology (no elliptic grid yet) gets TFI with the reason, and the size flags, a patch map and --plan are refused with the `block.*` tool that sets them"
+how = "On the elbow `kofl mesh --level fine` builds the mesh of the former `mesh.setup_duct` plus `generate-duct … polyhedral` (byte for byte when they were removed, now pinned by its configuration digest); the settings.json a build writes resolves to the same partition and rebuilds the same mesh, also with every section set (sizes, sources, layers, core, shells, output, advanced); a closed box without openings is sized from 3 V / A; patches without a role, bad keys and values are refused with the key named; the default bundle holds only the solver mesh and the JSON files. `--mesher auto` sweeps the elbow from port to port (16 cells around at coarse, the settings' layer stack, rebuilt identically from its settings.json) and joins the swept Manifold pipes to a polyhedral box sized from the settings; a domain without inlet and outlet falls back to polyhedral with the reason. `--plan` writes only the plan (a 35 KB picture of the Manifold's regions, plan.json, settings.json with `mesher.regions`), whose settings build the same mesh; switching a region to polyhedral is honoured and wrong region numbers are refused. A block topology as geometry gets the elliptic grid with wall sliding and the solver mesh only; with the same algorithm `kofl mesh` wrote the files of the former `block.grid` byte for byte, its settings.json rebuilds the same mesh, a T-junction topology (no elliptic grid yet) gets TFI with the reason, a topology without a wall patch the elliptic grid without the wall terms, and the size flags, a patch map and --plan are refused with the `block.*` tool that sets them. The old build commands (`generate-duct`, `generate-stl`, `generate-sweep`, `generate-channel`, `regions.fill`, `block.grid`, `mesh.setup_duct`) are gone; `grading.*` and `shell.*` edit settings files; the regression ladder, the acceptance run, the MCP test and the recorded sessions mesh with `kofl mesh` and replay identically"
 tests = [
-  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_equals_the_polyhedral_route_and_its_settings_rebuild_it",
+  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it",
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_sizes_a_closed_cavity_from_the_domain",
   "crates/mesh-engine/tests/settings.rs::written_settings_resolve_to_the_same_partition",
   "crates/mesh-engine/tests/settings.rs::settings_that_cannot_build_are_refused_with_their_key",
@@ -32,9 +32,13 @@ tests = [
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_builds_a_block_topology",
   "crates/mesh-engine/tests/settings.rs::block_settings_keep_the_counts_in_the_topology",
   "crates/mesh-io/src/picture.rs::png_pixels_survive_the_encoder",
+  "crates/mesh-engine/tests/settings.rs::fixture_settings_resolve_to_the_fixture_partitions",
+  "crates/mesh-cli/tests/kofl.rs::patch_tools_define_a_boundary_that_meshes_and_replays",
+  "crates/mesh-cli/tests/kofl.rs::estimates_match_the_built_cell_counts",
+  "crates/mesh-mcp/tests/stdio.rs::stdio_tools_run_the_shared_engine_and_bound_writes",
 ]
-commands = []
-gaps = "Closed STL and block topologies: MurmelCraft surface files follow; a topology is edited with the block.* tools, not through the settings; the plan sets sweep or polyhedral per region, not sizes per sweep; auto does not take shells, layers.none_on/yield_on or other cores yet, merges the patches of one role (inlet, outlet, walls) and its estimate counts the polyhedral mesh; the old build commands still exist until they are removed"
+commands = ["cargo xtask ladder --set pr", "cargo m1 --require-gmsh --require-foehn"]
+gaps = "Closed STL and block topologies: MurmelCraft surface files follow; a topology is edited with the block.* tools, not through the settings; the plan sets sweep or polyhedral per region, not sizes per sweep; auto does not take shells, layers.none_on/yield_on or other cores yet, merges the patches of one role (inlet, outlet, walls) and its estimate counts the polyhedral mesh; bulk and layered duct meshes and the Gmsh scaffold went with their commands (maintainer, 2026-11-30)"
 
 [[feature]]
 id = "m1-box"
@@ -76,10 +80,9 @@ tests = [
   "tests/stl_workflow.rs::triangulated_box_matches_the_analytic_box",
   "tests/stl_workflow.rs::skewed_box_clips_against_the_surface_and_exports",
   "tests/stl_workflow.rs::invalid_stl_shells_are_rejected",
-  "crates/mesh-mcp/tests/stdio.rs::stl_tools_reuse_check_and_export_for_a_skewed_surface",
 ]
 commands = []
-gaps = "Convex surfaces only; size control: see the next row"
+gaps = "Convex surfaces only; size control: see the next row. The convex STL mesher has no command since `kofl mesh` (AG-22), which reads STLs with the same import and meshes them polyhedral"
 
 [[feature]]
 id = "m2-size-control"
@@ -137,20 +140,19 @@ gaps = "Volume meshing with a map: convex STL and the duct path; the shell role 
 
 [[feature]]
 id = "bare-stl-ports"
-title = "Bare STL to duct: port detection, duct setup and patch maps in generate-duct (BC-03 ports)"
+title = "Bare STL to duct: port detection, duct setup and patch maps for kofl mesh (BC-03 ports)"
 requirements = ["BC-03"]
 grade = "partial"
-how = "On the 90,894-facet Manifold surface the two best candidates are exactly the hand-recorded port caps; on the synthetic cooling jacket both 96-gon caps score 1.000 against 0.57 for a block face, the map passes BC-06 and the setup lengths follow the port radius; a map with two inlets or a symmetry patch is refused; the elbow's port file and the same ports as a map give the same bulk mesh; planar caps are meshed in their own plane at the rim size, so the bare elbow (two-triangle square ports) meshes automatically in seconds; the regression ladder runs the bare elbow, the bare Manifold and the heat exchanger shell side on every pull request"
+how = "On the 90,894-facet Manifold surface the two best candidates are exactly the hand-recorded port caps; on the synthetic cooling jacket both 96-gon caps score 1.000 against 0.57 for a block face, the map passes BC-06 and the setup lengths follow the port radius; a map with two inlets or a symmetry patch is refused; planar caps are meshed in their own plane at the rim size, so the bare elbow (two-triangle square ports) meshes automatically in seconds; the regression ladder runs the bare elbow, the bare Manifold and the heat exchanger shell side on every pull request"
 tests = [
   "crates/mesh-engine/tests/ports.rs::detection_recovers_the_hand_recorded_manifold_ports",
   "crates/mesh-engine/tests/ports.rs::detection_and_setup_on_the_cooling_jacket",
   "crates/mesh-engine/tests/ports.rs::duct_input_refuses_maps_with_two_inlets_or_other_roles",
-  "crates/mesh-cli/tests/workflow.rs::generate_duct_reads_a_patch_map_like_a_port_file",
   "crates/mesh-cli/tests/workflow.rs::bare_elbow_stl_meshes_through_the_automatic_path",
   "crates/mesh-algorithms/src/cap_mesh.rs::unit_square_cap_is_meshed_in_its_plane",
 ]
 commands = ["cargo xtask ladder --set pr"]
-gaps = "Planar pipe-end caps only (no open or curved ports, no more than two); inlet and outlet are a guess to confirm; the setup serves the polyhedral mode only (no star-shaped regions for bulk or layered); setup sizes are fixed fractions of the port radius, not of the wall gaps"
+gaps = "Planar pipe-end caps only (no open or curved ports, no more than two); inlet and outlet are a guess to confirm; setup sizes are fixed fractions of the port radius, not of the wall gaps"
 
 [[feature]]
 id = "flush-openings"
@@ -169,7 +171,7 @@ id = "no-layers"
 title = "Wall patches without layers: layers run straight into them (BC-01)"
 requirements = ["BC-01"]
 grade = "partial"
-how = "`no_layers` in the partition names planar wall patches that grow no layers; the layers of the walls around end on them, their side faces in that plane, and the patch's own facets slide in its plane to make room (harmonic in-plane offset). The furnace fixture's side walls: tube layers end on them, every patch area within 1% (tube 3%) of the STL; the seven-tube furnace with about 24 faces around each tube has 1,895,630 cells, passes the solver rules, and FoehnCraft reads it as valid (max non-orthogonality 74.9°)"
+how = "`layers.none_on` in the settings (`no_layers` of the partition) names planar wall patches that grow no layers; the layers of the walls around end on them, their side faces in that plane, and the patch's own facets slide in its plane to make room (harmonic in-plane offset). The furnace fixture's side walls: tube layers end on them, every patch area within 1% (tube 3%) of the STL; the seven-tube furnace with about 24 faces around each tube has 1,895,630 cells, passes the solver rules, and FoehnCraft reads it as valid (max non-orthogonality 74.9°)"
 tests = [
   "crates/mesh-cli/tests/workflow.rs::flush_openings_grow_layers_and_every_patch_keeps_its_name",
 ]
@@ -181,7 +183,7 @@ id = "layers-yield"
 title = "Walls whose layers yield: crossing walls' layers run straight through (BC-01)"
 requirements = ["BC-01"]
 grade = "partial"
-how = "`layers_yield` in the partition names planar wall patches that keep their layers while every wall crossing them runs its own layers straight through down to them, with no mitre. The duct is built with those planes moved in by the layer height (a linear ramp over four layer heights in front of them), then each face on a moved plane is extruded back through the layer heights: under core cells these are the wall's own layers, under a tube's layer columns a block of (tube layer x side layer) hexahedra. On the furnace fixture all six patches are layered, the side wall area matches the STL to 0.1%, and the mesh passes the solver rules and FoehnCraft's checks"
+how = "`layers.yield_on` in the settings (`layers_yield` of the partition) names planar wall patches that keep their layers while every wall crossing them runs its own layers straight through down to them, with no mitre. The duct is built with those planes moved in by the layer height (a linear ramp over four layer heights in front of them), then each face on a moved plane is extruded back through the layer heights: under core cells these are the wall's own layers, under a tube's layer columns a block of (tube layer x side layer) hexahedra. On the furnace fixture all six patches are layered, the side wall area matches the STL to 0.1%, and the mesh passes the solver rules and FoehnCraft's checks"
 tests = [
   "crates/mesh-cli/tests/workflow.rs::yielding_side_walls_keep_layers_under_the_crossing_walls",
 ]
@@ -210,7 +212,7 @@ id = "duct-grading"
 title = "Datum objects and coordinate regions on the nonconvex duct path (GRD-02, GRD-03, GRD-08)"
 requirements = ["GRD-02", "GRD-03", "GRD-08"]
 grade = "partial"
-how = "On a round CAD pipe (r = 5) a sphere datum of size 0.25 and a box region of size 0.3 give core cells of median cbrt(V) within 25 % of their sizes (measured 0.27 and 0.33) against 0.52 for the other core cells; the build report lists each source with its cells and achieved sizes; derived (convex-surface) sources are refused with the reason; grading.add/list/remove add a source with its frame, refuse a repeated name, drop the frame with its last source, and replay from the journal"
+how = "On a round CAD pipe (r = 5) a sphere datum of size 0.25 and a box region of size 0.3 give core cells of median cbrt(V) within 25 % of their sizes (measured 0.27 and 0.33) against 0.52 for the other core cells; the build report lists each source with its cells and achieved sizes; derived (convex-surface) sources are refused with the reason; grading.add/list/remove edit `size.sources` of a settings file (from none): add a source with its frame, refuse a repeated name, drop the frame with its last source, write settings that `kofl mesh` builds with the source, and replay from the journal"
 tests = [
   "crates/mesh-engine/tests/grading_duct.rs::datum_and_region_refine_the_duct_core",
   "crates/mesh-engine/tests/grading_duct.rs::derived_sources_are_refused_on_the_duct_path",
@@ -224,7 +226,7 @@ id = "duct-shells"
 title = "Zero-thickness shells on the nonconvex duct path (SHL-01 to SHL-03)"
 requirements = ["SHL-01", "SHL-02", "SHL-03"]
 grade = "partial"
-how = "In a round pipe (r = 5, 48-gon wall) a half baffle from the wall to a free edge and a tilted plate with free edges all round go into the tet scaffold of the median-dual core: the wall is cut along each shell before the remesh, each shell is meshed by a 2D constrained Delaunay at the local size, its triangles are recovered in the scaffold and the scaffold is cracked into two sides; both sides are wall patches (`<shell>`, `<shell>_back`) of equal area, the plate covers its polygon exactly, the baffle the pipe section on its side within 1 %, the volume holds within 0.5 % and none of the 135k cells fails the solver rules; the wall layers run into the shell and stop at its free edges. Each shell has its own size (default: an eighth of its narrow width, half that on the free edges) in the build's size field, is graded from its wall-line edges and splits encroached boundary edges: the 4 x 3 plate goes from 12 to 390 triangles (angles above 35 degrees) and the baffle's smallest angle from 4.5 to 15.4 degrees. On the Voronoi core the finished cells are cut exactly instead, with the same areas. A shell over a port cap, two shells that meet and a shell in a wall facet are refused with the shell's name; shell.add/list/remove add a shell by name, refuse a repeated name, a nonconvex polygon and a shell touching another, list the default sizes from the STL, and replay from the journal"
+how = "In a round pipe (r = 5, 48-gon wall) a half baffle from the wall to a free edge and a tilted plate with free edges all round go into the tet scaffold of the median-dual core: the wall is cut along each shell before the remesh, each shell is meshed by a 2D constrained Delaunay at the local size, its triangles are recovered in the scaffold and the scaffold is cracked into two sides; both sides are wall patches (`<shell>`, `<shell>_back`) of equal area, the plate covers its polygon exactly, the baffle the pipe section on its side within 1 %, the volume holds within 0.5 % and none of the 135k cells fails the solver rules; the wall layers run into the shell and stop at its free edges. Each shell has its own size (default: an eighth of its narrow width, half that on the free edges) in the build's size field, is graded from its wall-line edges and splits encroached boundary edges: the 4 x 3 plate goes from 12 to 390 triangles (angles above 35 degrees) and the baffle's smallest angle from 4.5 to 15.4 degrees. On the Voronoi core the finished cells are cut exactly instead, with the same areas. A shell over a port cap, two shells that meet and a shell in a wall facet are refused with the shell's name; shell.add/list/remove edit `shells` of a settings file (from none): add a shell by name, refuse a repeated name, a nonconvex polygon and a shell touching another, list the default sizes from the STL, write settings that `kofl mesh` builds into two wall patches, and replay from the journal"
 tests = [
   "crates/mesh-engine/tests/shell_duct.rs::a_half_baffle_and_a_plate_in_the_scaffold",
   "crates/mesh-engine/tests/shell_duct.rs::a_half_baffle_and_a_plate_cut_into_the_voronoi_core",
@@ -241,30 +243,16 @@ commands = []
 gaps = "Shells may meet walls only: a shell over an inlet or outlet cap and shells that touch each other are refused for now; planar convex polygons only; no prism layers on the shells (SHL-04); the report names both sides, but the hand-off evidence does not pair them yet and `foehn` does not read them (FC-11); Polyhedral mode with a Rust-built median-dual scaffold (the Voronoi core takes the exact cut, which needs convex cells); the smallest shell triangle angle is 15.4 degrees on the test baffle, where the wall line ends 0.05 from a kink of the 48-gon (wall-line edges are split once at most, to keep the wall triangles beside them sound); shell sizes apply to the median-dual scaffold only (the Voronoi core's cut follows its cells); not run on the jacket, furnace or Manifold"
 
 [[feature]]
-id = "sweep"
-title = "Swept block and pipe with prism layers"
-requirements = ["BL-01", "BL-03"]
-grade = "partial"
-how = "Exact block volume; pipe volume 0.0564 % below the cylinder; refinement and grading checks (docs/analytic-development.md)"
-tests = [
-  "crates/mesh-cli/tests/workflow.rs::analytic_benchmarks_have_fine_graded_cores_and_named_openings",
-  "crates/mesh-cli/tests/workflow.rs::sweep_refinement_reduces_cell_size_and_rejects_abrupt_grading",
-]
-commands = []
-gaps = "Analytic shapes only"
-
-[[feature]]
 id = "channel"
 title = "Straight channel with port-terminated layers (M3, BL-10)"
 requirements = ["BL-10"]
 grade = "partial"
-how = "Native prisms and the Gmsh core subdivision share the tagged boundary; both full ports exported; colliding layers rejected (research/open-port-layers.md)"
+how = "Native prisms and the Gmsh core subdivision share the tagged boundary (research/open-port-layers.md)"
 tests = [
   "tests/channel_gmsh.rs::native_channel_prisms_and_core_subdivision_share_the_tagged_boundary",
-  "crates/mesh-cli/tests/workflow.rs::channel_exports_both_full_ports_and_rejects_colliding_layers",
 ]
 commands = []
-gaps = "Planar walls only"
+gaps = "Planar walls only; a prototype without a command since `kofl mesh` (AG-22): a straight channel is a block topology (`block.template` pipe or box) meshed by `kofl mesh`"
 
 [[feature]]
 id = "duct"
@@ -551,7 +539,7 @@ id = "block-mb1f-wall-sliding"
 title = "Block-structured variant MB1f: wall nodes slide along curved walls during elliptic smoothing (section contours, cylinder and torus surfaces)"
 requirements = ["BS-09", "BS-12"]
 grade = "partial"
-how = "block.grid with {\"kind\": \"elliptic\", \"wall_sliding\": true}. Extruded sections: the wall nodes are chained along the curved lines of ruled wall faces, joined across blocks where the line turns by less than 30°; chain ends and sharper corners (trailing edges) stay; after each sweep a node moves halfway to the foot of its first off-wall node on a spline through the TFI wall nodes, inside half a TFI cell of its start, block vertices included. Without the window the whole distribution drifts toward the leading edge and folds (NACA 2412: 13 % of chord). Projection surfaces (cylinder, torus): the wall nodes on block edges slide on the surface toward the mean of the foot point and their TFI position (inside the same window), and the face nodes follow by transfinite interpolation of the rim displacement; without the TFI anchor the foot point follows the node it is for and the elbow folds. NACA 2412 C-grid, 48 surface cells: largest wall angle 15.5° → 11.0°, min scaled Jacobian 0.58 → 0.62, wall nodes within 5e-6 chords of the section; FoehnCraft max non-orthogonality on the acceptance C-grid 47.0° → 44.7° (TFI 60.5°). Pipe and elbow, already orthogonal to 0.4°–0.6°, stay as good with nodes on the surface to 1e-12 (FoehnCraft max non-orthogonality pipe 23.30°, elbow 23.58°, same as fixed walls). wall_sliding without wall_orthogonality is refused"
+how = "`kofl mesh` with `mesher.block` {\"kind\": \"elliptic\", \"wall_sliding\": true} (the default). Extruded sections: the wall nodes are chained along the curved lines of ruled wall faces, joined across blocks where the line turns by less than 30°; chain ends and sharper corners (trailing edges) stay; after each sweep a node moves halfway to the foot of its first off-wall node on a spline through the TFI wall nodes, inside half a TFI cell of its start, block vertices included. Without the window the whole distribution drifts toward the leading edge and folds (NACA 2412: 13 % of chord). Projection surfaces (cylinder, torus): the wall nodes on block edges slide on the surface toward the mean of the foot point and their TFI position (inside the same window), and the face nodes follow by transfinite interpolation of the rim displacement; without the TFI anchor the foot point follows the node it is for and the elbow folds. NACA 2412 C-grid, 48 surface cells: largest wall angle 15.5° → 11.0°, min scaled Jacobian 0.58 → 0.62, wall nodes within 5e-6 chords of the section; FoehnCraft max non-orthogonality on the acceptance C-grid 47.0° → 44.7° (TFI 60.5°). Pipe and elbow, already orthogonal to 0.4°–0.6°, stay as good with nodes on the surface to 1e-12 (FoehnCraft max non-orthogonality pipe 23.30°, elbow 23.58°, same as fixed walls). wall_sliding without wall_orthogonality is refused"
 tests = [
   "crates/mesh-algorithms/src/block/tests.rs::wall_nodes_slide_along_the_section",
   "crates/mesh-algorithms/src/block/tests.rs::surface_walls_slide_and_stay",
@@ -572,7 +560,7 @@ tests = [
   "crates/mesh-algorithms/src/block/layout.rs::layout_keeps_blocks_on_rigid_patches",
   "crates/mesh-cli/tests/kofl.rs::block_templates_build_an_elbow_and_an_airfoil_from_a_file",
 ]
-commands = ["kofl call block.template", "kofl call block.grid"]
+commands = ["kofl call block.template", "kofl mesh"]
 gaps = "Overlapping elements (slot topology) are refused; the worst angles left sit in the gap blocks and at the box top (the layout has no triangle blocks, so the MB1h trigger adds no split there); the largest growth across a face (17 to 28) sits at the ring's blunt trailing-edge corner cells, which the optimiser does not move; the optimiser works on extruded topologies only (as a tool: block.optimize_layout, MB1h); the template's smoothing settings are lost once an edit drops the reference; not in the acceptance runner yet"
 
 [[feature]]
@@ -646,7 +634,7 @@ tests = [
   "crates/mesh-engine/src/block_tet.rs::a_box_neighbour_joins_non_conformally",
   "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_falls_back_to_a_non_conformal_tet_split",
 ]
-commands = ["kofl call block.split_tet", "kofl call block.optimize_layout", "kofl call block.grid"]
+commands = ["kofl call block.split_tet", "kofl call block.optimize_layout", "kofl mesh"]
 gaps = "Tet split only (the prism split is still conformal); the trigger's quality measure does not see the interface faces; coarse side must be one whole block face; only flat interface faces tested (curved faces carry a gap between the two sides, reported as max_gap); not in the acceptance runner yet"
 
 [[feature]]
@@ -664,7 +652,7 @@ tests = [
   "crates/mesh-algorithms/src/block/counts.rs::lattice_fit_shares_out_the_mismatch",
   "crates/mesh-engine/src/block_triangle.rs::a_t_junction_split_keeps_the_neighbours_whole",
 ]
-commands = ["kofl call block.split_triangle", "kofl call block.check", "kofl call block.grid"]
+commands = ["kofl call block.split_triangle", "kofl call block.check", "kofl mesh"]
 gaps = "Strip covers only (no face split both ways, no vertex inside a coarse face); elliptic smoothing, the layout optimiser and the edits that add, remove or split blocks or set chain counts refuse T-junctions; the 2D trigger of extruded layouts does not try the T-junction split (the 3D trigger does); no tetrahedron insertion yet (part 3); not in the acceptance runner"
 
 [[feature]]
@@ -692,10 +680,10 @@ gaps = "Proposal only, nothing is meshed; a chamber that is the whole domain (th
 
 [[feature]]
 id = "regions-sweep-fill"
-title = "Sweep regions filled with swept O-grids along the flow potential (regions.fill)"
+title = "Sweep regions filled with swept O-grids along the flow potential (kofl mesh --mesher auto)"
 requirements = ["BS-18", "BS-03", "BS-17"]
 grade = "partial"
-how = "regions.fill takes the sweep regions of regions.propose and meshes each with hexahedra: stations on level sets of the inlet-to-outlet potential at equal centreline spacing, ends at the port or at a calm cut (wall loop flat to 0.001 of the diameter, tilt at most 0.5 deg) before the next region, a station pinned to each sharp wall edge across the flow (the mitre plane), each round section the pipe O-grid (ring corners at 45 deg + 90 deg m of a rotation-minimising frame, Wang et al. 2008), each rectangular section an H-grid (the wall layers, then a tensor core clustered to all four walls by a mirrored geometric law, growth at most 1.25), wall rows at the layer heights, interior nodes moved along the station normal onto the level set by a bounded root search; ports and cuts are exactly planar. Next to each mitre plane the stations are blended planes (normals turned by slerp from the leg section to the mitre plane over z >= 3 r theta / spacing stations, the classical structured mitre). Elbow: 39,468 hexahedra port to port (H-grid), volume -0.002 %, no inverted face, min scaled Jacobian 0.49, non-orthogonality 49.5 deg at the mitre and 26.6 deg in the legs (O-grid: 59.1 and 45 deg; level sets at the mitre: 66.1 deg); Manifold: both pipes swept (69,632 hexahedra) to calm planar cuts, min scaled Jacobian 0.70, the box (75 %) left for the polyhedral mesher; S-bends, round and square, and round reducers are swept end to end (research/sweep-fill.md)"
+how = "`kofl mesh --mesher auto` takes the sweep regions of the region proposal (regions.propose) and meshes each with hexahedra: stations on level sets of the inlet-to-outlet potential at equal centreline spacing, ends at the port or at a calm cut (wall loop flat to 0.001 of the diameter, tilt at most 0.5 deg) before the next region, a station pinned to each sharp wall edge across the flow (the mitre plane), each round section the pipe O-grid (ring corners at 45 deg + 90 deg m of a rotation-minimising frame, Wang et al. 2008), each rectangular section an H-grid (the wall layers, then a tensor core clustered to all four walls by a mirrored geometric law, growth at most 1.25), wall rows at the layer heights, interior nodes moved along the station normal onto the level set by a bounded root search; ports and cuts are exactly planar. Next to each mitre plane the stations are blended planes (normals turned by slerp from the leg section to the mitre plane over z >= 3 r theta / spacing stations, the classical structured mitre). Elbow: 39,468 hexahedra port to port (H-grid), volume -0.002 %, no inverted face, min scaled Jacobian 0.49, non-orthogonality 49.5 deg at the mitre and 26.6 deg in the legs (O-grid: 59.1 and 45 deg; level sets at the mitre: 66.1 deg); Manifold: both pipes swept (69,632 hexahedra) to calm planar cuts, min scaled Jacobian 0.70, the box (75 %) left for the polyhedral mesher; S-bends, round and square, and round reducers are swept end to end (research/sweep-fill.md)"
 tests = [
   "crates/mesh-engine/tests/fill.rs::elbow_sweeps_through_the_mitre",
   "crates/mesh-engine/tests/fill.rs::manifold_pipes_end_in_calm_cuts",
@@ -706,15 +694,15 @@ tests = [
   "crates/mesh-algorithms/src/fields/sweep.rs::geometric_rows_keep_first_height_and_length",
   "crates/mesh-algorithms/src/fields/sweep.rs::hex_measures_of_a_cube",
 ]
-commands = ["kofl call regions.fill", "cargo m1 --require-foehn (fill: the elbow read back by FoehnCraft)"]
+commands = ["cargo m1 --require-foehn (fill: the elbow meshed by kofl mesh --mesher auto, read back by FoehnCraft)"]
 gaps = "The region behind the cuts is joined as polyhedra (feature regions-sweep-join); the square O-grid section has 45 deg at its diagonals in straight legs, which adds to the mitre tilt (59 deg on the elbow); a sweep needs one closed wall loop per level set and one section type throughout; section rows are not smoothed"
 
 [[feature]]
 id = "regions-sweep-join"
-title = "Region behind the sweep cuts meshed as polyhedra and joined conformally at the cuts (regions.fill join)"
+title = "Region behind the sweep cuts meshed as polyhedra and joined conformally at the cuts (kofl mesh --mesher auto)"
 requirements = ["MD-25", "BS-17"]
 grade = "partial"
-how = "regions.fill with join (default): each cut gives the polyhedral mesher a planar cap, the preimage of the cut section under the mesher's cap similarity (x -> c + (x - c)(1 - H/r)), its quads split by the Delaunay diagonal, and the cut's layer rows move to the mesher's layer nodes, so the pipe adapts and the mesher is unchanged. The STL is cut at the ring of plane-crossing facets around each rim, the sweep side dropped by a flood, the hole zipped to the cap rim (Fuchs, Kedem & Uselton 1977), and the closed surface meshed by the median dual with the sweeps' layer stack. The cap points weld to the cut nodes, each hex face of a cut is replaced by the polyhedral cap faces it holds (area checked), and the points on hex-face edges are spliced into the neighbouring faces. Manifold: 133,056 cells (69,632 hexahedra, 63,424 polyhedra), 0 inverted faces, weld 8e-14, area match 3e-12, non-orthogonality at the cuts 49.7 deg (research/sweep-fill.md, step 2). More than two openings: each connected cap of a port id gets its own similarity, cuts past two share an id and the join tells them apart by their planes; STL nodes within a quarter of the rim spacing in front of a cut go with the sweep, so the strip has no needles. Three-pipe box: 105,638 cells, 0 inverted faces, closure 6.8e-15, 47.3 deg at the cuts, FoehnCraft reads it as valid. Square cuts: H-grid caps (wall nodes slid onto the scaled core lines, Delaunay) and the wall layers within four stacks of a cap take its sideways shift (smoothstep), so the square T (80,389 cells, 41.4 deg at the cuts) and fork join at five layers. Tubes cut at both ends: every cut's band is marked before the sweep sides are flooded (the flood from one end stops at the other's band), and each closed shell behind the cuts gets its own polyhedral mesh, joined in turn; a round pipe between two boxes joins both boxes (two shells), and the heat exchanger tube side (seven tubes, two bonnets, fluid made with Gmsh from the STEP) joins as 1,371,578 cells, 0 inverted faces, 50.1 deg at the cuts. The strip never folds inward: the zip never takes the triangle that faces the axis when the other does not, and restarts from another hole node when its forced last steps fold one; five round tubes between two box headers (coarse Gmsh STL) join as 419,287 cells, 0 inverted faces, 50.3 deg at the cuts. A square cut is zipped side by side: every rim corner is matched to the hole node on its duct edge, so no strip triangle cuts a corner off; the square tee with a round branch joins as 119,468 cells, 0 inverted faces, 48.4 deg at the cuts, and three square tubes join two headers. Where a top layer cell behind the cuts still folds when nothing is left to split (a concave corner round a tube through a plate), the layers retract locally: the share of the layer height at its wall vertices is cut by 0.7 and the dual built again, up to three times; a chamber with a dip tube through its end plate joins (273,412 cells, 0 inverted faces, one retry) and the heat exchanger shell side meshes with five layers (761,279 cells, 0 inverted faces, 47.4 deg at the cuts)"
+how = "`kofl mesh --mesher auto` (the former regions.fill with join): each cut gives the polyhedral mesher a planar cap, the preimage of the cut section under the mesher's cap similarity (x -> c + (x - c)(1 - H/r)), its quads split by the Delaunay diagonal, and the cut's layer rows move to the mesher's layer nodes, so the pipe adapts and the mesher is unchanged. The STL is cut at the ring of plane-crossing facets around each rim, the sweep side dropped by a flood, the hole zipped to the cap rim (Fuchs, Kedem & Uselton 1977), and the closed surface meshed by the median dual with the sweeps' layer stack. The cap points weld to the cut nodes, each hex face of a cut is replaced by the polyhedral cap faces it holds (area checked), and the points on hex-face edges are spliced into the neighbouring faces. Manifold: 133,056 cells (69,632 hexahedra, 63,424 polyhedra), 0 inverted faces, weld 8e-14, area match 3e-12, non-orthogonality at the cuts 49.7 deg (research/sweep-fill.md, step 2). More than two openings: each connected cap of a port id gets its own similarity, cuts past two share an id and the join tells them apart by their planes; STL nodes within a quarter of the rim spacing in front of a cut go with the sweep, so the strip has no needles. Three-pipe box: 105,638 cells, 0 inverted faces, closure 6.8e-15, 47.3 deg at the cuts, FoehnCraft reads it as valid. Square cuts: H-grid caps (wall nodes slid onto the scaled core lines, Delaunay) and the wall layers within four stacks of a cap take its sideways shift (smoothstep), so the square T (80,389 cells, 41.4 deg at the cuts) and fork join at five layers. Tubes cut at both ends: every cut's band is marked before the sweep sides are flooded (the flood from one end stops at the other's band), and each closed shell behind the cuts gets its own polyhedral mesh, joined in turn; a round pipe between two boxes joins both boxes (two shells), and the heat exchanger tube side (seven tubes, two bonnets, fluid made with Gmsh from the STEP) joins as 1,371,578 cells, 0 inverted faces, 50.1 deg at the cuts. The strip never folds inward: the zip never takes the triangle that faces the axis when the other does not, and restarts from another hole node when its forced last steps fold one; five round tubes between two box headers (coarse Gmsh STL) join as 419,287 cells, 0 inverted faces, 50.3 deg at the cuts. A square cut is zipped side by side: every rim corner is matched to the hole node on its duct edge, so no strip triangle cuts a corner off; the square tee with a round branch joins as 119,468 cells, 0 inverted faces, 48.4 deg at the cuts, and three square tubes join two headers. Where a top layer cell behind the cuts still folds when nothing is left to split (a concave corner round a tube through a plate), the layers retract locally: the share of the layer height at its wall vertices is cut by 0.7 and the dual built again, up to three times; a chamber with a dip tube through its end plate joins (273,412 cells, 0 inverted faces, one retry) and the heat exchanger shell side meshes with five layers (761,279 cells, 0 inverted faces, 47.4 deg at the cuts)"
 tests = [
   "crates/mesh-engine/tests/fill.rs::manifold_box_joins_the_pipes",
   "crates/mesh-algorithms/src/fields/remainder.rs::cut_duct_is_closed_by_its_cap",
@@ -727,7 +715,6 @@ tests = [
   "crates/mesh-engine/tests/fill.rs::pipe_box_joins_three_openings",
   "crates/mesh-engine/tests/fill.rs::square_tee_and_fork_join",
   "crates/mesh-engine/tests/fill.rs::pipe_between_two_boxes_joins_both",
-  "crates/mesh-tools/src/regions.rs::next_step_names_what_the_file_holds",
 ]
-commands = ["kofl call regions.fill", "cargo m1 --require-foehn (fill: elbow and joined Manifold read back by FoehnCraft)"]
+commands = ["cargo m1 --require-foehn (fill: the elbow meshed by kofl mesh --mesher auto, read back by FoehnCraft)"]
 gaps = "Long thin rectangular cuts fail (one similarity per cap, scaled by the short side), no symmetry planes behind the cuts; a square branch flush with a wall of the box behind it does not finish (the scaffold boundary recovery splits without end); the box keeps the polyhedral mesher's own quality (85 to 89 deg inside the Manifold box and the bonnets)"

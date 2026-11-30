@@ -74,7 +74,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | --- | --- |
 | `size.level` | `coarse` (default), `medium` or `fine`; each is sqrt(2) finer than the one before |
 | `size.min`, `size.max` | smallest and largest cell size, in model units (`--min-size`, `--max-size`) |
-| `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` takes them ([nonconvex-duct.md](nonconvex-duct.md#local-sizes-datum-objects-and-coordinate-regions)); `size.frames` names their frames |
+| `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` writes them ([below](#editing-the-settings-with-tools)); `size.frames` names their frames |
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
@@ -84,7 +84,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
 | `mesher.block` | `block`: the grid algorithm, `{"kind": "elliptic", "wall_sliding": true}` (default) or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
-| `shells` | zero-thickness baffles, plates and fins, as `shell.add` takes them |
+| `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
@@ -100,9 +100,28 @@ cube). At level `fine` the largest cell is about a quarter of that length,
 the first layer about 1/312 of it; `coarse` doubles every size. The result's
 `size_basis` names the length and where it came from.
 
-At `--level fine` with no other setting, `kofl mesh` builds exactly the mesh
-of `mesh.setup_duct` with its defaults followed by `generate-duct …
-polyhedral` (same partition, same files).
+At `--level fine` with no other setting, `kofl mesh` builds the mesh the
+former `mesh.setup_duct` and `generate-duct … polyhedral` built (byte for
+byte when they were removed). The polyhedral mesher behind it is described
+in [nonconvex-duct.md](nonconvex-duct.md).
+
+### Editing the settings with tools
+
+The size sources and the shells have tools that read a settings file (or
+none: all automatic) and write a new one, so an agent or an engineer adds
+one by name without editing JSON:
+
+```sh
+echo '{"settings": "mesh/settings.json", "output": "probe.json",
+       "source": {"kind": "datum", "name": "probe", "size": 0.25, "distance": 1,
+                  "shape": {"type": "sphere", "centre": [0, 0, 12], "radius": 1}}}' > add.json
+kofl call grading.add --input add.json     # grading.list, grading.remove
+kofl mesh pipe.stl mesh-probe --settings probe.json
+```
+
+`shell.add`, `shell.list` and `shell.remove` do the same for `shells`;
+`shell.list` with the STL as `geometry` shows the default shell sizes
+([nonconvex-duct.md](nonconvex-duct.md#thin-shells-baffles-and-plates)).
 
 ## Mesher auto
 
@@ -181,8 +200,9 @@ default elliptic grid cannot be built (a topology with T-junctions,
 smoothing that does not converge, a folded cell), the grid is TFI, the
 result says why (`mesher.why`) and `settings.json` names TFI; an algorithm
 that `mesher.block` names is never replaced. `--paraview`
-adds `volume.vtu` and `--gmsh` adds `mesh.msh`; with the same algorithm the
-files are those of `block.grid`.
+adds `volume.vtu` and `--gmsh` adds `mesh.msh`. A topology without a wall
+patch has no wall spacing to keep and no wall to slide along: its default
+grid is elliptic without the wall terms, and the result says so.
 
 The settings of a topology take only `mesher` and `output`. To change the
 cells, edit the topology (`kofl call block.set_count`,

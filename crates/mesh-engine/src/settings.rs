@@ -304,6 +304,102 @@ pub fn resolve(
     resolve_surface(data, patch_map, settings)
 }
 
+impl MeshSettings {
+    /// Add a datum or region source to `size.sources`, and the frame it
+    /// names to `size.frames` when that is new (GRD-08, `grading.add`):
+    /// the name must be free and the sources must make a size field. Their
+    /// sizes against the geometry's own are checked when meshing.
+    pub fn add_source(
+        &mut self,
+        source: SourceConfig,
+        frame: Option<FrameConfig>,
+    ) -> Result<(), EngineError> {
+        let mut grading = self.grading();
+        grading.add(source, frame)?;
+        check_sources(&grading)?;
+        (self.size.frames, self.size.sources) = (grading.frames, grading.sources);
+        Ok(())
+    }
+
+    /// Remove the size source `name`; frames no source uses any more go
+    /// too (`grading.remove`).
+    pub fn remove_source(&mut self, name: &str) -> Result<(), EngineError> {
+        let mut grading = self.grading();
+        grading.remove(name)?;
+        (self.size.frames, self.size.sources) = (grading.frames, grading.sources);
+        Ok(())
+    }
+
+    fn grading(&self) -> Grading {
+        Grading {
+            frames: self.size.frames.clone(),
+            sources: self.size.sources.clone(),
+        }
+    }
+
+    /// Add the zero-thickness shell `shell` (SHL-01, `shell.add`), checked
+    /// as [`duct::check_shell`] checks it.
+    pub fn add_shell(&mut self, shell: ShellConfig) -> Result<(), EngineError> {
+        duct::check_shell(&self.shells, &shell)?;
+        self.shells.push(shell);
+        Ok(())
+    }
+
+    /// Remove the shell `name` (`shell.remove`).
+    pub fn remove_shell(&mut self, name: &str) -> Result<(), EngineError> {
+        let before = self.shells.len();
+        self.shells.retain(|s| s.name != name);
+        if self.shells.len() == before {
+            let known: Vec<&str> = self.shells.iter().map(|s| s.name.as_str()).collect();
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                if known.is_empty() {
+                    format!("no shell {name}; the settings have no shells")
+                } else {
+                    format!("no shell {name}; the settings have {}", known.join(", "))
+                },
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The sources make a size field: datum and region sources with positive
+/// sizes, known frames and valid shapes. The field's limits here are the
+/// sources' own sizes; a build checks them against its `size.min` and
+/// `size.max`.
+fn check_sources(grading: &Grading) -> Result<(), EngineError> {
+    let mut sizes = Vec::new();
+    for source in &grading.sources {
+        if let Some(size) = source.size() {
+            if !(size.is_finite() && size > 0.0) {
+                return Err(EngineError::new(
+                    ErrorCode::InvalidSizeField,
+                    format!("size source {}: size must be positive", source.name()),
+                ));
+            }
+            sizes.push(size);
+        }
+    }
+    let min_size = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_size = sizes.iter().copied().fold(0.0, f64::max);
+    let (min_size, max_size) = if sizes.is_empty() {
+        (1.0, 1.0)
+    } else {
+        (min_size, max_size)
+    };
+    crate::sizing::SizeFieldConfig {
+        min_size,
+        max_size,
+        gradation: 1.4,
+        relaxation_iterations: None,
+        frames: grading.frames.clone(),
+        sources: grading.sources.clone(),
+    }
+    .explicit_field()
+    .map(|_| ())
+}
+
 fn check_format(settings: &MeshSettings) -> Result<(), EngineError> {
     if let Some(f) = &settings.format
         && f != SETTINGS_FORMAT

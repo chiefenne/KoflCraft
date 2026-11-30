@@ -19,14 +19,20 @@ use crate::{Context, Envelope, FORMAT_VERSION, call};
 pub const JOURNAL_FORMAT: &str = "koflcraft.journal";
 pub const REPLAY_FORMAT: &str = "koflcraft.replay";
 
-/// Keys whose values depend on the run, not on the inputs.
-const VOLATILE: &[&str] = &["elapsed_micros", "generation_seconds", "seconds"];
+/// Keys whose values depend on the run, not on the inputs: the timings
+/// (`seconds`, and every `…_seconds` of a stage, such as the
+/// `remesh_seconds` of the scaffold report that `mesh.build` returns).
+const VOLATILE: &[&str] = &["elapsed_micros", "seconds"];
+
+fn is_volatile(key: &str) -> bool {
+    VOLATILE.contains(&key) || key.ends_with("_seconds")
+}
 
 fn strip(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
-                .filter(|(k, _)| !VOLATILE.contains(&k.as_str()))
+                .filter(|(k, _)| !is_volatile(k))
                 .map(|(k, v)| (k.clone(), strip(v)))
                 .collect(),
         ),

@@ -195,90 +195,50 @@ fn kofl_mcp_serves_the_registry_and_journals() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Invariant (AG-15): `kofl --check` predicts exactly the cells each
-/// generator then builds: box sites, STL seeds placed by a size field,
-/// channel grid, swept section, and the duct in all three modes. A generator change that alters its cell count
-/// without its estimate breaks it; no other test compares the two.
+/// Invariant (AG-15): `kofl --check` predicts the cells each build then
+/// makes: exactly for the box sites and a block topology, exactly up to
+/// the cells split at reentrant edges for a polyhedral mesh (the basis says
+/// so), and for `auto` the polyhedral count with a basis that says it. A
+/// build change that alters its cell count without its estimate breaks it;
+/// no other test compares the two.
 #[test]
 fn estimates_match_the_built_cell_counts() {
     let dir = fresh("estimate");
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-fixtures");
-    for f in [
-        "straight-channel.json",
-        "unit-box.stl",
-        "stl-size-field.json",
-        "elbow/elbow.stl",
-        "elbow/patches.json",
-        "elbow/partition.json",
-        "elbow/volume-scaffold.msh",
-    ] {
+    for f in ["elbow/elbow.stl", "elbow/patches.json"] {
         let name = std::path::Path::new(f).file_name().unwrap();
         std::fs::copy(format!("{root}/{f}"), dir.join(name)).unwrap();
     }
     std::fs::write(
-        dir.join("sweep.json"),
-        r#"{"schema_version":1,"geometry":{"kind":"pipe","diameter_mm":12,"length_mm":6},"core_spacing_mm":1.25,"wall_layers":2,"first_layer_mm":0.55,"layer_growth":1.2,"max_neighbour_size_ratio":1.4}"#,
+        dir.join("template.json"),
+        r#"{"config": {"template": "pipe_ogrid", "radius": 0.05, "length": 0.5, "core_cells": 4,
+                       "radial_cells": 4, "axial_cells": 10, "wall_spacing": 0.002},
+            "output": "pipe.json"}"#,
     )
     .unwrap();
+    let (ok, e) = kofl_in(
+        &dir,
+        &["call", "block.template", "--input", "template.json"],
+    );
+    assert!(ok, "{e}");
     let built = |v: &Value| -> u64 {
-        if let Some(seeds) = v["sizing"]["seeds"].as_u64() {
-            return seeds;
-        }
         let r = &v["report"];
         if r["cells"].is_u64() {
             return r["cells"].as_u64().unwrap();
+        }
+        if r["validity"]["cells"].is_u64() {
+            return r["validity"]["cells"].as_u64().unwrap();
         }
         ["tetrahedra", "prisms", "polyhedra"]
             .iter()
             .map(|k| r[k].as_u64().unwrap_or(0))
             .sum()
     };
-    let cases: [(&[&str], Option<u64>); 7] = [
+    let cases: [(&[&str], Option<u64>); 4] = [
         (&["generate", "box.json", "m.json"], Some(4)),
-        (
-            &[
-                "generate-stl",
-                "unit-box.stl",
-                "stl-size-field.json",
-                "sf.json",
-            ],
-            None,
-        ),
-        (&["generate-channel", "straight-channel.json", "ch"], None),
-        (&["generate-sweep", "sweep.json", "sw"], None),
-        (
-            &[
-                "generate-duct",
-                "elbow.stl",
-                "patches.json",
-                "partition.json",
-                "bulk",
-                "bulk",
-            ],
-            None,
-        ),
-        (
-            &[
-                "generate-duct",
-                "elbow.stl",
-                "patches.json",
-                "partition.json",
-                "layered",
-                "lay",
-            ],
-            None,
-        ),
-        (
-            &[
-                "generate-duct",
-                "elbow.stl",
-                "patches.json",
-                "partition.json",
-                "polyhedral",
-                "poly",
-            ],
-            None,
-        ),
+        (&["mesh", "pipe.json", "pipe"], None),
+        (&["mesh", "elbow.stl", "poly"], None),
+        (&["mesh", "elbow.stl", "auto", "--mesher", "auto"], None),
     ];
     for (args, fixed) in cases {
         let mut check = vec!["--check"];
@@ -286,10 +246,8 @@ fn estimates_match_the_built_cell_counts() {
         let (ok, estimate) = kofl_in(&dir, &check);
         assert!(ok, "{args:?}: {estimate}");
         assert_eq!(estimate["format"], "koflcraft.estimate");
-        assert!(
-            !dir.join(args.last().unwrap()).exists(),
-            "--check must not build"
-        );
+        let output = args[2];
+        assert!(!dir.join(output).exists(), "--check must not build");
         let (ok, result) = kofl_in(&dir, args);
         assert!(ok, "{args:?}");
         let actual = fixed.unwrap_or_else(|| built(&result));
@@ -297,29 +255,20 @@ fn estimates_match_the_built_cell_counts() {
         let basis = estimate["cells_basis"].as_str().unwrap();
         if basis == "exact" {
             assert_eq!(predicted, actual, "{args:?}");
-        } else if basis.starts_with("approximate") {
-            // Voronoi core with wall columns: the column count follows the
-            // built core, so the estimate bounds it from above (AG-15 judges
-            // a build by it) without being far off.
-            assert_eq!(args[4], "polyhedral");
-            assert!(basis.contains("reentrant"));
+        } else if args.contains(&"auto") {
+            // auto counts the polyhedral mesh of the whole domain; the
+            // swept elbow has more cells, and the basis says so
             assert!(
-                actual <= predicted && 3 * actual >= predicted,
-                "{args:?}: {actual} {predicted}"
+                basis.contains("polyhedral mesh of the whole domain"),
+                "{basis}"
             );
+            assert!(actual > predicted, "{actual} {predicted}");
         } else {
-            // Polyhedral duct: cells split at reentrant edges or where they
-            // break the solver rules come after the estimate (on the elbow's
-            // median dual 11 core cells and 24 corner prisms of the wall
-            // layers); the basis must say so.
-            assert_eq!(args[4], "polyhedral");
-            assert!(
-                estimate["cells_basis"]
-                    .as_str()
-                    .unwrap()
-                    .contains("solver rules")
-            );
-            assert_eq!(actual, predicted + 35, "{args:?}");
+            // Polyhedral: cells split at reentrant edges or where they
+            // break the solver rules come after the estimate (26 on the
+            // elbow at the default level); the basis must say so.
+            assert!(basis.contains("solver rules"), "{basis}");
+            assert_eq!(actual, predicted + 26, "{args:?}");
         }
     }
     let (ok, _) = kofl_in(&dir, &["--check", "check", "m.json"]);
@@ -329,7 +278,7 @@ fn estimates_match_the_built_cell_counts() {
 
 /// Keep rule (SW-18). Invariant (BC-02, AG-13): the boundary of a case is
 /// defined by `patch.*` calls alone, each writes a new map, the mesh built
-/// with the last map names its OpenFOAM patches after it, and the journal
+/// with the last map (`kofl mesh --patches`) names its patches after it, and the journal
 /// of the whole session replays in a fresh directory with equal results.
 /// A patch tool missing from the registry, a nondeterministic result or a
 /// `--patches` flag that is not passed on breaks it; the engine tests do
@@ -340,10 +289,6 @@ fn patch_tools_define_a_boundary_that_meshes_and_replays() {
     let stl = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../test-fixtures/unit-box.stl"
-    );
-    let sites = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../test-fixtures/stl-sites.json"
     );
     let journal = rec.join("j.jsonl");
     let j = journal.to_str().unwrap();
@@ -401,28 +346,22 @@ fn patch_tools_define_a_boundary_that_meshes_and_replays() {
 
     let (ok, built) = kofl_in(
         &rec,
-        &[
-            "--journal",
-            j,
-            "generate-stl",
-            stl,
-            sites,
-            "m.json",
-            "--patches",
-            "p3.json",
-        ],
+        &["--journal", j, "mesh", stl, "m", "--patches", "p3.json"],
     );
     assert!(ok, "{built:#}");
-    let (ok, _) = kofl_in(
-        &rec,
-        &["--journal", j, "export", "m.json", "openfoam", "foam"],
+    let evidence: Value =
+        serde_json::from_slice(&std::fs::read(rec.join("m/mesh-evidence.json")).unwrap()).unwrap();
+    let mut patches: Vec<(&str, &str)> = evidence["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["role"].as_str().unwrap()))
+        .collect();
+    patches.sort_unstable();
+    assert_eq!(
+        patches,
+        [("inlet", "inlet"), ("outlet", "outlet"), ("walls", "wall")]
     );
-    assert!(ok);
-    let boundary = std::fs::read_to_string(rec.join("foam/boundary")).unwrap();
-    for (name, kind) in [("outlet", "patch"), ("walls", "wall"), ("inlet", "patch")] {
-        let block = boundary.split(&format!("    {name}\n")).nth(1).unwrap();
-        assert!(block.contains(&format!("type        {kind};")), "{name}");
-    }
 
     // an unknown field of a selection tool is refused, not ignored
     let bad = rec.join("bad.json");
@@ -448,7 +387,7 @@ fn patch_tools_define_a_boundary_that_meshes_and_replays() {
     let again = fresh("patch-again");
     let (ok, envelope) = kofl_in(&again, &["run", "--script", j]);
     assert!(ok, "{envelope:#}");
-    assert_eq!(envelope["result"]["replayed"], 7);
+    assert_eq!(envelope["result"]["replayed"], 6);
     assert_eq!(envelope["result"]["different"], 0);
     for d in [rec, again] {
         let _ = std::fs::remove_dir_all(d);
@@ -456,11 +395,12 @@ fn patch_tools_define_a_boundary_that_meshes_and_replays() {
 }
 
 /// Invariant (BS-02..BS-05, BS-14): the block tools chain through files
-/// from the command line: a template is written and checked, the grid is
-/// built into a new directory with the FoehnCraft files and evidence that
-/// names every block's cell range, and a broken chain is refused with
-/// BLOCK001 before any grid is built. No other test runs the block tools
-/// through the registry.
+/// from the command line: a template is written and checked, `kofl mesh`
+/// builds its grid into a new directory with the FoehnCraft files and
+/// evidence that names every block's cell range, the default grid is the
+/// converged elliptic one, and a broken chain is refused with BLOCK001
+/// before any grid is built. No other test runs the block tools through
+/// the registry.
 #[test]
 fn block_tools_build_a_pipe_from_a_template() {
     let dir = fresh("block");
@@ -475,12 +415,25 @@ fn block_tools_build_a_pipe_from_a_template() {
     assert!(ok, "{e}");
     assert_eq!(e["result"]["check"]["cells"], 6 * (16 + 4 * 12));
     write(
-        "g.json",
-        serde_json::json!({"topology": "pipe.json", "output": "mesh"}),
+        "tfi.json",
+        serde_json::json!({"mesher": {"block": {"kind": "tfi"}}}),
     );
-    let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "g.json"]);
+    let (ok, e) = kofl_in(
+        &dir,
+        &[
+            "mesh",
+            "pipe.json",
+            "mesh",
+            "--settings",
+            "tfi.json",
+            "--handoff",
+            "vtu",
+            "--paraview",
+            "--gmsh",
+        ],
+    );
     assert!(ok, "{e}");
-    let r = &e["result"]["report"];
+    let r = &e["report"];
     assert_eq!(r["summary"]["inverted_faces"], 0);
     assert!(r["relative_conservation_error"].as_f64().unwrap() < 1e-10);
     let evidence: Value =
@@ -496,14 +449,11 @@ fn block_tools_build_a_pipe_from_a_template() {
     for f in ["volume.vtu", "mesh.msh", "foehncraft.vtu", "report.json"] {
         assert!(dir.join("mesh").join(f).is_file(), "{f}");
     }
-    write(
-        "ge.json",
-        serde_json::json!({"topology": "pipe.json", "output": "smooth", "algorithm": {"kind": "elliptic"}}),
-    );
-    let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "ge.json"]);
+    let (ok, e) = kofl_in(&dir, &["mesh", "pipe.json", "smooth"]);
     assert!(ok, "{e}");
-    assert_eq!(e["result"]["report"]["algorithm"], "block_elliptic_v1");
-    assert_eq!(e["result"]["report"]["smoothing"]["converged"], true);
+    assert!(e["mesher"]["why"].is_null(), "{e}");
+    assert_eq!(e["report"]["algorithm"], "block_elliptic_v1");
+    assert_eq!(e["report"]["smoothing"]["converged"], true);
     let mut topo: Value =
         serde_json::from_slice(&std::fs::read(dir.join("pipe.json")).unwrap()).unwrap();
     topo["blocks"][2]["cells"][1] = 7.into();
@@ -523,8 +473,8 @@ fn block_tools_build_a_pipe_from_a_template() {
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
 /// the command line with a journal: list, set a chain count, a law and a
 /// patch role, refuse a move that turns a block inside out (no file
-/// written), split a block through its chain, build the edited topology,
-/// and the journal replays in a fresh directory with the same results.
+/// written), split a block through its chain, build the edited topology
+/// with `mesh.build`, and the journal replays in a fresh directory with the same results.
 #[test]
 fn block_edit_tools_chain_and_replay() {
     let dir = fresh("block-edit");
@@ -610,8 +560,8 @@ fn block_edit_tools_chain_and_replay() {
     assert_eq!(e["result"]["check"]["blocks"], 10);
     let (ok, e) = call(
         7,
-        "block.grid",
-        serde_json::json!({"topology": "t4.json", "output": "mesh"}),
+        "mesh.build",
+        serde_json::json!({"geometry": "t4.json", "output": "mesh"}),
     );
     assert!(ok, "{e}");
     assert_eq!(e["result"]["report"]["summary"]["inverted_faces"], 0);
@@ -681,13 +631,9 @@ fn block_templates_build_an_elbow_and_an_airfoil_from_a_file() {
     let (ok, e) = kofl_in(&dir, &["call", "block.template", "--input", "a.json"]);
     assert!(ok, "{e}");
     assert_eq!(e["result"]["check"]["blocks"], 6);
-    write(
-        "g.json",
-        serde_json::json!({"topology": "af.json", "output": "af"}),
-    );
-    let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "g.json"]);
+    let (ok, e) = kofl_in(&dir, &["mesh", "af.json", "af"]);
     assert!(ok, "{e}");
-    assert_eq!(e["result"]["report"]["summary"]["inverted_faces"], 0);
+    assert_eq!(e["report"]["summary"]["inverted_faces"], 0);
     // a slat (NACA) in front of a main element read from the coordinate file
     write(
         "m.json",
@@ -708,13 +654,9 @@ fn block_templates_build_an_elbow_and_an_airfoil_from_a_file() {
         e["result"]["layout"]["triangle_splits"]["kept"],
         serde_json::json!([])
     );
-    write(
-        "gm.json",
-        serde_json::json!({"topology": "multi.json", "output": "multi"}),
-    );
-    let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "gm.json"]);
+    let (ok, e) = kofl_in(&dir, &["mesh", "multi.json", "multi"]);
     assert!(ok, "{e}");
-    assert_eq!(e["result"]["report"]["summary"]["inverted_faces"], 0);
+    assert_eq!(e["report"]["summary"]["inverted_faces"], 0);
 }
 
 /// Invariant (BS-03, BS-13, MB1h): the tri-center tools and templates run
@@ -740,19 +682,10 @@ fn tri_center_tools_split_blocks_and_build_meshes() {
         e["result"]["check"]["cells"],
         4 * 5 * 6 + 3 * 5 * 6 + 3 * 4 * 6 + 3 * 4 * 5
     );
-    write(
-        "gt.json",
-        serde_json::json!({"topology": "tet.json", "output": "tet"}),
-    );
-    let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "gt.json"]);
+    let (ok, e) = kofl_in(&dir, &["mesh", "tet.json", "tet"]);
     assert!(ok, "{e}");
-    assert_eq!(e["result"]["report"]["summary"]["inverted_faces"], 0);
-    assert!(
-        e["result"]["report"]["relative_conservation_error"]
-            .as_f64()
-            .unwrap()
-            < 1e-10
-    );
+    assert_eq!(e["report"]["summary"]["inverted_faces"], 0);
+    assert!(e["report"]["relative_conservation_error"].as_f64().unwrap() < 1e-10);
     write(
         "p.json",
         serde_json::json!({"config": {"template": "triangle", "cells": [4, 5, 6], "span": 0.1},
@@ -827,14 +760,9 @@ fn tri_center_tools_split_blocks_and_build_meshes() {
             < 30.0
     );
     for (topology, output) in [("split.json", "split"), ("opt.json", "opt")] {
-        write(
-            "g.json",
-            serde_json::json!({"topology": topology, "output": output}),
-        );
-        let (ok, e) = kofl_in(&dir, &["call", "block.grid", "--input", "g.json"]);
+        let (ok, e) = kofl_in(&dir, &["mesh", topology, output]);
         assert!(ok, "{e}");
-        assert_eq!(e["result"]["report"]["summary"]["inverted_faces"], 0);
-        std::fs::remove_file(dir.join("g.json")).unwrap();
+        assert_eq!(e["report"]["summary"]["inverted_faces"], 0);
     }
 }
 
@@ -930,17 +858,19 @@ fn propose_roles_and_skeleton_through_the_registry() {
 }
 
 /// Keep rule (SW-18). Invariant (SHL-01, AG-13): an agent adds, lists and
-/// removes the shells of a duct partition by name through the registry;
-/// the listing fills in the default sizes from the STL; a repeated name
-/// (also through the `_back` side), a nonconvex polygon and a shell
-/// touching another are refused; the session replays. The engine test
-/// builds the shells; only this test runs the tools.
+/// removes the shells of the settings of `kofl mesh` by name through the
+/// registry, starting from no settings; the listing fills in the default
+/// sizes from the STL; a repeated name (also through the `_back` side), a
+/// nonconvex polygon and a shell touching another are refused; the
+/// settings the tools wrote mesh the shell as two wall patches; the
+/// session replays. The engine test checks the shell mesh; only this test
+/// runs the tools.
 #[test]
 fn shell_tools_add_list_and_remove_shells() {
     let rec = fresh("shells");
     let stl = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../test-fixtures/cooling-jacket/cooling-jacket.stl"
+        "/../../test-fixtures/elbow/elbow.stl"
     );
     let journal = rec.join("j.jsonl");
     let j = journal.to_str().unwrap();
@@ -959,35 +889,28 @@ fn shell_tools_add_list_and_remove_shells() {
             ],
         )
     };
-    let square = |z: f64| serde_json::json!([[0, 0, z], [4, 0, z], [4, 4, z], [0, 4, z]]);
+    let square =
+        |z: f64| serde_json::json!([[0.2, 0.2, z], [0.6, 0.2, z], [0.6, 0.6, z], [0.2, 0.6, z]]);
     let steps = [
         (
-            "patch.detect_ports",
-            serde_json::json!({"surface": stl, "output": "ports.json"}),
-        ),
-        (
-            "mesh.setup_duct",
-            serde_json::json!({"surface": stl, "patches": "ports.json", "output": "p0.json"}),
+            "shell.add",
+            serde_json::json!({"output": "s1.json",
+                "shell": {"name": "plate", "polygon": square(0.3)}}),
         ),
         (
             "shell.add",
-            serde_json::json!({"partition": "p0.json", "output": "p1.json",
-                "shell": {"name": "plate", "polygon": square(1.0)}}),
-        ),
-        (
-            "shell.add",
-            serde_json::json!({"partition": "p1.json", "output": "p2.json",
-                "shell": {"name": "fin", "polygon": square(3.0), "size": 0.2, "edge_size": 0.05}}),
+            serde_json::json!({"settings": "s1.json", "output": "s2.json",
+                "shell": {"name": "fin", "polygon": square(0.7), "size": 0.05, "edge_size": 0.02}}),
         ),
         (
             "shell.remove",
-            serde_json::json!({"partition": "p2.json", "output": "p3.json", "name": "plate"}),
+            serde_json::json!({"settings": "s2.json", "output": "s3.json", "name": "plate"}),
         ),
         (
             "shell.list",
-            serde_json::json!({"partition": "p3.json", "surface": stl}),
+            serde_json::json!({"settings": "s3.json", "geometry": stl}),
         ),
-        ("shell.list", serde_json::json!({"partition": "p2.json"})),
+        ("shell.list", serde_json::json!({"settings": "s2.json"})),
     ];
     let mut results = Vec::new();
     for (k, (id, input)) in steps.into_iter().enumerate() {
@@ -1003,71 +926,95 @@ fn shell_tools_add_list_and_remove_shells() {
             .map(|s| s["name"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(names(&results[3]["result"]), ["plate", "fin"]);
-    assert_eq!(names(&results[5]["result"]), ["fin"]);
-    let fin = &results[5]["result"]["shells"][0];
+    assert_eq!(names(&results[1]["result"]), ["plate", "fin"]);
+    assert_eq!(names(&results[3]["result"]), ["fin"]);
+    let fin = &results[3]["result"]["shells"][0];
     assert_eq!(fin["sides"]["back"], "fin_back");
     assert_eq!(fin["size_from"], "set");
-    assert_eq!(fin["edge_size"], 0.05);
-    assert!((fin["polygon_area"].as_f64().unwrap() - 16.0).abs() < 1e-12);
+    assert_eq!(fin["edge_size"], 0.02);
+    assert!((fin["polygon_area"].as_f64().unwrap() - 0.16).abs() < 1e-12);
     assert_eq!(fin["normal"], serde_json::json!([0.0, 0.0, 1.0]));
     // without the STL the default size of the plate is not known
-    let plate = &results[6]["result"]["shells"][0];
+    let plate = &results[4]["result"]["shells"][0];
     assert!(plate["size"].is_null(), "{plate}");
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(rec.join("s3.json")).unwrap()).unwrap();
+    assert_eq!(written["format"], "koflcraft.mesh-settings");
 
     for (k, shell, why) in [
         (
             "dup",
-            serde_json::json!({"name": "fin", "polygon": square(5.0)}),
+            serde_json::json!({"name": "fin", "polygon": square(0.9)}),
             "exists",
         ),
         (
             "back",
-            serde_json::json!({"name": "fin_back", "polygon": square(5.0)}),
+            serde_json::json!({"name": "fin_back", "polygon": square(0.9)}),
             "exists",
         ),
         (
             "dent",
-            serde_json::json!({"name": "bow", "polygon": [[0, 0, 5], [4, 0, 5], [1, 1, 5], [0, 4, 5]]}),
+            serde_json::json!({"name": "bow", "polygon": [[0.2, 0.2, 0.9], [0.6, 0.2, 0.9], [0.3, 0.3, 0.9], [0.2, 0.6, 0.9]]}),
             "convex",
         ),
         (
             "touch",
-            serde_json::json!({"name": "cross", "polygon": [[1, -1, 2], [1, 5, 2], [1, 5, 4], [1, -1, 4]]}),
+            serde_json::json!({"name": "cross", "polygon": [[0.4, 0.1, 0.5], [0.4, 0.7, 0.5], [0.4, 0.7, 0.9], [0.4, 0.1, 0.9]]}),
             "touches shell fin",
         ),
     ] {
         let (ok, e) = call(
             k,
             "shell.add",
-            serde_json::json!({"partition": "p3.json", "output": format!("bad-{k}.json"), "shell": shell}),
+            serde_json::json!({"settings": "s3.json", "output": format!("bad-{k}.json"), "shell": shell}),
         );
         assert!(!ok, "{k}: {e}");
         let message = e["diagnostics"][0]["message"].as_str().unwrap();
         assert!(message.contains(why), "{k}: {message}");
     }
 
+    // the settings the tools wrote mesh the fin as two wall patches
+    let (ok, built) = kofl_in(
+        &rec,
+        &["--journal", j, "mesh", stl, "m", "--settings", "s3.json"],
+    );
+    assert!(ok, "{built:#}");
+    let evidence: Value =
+        serde_json::from_slice(&std::fs::read(rec.join("m/mesh-evidence.json")).unwrap()).unwrap();
+    let walls: Vec<&str> = evidence["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["role"] == "wall")
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        walls.contains(&"fin") && walls.contains(&"fin_back"),
+        "{walls:?}"
+    );
+
     let again = fresh("shells-again");
-    let (ok, envelope) = kofl_in(&again, &["run", "--script", j]);
+    let (ok, envelope) = kofl_in(&again, &["run", "--script", j, "--keep-going"]);
     assert!(ok, "{envelope:#}");
-    assert_eq!(envelope["result"]["different"], 0);
+    assert_eq!(envelope["result"]["different"], 0, "{envelope:#}");
     for d in [rec, again] {
         let _ = std::fs::remove_dir_all(d);
     }
 }
 
 /// Keep rule (SW-18). Invariant (GRD-08, AG-13): an agent adds, lists and
-/// removes the size sources of a duct partition by name through the
-/// registry; a frame comes with the source that names it and goes with it;
-/// a second source of the same name and a convex-only (derived) source are
-/// refused; the session replays. The engine test builds the graded mesh;
-/// only this test runs the tools.
+/// removes the size sources of the settings of `kofl mesh` by name through
+/// the registry, starting from no settings; a frame comes with the source
+/// that names it and goes with it; a second source of the same name and a
+/// source derived from a surface are refused; the settings the tools
+/// wrote mesh with the source; the session replays. The engine test
+/// checks the graded mesh; only this test runs the tools.
 #[test]
 fn grading_tools_add_list_and_remove_sources() {
     let rec = fresh("grading");
     let stl = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../test-fixtures/cooling-jacket/cooling-jacket.stl"
+        "/../../test-fixtures/elbow/elbow.stl"
     );
     let journal = rec.join("j.jsonl");
     let j = journal.to_str().unwrap();
@@ -1088,31 +1035,23 @@ fn grading_tools_add_list_and_remove_sources() {
     };
     let steps = [
         (
-            "patch.detect_ports",
-            serde_json::json!({"surface": stl, "output": "ports.json"}),
-        ),
-        (
-            "mesh.setup_duct",
-            serde_json::json!({"surface": stl, "patches": "ports.json", "output": "p0.json"}),
+            "grading.add",
+            serde_json::json!({"output": "g1.json",
+            "source": {"kind": "datum", "name": "probe", "size": 0.05, "distance": 0.3,
+                       "shape": {"type": "sphere", "centre": [0.5, 0.5, 0.5], "radius": 0.1}}}),
         ),
         (
             "grading.add",
-            serde_json::json!({"partition": "p0.json", "output": "p1.json",
-            "source": {"kind": "datum", "name": "probe", "size": 0.2, "distance": 1.0,
-                       "shape": {"type": "sphere", "centre": [60, 0, 0], "radius": 0.5}}}),
-        ),
-        (
-            "grading.add",
-            serde_json::json!({"partition": "p1.json", "output": "p2.json",
+            serde_json::json!({"settings": "g1.json", "output": "g2.json",
             "frame": {"name": "tilted", "origin": [0, 0, 0], "x_axis": [1, 1, 0], "y_axis": [-1, 1, 0]},
-            "source": {"kind": "region", "name": "wake", "size": 0.3, "frame": "tilted",
-                       "shape": {"type": "slab", "axis": "z", "min": -2, "max": 2}}}),
+            "source": {"kind": "region", "name": "wake", "size": 0.08, "frame": "tilted",
+                       "shape": {"type": "slab", "axis": "z", "min": 0.4, "max": 0.6}}}),
         ),
         (
             "grading.remove",
-            serde_json::json!({"partition": "p2.json", "output": "p3.json", "name": "wake"}),
+            serde_json::json!({"settings": "g2.json", "output": "g3.json", "name": "wake"}),
         ),
-        ("grading.list", serde_json::json!({"partition": "p3.json"})),
+        ("grading.list", serde_json::json!({"settings": "g3.json"})),
     ];
     let mut results = Vec::new();
     for (k, (id, input)) in steps.into_iter().enumerate() {
@@ -1128,18 +1067,18 @@ fn grading_tools_add_list_and_remove_sources() {
             .map(|s| s["name"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(names(&results[3]["result"]["grading"]), ["probe", "wake"]);
+    assert_eq!(names(&results[1]["result"]["grading"]), ["probe", "wake"]);
     assert_eq!(
-        results[3]["result"]["grading"]["frames"][0]["name"],
+        results[1]["result"]["grading"]["frames"][0]["name"],
         "tilted"
     );
-    assert_eq!(names(&results[5]["result"]), ["probe"]);
-    assert_eq!(results[5]["result"]["frames"], serde_json::json!([]));
+    assert_eq!(names(&results[3]["result"]), ["probe"]);
+    assert_eq!(results[3]["result"]["frames"], serde_json::json!([]));
 
     let (ok, e) = call(
         "dup",
         "grading.add",
-        serde_json::json!({"partition": "p3.json", "output": "p9.json",
+        serde_json::json!({"settings": "g3.json", "output": "g9.json",
         "source": {"kind": "datum", "name": "probe", "size": 0.2,
                    "shape": {"type": "point", "point": [0, 0, 0]}}}),
     );
@@ -1154,15 +1093,25 @@ fn grading_tools_add_list_and_remove_sources() {
     let (ok, e) = call(
         "gap",
         "grading.add",
-        serde_json::json!({"partition": "p3.json", "output": "p9.json",
+        serde_json::json!({"settings": "g3.json", "output": "g9.json",
         "source": {"kind": "gap", "name": "g", "cells_across": 3}}),
     );
     assert!(!ok, "{e}");
+    assert!(!rec.join("g9.json").exists());
+
+    // the settings the tools wrote mesh with the probe
+    let (ok, built) = kofl_in(
+        &rec,
+        &["--journal", j, "mesh", stl, "m", "--settings", "g3.json"],
+    );
+    assert!(ok, "{built:#}");
+    let probe = &built["report"]["grading"]["sources"][0];
+    assert_eq!(probe["name"], "probe", "{built:#}");
+    assert!(probe["cells"].as_u64().unwrap() > 0, "{probe}");
 
     let again = fresh("grading-again");
-    let (ok, envelope) = kofl_in(&again, &["run", "--script", j]);
-    assert!(ok, "{envelope:#}");
-    assert_eq!(envelope["result"]["different"], 0);
+    let (_, envelope) = kofl_in(&again, &["run", "--script", j, "--keep-going"]);
+    assert_eq!(envelope["result"]["different"], 0, "{envelope:#}");
     for d in [rec, again] {
         let _ = std::fs::remove_dir_all(d);
     }

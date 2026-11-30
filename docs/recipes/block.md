@@ -31,12 +31,13 @@ Write the topology from a template, then build the grid:
 
 ```
 kofl call block.template --input template.json
-kofl call block.grid --input grid.json      # {"topology": "pipe.json", "output": "pipe-mesh"}
+kofl mesh pipe.json pipe-mesh --paraview --gmsh
 ```
 
-`pipe-mesh/` holds `foehncraft.vtu` (for FoehnCraft and MurmelCraft),
-`mesh.msh`, `volume.vtu` (with the cell fields `BlockId`, `I`, `J`, `K`),
-`report.json` and `mesh-evidence.json`. Templates: `channel`, `pipe_ogrid`,
+`pipe-mesh/` holds `foehncraft.vtkhdf` (for FoehnCraft and MurmelCraft),
+`report.json`, `mesh-evidence.json` and `settings.json`; `--gmsh` adds
+`mesh.msh` and `--paraview` adds `volume.vtu` (with the cell fields
+`BlockId`, `I`, `J`, `K`). Templates: `channel`, `pipe_ogrid`,
 `elbow`, `airfoil_cgrid`, `multi_element_airfoil`, `triangle`,
 `tetrahedron` ([block-mesher.md](../block-mesher.md#templates)).
 
@@ -47,14 +48,17 @@ What to read in `report.json`: `summary.inverted_faces` (must be 0),
 <a id="block-smooth"></a>
 ## 44b. Smooth the grid and let the wall nodes slide
 
-```json
-{"topology": "naca.json", "output": "naca-mesh",
- "algorithm": {"kind": "elliptic", "wall_sliding": true}}
+`kofl mesh` smooths the grid by default: `elliptic` smooths every node off
+the boundary with orthogonality and first-spacing control at the walls, and
+`wall_sliding` moves wall nodes along curved walls. For a quick look
+without smoothing, name TFI in the settings:
+
+```
+echo '{"mesher": {"block": {"kind": "tfi"}}}' > tfi.json
+kofl mesh naca.json naca-tfi --settings tfi.json
 ```
 
-`elliptic` smooths every node off the boundary with orthogonality and
-first-spacing control at the walls; `wall_sliding` moves wall nodes along
-curved walls. `report.json` `smoothing.wall_angle_deg` gives the largest
+The `settings.json` of every run names the algorithm it used. `report.json` `smoothing.wall_angle_deg` gives the largest
 angle between grid line and wall normal before (`max_tfi`) and after
 (`max`).
 

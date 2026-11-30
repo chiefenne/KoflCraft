@@ -298,10 +298,11 @@ fn check_fixture(
 }
 
 /// FC-06: the box fixtures as `foehncraft.vtu`, `foehncraft.vtkhdf`,
-/// `polyMesh` and MSH 4.1, and the channel and duct bundles as their
-/// default `foehncraft.vtkhdf` and MSH 4.1 (the channel also with
-/// `--handoff vtu`), each read by FoehnCraft and compared with KoflCraft's
-/// summary.
+/// `polyMesh` and MSH 4.1, and the `kofl mesh` bundles (a block channel,
+/// the polyhedral elbow and Manifold, auto, the block templates, a box
+/// with tool-defined patches) as their `foehncraft.vtkhdf` or
+/// `foehncraft.vtu` and MSH 4.1, each read by FoehnCraft and compared
+/// with KoflCraft's summary.
 fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunResult<Vec<Value>> {
     let mut checks = Vec::new();
     let mut run = |dir: &Path, file: &str, evidence: &Path, kind: foehn::Kind| -> RunResult<()> {
@@ -356,15 +357,20 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
     fs::create_dir(&bundles)?;
     let fixtures = workspace.join("test-fixtures");
     let path = |p: &str| fixtures.join(p).display().to_string();
+    // a block channel through kofl mesh: the default vtkhdf, the VTU
+    // hand-off and the Gmsh file
+    write_json(
+        &bundles.join("template-channel.json"),
+        &json!({"config": {"template": "channel", "length": 1.0, "width": 0.2, "height": 0.1,
+                           "cells": [40, 12, 8], "wall_spacing": 2e-3},
+                "output": "channel.json"}),
+    )?;
     run_cli(
         cli,
         &bundles,
-        &[
-            "generate-channel",
-            &path("straight-channel.json"),
-            "channel",
-        ],
+        &["call", "block.template", "--input", "template-channel.json"],
     )?;
+    run_cli(cli, &bundles, &["mesh", "channel.json", "channel"])?;
     run(
         &bundles,
         "channel/foehncraft.vtkhdf",
@@ -375,11 +381,12 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
         cli,
         &bundles,
         &[
-            "generate-channel",
-            &path("straight-channel.json"),
+            "mesh",
+            "channel.json",
             "channel-vtu",
             "--handoff",
             "vtu",
+            "--gmsh",
         ],
     )?;
     run(
@@ -390,38 +397,31 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
     )?;
     run(
         &bundles,
-        "channel/channel.msh",
-        &bundles.join("channel/mesh-evidence.json"),
+        "channel-vtu/mesh.msh",
+        &bundles.join("channel-vtu/mesh-evidence.json"),
         foehn::Kind::Subdivision,
     )?;
-    for (case, stl, mode) in ["elbow", "manifold"]
-        .into_iter()
-        .zip(["elbow.stl", "manifold.stl"])
-        .flat_map(|(c, s)| ["bulk", "layered", "polyhedral"].map(|m| (c, s, m)))
-    {
-        let name = format!("{case}-{mode}");
-        run_cli(
-            cli,
-            &bundles,
-            &[
-                "generate-duct",
-                &path(&format!("{case}/{stl}")),
-                &path(&format!("{case}/patches.json")),
-                &path(&format!("{case}/partition.json")),
-                mode,
-                &name,
-            ],
-        )?;
-        let evidence = bundles.join(&name).join("mesh-evidence.json");
+    // the polyhedral meshes of kofl mesh: the elbow at the default level,
+    // the Manifold with its settings fixture
+    for case in ["elbow", "manifold"] {
+        let stl = path(&format!("{case}/{case}.stl"));
+        let patches = path(&format!("{case}/patches.json"));
+        let settings = path("manifold/settings.json");
+        let mut args = vec!["mesh", &stl, case, "--patches", &patches, "--gmsh"];
+        if case == "manifold" {
+            args.extend(["--settings", &settings]);
+        }
+        run_cli(cli, &bundles, &args)?;
+        let evidence = bundles.join(case).join("mesh-evidence.json");
         run(
             &bundles,
-            &format!("{name}/foehncraft.vtkhdf"),
+            &format!("{case}/foehncraft.vtkhdf"),
             &evidence,
             foehn::Kind::Faces,
         )?;
         run(
             &bundles,
-            &format!("{name}/mesh.msh"),
+            &format!("{case}/mesh.msh"),
             &evidence,
             foehn::Kind::Subdivision,
         )?;
@@ -442,17 +442,26 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
     fs::create_dir(&fills)?;
     let mut fill_quality = Vec::new();
     for case in ["elbow", "manifold"] {
-        let file = format!("fill-{case}.json");
-        write_json(
-            &fills.join(&file),
-            &json!({"surface": path(&format!("{case}/{case}.stl")),
-                    "patches": path(&format!("{case}/patches.json")),
-                    "output": case}),
+        let result = run_cli(
+            cli,
+            &fills,
+            &[
+                "mesh",
+                &path(&format!("{case}/{case}.stl")),
+                case,
+                "--patches",
+                &path(&format!("{case}/patches.json")),
+                "--mesher",
+                "auto",
+                "--handoff",
+                "vtu",
+            ],
         )?;
-        let envelope = run_cli(cli, &fills, &["call", "regions.fill", "--input", &file])?;
         require(
-            envelope["status"] == "finished",
-            &format!("regions.fill {case}: {envelope}"),
+            result["mesher"]["hexahedra"]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            &format!("kofl mesh --mesher auto {case}: {}", result["mesher"]),
         )?;
         let report: Value =
             serde_json::from_slice(&fs::read(fills.join(case).join("report.json"))?)?;
@@ -463,7 +472,7 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
                 .as_f64()
                 .is_some_and(|s| s < 5e-3),
             &format!(
-                "regions.fill {case} leaves part of the domain unmeshed: {}",
+                "auto {case} leaves part of the domain unmeshed: {}",
                 report["shares"]
             ),
         )?;
@@ -475,7 +484,7 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
             .count();
         require(
             cuts_left == 0,
-            &format!("regions.fill {case}: {cuts_left} cuts left as patches, not joined"),
+            &format!("auto {case}: {cuts_left} cuts left as patches, not joined"),
         )?;
         let vtu = format!("{case}/foehncraft.vtu");
         run(
@@ -553,10 +562,24 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
         ];
         for (kind, algorithm) in &kinds {
             let name = format!("{case}-{kind}");
-            call(
-                "block.grid",
-                &format!("grid-{name}.json"),
-                json!({"topology": topology, "output": name, "algorithm": algorithm}),
+            let settings = format!("settings-{name}.json");
+            write_json(
+                &blocks.join(&settings),
+                &json!({"mesher": {"block": algorithm}}),
+            )?;
+            run_cli(
+                cli,
+                &blocks,
+                &[
+                    "mesh",
+                    &topology,
+                    &name,
+                    "--settings",
+                    &settings,
+                    "--handoff",
+                    "vtu",
+                    "--gmsh",
+                ],
             )?;
             let evidence = blocks.join(&name).join("mesh-evidence.json");
             let vtu = format!("{name}/foehncraft.vtu");
@@ -608,13 +631,21 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
         &format!("block.split_block: {envelope}"),
     )?;
     write_json(
-        &blocks.join("grid-pipe-split.json"),
-        &json!({"topology": "pipe-split.json", "output": "pipe-split", "algorithm": {"kind": "elliptic"}}),
+        &blocks.join("settings-pipe-split.json"),
+        &json!({"mesher": {"block": {"kind": "elliptic"}}}),
     )?;
     run_cli(
         cli,
         &blocks,
-        &["call", "block.grid", "--input", "grid-pipe-split.json"],
+        &[
+            "mesh",
+            "pipe-split.json",
+            "pipe-split",
+            "--settings",
+            "settings-pipe-split.json",
+            "--handoff",
+            "vtu",
+        ],
     )?;
     run(
         &blocks,
@@ -658,24 +689,22 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
     run_cli(
         cli,
         &patched,
+        &["mesh", &stl, "m", "--patches", "p3.json", "--gmsh"],
+    )?;
+    run_cli(
+        cli,
+        &patched,
         &[
-            "generate-stl",
+            "mesh",
             &stl,
-            &path("stl-size-field.json"),
-            "m.json",
+            "m-vtu",
             "--patches",
             "p3.json",
+            "--handoff",
+            "vtu",
         ],
     )?;
-    for (format, file) in [
-        ("openfoam", "foam"),
-        ("foehncraft", "m.vtu"),
-        ("foehncraft-vtkhdf", "m.vtkhdf"),
-        ("gmsh", "m.msh"),
-    ] {
-        run_cli(cli, &patched, &["export", "m.json", format, file])?;
-    }
-    let evidence = patched.join("foam/mesh-evidence.json");
+    let evidence = patched.join("m/mesh-evidence.json");
     let written: Value = serde_json::from_slice(&fs::read(&evidence)?)?;
     let mut names: Vec<&str> = written["patches"]
         .as_array()
@@ -688,17 +717,21 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
         names == ["inlet", "outlet", "walls"],
         &format!("patched box exports patches {names:?}"),
     )?;
-    run(&bundles, "patched-box/m.vtu", &evidence, foehn::Kind::Faces)?;
     run(
         &bundles,
-        "patched-box/m.vtkhdf",
+        "patched-box/m/foehncraft.vtkhdf",
         &evidence,
         foehn::Kind::Faces,
     )?;
-    run(&bundles, "patched-box/foam", &evidence, foehn::Kind::Faces)?;
     run(
         &bundles,
-        "patched-box/m.msh",
+        "patched-box/m-vtu/foehncraft.vtu",
+        &patched.join("m-vtu/mesh-evidence.json"),
+        foehn::Kind::Faces,
+    )?;
+    run(
+        &bundles,
+        "patched-box/m/mesh.msh",
         &evidence,
         foehn::Kind::Subdivision,
     )?;

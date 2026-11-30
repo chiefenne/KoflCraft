@@ -33,10 +33,7 @@ pub use diag::{CODES, Diagnostic};
 pub use estimate::{ESTIMATE_FORMAT, EstimateInput};
 pub use journal::{Journal, ReplayInput, call_journaled};
 pub use markdown::markdown;
-pub use mesh::{
-    ArtifactInput, ChannelInput, ConfigInput, DuctInput, ExportInput, GenerateInput,
-    GenerateStlInput, ReportInput, StlInput, SweepInput,
-};
+pub use mesh::{ArtifactInput, ConfigInput, ExportInput, GenerateInput, ReportInput};
 
 pub const RESULT_FORMAT: &str = "koflcraft.tool-result";
 pub const CATALOGUE_FORMAT: &str = "koflcraft.tool-catalogue";
@@ -153,22 +150,6 @@ pub static TOOLS: &[Tool] = &[
         input_schema: || schemas::input(json!({"config": schemas::mesh_config()}), &[]),
         output_schema: out!("inspect_domain"),
         run: mesh::inspect,
-    },
-    Tool {
-        id: "domain.inspect_stl",
-        version: 1,
-        action: Action::Read,
-        summary: "Validate a convex STL shell and report bounds, volume and named patches (from the STL solids, or from a patch map given as `patches`).",
-        legacy_name: Some("inspect_stl_domain"),
-        outputs: &[],
-        input_schema: || {
-            schemas::input(
-                json!({"surface": schemas::path(), "config": schemas::stl_config(), "patches": schemas::path()}),
-                &["patches"],
-            )
-        },
-        output_schema: out!("inspect_stl_domain"),
-        run: mesh::inspect_stl,
     },
     Tool {
         id: "patch.init",
@@ -328,39 +309,6 @@ pub static TOOLS: &[Tool] = &[
         run: regions::propose,
     },
     Tool {
-        id: "regions.fill",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Fill the sweep regions of the region proposal with hexahedra (block-dominant meshing): stations on level sets of the inlet-to-outlet potential, each section the pipe template's O-grid (ring corners on the four corners of a rectangular duct, else at 45° + 90° m of a rotation-minimising frame), the first rows at the layer heights, a station on the plane of each mitre corner. A sweep ends at its port or at a calm (flat) cut before a box, junction or remainder. With `join` (default) the region behind the cuts is meshed as polyhedra (median dual with the sweeps' layer stack) and joined conformally at the cuts: the cut sections take the polyhedral cap positions, each hex face at a cut is split into the cap faces it holds; `join: false` meshes only the sweeps and leaves the cuts as interface patches. Validates the whole mesh and writes `foehncraft.vtu`, `report.json` and `mesh-evidence.json` into a new directory. The map needs an inlet and an outlet.",
-        legacy_name: None,
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
-                       "size": {"type": "number", "exclusiveMinimum": 0},
-                       "cells_around": {"type": "integer", "minimum": 8, "multipleOf": 4},
-                       "layers": {"type": "integer", "minimum": 0, "maximum": 50},
-                       "growth": {"type": "number", "minimum": 1, "maximum": 3},
-                       "first_height": {"type": "number", "exclusiveMinimum": 0},
-                       "core_fraction": {"type": "number", "exclusiveMinimum": 0.1, "exclusiveMaximum": 0.9},
-                       "axial_size": {"type": "number", "exclusiveMinimum": 0},
-                       "join": {"type": "boolean"}}),
-                &[
-                    "size",
-                    "cells_around",
-                    "layers",
-                    "growth",
-                    "first_height",
-                    "core_fraction",
-                    "axial_size",
-                    "join",
-                ],
-            )
-        },
-        output_schema: || json!({"type": "object", "description": "`koflcraft.sweep-fill`"}),
-        run: regions::fill,
-    },
-    Tool {
         id: "patch.split",
         version: 1,
         action: Action::WriteFiles,
@@ -496,70 +444,20 @@ pub static TOOLS: &[Tool] = &[
         run: mesh::generate,
     },
     Tool {
-        id: "mesh.generate_stl",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Generate a mesh inside a convex STL surface and save it with its source geometry. With a patch map (`patches`, from the `patch.*` tools) its names and roles name the boundary faces in every export.",
-        legacy_name: Some("generate_stl_mesh"),
-        outputs: &["artifact"],
-        input_schema: || {
-            schemas::input(
-                json!({"surface": schemas::path(), "config": schemas::stl_config(), "artifact": schemas::path(), "patches": schemas::path()}),
-                &["patches"],
-            )
-        },
-        output_schema: out!("generate_stl_mesh"),
-        run: mesh::generate_stl,
-    },
-    Tool {
-        id: "mesh.generate_sweep",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Generate a graded polyhedral block with one inlet or a straight pipe with two ports into a new directory. `handoff` picks the FoehnCraft file: the blocked binary foehncraft.vtkhdf (default) or foehncraft.vtu.",
-        legacy_name: Some("generate_sweep"),
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"config": schemas::sweep_schema(), "output": schemas::path(),
-                       "handoff": {"enum": ["vtu", "vtkhdf"]}}),
-                &["handoff"],
-            )
-        },
-        output_schema: out!("generate_sweep"),
-        run: mesh::sweep,
-    },
-    Tool {
-        id: "mesh.generate_channel",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Generate and check a layered rectangular channel into a new directory (VTU, Gmsh, FoehnCraft files). `handoff` picks the FoehnCraft file: the blocked binary foehncraft.vtkhdf (default) or foehncraft.vtu.",
-        legacy_name: Some("generate_channel"),
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"config": schemas::channel_config(), "output": schemas::path(),
-                       "handoff": {"enum": ["vtu", "vtkhdf"]}}),
-                &["handoff"],
-            )
-        },
-        output_schema: out!("generate_channel"),
-        run: mesh::channel,
-    },
-    Tool {
         id: "grading.add",
-        version: 1,
+        version: 2,
         action: Action::WriteFiles,
-        summary: "Add a named size source to a duct partition (GRD-02, GRD-03): a datum object (`kind: datum`: point, segment, plane, box, slab, sphere, cylinder or cone with a `size` within `distance`, growing away at the build's rate) or a coordinate region (`kind: region`: box, slab or cylinder with a `size` inside), optionally in a new `frame`. The wall and the core follow min(own sizes, sources); the build report gives each source's achieved cell sizes.",
+        summary: "Add a named size source to the settings of `kofl mesh` (`size.sources`; GRD-02, GRD-03), starting from `settings` or from none: a datum object (`kind: datum`: point, segment, plane, box, slab, sphere, cylinder or cone with a `size` within `distance`, growing away at the build's rate) or a coordinate region (`kind: region`: box, slab or cylinder with a `size` inside), optionally in a new `frame`. Writes the new settings file `output`; `kofl mesh GEOMETRY OUT --settings output` builds with it. The wall and the core follow min(own sizes, sources); the build report gives each source's achieved cell sizes.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             let field = schemas::size_field();
             let sources = &field["properties"]["sources"]["items"]["oneOf"];
             schemas::input(
-                json!({"partition": schemas::path(), "output": schemas::path(),
+                json!({"settings": schemas::path(), "output": schemas::path(),
                        "source": {"oneOf": [sources[0], sources[1]]},
                        "frame": field["properties"]["frames"]["items"]}),
-                &["frame"],
+                &["settings", "frame"],
             )
         },
         output_schema: schemas::grading_result,
@@ -567,14 +465,14 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         id: "grading.remove",
-        version: 1,
+        version: 2,
         action: Action::WriteFiles,
-        summary: "Remove the size source `name` from a duct partition; frames no source uses any more go too.",
+        summary: "Remove the size source `name` from mesh settings, into the new settings file `output`; frames no source uses any more go too.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"partition": schemas::path(), "output": schemas::path(), "name": {"type": "string"}}),
+                json!({"settings": schemas::path(), "output": schemas::path(), "name": {"type": "string"}}),
                 &[],
             )
         },
@@ -583,26 +481,26 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         id: "grading.list",
-        version: 1,
+        version: 2,
         action: Action::Read,
-        summary: "List the size sources and frames of a duct partition.",
+        summary: "List the size sources and frames of mesh settings.",
         legacy_name: None,
         outputs: &[],
-        input_schema: || schemas::input(json!({"partition": schemas::path()}), &[]),
+        input_schema: || schemas::input(json!({"settings": schemas::path()}), &[]),
         output_schema: schemas::grading_listing,
         run: grading::list,
     },
     Tool {
         id: "shell.add",
-        version: 1,
+        version: 2,
         action: Action::WriteFiles,
-        summary: "Add a zero-thickness shell (baffle, plate, fin) to a duct partition (SHL-01): a planar convex `polygon` (corners counter-clockwise about the side `name`; it may reach past the wall), optionally its cell `size` and free-edge `edge_size`. Its two sides become the wall patches `<name>` and `<name>_back`. A repeated name, a bad polygon and a shell touching another are refused.",
+        summary: "Add a zero-thickness shell (baffle, plate, fin) to the settings of `kofl mesh` (`shells`; SHL-01), starting from `settings` or from none, into the new settings file `output`: a planar convex `polygon` (corners counter-clockwise about the side `name`; it may reach past the wall), optionally its cell `size` and free-edge `edge_size`. Its two sides become the wall patches `<name>` and `<name>_back`. A repeated name, a bad polygon and a shell touching another are refused.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"partition": schemas::path(), "output": schemas::path(), "shell": schemas::shell_config()}),
-                &[],
+                json!({"settings": schemas::path(), "output": schemas::path(), "shell": schemas::shell_config()}),
+                &["settings"],
             )
         },
         output_schema: schemas::shell_result,
@@ -610,14 +508,14 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         id: "shell.remove",
-        version: 1,
+        version: 2,
         action: Action::WriteFiles,
-        summary: "Remove the shell `name` from a duct partition.",
+        summary: "Remove the shell `name` from mesh settings, into the new settings file `output`.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"partition": schemas::path(), "output": schemas::path(), "name": {"type": "string"}}),
+                json!({"settings": schemas::path(), "output": schemas::path(), "name": {"type": "string"}}),
                 &[],
             )
         },
@@ -626,57 +524,19 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         id: "shell.list",
-        version: 1,
+        version: 2,
         action: Action::Read,
-        summary: "List the shells of a duct partition: name, sides, polygon, normal, area and sizes. With the partition's STL as `surface`, the default sizes are filled in as a build would choose them.",
+        summary: "List the shells of mesh settings: name, sides, polygon, normal, area and sizes. With the STL as `geometry` (and its `patches`, as `kofl mesh` takes them), the default sizes are filled in as `kofl mesh` would choose them.",
         legacy_name: None,
         outputs: &[],
         input_schema: || {
             schemas::input(
-                json!({"partition": schemas::path(), "surface": schemas::path()}),
-                &["surface"],
+                json!({"settings": schemas::path(), "geometry": schemas::path(), "patches": schemas::path()}),
+                &["geometry", "patches"],
             )
         },
         output_schema: schemas::shell_listing,
         run: shell::list,
-    },
-    Tool {
-        id: "mesh.setup_duct",
-        version: 1,
-        action: Action::WriteFiles,
-        summary: "Write the partition of a polyhedral duct for an STL and its patch map (one inlet, one outlet, walls): a Rust-built scaffold and wall layers sized from the smaller port radius, scaled by `size_factor` (smaller is finer). For `mesh.generate_duct` in polyhedral mode.",
-        legacy_name: None,
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
-                       "size_factor": {"type": "number", "exclusiveMinimum": 0},
-                       "layers": {"type": "integer", "minimum": 1},
-                       "first_thickness": {"type": "number", "exclusiveMinimum": 0},
-                       "growth": {"type": "number", "exclusiveMinimum": 0}}),
-                &["size_factor", "layers", "first_thickness", "growth"],
-            )
-        },
-        output_schema: schemas::duct_setup_result,
-        run: mesh::setup_duct,
-    },
-    Tool {
-        id: "mesh.generate_duct",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Generate and validate a partitioned STL bulk, wall-layer or polyhedral duct volume into a new directory. `handoff` picks the FoehnCraft file: the blocked binary foehncraft.vtkhdf (default) or foehncraft.vtu.",
-        legacy_name: Some("generate_duct"),
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"surface": schemas::path(), "patches": schemas::path(), "partition": schemas::path(),
-                       "mode": {"enum": ["bulk", "layered", "polyhedral"]}, "output": schemas::path(),
-                       "handoff": {"enum": ["vtu", "vtkhdf"]}}),
-                &["handoff"],
-            )
-        },
-        output_schema: out!("generate_duct"),
-        run: mesh::duct,
     },
     Tool {
         id: "mesh.check",
@@ -749,23 +609,6 @@ pub static TOOLS: &[Tool] = &[
         input_schema: || schemas::input(json!({"topology": schemas::path()}), &[]),
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with `check`"}),
         run: block::check,
-    },
-    Tool {
-        id: "block.grid",
-        version: 1,
-        action: Action::StartBuild,
-        summary: "Build a block-structured hexahedral mesh from a topology (BS-09): `algorithm` `{\"kind\": \"tfi\"}` (default, transfinite interpolation) or `{\"kind\": \"elliptic\"}` (TFI, then Thompson–Thames–Mastin smoothing of every node off the boundary, across block faces, with orthogonality and first-spacing control at wall patches unless `wall_orthogonality` is false; `wall_sliding: true` lets the wall nodes slide along curved walls (section contours, cylinder and torus surfaces), corners sharper than 30° fixed). Validate it (positive corner Jacobians, conservation, conforming closed cells, BS-13) and write `volume.vtu`, `mesh.msh` (MSH 4.1), `foehncraft.vtu`, `report.json` and `mesh-evidence.json` (with each block's cell range) into a new directory (BS-14).",
-        legacy_name: None,
-        outputs: &["output"],
-        input_schema: || {
-            schemas::input(
-                json!({"topology": schemas::path(), "output": schemas::path(),
-                       "algorithm": schemas::block_algorithm()}),
-                &["algorithm"],
-            )
-        },
-        output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the `koflcraft.block-report`"}),
-        run: block::grid,
     },
     Tool {
         id: "block.list",

@@ -429,10 +429,10 @@ Claude Code adds the server for the current folder only.
 |---|---|
 | Install on macOS, Linux and Windows | [docs/install.md](docs/install.md) |
 | Requirements, decisions and status | [docs/requirements.md](docs/requirements.md) |
-| Box meshing, CLI and MCP | [docs/m1-usage.md](docs/m1-usage.md) |
-| STL input | [docs/m2-stl.md](docs/m2-stl.md) |
-| Block and pipe meshes with wall layers | [docs/analytic-development.md](docs/analytic-development.md) |
-| Nonconvex ducts with exposed prism layers | [docs/nonconvex-duct.md](docs/nonconvex-duct.md) |
+| `kofl mesh`, the one meshing command, and its settings | [docs/mesh.md](docs/mesh.md) |
+| Box meshing (the M1 reference), CLI and MCP | [docs/m1-usage.md](docs/m1-usage.md) |
+| STL input, size sources and boundary patches | [docs/m2-stl.md](docs/m2-stl.md) |
+| The polyhedral mesher: nonconvex STL volumes and wall layers | [docs/nonconvex-duct.md](docs/nonconvex-duct.md) |
 | Block-structured meshes (templates, smoothing, edit tools) | [docs/block-mesher.md](docs/block-mesher.md) |
 | Examples with pictures, recipes, engineering applications | [docs/gallery.md](docs/gallery.md), [docs/recipes.md](docs/recipes.md), [docs/applications.md](docs/applications.md) |
 | Recorded chats with an AI assistant over MCP | [docs/chats.md](docs/chats.md) |

@@ -1,37 +1,30 @@
-# M2 convex STL meshing
+# STL input, size sources and boundary patches
 
-The STL workflow accepts a single connected, closed convex shell in ASCII or binary STL. It uses the facet vertex order to determine winding and welds vertices with exactly identical coordinates. The mesher uses the original boundary triangles as clipping faces, so patch divisions on the same plane are preserved.
+`kofl mesh` reads a single connected, closed shell in ASCII or binary STL,
+convex or not ([mesh.md](mesh.md)). The importer uses the facet vertex
+order to determine winding, welds vertices with exactly identical
+coordinates, and checks shell connectivity, winding and positive signed
+volume. This page describes the patch names an STL brings, the size
+sources and the `patch.*` tools that name the boundary.
 
-## Generate a mesh
+The convex STL mesher of milestone M2 (`generate-stl`, `inspect-stl`, the
+MCP tools `generate_stl_mesh` and `inspect_stl_domain`) went with the one
+meshing command (AG-22, 2026-11-30): `kofl mesh` meshes every STL with the
+polyhedral mesher ([nonconvex-duct.md](nonconvex-duct.md)).
 
-```sh
-cargo build --locked -p mesh-cli -p mesh-mcp
-mkdir -p mesh-output
-target/debug/mesh-cli inspect-stl test-fixtures/unit-box.stl test-fixtures/stl-sites.json
-target/debug/mesh-cli generate-stl test-fixtures/unit-box.stl test-fixtures/stl-sites.json mesh-output/stl-box.mesh.json
-target/debug/mesh-cli check mesh-output/stl-box.mesh.json
-target/debug/mesh-cli report mesh-output/stl-box.mesh.json
-target/debug/mesh-cli export mesh-output/stl-box.mesh.json vtu mesh-output/stl-box.vtu
-target/debug/mesh-cli export mesh-output/stl-box.mesh.json gmsh mesh-output/stl-box.msh
-```
+## Patch names from the STL
 
-Use `test-fixtures/skewed-box.stl` with a new artifact name to exercise angled boundary faces. VTU retains the original polyhedral cells. Gmsh exports a conforming tetrahedral subdivision and preserves the named boundary patches as physical groups.
+ASCII `solid` labels supply patch names. Binary facets and unnamed ASCII solids default to `surface`. To supply or override them, make a patch map with the `patch.*` tools ([below](#boundary-patches)).
 
-## Sites and patch names
+## Size sources
 
-The [STL configuration](../test-fixtures/stl-sites.json) has `schema_version: 1`, an ordered `sites` array, and optional `fixture_id` and `seed`. All sites must lie inside the actual surface. The inspection report gives surface bounds, enclosed volume, triangle and vertex counts, and area by named patch.
-
-ASCII `solid` labels supply patch names. Binary facets and unnamed ASCII solids default to `surface`. To supply or override labels, set `facet_patches` to an array with one name per triangle in file order. Adjacent triangles can share a name or belong to different surface patches. Use nonempty names without quotes or control characters.
-
-STL artifacts use schema version 2 and embed the indexed shell and patch table. The artifact's SHA-256 input and config digests cover this surface. Checks and exports revalidate the stored shell and mesh directly, so they can run after the source STL has moved. The box workflow uses schema version 1.
-
-## Size control
-
-Instead of `sites`, a config can give a `size_field` that places them ([example](../test-fixtures/stl-size-field.json)); give one or the other. The size h is the edge of the equivalent cube, cbrt(cell volume).
-
-```sh
-target/debug/kofl generate-stl test-fixtures/unit-box.stl test-fixtures/stl-size-field.json mesh-output/stl-graded.mesh.json
-```
+`kofl mesh` takes datum objects and coordinate regions in `size.sources`
+(and their frames in `size.frames`), as `grading.add` writes them
+([mesh.md](mesh.md#editing-the-settings-with-tools)); the polyhedral
+mesher sizes its wall itself and refuses the derived kinds below
+(curvature, gap, feature edges). The rest of this section describes the
+size field as the convex STL mesher used it ([example](../test-fixtures/stl-size-field.json)): the sources are the same,
+the field's limits and the derived kinds were its own. The size h is the edge of the equivalent cube, cbrt(cell volume).
 
 | Field | Meaning |
 |---|---|
@@ -98,11 +91,10 @@ target/debug/kofl --journal mesh-output/patches.jsonl call patch.init --input in
 target/debug/kofl --journal mesh-output/patches.jsonl call patch.select_plane --input inlet.json
 target/debug/kofl --journal mesh-output/patches.jsonl call patch.merge --input walls.json
 target/debug/kofl --journal mesh-output/patches.jsonl call patch.list --input list.json
-target/debug/kofl generate-stl test-fixtures/unit-box.stl test-fixtures/stl-sites.json mesh-output/patched.mesh.json --patches mesh-output/p2.json
-target/debug/kofl export mesh-output/patched.mesh.json openfoam mesh-output/patched-foam
+target/debug/kofl mesh test-fixtures/unit-box.stl mesh-output/patched --patches mesh-output/p2.json
 ```
 
-`kofl run --script mesh-output/patches.jsonl` replays the steps. With `--patches` (tools: `patches`), `generate-stl` and `inspect-stl` take the names from the map instead of the solids, and the map's roles are saved with the artifact and used by every export; `facet_patches` and a map cannot be combined. Over MCP the patch tools accept up to 200,000 facets (`max_patch_facets`). The method and its checks are in [research/m2-patch-tools.md](../research/m2-patch-tools.md).
+`kofl run --script mesh-output/patches.jsonl` replays the steps. With `--patches` (tool `mesh.build`: `patches`), `kofl mesh` takes the names and roles from the map instead of the solids, and every file it writes carries them; every patch needs a role. Over MCP the patch tools accept up to 200,000 facets (`max_patch_facets`). The method and its checks are in [research/m2-patch-tools.md](../research/m2-patch-tools.md).
 
 ## MCP
 
@@ -110,16 +102,13 @@ Launch the server with read and write roots as in the [M1 workflow](m1-usage.md)
 
 | Tool | Arguments |
 |---|---|
-| `inspect_stl_domain` | `surface` filename and inline STL `config`; with a size field it reports the seed count as `site_count` |
-| `generate_stl_mesh` | `surface` filename, inline STL `config`, new `artifact` filename, optional `patches` map |
+| `mesh.build` | `geometry` (the STL), new `output` directory, optional `patches` map and `settings` ([mesh.md](mesh.md#from-an-assistant)) |
 | `patch.*` | `surface`, `patches` and new `output` filenames and the operation's fields ([tools](tools.md)) |
 
-Reuse `check_mesh`, `mesh_report`, and `export_mesh` with the generated artifact. To chain patch calls over MCP, make the write root a read root too, so a call can read the map the previous one wrote. The MCP server limits this prototype to 2,048 STL facets and 20,000 sites per job. The CLI uses the same engine and accepts the STL path as an explicit argument.
+To chain patch calls over MCP, make the write root a read root too, so a call can read the map the previous one wrote. The CLI uses the same engine and accepts the STL path as an explicit argument.
 
 ## Verification
 
 `cargo test --release --locked -p mesh-engine --test patches` checks the patch tools against the Manifold ports recorded by hand, the exact evidence on the boxes, the map checks and the names and roles in every export. `cargo test --release --locked -p mesh-engine --test size_field` builds graded meshes on both fixtures and checks the achieved sizes, determinism, the estimate and the evidence digest. `cargo test --locked --test stl_workflow` compares each unit-box STL cell with the analytic reference, checks boundary patch areas, verifies binary STL with explicit labels, and exercises the skewed fixture plus malformed surfaces. `cargo m1 --require-gmsh` includes these tests in the workspace regression suite.
 
-The Rust `import_closed_stl` entry point also checks shell connectivity, winding, and positive signed volume for nonconvex test surfaces. The [Manifold pipe-and-box case](../test-fixtures/manifold/README.md) uses it to verify its inlet, outlet, and wall labels before convexity enters the volume meshing path.
-
-The [partitioned nonconvex workflow](nonconvex-duct.md) accepts the elbow and Manifold fixtures and exports bulk or layered volume meshes.
+The [Manifold pipe-and-box case](../test-fixtures/manifold/README.md) checks its inlet, outlet and wall labels through the same import.

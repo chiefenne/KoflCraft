@@ -57,12 +57,10 @@ not exist yet.
    `mesh.msh` (Gmsh MSH 4.1) and `--handoff vtu` writes `foehncraft.vtu`
    instead. The grid is elliptic with wall sliding unless `mesher.block` in
    the settings names another algorithm. A grid with a non-positive corner
-   Jacobian, a gap or a volume error is refused, never written.
-
-   `kofl call block.grid` with `{"topology": "naca2412.json", "output":
-   "naca2412-mesh", "algorithm": {"kind": "elliptic", "wall_sliding":
-   true}}` builds the same files, with every viewer file, until it is
-   retired in favour of `kofl mesh`.
+   Jacobian, a gap or a volume error is refused, never written. A
+   topology without a wall patch gets the elliptic grid without the wall
+   terms (nothing to keep the spacing at or slide along), and the result
+   says so.
 
 ## Templates
 
@@ -90,8 +88,7 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
 ## Grid algorithms
 
 `kofl mesh` takes the algorithm from `mesher.block` in its settings
-(default `{"kind": "elliptic", "wall_sliding": true}`), `block.grid` from
-its `algorithm` (default TFI).
+(default `{"kind": "elliptic", "wall_sliding": true}`).
 
 - `{"kind": "tfi"}`: transfinite interpolation of faces and
   blocks from the edge curves and laws.

@@ -97,7 +97,6 @@ Usage: [docs/mesh.md](docs/mesh.md) (`kofl mesh`, the one meshing command),
 [docs/m2-stl.md](docs/m2-stl.md),
 [docs/foehncraft.md](docs/foehncraft.md),
 [docs/tools.md](docs/tools.md),
-[docs/analytic-development.md](docs/analytic-development.md),
 [docs/nonconvex-duct.md](docs/nonconvex-duct.md).
 
 Checks to run before a pull request:
