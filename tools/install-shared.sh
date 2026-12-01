@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
 # Shared (system-wide) install on Linux, for example as root under
-# /opt/KoflCraft/<version>/, so that every user of the machine (or every
+# /opt/foehncraft/KoflCraft/<version>/, so that every user of the machine (or every
 # machine that mounts the folder) runs the same release.
 #
-#   /opt/KoflCraft/0.2.0/bin/        the programs
-#   /opt/KoflCraft/0.2.0/venv/       Python with the pip gmsh (--python venv)
-#   /opt/KoflCraft/0.2.0/src/        the source tree (--with-source)
-#   /opt/KoflCraft/0.2.0/env.sh      for bash/zsh users: source it
-#   /opt/KoflCraft/0.2.0/env.csh     for csh/tcsh users: source it
-#   /opt/KoflCraft/modulefiles/koflcraft/0.2.0   module file (Environment Modules, Lmod)
-#   /opt/KoflCraft/current -> 0.2.0  the default version
-#   /opt/KoflCraft/use.sh            defines koflcraft-use (bash, zsh)
+#   /opt/foehncraft/KoflCraft/0.2.0/bin/        the programs
+#   /opt/foehncraft/KoflCraft/0.2.0/venv/       Python with the pip gmsh (--python venv)
+#   /opt/foehncraft/KoflCraft/0.2.0/src/        the source tree (--with-source)
+#   /opt/foehncraft/KoflCraft/0.2.0/env.sh      for bash/zsh users: source it
+#   /opt/foehncraft/KoflCraft/0.2.0/env.csh     for csh/tcsh users: source it
+#   /opt/foehncraft/KoflCraft/modulefiles/koflcraft/0.2.0   module file (Environment Modules, Lmod)
+#   /opt/foehncraft/KoflCraft/current -> 0.2.0  the default version
+#   /opt/foehncraft/KoflCraft/use.sh            defines koflcraft-use (bash, zsh)
 #
 # Several versions live side by side (0.1.0/, 0.2.0/, ...). Users switch in
-# their shell with `koflcraft-use 0.1.0` (after `source /opt/KoflCraft/use.sh`)
+# their shell with `koflcraft-use 0.1.0` (after `source /opt/foehncraft/KoflCraft/use.sh`)
 # or `module load koflcraft/0.1.0`; `koflcraft-use` alone lists them. The
 # admin moves the default with `install-shared.sh --activate 0.1.0`.
 #
 # Usage (see docs/install.md, "Shared install on Linux"):
 #   sudo bash install-shared.sh                       # latest release, binaries, venv
-#   sudo bash install-shared.sh --version 0.2.0 --prefix /opt/KoflCraft
+#   sudo bash install-shared.sh --version 0.2.0 --prefix /opt/foehncraft/KoflCraft
 #   sudo bash install-shared.sh --python system       # distribution packages, no pip
 #   sudo bash install-shared.sh --build               # build from source (cargo on PATH)
 #   sudo bash install-shared.sh --activate 0.1.0      # make 0.1.0 the default
@@ -32,7 +32,7 @@ set -euo pipefail
 
 # ---- per-project settings ---------------------------------------------------
 NAME=koflcraft                       # archive and module name
-TITLE=KoflCraft                      # folder name under /opt
+TITLE=KoflCraft                      # folder name under /opt/foehncraft
 REPO=chiefenne/KoflCraft
 CHECK="kofl commands"                # smoke test after the install
 BUILD_PATHS="crates/mesh-cli crates/mesh-mcp"  # cargo install --path ... for --build
@@ -53,7 +53,10 @@ DNF_RUNTIME=""
 # ----------------------------------------------------------------------------
 
 VERSION=latest
-PREFIX="/opt/$TITLE"
+PREFIX="/opt/foehncraft/$TITLE"
+GROUP=""
+DIR_MODE=""
+FILE_MODE=""
 PYTHON_MODE="$PY_DEFAULT"
 PYTHON_EXE=python3
 WITH_SOURCE=0
@@ -73,7 +76,7 @@ usage() {
   cat <<EOF
 Options:
   --version V         release to install, e.g. 1.2.0 or v1.2.0 (default: latest)
-  --prefix DIR        install root (default: /opt/$TITLE)
+  --prefix DIR        install root (default: /opt/foehncraft/$TITLE)
   --python MODE       venv | system | none (default: $PY_DEFAULT)
                         venv:   DIR/<version>/venv with pip: $PIP_PACKAGES
                         system: distribution packages (apt or dnf), never pip
@@ -94,6 +97,10 @@ Options:
   --list              only list the installed versions
   --no-system-deps    do not run apt-get/dnf (only print what is missing)
   --force             replace an existing DIR/<version>
+  --group G           who may read: only the group G (folders 750, files 640, owned by G)
+  --dir-mode MODE     octal mode of folders (default 755; with --group 750)
+  --file-mode MODE    octal mode of files (default 644; with --group 640); programs
+                      get the execute bits that fit. No write for others, whatever your umask
   --dry-run           print the steps, change nothing
   -h, --help          this text
 EOF
@@ -116,6 +123,9 @@ while [ $# -gt 0 ]; do
     --list) ACTION=list; shift ;;
     --no-system-deps) SYSTEM_DEPS=0; shift ;;
     --force) FORCE=1; shift ;;
+    --group) GROUP="${2:?}"; shift 2 ;;
+    --dir-mode) DIR_MODE="${2:?}"; shift 2 ;;
+    --file-mode) FILE_MODE="${2:?}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "install-shared: unknown option $1 (see --help)" >&2; exit 2 ;;
@@ -135,6 +145,43 @@ run() {
 need() { command -v "$1" >/dev/null 2>&1 || { echo "install-shared: '$1' not found" >&2; exit 1; }; }
 
 umask 022
+
+# ---- who may read the install (never the umask of the one who runs this) ----
+if [ -n "$GROUP" ]; then
+  : "${DIR_MODE:=750}" "${FILE_MODE:=640}"
+  getent group "$GROUP" >/dev/null || { echo "install-shared: group '$GROUP' does not exist" >&2; exit 2; }
+else
+  : "${DIR_MODE:=755}" "${FILE_MODE:=644}"
+fi
+for _m in "$DIR_MODE" "$FILE_MODE"; do
+  case "$_m" in [0-7][0-7][0-7]|0[0-7][0-7][0-7]) ;; *)
+    echo "install-shared: '$_m' is not an octal mode such as 755" >&2; exit 2 ;;
+  esac
+  [ $(( 8#$_m & 2 )) -eq 0 ] || { echo "install-shared: mode $_m lets every user write; remove the last write bit" >&2; exit 2; }
+done
+[ $(( 8#$DIR_MODE & 448 )) -eq 448 ] || { echo "install-shared: folder mode $DIR_MODE locks out the owner (needs 700)" >&2; exit 2; }
+[ $(( 8#$FILE_MODE & 384 )) -eq 384 ] || { echo "install-shared: file mode $FILE_MODE locks out the owner (needs 600)" >&2; exit 2; }
+EXEC_MODE="$(printf '%o' $(( 8#$FILE_MODE | ((8#$FILE_MODE & 292) >> 2) )))"
+
+# fix_perms PATH...: folders DIR_MODE, programs EXEC_MODE, other files FILE_MODE,
+# the group if one is given (links are left alone)
+fix_perms() {
+  local p
+  for p in "$@"; do
+    run find "$p" -type d -exec chmod "$DIR_MODE" {} +
+    run find "$p" -type f -perm /u+x -exec chmod "$EXEC_MODE" {} +
+    run find "$p" -type f '!' -perm /u+x -exec chmod "$FILE_MODE" {} +
+    [ -z "$GROUP" ] || run chgrp -R -h "$GROUP" "$p"
+  done
+}
+# the suite folder and the product folder themselves, not what is in them
+fix_top() {
+  local p
+  for p in "$@"; do
+    run chmod "$DIR_MODE" "$p"
+    [ -z "$GROUP" ] || run chgrp -h "$GROUP" "$p"
+  done
+}
 
 list_versions() {
   local cur="" d v
@@ -224,7 +271,7 @@ if [ "$BUILD" = 1 ]; then
       run curl -fsSL --proto '=https' --tlsv1.2 -o "$WORK/rustup-init.sh" https://sh.rustup.rs
       run sh "$WORK/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain stable
       export PATH="$CARGO_HOME/bin:$PATH"
-      run chmod -R a+rX "$PREFIX/rust"
+      fix_perms "$PREFIX/rust"
     else
       echo "install-shared: cargo not found. Add --install-rust (Rust into $PREFIX/rust) or" >&2
       echo "  install Rust yourself (docs/install.md, 'Build from source into /opt')." >&2
@@ -428,7 +475,9 @@ if [ "$SET_CURRENT" = 1 ] || [ ! -e "$PREFIX/current" ]; then
   set_default "$VERSION"
 fi
 
-run chmod -R a+rX "$DEST" "$PREFIX/modulefiles" "$PREFIX/use.sh"
+fix_perms "$DEST" "$PREFIX/modulefiles" "$PREFIX/use.sh"
+fix_top "$PREFIX"
+[ "$(dirname "$PREFIX")" != /opt/foehncraft ] || fix_top /opt/foehncraft
 
 # ---- check ------------------------------------------------------------------
 say "check: $CHECK"

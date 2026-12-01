@@ -139,13 +139,24 @@ $env:FOEHN="$HOME\Foehncraft\target\release\foehn.exe"; cargo m1 --require-gmsh 
 
 ## Shared install on Linux
 
+Since December 2026 the default is the suite folder `/opt/foehncraft/KoflCraft`
+(the three programs side by side under `/opt/foehncraft`, the same as Kraxn's
+system install). An install made earlier below `/opt/KoflCraft` keeps working:
+give `--prefix /opt/KoflCraft` to add or switch versions there.
+
+Who may read the install: the script sets the modes itself, so your `umask`
+(0007, say) does not matter. Default: folders 755, files 644, programs 755.
+`--group cfd` limits it to one group (750/640, owned by `cfd`);
+`--dir-mode` and `--file-mode` give your own octal modes. Modes any user
+could write, and modes that lock you out, are refused.
+
 For a machine (or several that mount the same folder) where an
-administrator installs KoflCraft once, as root, under `/opt/KoflCraft/<version>/`, and
+administrator installs KoflCraft once, as root, under `/opt/foehncraft/KoflCraft/<version>/`, and
 every user runs it. Several versions stay installed side by side; each user
 picks one. The layout is the same as for Foehncraft:
 
 ```
-/opt/KoflCraft/
+/opt/foehncraft/KoflCraft/
   0.2.0/bin/                 kofl, mesh-mcp
   0.2.0/venv/                Python with the pip `gmsh` (a `gmsh` command for `--require-gmsh`)
   0.2.0/src/                 the source tree of v0.2.0, optional
@@ -210,9 +221,9 @@ bash install-shared.sh --version 0.2.0 --build --install-rust --native
 Fedora, RHEL, Rocky and Alma: `dnf install gcc make git curl python3`, then the same.
 
 - `--build` clones the tag into `<version>/src/` and runs
-  `cargo install --locked --root /opt/KoflCraft/<version>` for each program; the
+  `cargo install --locked --root /opt/foehncraft/KoflCraft/<version>` for each program; the
   build files go to a temporary folder that is removed at the end.
-- `--install-rust` installs Rust system-wide into `/opt/KoflCraft/rust`
+- `--install-rust` installs Rust system-wide into `/opt/foehncraft/KoflCraft/rust`
   (`RUSTUP_HOME` and `CARGO_HOME` there) when no `cargo` is on `PATH`;
   users never need it.
 - `--native` optimises for the build machine's CPU (`-C target-cpu=native`);
@@ -223,15 +234,15 @@ Fedora, RHEL, Rocky and Alma: `dnf install gcc make git curl python3`, then the 
 Users switch in their shell:
 
 ```
-source /opt/KoflCraft/use.sh        # once per shell, or at login
+source /opt/foehncraft/KoflCraft/use.sh        # once per shell, or at login
 koflcraft-use                       # list: 0.1.0, 0.2.0 (default) (active)
 koflcraft-use 0.1.0                 # this shell now runs 0.1.0
 koflcraft-use default               # back to the default
 ```
 
-or with Environment Modules or Lmod: `module use /opt/KoflCraft/modulefiles`,
+or with Environment Modules or Lmod: `module use /opt/foehncraft/KoflCraft/modulefiles`,
 `module load koflcraft/0.1.0`, `module switch koflcraft/0.2.0`. csh and tcsh:
-`source /opt/KoflCraft/0.1.0/env.csh`.
+`source /opt/foehncraft/KoflCraft/0.1.0/env.csh`.
 
 The administrator, as root:
 
@@ -239,11 +250,11 @@ The administrator, as root:
 bash install-shared.sh --version 0.2.0 --no-current      # next to the others, default unchanged
 bash install-shared.sh --list                           # installed versions
 bash install-shared.sh --activate 0.2.0                   # make 0.2.0 the default
-ln -s /opt/KoflCraft/use.sh /etc/profile.d/koflcraft.sh             # default version on at every login
+ln -s /opt/foehncraft/KoflCraft/use.sh /etc/profile.d/koflcraft.sh             # default version on at every login
 ```
 
-A version is removed by deleting `/opt/KoflCraft/<version>` and
-`/opt/KoflCraft/modulefiles/koflcraft/<version>`.
+A version is removed by deleting `/opt/foehncraft/KoflCraft/<version>` and
+`/opt/foehncraft/KoflCraft/modulefiles/koflcraft/<version>`.
 
 ## Update
 
