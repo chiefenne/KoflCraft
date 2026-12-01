@@ -82,11 +82,39 @@ the outlet pressure and the fluid left to fill in.
 </p>
 
 <sub>The transcript, with the thing the tools could not do yet (the
-baffle in `case.toml`), and three more chats (a NACA 2412 C-grid for y+
+baffle in `case.toml`), and more chats (a NACA 2412 C-grid for y+
 about 1, the Manifold with hexahedra in its pipes, the seven-tube furnace
 over the server's limits with the engineer's approval):
 [docs/chats.md](docs/chats.md). Connect your own assistant:
 [below](#connect-an-ai-assistant-claude-chatgpt-others).</sub>
+
+## From one sentence to a hex-dominant heat exchanger
+
+> *"Mesh the shell side of the heat exchanger with hexahedra wherever
+> possible and the rest with polyhedra. Make 4 mesh boundary layers, and
+> make an image with a slice through one opening."*
+
+The same kind of chat, on a real part: the air side of a shell-and-tube
+heat exchanger, seven tubes and three baffles, 259,086 triangles. The
+assistant found the two nozzles (`patch.detect_ports`), named them, wrote
+the mesh settings with four layers and let `mesh.build` plan first: a swept
+O-grid in each nozzle, polyhedra in the baffled core. The STL was over the
+server's limits, so each build waited for the engineer's approval in the
+chat. The result: **227,796 cells, 2,112 hexahedra in the nozzles joined
+conformally to the polyhedra, 4 layers, 0 inverted faces, in 96 s**. The
+assistant also said where the mesh is weakest: in the polyhedral core
+(88.3° non-orthogonality), not at the joins (48.9°).
+
+<p align="center">
+  <a href="docs/chats.md#heat-exchanger"><img src="docs/figures/chats/chat_heat_exchanger.jpg" alt="Left: a flat cut through the air side of the heat exchanger at the height of the two nozzles: hexahedra in both nozzles, polyhedra around the tubes and in the baffled core. Right: a slice across the air inlet nozzle: an O-grid of hexahedra with a square block in the middle and four thin layers along the round wall." width="800" height="439"></a>
+</p>
+
+<sub>Pictured with [MurmelCraft](https://github.com/chiefenne/MurmelCraft).
+The transcript, with the refused build over the limits and a coarser STL
+whose join failed (an open gap):
+[docs/chats.md](docs/chats.md#heat-exchanger); the journal and settings to
+replay it are in
+[examples/agent/heat-exchanger-shell](examples/agent/heat-exchanger-shell/).</sub>
 
 ## What it is for
 
