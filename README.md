@@ -215,7 +215,7 @@ the Mac Apple's Command Line Tools).
    - **Windows:** double-click the `.exe`. When SmartScreen says
      "Windows protected your PC", click **More info** ▸ **Run anyway**.
    - **Linux:** in a terminal,
-     `tar xzf kraxn-*-linux-*.tar.gz && ./kraxn-*/kraxn`. On a desktop
+     `tar xzf kraxn-*linux*.tar.gz && ./kraxn-*/kraxn`. On a desktop
      the window opens; over SSH or on a server Kraxn asks the same
      questions in the terminal.
 
