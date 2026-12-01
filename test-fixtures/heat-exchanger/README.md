@@ -11,10 +11,9 @@ decision 2026-11-23). Both files are stored byte for byte.
 
 [`shell_side.stl`](shell_side.stl) is the air side cut out of the open file with
 [make_shell_side.py](../../examples/gallery/applications/heat-exchanger/make_shell_side.py)
-(`python3 make_shell_side.py SHELL_TUBE_HX.step shell_side.stl 2.0`, facet size 2 mm):
-147,650 triangles, 1,168,967 mm³ (Gmsh: 1,166,661), a binary STL of 7.4 MB. It is the
-geometry of [chat 5](../../docs/chats.md#heat-exchanger); the gallery entry cuts its own
-finer copy (1.5 mm).
+(`python3 make_shell_side.py SHELL_TUBE_HX.step shell_side.stl`, facet size 1.5 mm, the
+gallery's): 259,086 triangles, 1,167,972 mm³ (Gmsh: 1,166,661), stored as a binary STL
+of 13 MB. It is the geometry of [chat 5](../../docs/chats.md#heat-exchanger).
 
 Both variants must give the same domains and port patches. Version 2
 (2026-11-23) replaces the version 1 file of the same day, which had Fusion's

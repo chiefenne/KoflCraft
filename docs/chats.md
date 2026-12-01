@@ -152,48 +152,48 @@ this one build only.*
 ## 5. The heat exchanger's shell side: hexahedra where possible
 
 > *"Mesh the shell side of the heat exchanger with hexahedra wherever
-> possible and the rest with polyhedra. Make 4 mesh boundary layers, max
-> aspect ratio 4 at the openings, and make an image with a slice through
-> one opening."*
+> possible and the rest with polyhedra. Make 4 mesh boundary layers, and
+> make an image with a slice through one opening."*
 
 The STL is the air side of the [heat exchanger](../test-fixtures/heat-exchanger/README.md)
-(147,650 triangles, 7.4 MB binary, in mm): the empty space between the
-tube sheets, around seven tubes and through three baffles, with two nozzles
-along x. KoflCraft does not read STEP yet, so
+(259,086 triangles, 13 MB binary, in mm): the empty space between the tube
+sheets, around seven tubes and through three baffles, with a nozzle at each
+end along x. KoflCraft does not read STEP yet, so
 [shell_side.stl](../test-fixtures/heat-exchanger/shell_side.stl) was cut
 from the STEP file with
 [make_shell_side.py](../examples/gallery/applications/heat-exchanger/make_shell_side.py)
-at a facet size of 2 mm (`python3 make_shell_side.py SHELL_TUBE_HX.step shell_side.stl 2.0`),
-which keeps it below the server's 8 MiB read limit. The picture was made in
-[MurmelCraft](https://github.com/chiefenne/MurmelCraft) (a clip through
-the air inlet at x = −85 mm).
+(as in [application A1](applications.md#heat-exchanger)). Like the furnace,
+it is over the server's limits for reading (8 MiB) and for patch tools
+(200,000 facets), so the engineer started the server with a policy that
+raises both ([kofl-mcp.toml](../examples/agent/heat-exchanger-shell/kofl-mcp.toml)).
+The picture was made in [MurmelCraft](https://github.com/chiefenne/MurmelCraft).
 
-<img src="figures/chats/chat_heat_exchanger.jpg" alt="A slice across the air inlet nozzle, coloured by cell type: four thin layers of prisms along the round wall, polyhedra of different sizes in the core." width="720" height="600">
+<img src="figures/chats/chat_heat_exchanger.jpg" alt="Left: a flat cut through the air side of the heat exchanger at the height of the two nozzles: hexahedra in both nozzles, polyhedra around the tubes and in the baffled core. Right: a slice across the air inlet nozzle: an O-grid of hexahedra with a square block in the middle and four thin layers along the round wall." width="1200" height="659">
 
 | # | Calls | What came back |
 |---|---|---|
 | 1 | `patch.detect_ports` | the two nozzle ends, round, radius 14.98, area 704.84 each, at x = −100 and x = +100 (score 0.9986; the next candidate 0.24) → `ports.json` |
 | 2–3 | `patch.rename` ×2 | `air_inlet` (x = −100) and `air_outlet` (x = +100) → `patches.json`; which is inlet and which outlet is a guess the engineer confirms |
-| — | (file edit) | the assistant wrote `settings.json`: `"layers": {"count": 4, "first_height": 0.192, "growth": 1.4}`, `"mesher": {"default": "auto"}`, and the sizes of the [heat-exchanger gallery entry](applications.md#heat-exchanger) |
-| 4 | `mesh.build` with `plan` | **refused** (`TOOL010`): *"over the MCP limits … mcp accepts at most 100000 source facets, got 147650"*; the server asked, and without an answer the build is refused |
-| 5 | `mesh.build` with `plan`, approved | 56 s, the plan only: two sweeps, one in each nozzle (960 and 880 hexahedra, 3.9 % of the volume each); the baffled core is an obstacle (89.8 %) and three small remainders, all polyhedral |
-| 6 | `mesh.build` with `plan/settings.json`, approved | 172 s: **the join failed and the build fell back to polyhedra everywhere**, and the result says so: `mesher.made` is `polyhedral everywhere`, `mesher.why` is *"cell 980 is not closed (\|Σ n dS\| = 1.66e-1)"* (a hexahedron at the outlet nozzle's cut). The mesh is valid: **239,080 cells**, 4 layers (0.192, 0.269, 0.376 and 0.527 mm), 0 inverted faces, volume 0.04 % above the STL, patch areas within 0.2 % |
+| — | (file edit) | the assistant wrote `settings.json`: `"layers": {"count": 4, "first_height": 0.192, "growth": 1.4}`, `"mesher": {"default": "auto"}`, and the sizes of the [gallery entry](applications.md#heat-exchanger) |
+| 4 | `mesh.build` with `plan` | **refused** (`TOOL010`): *"over the MCP limits … mcp accepts at most 100000 source facets, got 259086"*; the server asked, and without an answer the build is refused |
+| 5 | `mesh.build` with `plan`, approved | 28 s, the plan only: two sweeps, one in each nozzle (960 and 1,152 hexahedra, 3.6 % and 4.0 % of the volume); the baffled core is an obstacle (90.2 %) and two small remainders, all polyhedral. `plan/settings.json` holds the plan |
+| 6 | `mesh.build` with `plan/settings.json`, approved | 96 s: **227,796 cells**, 2,112 hexahedra in the nozzles (min scaled Jacobian 0.71) and 225,684 polyhedra in the rest, joined at the two cuts; 4 layers (0.192 mm first, growth 1.4); 0 inverted faces, closure 3.1·10⁻¹⁴, volume 0.06 % above the STL's. Non-orthogonality: 16.0° between hexahedra, 48.9° at the cuts (none above 70°), 88.3° between polyhedra (1,217 faces above 70°) |
 
-The assistant's answer: *the mesh is in `mesh/`, 239,080 cells with four
-wall layers, but without hexahedra: `--mesher auto` planned hexahedra in the
-two nozzles and then could not join them to the polyhedra at the outlet's
-cut, so it meshed everything with polyhedra (the reason is in
-`report.json`, `mesher.why`). The slice through the air inlet shows the
-four layers and the polyhedra. I could not honour "max aspect ratio 4 at
-the openings": a model with one inlet and one outlet has no layers on its
-openings, and there is no aspect ratio setting; the wall layers run into
-the opening rim. A model with several openings or a symmetry plane has
-`layers.openings` (count, first height, growth).*
+The assistant's answer: *one conformal mesh in `mesh/` (`foehncraft.vtkhdf`
+for FoehnCraft): swept O-grids in the two nozzles with four wall layers,
+polyhedra in the rest. The slice across the air inlet is the right-hand
+picture. The worst cells are in the polyhedral core (88.3°), not at the
+joins (48.9°). The sweeps name the openings `inlet` and `outlet` in this
+mesh; rename them in `patches.json` if your case file needs `air_inlet` and
+`air_outlet`. The mesh is at the level `coarse`, a first look.*
 
-The failed join is a known gap, not a slip of the chat: one node of the
-polyhedral cap at that cut lies 0.059 mm from its swept node, far beyond
-the weld tolerance (1e-8 of the diameter), so the cap face does not meet the
-hexahedron's edge. The inlet nozzle's cut joins.
+**A caution found while recording.** The same chat with a coarser STL
+(`make_shell_side.py ... 2.0`, 147,650 facets) and four layers did not
+give hexahedra: `--mesher auto` fell back to polyhedra everywhere and said
+why (`mesher.why`: a hexahedron at the outlet nozzle's cut was not closed,
+because one node of the polyhedral cap lay 0.059 mm from its swept node,
+far beyond the weld tolerance). The finer STL of this chat, and the same
+STL with three layers, join. The failed join is an open gap.
 
 <a id="record-your-own"></a>
 ## Record your own
