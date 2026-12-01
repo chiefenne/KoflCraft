@@ -12,6 +12,7 @@ outside the tools:
 | `naca-cgrid/` | [2. A NACA 2412 C-grid for y+ about 1](../../docs/chats.md#naca-yplus) | |
 | `manifold-sweep/` | [3. The Manifold with hexahedra in the pipes](../../docs/chats.md#manifold-sweep) | |
 | `furnace-7/` | [4. The seven-tube furnace](../../docs/chats.md#furnace-7) | `kofl-mcp.toml`: the policy that raises the read limit; `settings.json`: the layers the assistant wrote |
+| `heat-exchanger-shell/` | [5. The heat exchanger's shell side](../../docs/chats.md#heat-exchanger) | `kofl-mcp.toml`: the policy that raises the read and patch-facet limits; `settings.json`: the layers and sizes the assistant wrote; the STL is [test-fixtures/heat-exchanger/shell_side.stl](../../test-fixtures/heat-exchanger/shell_side.stl) |
 
 To replay a journal, put its inputs into an empty folder (the pipe STL
 from [make_pipe.py](../gallery/polyhedral/pipe-shells/make_pipe.py), the

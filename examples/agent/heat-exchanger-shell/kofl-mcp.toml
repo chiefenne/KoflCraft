@@ -1,0 +1,6 @@
+# Limits for the heat exchanger study: its STL is 13 MB and 259,086 facets,
+# above the server's 8 MiB read limit and its 200,000 patch facets. Builds
+# over the other limits still ask first.
+[limits]
+max_file_bytes = 16777216
+max_patch_facets = 300000

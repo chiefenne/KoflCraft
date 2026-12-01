@@ -3,7 +3,7 @@
 KoflCraft is built to be driven by an AI assistant: every operation is a
 tool of the MCP server (`kofl mcp`), with JSON in and out and its evidence
 in every answer ([tools](tools.md), [MCP set-up](m1-usage.md#mcp)). This page
-shows four recorded chats, each from one sentence of an engineer to a mesh
+shows five recorded chats, each from one sentence of an engineer to a mesh
 that FoehnCraft can read.
 
 Each chat lists the calls the assistant made and what came back, its slips
@@ -24,6 +24,7 @@ replay it. The pictures are the meshes of the chats in
 [NACA 2412 for y+ about 1](#naca-yplus) ·
 [Manifold with hexahedra in the pipes](#manifold-sweep) ·
 [Seven-tube furnace, over the limits](#furnace-7) ·
+[Heat exchanger shell side, hexahedra where possible](#heat-exchanger) ·
 [Record your own](#record-your-own)
 
 <a id="pipe-baffle"></a>
@@ -146,6 +147,53 @@ default level `coarse` (cells 0.013 to 0.12 m from the burner radius,
 0.25 m). The hand-off `foehncraft.vtu` is 340 MB (the estimate said about
 453 MB); no ParaView or Gmsh files unless you ask. The approval held for
 this one build only.*
+
+<a id="heat-exchanger"></a>
+## 5. The heat exchanger's shell side: hexahedra where possible
+
+> *"Mesh the shell side of the heat exchanger with hexahedra wherever
+> possible and the rest with polyhedra. Make 4 mesh boundary layers, and
+> make an image with a slice through one opening."*
+
+The STL is the air side of the [heat exchanger](../test-fixtures/heat-exchanger/README.md)
+(259,086 triangles, 13 MB binary, in mm): the empty space between the tube
+sheets, around seven tubes and through three baffles, with a nozzle at each
+end along x. KoflCraft does not read STEP yet, so
+[shell_side.stl](../test-fixtures/heat-exchanger/shell_side.stl) was cut
+from the STEP file with
+[make_shell_side.py](../examples/gallery/applications/heat-exchanger/make_shell_side.py)
+(as in [application A1](applications.md#heat-exchanger)). Like the furnace,
+it is over the server's limits for reading (8 MiB) and for patch tools
+(200,000 facets), so the engineer started the server with a policy that
+raises both ([kofl-mcp.toml](../examples/agent/heat-exchanger-shell/kofl-mcp.toml)).
+The picture was made in [MurmelCraft](https://github.com/chiefenne/MurmelCraft).
+
+<img src="figures/chats/chat_heat_exchanger.jpg" alt="Left: a flat cut through the air side of the heat exchanger at the height of the two nozzles: hexahedra in both nozzles, polyhedra around the tubes and in the baffled core. Right: a slice across the air inlet nozzle: an O-grid of hexahedra with a square block in the middle and four thin layers along the round wall." width="1200" height="659">
+
+| # | Calls | What came back |
+|---|---|---|
+| 1 | `patch.detect_ports` | the two nozzle ends, round, radius 14.98, area 704.84 each, at x = −100 and x = +100 (score 0.9986; the next candidate 0.24) → `ports.json` |
+| 2–3 | `patch.rename` ×2 | `air_inlet` (x = −100) and `air_outlet` (x = +100) → `patches.json`; which is inlet and which outlet is a guess the engineer confirms |
+| — | (file edit) | the assistant wrote `settings.json`: `"layers": {"count": 4, "first_height": 0.192, "growth": 1.4}`, `"mesher": {"default": "auto"}`, and the sizes of the [gallery entry](applications.md#heat-exchanger) |
+| 4 | `mesh.build` with `plan` | **refused** (`TOOL010`): *"over the MCP limits … mcp accepts at most 100000 source facets, got 259086"*; the server asked, and without an answer the build is refused |
+| 5 | `mesh.build` with `plan`, approved | 28 s, the plan only: two sweeps, one in each nozzle (960 and 1,152 hexahedra, 3.6 % and 4.0 % of the volume); the baffled core is an obstacle (90.2 %) and two small remainders, all polyhedral. `plan/settings.json` holds the plan |
+| 6 | `mesh.build` with `plan/settings.json`, approved | 96 s: **227,796 cells**, 2,112 hexahedra in the nozzles (min scaled Jacobian 0.71) and 225,684 polyhedra in the rest, joined at the two cuts; 4 layers (0.192 mm first, growth 1.4); 0 inverted faces, closure 3.1·10⁻¹⁴, volume 0.06 % above the STL's. Non-orthogonality: 16.0° between hexahedra, 48.9° at the cuts (none above 70°), 88.3° between polyhedra (1,217 faces above 70°) |
+
+The assistant's answer: *one conformal mesh in `mesh/` (`foehncraft.vtkhdf`
+for FoehnCraft): swept O-grids in the two nozzles with four wall layers,
+polyhedra in the rest. The slice across the air inlet is the right-hand
+picture. The worst cells are in the polyhedral core (88.3°), not at the
+joins (48.9°). The sweeps name the openings `inlet` and `outlet` in this
+mesh; rename them in `patches.json` if your case file needs `air_inlet` and
+`air_outlet`. The mesh is at the level `coarse`, a first look.*
+
+**A caution found while recording.** The same chat with a coarser STL
+(`make_shell_side.py ... 2.0`, 147,650 facets) and four layers did not
+give hexahedra: `--mesher auto` fell back to polyhedra everywhere and said
+why (`mesher.why`: a hexahedron at the outlet nozzle's cut was not closed,
+because one node of the polyhedral cap lay 0.059 mm from its swept node,
+far beyond the weld tolerance). The finer STL of this chat, and the same
+STL with three layers, join. The failed join is an open gap.
 
 <a id="record-your-own"></a>
 ## Record your own
