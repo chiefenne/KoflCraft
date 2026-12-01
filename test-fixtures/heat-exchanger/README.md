@@ -9,6 +9,13 @@ decision 2026-11-23). Both files are stored byte for byte.
 | [`SHELL_TUBE_HX.step`](SHELL_TUBE_HX.step) | **Open:** the nozzles end in annular wall faces and the fluid openings are not closed | Automatic port caps (MD-19); the reader on solids only |
 | [`SHELL_TUBE_HX_closed_fluid_domains.step`](SHELL_TUBE_HX_closed_fluid_domains.step) | **Closed:** four named planar cap faces close the nozzle openings | The reader including named surface models (STP-01, STP-04), the fluid domains and named ports before MD-19 is built |
 
+[`shell_side.stl`](shell_side.stl) is the air side cut out of the open file with
+[make_shell_side.py](../../examples/gallery/applications/heat-exchanger/make_shell_side.py)
+(`python3 make_shell_side.py SHELL_TUBE_HX.step shell_side.stl 2.0`, facet size 2 mm):
+147,650 triangles, 1,168,967 mm³ (Gmsh: 1,166,661), a binary STL of 7.4 MB. It is the
+geometry of [chat 5](../../docs/chats.md#heat-exchanger); the gallery entry cuts its own
+finer copy (1.5 mm).
+
 Both variants must give the same domains and port patches. Version 2
 (2026-11-23) replaces the version 1 file of the same day, which had Fusion's
 default body names (`Körper1` to `Körper7`, repeated across parts); its
