@@ -41,7 +41,7 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 0.3.2 (tag `v0.3.2`).** Milestone M1
+> **Status: release 0.4.0 (tag `v0.4.0`).** Milestone M1
 > is done and verified: clipped Voronoi polyhedra in a box, validated,
 > exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
 > MCP server. STL input with size sources and boundary patches (M2), nonconvex
@@ -182,6 +182,9 @@ The guiding targets are:
 
 ### Quick install with Kraxn
 
+> **Download Kraxn, latest release:** [macOS](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-macos-universal.dmg) · [Windows](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-windows-x86_64.exe) · [Linux x86-64](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-x86_64.tar.gz) · [Linux ARM](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-aarch64.tar.gz)  
+> macOS 11 or newer (Apple silicon and Intel), Windows 10 or 11, Linux with glibc 2.28 or newer. All files and checksums: [releases](https://github.com/chiefenne/KoflCraft/releases/latest).
+
 **Kraxn** is the installer of KoflCraft, MurmelCraft and FoehnCraft: one file for your
 system that needs nothing else on the computer (no Rust, no Python, no
 package manager). It downloads the programs from the releases, checks them
@@ -191,8 +194,9 @@ the examples, the MCP servers of your AI assistants, and the
 build environment for building from source (Rust, a C compiler, CMake, on
 the Mac Apple's Command Line Tools).
 
-1. Download Kraxn from the
-   [latest release](https://github.com/chiefenne/KoflCraft/releases/latest):
+1. Download Kraxn with the links above (they work from release 0.4.0 on), or from the
+   [latest release](https://github.com/chiefenne/KoflCraft/releases/latest),
+   where the files carry the version (`kraxn-<v>-…`):
 
    | System | File |
    |---|---|
