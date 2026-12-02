@@ -192,7 +192,7 @@ mesh; rename them in `patches.json` if your case file needs `air_inlet` and
 back to polyhedra everywhere (`mesher.why`: a hexahedron at the outlet
 nozzle's cut was not closed). The wall offset had squeezed the layers at
 one node of the cut's rim, so that node sat 0.059 mm off its swept node.
-A rim now keeps its full layer stack and its wall neighbours give way;
+A cut's rim now keeps its full layer stack and its wall neighbours give way;
 that STL joins with 1,840 hexahedra, 0 inverted faces and 43.8° at the
 cuts.
 

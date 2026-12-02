@@ -1362,7 +1362,9 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
     };
-    let (input, built, _, _) = load_scaffold(surface, patches, &spec, steps.iter().sum(), &[])?;
+    let (mut input, built, _, _) = load_scaffold(surface, patches, &spec, steps.iter().sum(), &[])?;
+    // a cut's layer rows were placed by its sweep: the rims keep them
+    input.fixed_rims = spec.build.fixed_caps;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
     let error = shell.volume() / surface.volume() - 1.;
     if error.abs() > max_relative_geometry_error {

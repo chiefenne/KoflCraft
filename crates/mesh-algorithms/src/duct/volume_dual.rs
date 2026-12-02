@@ -19,6 +19,11 @@ pub struct Scaffold {
     /// After cracking: the boundary tags of the two sides of each shell
     /// (front: the side its normal points into).
     pub shell_sides: Vec<(usize, usize)>,
+    /// The layer rows at the rims of the caps are fixed by someone else
+    /// (the cuts of a sweep fill, whose rows the sweep placed): the layers
+    /// at a rim vertex never retract, its free wall neighbours give way
+    /// ([`front::Front::yield_to`]). Otherwise a rim vertex yields itself.
+    pub fixed_rims: bool,
 }
 
 #[derive(Default)]
@@ -1138,6 +1143,16 @@ pub fn crack_shells(
     Ok((scaffold, stats))
 }
 
+/// The surface vertices whose layers retract for surface vertex `v`: `v`
+/// itself, or with `fixed_rims` its `yield_to` (a rim keeps its stack).
+fn yielding(fixed_rims: bool, yield_to: &[Vec<usize>], v: usize) -> Vec<usize> {
+    if fixed_rims {
+        yield_to[v].clone()
+    } else {
+        vec![v]
+    }
+}
+
 /// Check the scaffold, build its boundary surface and the wall layers.
 /// Rounds of squeezing the layers where the wall offset spoils the scaffold.
 const OFFSET_ROUNDS: usize = 40;
@@ -1316,7 +1331,7 @@ fn prepare_within(
                 }
                 for n in ring {
                     if let Some(&v) = surface_ids.get(&n) {
-                        for &u in &front.yield_to[v] {
+                        for u in yielding(scaffold.fixed_rims, &front.yield_to, v) {
                             scale[u] = (front.scale[u] * OFFSET_FACTOR).max(OFFSET_MIN);
                         }
                     }
@@ -1679,7 +1694,7 @@ fn build_dual_once(
                 .filter(|&&id| matches!(origin[id], Origin::Layer(..)))
                 .flat_map(|&id| front.cells[id].element.nodes().to_vec())
                 .filter_map(|n| front.wall_of.get(n).copied())
-                .flat_map(|v| front.yield_to[v].iter().copied())
+                .flat_map(|v| yielding(scaffold.fixed_rims, &front.yield_to, v))
                 .collect();
             walls.sort_unstable();
             walls.dedup();
