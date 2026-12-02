@@ -1868,8 +1868,8 @@ mod tests {
         let labels = vec![0; patches.len()];
         let front = front::advance(&surface, &patches, &labels, &rims, &[0.05], None, &[]).unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
-        for v in 4..8 {
-            let mut to = front.yield_to[v].clone();
+        for (v, to) in front.yield_to.iter().enumerate().take(8).skip(4) {
+            let mut to = to.clone();
             to.sort_unstable();
             let below = v - 4;
             let mut want: Vec<usize> = vec![below];
