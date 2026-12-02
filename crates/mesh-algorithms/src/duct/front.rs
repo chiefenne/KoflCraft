@@ -10,6 +10,13 @@ pub(super) struct Front {
     /// The surface vertex each of the points above grows from (itself for
     /// a surface vertex).
     pub wall_of: Vec<usize>,
+    /// The surface vertices whose layer share drops when the layers at a
+    /// surface vertex must retract: the vertex itself on a free wall, its
+    /// free wall neighbours on the rim of a port, a cut or a patch without
+    /// layers. A rim keeps the full stack (the cap's similarity: a cut's
+    /// layer rows were placed by the sweep before this mesh was built), as
+    /// in `squeeze`.
+    pub yield_to: Vec<Vec<usize>>,
 }
 
 /// Largest distance of a port vertex from the port plane, relative to the
@@ -328,6 +335,22 @@ pub(super) fn advance(
         }
         inner = next;
     }
+    let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
+    let mut yield_to: Vec<Vec<usize>> = (0..original.len())
+        .map(|v| if free(v) { vec![v] } else { Vec::new() })
+        .collect();
+    for (f, &patch) in surface.facets().iter().zip(patches) {
+        if !is_wall(patch) {
+            continue;
+        }
+        for (a, b) in edges(f.triangle.vertices) {
+            for (u, w) in [(a, b), (b, a)] {
+                if on_wall[u] && !free(u) && free(w) && !yield_to[u].contains(&w) {
+                    yield_to[u].push(w);
+                }
+            }
+        }
+    }
     Ok(Front {
         points,
         cells,
@@ -335,6 +358,7 @@ pub(super) fn advance(
         inner,
         scale,
         wall_of,
+        yield_to,
     })
 }
 
