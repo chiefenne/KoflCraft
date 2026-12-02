@@ -588,6 +588,7 @@ pub fn build_with_shells(
             shells: shell_out,
             twins: Vec::new(),
             shell_sides: Vec::new(),
+            fixed_rims: false,
         },
         stats,
     ))

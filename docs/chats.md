@@ -187,13 +187,14 @@ joins (48.9°). The sweeps name the openings `inlet` and `outlet` in this
 mesh; rename them in `patches.json` if your case file needs `air_inlet` and
 `air_outlet`. The mesh is at the level `coarse`, a first look.*
 
-**A caution found while recording.** The same chat with a coarser STL
-(`make_shell_side.py ... 2.0`, 147,650 facets) and four layers did not
-give hexahedra: `--mesher auto` fell back to polyhedra everywhere and said
-why (`mesher.why`: a hexahedron at the outlet nozzle's cut was not closed,
-because one node of the polyhedral cap lay 0.059 mm from its swept node,
-far beyond the weld tolerance). The finer STL of this chat, and the same
-STL with three layers, join. The failed join is an open gap.
+**Found while recording, since fixed.** The same chat with a coarser STL
+(`make_shell_side.py ... 2.0`, 147,650 facets) and four layers first fell
+back to polyhedra everywhere (`mesher.why`: a hexahedron at the outlet
+nozzle's cut was not closed). The wall offset had squeezed the layers at
+one node of the cut's rim, so that node sat 0.059 mm off its swept node.
+A cut's rim now keeps its full layer stack and its wall neighbours give way;
+that STL joins with 1,840 hexahedra, 0 inverted faces and 43.8° at the
+cuts.
 
 <a id="record-your-own"></a>
 ## Record your own

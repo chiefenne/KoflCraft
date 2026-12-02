@@ -19,6 +19,11 @@ pub struct Scaffold {
     /// After cracking: the boundary tags of the two sides of each shell
     /// (front: the side its normal points into).
     pub shell_sides: Vec<(usize, usize)>,
+    /// The layer rows at the rims of the caps are fixed by someone else
+    /// (the cuts of a sweep fill, whose rows the sweep placed): the layers
+    /// at a rim vertex never retract, its free wall neighbours give way
+    /// ([`front::Front::yield_to`]). Otherwise a rim vertex yields itself.
+    pub fixed_rims: bool,
 }
 
 #[derive(Default)]
@@ -1138,6 +1143,16 @@ pub fn crack_shells(
     Ok((scaffold, stats))
 }
 
+/// The surface vertices whose layers retract for surface vertex `v`: `v`
+/// itself, or with `fixed_rims` its `yield_to` (a rim keeps its stack).
+fn yielding(fixed_rims: bool, yield_to: &[Vec<usize>], v: usize) -> Vec<usize> {
+    if fixed_rims {
+        yield_to[v].clone()
+    } else {
+        vec![v]
+    }
+}
+
 /// Check the scaffold, build its boundary surface and the wall layers.
 /// Rounds of squeezing the layers where the wall offset spoils the scaffold.
 const OFFSET_ROUNDS: usize = 40;
@@ -1316,7 +1331,9 @@ fn prepare_within(
                 }
                 for n in ring {
                     if let Some(&v) = surface_ids.get(&n) {
-                        scale[v] = (front.scale[v] * OFFSET_FACTOR).max(OFFSET_MIN);
+                        for u in yielding(scaffold.fixed_rims, &front.yield_to, v) {
+                            scale[u] = (front.scale[u] * OFFSET_FACTOR).max(OFFSET_MIN);
+                        }
                     }
                 }
             }
@@ -1677,6 +1694,7 @@ fn build_dual_once(
                 .filter(|&&id| matches!(origin[id], Origin::Layer(..)))
                 .flat_map(|&id| front.cells[id].element.nodes().to_vec())
                 .filter_map(|n| front.wall_of.get(n).copied())
+                .flat_map(|v| yielding(scaffold.fixed_rims, &front.yield_to, v))
                 .collect();
             walls.sort_unstable();
             walls.dedup();
@@ -1806,6 +1824,86 @@ fn build_dual_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rim rule (2026-12-02, the heat exchanger's 2 mm STL). Invariant:
+    /// the layers at a vertex on the rim of a port or a cut never retract;
+    /// when they must, its free wall neighbours give way (`yield_to`). A
+    /// cut's layer rows are placed by the sweep before the polyhedral mesh
+    /// exists, so a rim node squeezed by the wall offset sat 0.059 mm off
+    /// its sweep node and the join left a hexahedron open. Breaking it
+    /// lets the offset rounds and the dual retries squeeze a rim again.
+    #[test]
+    fn a_rim_keeps_its_layers_and_its_wall_neighbours_yield() {
+        // unit cube: the top (z = 1) a port, the rest wall; each side
+        // fanned about its centre so the walls have vertices off the rim
+        let mut points: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new((i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64))
+            .collect();
+        let centre = Vec3::new(0.5, 0.5, 0.5);
+        let mut faces: Vec<([usize; 3], usize)> = Vec::new();
+        let mut push = |t: [usize; 3], tag: usize, points: &[Vec3]| {
+            let [a, b, c] = t.map(|v| points[v]);
+            let outward = (b - a).cross(c - a).dot((a + b + c) / 3.0 - centre) > 0.0;
+            faces.push((if outward { t } else { [t[0], t[2], t[1]] }, tag));
+        };
+        push([4, 5, 7], 1, &points);
+        push([4, 7, 6], 1, &points);
+        push([0, 1, 3], WALL, &points);
+        push([0, 3, 2], WALL, &points);
+        for side in [[0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]] {
+            let mid = side.iter().fold(Vec3::ZERO, |s, &v| s + points[v]) / 4.0;
+            points.push(mid);
+            let m = points.len() - 1;
+            for k in 0..4 {
+                push([side[k], side[(k + 1) % 4], m], WALL, &points);
+            }
+        }
+        let patches: Vec<usize> = faces.iter().map(|f| f.1).collect();
+        let triangles = faces
+            .iter()
+            .map(|&(t, tag)| SurfaceTriangle {
+                vertices: t,
+                patch: PatchId(usize::from(tag != 1)),
+            })
+            .collect();
+        let names = ["1", "3"].map(String::from).to_vec();
+        let surface = ClosedSurface::new(points, triangles, names).unwrap();
+        let mut open = BTreeMap::new();
+        for (f, &tag) in surface.facets().iter().zip(&patches) {
+            if tag == 1 {
+                for (u, v) in edges(f.triangle.vertices) {
+                    if open.remove(&(v, u)).is_none() {
+                        open.insert((u, v), ());
+                    }
+                }
+            }
+        }
+        let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
+        rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
+        let labels = vec![0; patches.len()];
+        let front = front::advance(&surface, &patches, &labels, &rims, &[0.05], None, &[]).unwrap();
+        // the rim: the top corners 4..8; free walls: the bottom and the centres
+        for (v, to) in front.yield_to.iter().enumerate().take(8).skip(4) {
+            let mut to = to.clone();
+            to.sort_unstable();
+            let below = v - 4;
+            let mut want: Vec<usize> = vec![below];
+            // the centres of the two sides at this corner
+            for (k, side) in [[0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]]
+                .iter()
+                .enumerate()
+            {
+                if side.contains(&v) {
+                    want.push(8 + k);
+                }
+            }
+            want.sort_unstable();
+            assert_eq!(to, want, "rim vertex {v}");
+        }
+        for v in (0..4).chain(8..12) {
+            assert_eq!(front.yield_to[v], vec![v], "wall vertex {v}");
+        }
+    }
 
     /// Keep rule (SW-18). Invariant: a polygon prism takes the corners of a
     /// wall vertex whose triangles lie on one patch and turn by less than
