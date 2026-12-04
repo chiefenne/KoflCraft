@@ -150,6 +150,85 @@ pub fn orient3d(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Ordering {
     ]))
 }
 
+/// det[u, v, w] in floating point, and whether its sign is beyond doubt
+/// (the filter of [`orient3d`]).
+fn rounded_det(u: Vec3, v: Vec3, w: Vec3) -> (f64, bool) {
+    let det = u.x * (v.y * w.z - v.z * w.y) - u.y * (v.x * w.z - v.z * w.x)
+        + u.z * (v.x * w.y - v.y * w.x);
+    let perm = (u.x.abs() * ((v.y * w.z).abs() + (v.z * w.y).abs()))
+        + (u.y.abs() * ((v.x * w.z).abs() + (v.z * w.x).abs()))
+        + (u.z.abs() * ((v.x * w.y).abs() + (v.y * w.x).abs()));
+    (det, det.abs() > BOUND * perm)
+}
+
+/// The floating-point value of det[b − a, c − a, d − a], and whether its
+/// sign is beyond doubt. When it is not, [`orient3d`] gives the exact sign.
+/// For callers that need the value as well (an interpolation weight) and
+/// keep their own table of the exact signs.
+pub fn orient3d_rounded(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (f64, bool) {
+    rounded_det(b - a, c - a, d - a)
+}
+
+/// The floating-point value of det[b − a, c − a, d − a] and the sum of the
+/// sizes of its terms. The value has lost about log10(sum / |value|) of
+/// its sixteen digits to cancellation.
+pub fn orient3d_sized(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (f64, f64) {
+    let (u, v, w) = (b - a, c - a, d - a);
+    let det = u.x * (v.y * w.z - v.z * w.y) - u.y * (v.x * w.z - v.z * w.x)
+        + u.z * (v.x * w.y - v.y * w.x);
+    let perm = (u.x.abs() * ((v.y * w.z).abs() + (v.z * w.y).abs()))
+        + (u.y.abs() * ((v.x * w.z).abs() + (v.z * w.x).abs()))
+        + (u.z.abs() * ((v.x * w.y).abs() + (v.y * w.x).abs()));
+    (det, perm)
+}
+
+/// det[b − a, c − a, d − a] computed exactly and rounded once: its sign is
+/// the one of [`orient3d`] and its value is right to the last digits also
+/// where the four points lie almost in one plane. For a caller that needs
+/// the ratio of two such determinants (where an edge passes a plane it
+/// almost lies in).
+pub fn orient3d_value(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
+    let rows = [b, c, d].map(|p| [diff(p.x, a.x), diff(p.y, a.y), diff(p.z, a.z)]);
+    let exact = det3([
+        [&rows[0][0], &rows[0][1], &rows[0][2]],
+        [&rows[1][0], &rows[1][1], &rows[1][2]],
+        [&rows[2][0], &rows[2][1], &rows[2][2]],
+    ]);
+    // the components rise in size and do not overlap: their sum from the
+    // small end is the rounded value, and it keeps the sign
+    let value: f64 = exact.iter().sum();
+    match sign(&exact) {
+        Ordering::Equal => 0.0,
+        Ordering::Greater => value.max(f64::MIN_POSITIVE),
+        Ordering::Less => value.min(-f64::MIN_POSITIVE),
+    }
+}
+
+/// The floating-point value of det[b − a, c − a, q − p], and whether its
+/// sign is beyond doubt; see [`orient3d_step`].
+pub fn orient3d_step_rounded(a: Vec3, b: Vec3, c: Vec3, p: Vec3, q: Vec3) -> (f64, bool) {
+    rounded_det(b - a, c - a, q - p)
+}
+
+/// The sign of det[b − a, c − a, q − p]: positive when the step from p to q
+/// leads to the side of the plane a, b, c from which a, b, c turn
+/// counterclockwise, zero when the step is parallel to the plane. It
+/// compares the distances of p and q from the plane without either of them
+/// being a point of it.
+pub fn orient3d_step(a: Vec3, b: Vec3, c: Vec3, p: Vec3, q: Vec3) -> Ordering {
+    let (det, certain) = orient3d_step_rounded(a, b, c, p, q);
+    if certain {
+        return det.total_cmp(&0.0);
+    }
+    let rows =
+        [(b, a), (c, a), (q, p)].map(|(x, y)| [diff(x.x, y.x), diff(x.y, y.y), diff(x.z, y.z)]);
+    sign(&det3([
+        [&rows[0][0], &rows[0][1], &rows[0][2]],
+        [&rows[1][0], &rows[1][1], &rows[1][2]],
+        [&rows[2][0], &rows[2][1], &rows[2][2]],
+    ]))
+}
+
 /// Positive when `e` lies strictly inside the circumsphere of the
 /// positively oriented tetrahedron a, b, c, d, zero on it, negative outside.
 pub fn insphere(a: Vec3, b: Vec3, c: Vec3, d: Vec3, e: Vec3) -> Ordering {
@@ -442,6 +521,70 @@ mod tests {
             orient3d(a, b, v(2., 0., 0.), v(1e-300, 1., 0.)),
             Ordering::Equal
         );
+    }
+
+    /// Keep rule (SW-18). Invariant (MOT-14): the exact value of the
+    /// orientation determinant has the sign of the exact predicate and the
+    /// right size where the rounded determinant is noise: a point lifted
+    /// off the plane x + y + z = 1 by one or a few last bits gives a
+    /// determinant in proportion to the lift. The overlap of two meshes
+    /// places a clipped vertex by the ratio of two such values; with the
+    /// rounded determinant the vertex lands anywhere on its edge, which
+    /// no test of signs sees.
+    #[test]
+    fn the_orientation_value_is_exact_near_zero() {
+        let (a, b, c) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+        let on = v(0.25, 0.25, 0.5);
+        assert_eq!(orient3d_value(a, b, c, on), 0.0);
+        let lift = |bits: f64| v(0.25, 0.25, 0.5 + bits * f64::EPSILON);
+        let one = orient3d_value(a, b, c, lift(1.0));
+        assert!(one != 0.0);
+        for bits in [-3.0, -1.0, 2.0, 5.0] {
+            let value = orient3d_value(a, b, c, lift(bits));
+            assert_eq!(value.total_cmp(&0.0), orient3d(a, b, c, lift(bits)));
+            assert!(
+                (value / one - bits).abs() < 1e-12,
+                "{bits}: {value} against {one}"
+            );
+        }
+        // in general position it is the rounded determinant
+        let d = v(0.3, 0.9, 0.7);
+        let (det, _) = orient3d_sized(a, b, c, d);
+        assert!((orient3d_value(a, b, c, d) - det).abs() < 1e-15);
+    }
+
+    /// Invariant (MOT-14): the step predicate is the orientation of the
+    /// plane with the point a + (q − p), exactly, also when the step is
+    /// parallel to the plane to the last bit or a rounding error off it. A
+    /// wrong row order or a filter that trusts a rounded zero fails here;
+    /// the overlap kernel takes the side of a clipped vertex from it.
+    #[test]
+    fn the_step_predicate_is_exact() {
+        // small integers: a + (q − p) is exact, so orient3d is the reference
+        let mut seed = 11u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % 7) as f64 - 3.0
+        };
+        let mut zeros = 0;
+        for _ in 0..2000 {
+            let mut point = || v(next(), next(), next());
+            let (a, b, c, p, q) = (point(), point(), point(), point(), point());
+            let want = orient3d(a, b, c, a + (q - p));
+            assert_eq!(orient3d_step(a, b, c, p, q), want);
+            assert_eq!(orient3d_step(a, b, c, q, p), want.reverse());
+            zeros += usize::from(want == Ordering::Equal);
+        }
+        assert!(zeros > 50, "{zeros} parallel steps");
+        // a step in the plane up to rounding: the plane x + y + z = 1
+        let (a, b, c) = (v(1., 0., 0.), v(0., 1., 0.), v(0., 0., 1.));
+        let (p, q) = (v(0.125, 0.25, 0.625), v(0.5, 0.25, 0.25));
+        assert_eq!(orient3d_step(a, b, c, p, q), Ordering::Equal);
+        let lifted = v(0.5, 0.25, 0.25 + f64::EPSILON);
+        assert_eq!(orient3d_step(a, b, c, p, lifted), Ordering::Greater);
+        assert_eq!(orient3d_step(a, b, c, lifted, p), Ordering::Less);
     }
 
     /// Invariant: the centroid is inside, a far point outside, and a fifth

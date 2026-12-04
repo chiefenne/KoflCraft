@@ -1,10 +1,11 @@
 //! The motion bundle tools (`motion.*`, requirements section 16a,
 //! `docs/motion-bundle.md`): `motion.build` writes the meshes of one cycle
 //! of a generated test geometry with the weight of every node and the
-//! hand-over between meshes into a new directory, and `motion.check`
-//! replays a bundle from its files alone.
+//! hand-over between meshes into a new directory, `motion.check` replays
+//! a bundle from its files alone, and `motion.transfer` writes the overlap
+//! operator between two mesh files of one domain.
 
-use mesh_engine::motion::{self, MotionConfig};
+use mesh_engine::motion::{self, MotionConfig, TransferOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -25,6 +26,56 @@ pub struct BuildInput {
 #[serde(deny_unknown_fields)]
 pub struct CheckInput {
     pub bundle: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferInput {
+    /// The mesh the solution lives on.
+    pub old: String,
+    /// The mesh it is handed to.
+    pub new: String,
+    pub output: String,
+    #[serde(flatten)]
+    pub options: TransferOptions,
+}
+
+/// The cells `motion.transfer` would give a row or an identity: the cells
+/// of the new mesh, read from its file.
+pub(crate) fn transfer_cells(input: Value, ctx: &Context) -> Result<usize, Diagnostic> {
+    let i: TransferInput = decode(input)?;
+    let new = ctx.read(&i.new)?;
+    motion::transfer_cells(&new).map_err(|e| Diagnostic::from(e).with_path(&i.new))
+}
+
+pub(crate) fn transfer(input: Value, ctx: &Context) -> Run {
+    let i: TransferInput = decode(input)?;
+    let (old, new) = (ctx.read(&i.old)?, ctx.read(&i.new)?);
+    let cells = motion::transfer_cells(&new).map_err(|e| Diagnostic::from(e).with_path(&i.new))?;
+    ctx.limit("cells", cells, |l| l.max_build_cells)?;
+    let (dir, name) = ctx.target(&i.output)?;
+    let mut result = motion::transfer(&old, &new, &i.options, &dir, &name)
+        .map_err(|e| Diagnostic::from(e).with_path(&i.output))?;
+    let out = i.output.trim_end_matches('/');
+    if let Some(files) = result["files"].as_array_mut() {
+        for file in files {
+            if let Some(path) = file["path"].as_str() {
+                file["path"] = json!(format!("{out}/{path}"));
+            }
+        }
+    }
+    result["report_format"] = result["format"].take();
+    result["report_format_version"] = result["format_version"].take();
+    result["format"] = json!(MOTION_RESULT_FORMAT);
+    result["format_version"] = json!(crate::FORMAT_VERSION);
+    result["old"]["path"] = json!(i.old);
+    result["new"]["path"] = json!(i.new);
+    result["output"] = json!(i.output);
+    result["next"] = json!(format!(
+        "{out}/{} holds the operator (docs/motion-bundle.md, section 6): a solver hands a solution from the old mesh to the new one with it. The four closure measures are in `closure`.",
+        motion::TRANSFER_FILE
+    ));
+    Ok(result)
 }
 
 /// The cells of every epoch `motion.build` would write, for the estimate.

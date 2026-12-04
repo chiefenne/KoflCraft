@@ -62,6 +62,8 @@ pub enum ErrorCode {
     InvalidMotionBundle,
     /// A motion bundle that fails a check of its replay (`MOT003`).
     MotionCheckFailed,
+    /// Two meshes whose overlap operator does not close (`MOT004`).
+    MotionTransferOpen,
 }
 
 #[derive(Debug, Serialize)]

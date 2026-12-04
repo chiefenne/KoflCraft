@@ -14,20 +14,22 @@
 use std::ffi::OsStr;
 
 use mesh_algorithms::block::revolved::ring_stack;
+use mesh_algorithms::overlap::Options;
 use mesh_core::geometry::Vec3;
 use mesh_io::MeshDirectory;
 use mesh_io::motion::{Transfer, write_transfer};
 use mesh_io::vtkhdf::{BLOCK_CELLS, PointField, write_blocked_vtkhdf_with};
 use serde_json::{Value, json};
 
-use super::cases::{Case, Layers, MotionConfig};
+use super::cases::{Case, Layers, MotionConfig, TransferKind};
 use super::law::Law;
 use super::measure::{Replay, Row, classify, closure, row_problem, weight_problems};
+use super::transfer::operator;
 use super::{
     ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION,
-    Body, BundleIndex, Certificate, CertificateEpoch, Closure, DEFINITIONS, EVENT_LAYERS, Epoch,
-    Event, EventCells, Expected, ExpectedVolume, FileDigest, Generator, INDEX_FILE, LawCheck,
-    Parameter, config_error, epoch_file, transfer_file, weight_array,
+    Body, BundleIndex, Certificate, CertificateEpoch, Closure, DEFINITIONS, EVENT_LAYERS,
+    EVENT_POLYHEDRAL, Epoch, Event, EventCells, Expected, ExpectedVolume, FileDigest, Generator,
+    INDEX_FILE, LawCheck, Parameter, config_error, epoch_file, transfer_file, weight_array,
 };
 use crate::block::{self, TopologyFile, VolumeAlgorithm};
 use crate::{EngineError, ErrorCode};
@@ -124,7 +126,8 @@ pub fn cell_count(config: &MotionConfig) -> Result<usize, EngineError> {
     let law = case.law()?;
     Ok(plan(&case, &law)?
         .iter()
-        .map(|p| case.stack(0.0, p.layers).cell_count())
+        .enumerate()
+        .map(|(k, p)| case.stack(0.0, p.layers, k).cell_count())
         .sum())
 }
 
@@ -146,9 +149,15 @@ struct EpochData {
     patches: Value,
 }
 
-/// The mesh of an epoch at the law value `s` with its weights.
-fn epoch(case: &Case, bodies: &[Body], s: f64, layers: usize) -> Result<EpochData, EngineError> {
-    let spec = case.stack(s, layers);
+/// The mesh of epoch `k` at the law value `s` with its weights.
+fn epoch(
+    case: &Case,
+    bodies: &[Body],
+    s: f64,
+    layers: usize,
+    k: usize,
+) -> Result<EpochData, EngineError> {
+    let spec = case.stack(s, layers, k);
     let stack =
         ring_stack(&spec, &|face| (case.patch_of)(face).to_string()).map_err(config_error)?;
     let mut file = TopologyFile::from_topology(&stack.topology, None);
@@ -413,7 +422,7 @@ pub fn build(
     let mut worst: Option<Row> = None;
     for (k, p) in plans.iter().enumerate() {
         let rest_s = law.s(p.start);
-        let mut data = epoch(&case, &bodies, rest_s, p.layers)?;
+        let mut data = epoch(&case, &bodies, rest_s, p.layers, k)?;
         let (valid_from, valid_to) = (p.start - case.overlap, p.end);
         let mut rows = CertificateEpoch {
             index: k,
@@ -484,6 +493,8 @@ pub fn build(
     // every event: the transfer and how it closes
     let mut transfers: Vec<Transfer> = Vec::new();
     let mut events = Vec::new();
+    // per event what the polyhedral overlap did, for the result
+    let mut methods: Vec<Option<Value>> = Vec::new();
     if epochs.len() > 1 {
         for from in 0..epochs.len() {
             let to = (from + 1) % epochs.len();
@@ -492,42 +503,61 @@ pub fn build(
             let step = |e: &EpochData, angle: f64| [case.axis * (law.s(angle) - e.rest_s)];
             let s = step(&epochs[from], theta);
             epochs[from].replay.move_to(&s);
-            let old_cells = epochs[from].replay.cells();
-            let old_points = epochs[from].replay.mesh.points.clone();
-            epochs[from].replay.reset();
             let s = step(&epochs[to], arrive);
             epochs[to].replay.move_to(&s);
-            let new_cells = epochs[to].replay.cells();
-            let new_points = epochs[to].replay.mesh.points.clone();
+            let (old, new) = (&epochs[from], &epochs[to]);
+            let (t, c, domain, method) = match case.transfer {
+                TransferKind::Layers => {
+                    let (old_cells, new_cells) = (old.replay.cells(), new.replay.cells());
+                    let t = layer_transfer(
+                        old,
+                        &old.replay.mesh.points,
+                        &old_cells,
+                        new,
+                        &new.replay.mesh.points,
+                        theta,
+                        from,
+                        to,
+                    )?;
+                    let c: Closure = closure(&t, &old_cells, &new_cells);
+                    let (v_old, v_new): (f64, f64) = (
+                        old_cells.iter().map(|c| c.0).sum(),
+                        new_cells.iter().map(|c| c.0).sum(),
+                    );
+                    (t, c, (v_new - v_old).abs() / v_old, None)
+                }
+                TransferKind::Polyhedral => {
+                    let op = operator(
+                        &old.replay.mesh,
+                        &new.replay.mesh,
+                        theta,
+                        from,
+                        to,
+                        Options::default(),
+                    )?;
+                    let method = op.method();
+                    (op.transfer, op.closure, op.domain, Some(method))
+                }
+            };
+            epochs[from].replay.reset();
             epochs[to].replay.reset();
-            let t = layer_transfer(
-                &epochs[from],
-                &old_points,
-                &old_cells,
-                &epochs[to],
-                &new_points,
-                theta,
-                from,
-                to,
-            )?;
-            let c: Closure = closure(&t, &old_cells, &new_cells);
-            let (v_old, v_new): (f64, f64) = (
-                old_cells.iter().map(|c| c.0).sum(),
-                new_cells.iter().map(|c| c.0).sum(),
-            );
-            let domain = (v_new - v_old).abs() / v_old;
             if !(c.worst() <= case.limits.closure && domain <= case.limits.closure) {
                 return Err(failed(format!(
                     "the transfer of the event at theta = {theta} does not close: rows {:e}, columns {:e}, moments {:e}, identity {:e}, domain volume {domain:e} (limit {:e})",
                     c.rows, c.columns, c.moments, c.identity, case.limits.closure
                 )));
             }
+            methods.push(method);
             events.push(Event {
                 index: from,
                 theta,
                 from,
                 to,
-                kind: EVENT_LAYERS.to_string(),
+                kind: match case.transfer {
+                    TransferKind::Layers => EVENT_LAYERS,
+                    TransferKind::Polyhedral => EVENT_POLYHEDRAL,
+                }
+                .to_string(),
                 transfer: transfer_file(from),
                 cells: EventCells {
                     identity: t.identity.iter().flatten().count(),
@@ -620,7 +650,11 @@ pub fn build(
                 "a generated test geometry: every circle is a polygon of {around} sides, so volumes and areas are those of the polygons"
             ),
             "boundary faces have no transfer (/faces is reserved): after an event the solver takes boundary values from its boundary conditions".to_string(),
-            "events are changes of the cell layers of one zone; general polyhedral overlaps come with stage KE1".to_string(),
+            match case.transfer {
+                TransferKind::Layers => "events are changes of the cell layers of one zone, handed over by exact layer overlaps (kind `layers`)",
+                TransferKind::Polyhedral => "events hand over by overlaps of general polyhedra (kind `polyhedral`): closed to the limit of the certificate, not exact to the last bit as layer overlaps are",
+            }
+            .to_string(),
             "no valve closure: a lift of zero, seals and regions are not part of format 0.2".to_string(),
             "flow accuracy on these meshes is untested".to_string(),
         ],
@@ -669,10 +703,16 @@ pub fn build(
             "index": e.index, "mesh": e.mesh, "start": e.start, "end": e.end,
             "cells": e.cells, "points": e.points,
         })).collect::<Vec<_>>(),
-        "events": index.events.iter().map(|e| json!({
-            "index": e.index, "theta": e.theta, "from": e.from, "to": e.to,
-            "transfer": e.transfer, "cells": e.cells, "closure": e.closure,
-        })).collect::<Vec<_>>(),
+        "events": index.events.iter().zip(&methods).map(|(e, method)| {
+            let mut event = json!({
+                "index": e.index, "theta": e.theta, "from": e.from, "to": e.to, "kind": e.kind,
+                "transfer": e.transfer, "cells": e.cells, "closure": e.closure,
+            });
+            if let Some(method) = method {
+                event["method"] = method.clone();
+            }
+            event
+        }).collect::<Vec<_>>(),
         "certificate": {"limits": index.certificate.limits, "worst": worst},
         "limitations": index.limitations,
         "files": files.iter().map(|(path, blake3)| json!({"path": path, "blake3": blake3})).collect::<Vec<_>>(),

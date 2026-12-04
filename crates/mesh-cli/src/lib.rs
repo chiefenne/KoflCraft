@@ -34,6 +34,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
   kofl motion build CONFIG.json NEW_OUTPUT_DIR
   kofl motion check BUNDLE_DIR
+  kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
@@ -56,7 +57,10 @@ cells, memory, output, files) instead of running it.
 `kofl motion build` writes a motion bundle (the meshes of one cycle
 of a moving piston or valve, with node weights and hand-over files;
 docs/motion-bundle.md) and `kofl motion check` replays one from its
-files (`motion.build`, `motion.check`).
+files (`motion.build`, `motion.check`). `kofl motion transfer` writes
+the hand-over between two meshes of the same domain (overlap volume
+and centroid of every pair of cells, `motion.transfer`); `--back` adds
+the way back.
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
@@ -238,6 +242,14 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, bundle]) if verb == "check" => {
             C("motion.check", json!({ "bundle": text(bundle)? }))
         }
+        ("motion", [verb, old, new, output]) if verb == "transfer" => C(
+            "motion.transfer",
+            json!({ "old": text(old)?, "new": text(new)?, "output": text(output)? }),
+        ),
+        ("motion", [verb, old, new, output, flag]) if verb == "transfer" && flag == "--back" => C(
+            "motion.transfer",
+            json!({ "old": text(old)?, "new": text(new)?, "output": text(output)?, "back": true }),
+        ),
         _ => return Err(usage()),
     };
     Ok(request)
