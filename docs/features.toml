@@ -717,6 +717,7 @@ tests = [
   "crates/mesh-engine/src/motion/law.rs::the_crank_slider_has_its_closed_form_values",
   "crates/mesh-engine/src/motion/law.rs::tables_interpolate_periodically",
   "crates/mesh-engine/src/motion/law.rs::tables_are_checked",
+  "crates/mesh-engine/src/motion/law.rs::the_harmonic_law_and_the_check_values",
   "crates/mesh-engine/src/motion/measure.rs::the_tree_finds_the_nearest_point",
   "crates/mesh-engine/src/motion/measure.rs::a_face_centre_is_the_area_centroid",
   "crates/mesh-io/src/motion.rs::a_transfer_file_reads_back_as_written",
@@ -724,6 +725,7 @@ tests = [
   "crates/mesh-io/src/motion.rs::an_epoch_file_reads_back_as_written",
   "crates/mesh-io/src/motion.rs::no_point_arrays_means_the_old_file",
   "crates/mesh-algorithms/src/block/revolved.rs::a_valve_stack_grids_to_its_polygon_volume",
+  "crates/mesh-algorithms/src/block/revolved.rs::broken_stacks_are_refused",
   "crates/mesh-cli/tests/kofl.rs::motion_tools_build_and_check_a_bundle",
 ]
 commands = ["python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery (builds and replays the five gallery bundles, holds an independent evaluation of the motion laws against the index)"]
