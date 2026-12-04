@@ -10,6 +10,7 @@
 mod build;
 mod cases;
 mod check;
+mod general;
 pub mod law;
 mod measure;
 mod transfer;
@@ -23,6 +24,7 @@ use serde_json::Value;
 pub use build::{build, cell_count};
 pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
 pub use check::check;
+pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
 pub use law::{Interpolation, MotionLaw};
 pub use transfer::{
     TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,

@@ -32,7 +32,9 @@ PORT_R, VALVE_R, STEM_R = 0.014, 0.017, 0.004
 PORT_LENGTH, HEAD_THICKNESS = 0.030, 0.004
 SEAT = VALVE_R - PORT_R  # the width of the 45 degree seat, along x and across
 MARGIN = 0.0015          # the cylindrical edge of the valve below the seat
-N_CYLINDER, N_VALVE, N_STEM = 64, 32, 16
+FILLET, N_FILLET = 0.003, 4  # the rounds where the stem meets the valve and the port roof
+N_CYLINDER, N_VALVE, N_STEM = 64, 32, 32
+N_STEM_FLAT = 16  # the stem of the flat valve of the first benchmark
 
 
 def ring(radius, n, x, y0=0.0):
@@ -135,7 +137,7 @@ def chamber(height, lift, valve=True, seat=True):
         return patches
     if not seat:
         port_exit, port_top = ring(PORT_R, N_VALVE, 0.0, VALVE_Y), ring(PORT_R, N_VALVE, -PORT_LENGTH, VALVE_Y)
-        stem_top, stem_foot = ring(STEM_R, N_STEM, -PORT_LENGTH, VALVE_Y), ring(STEM_R, N_STEM, lift, VALVE_Y)
+        stem_top, stem_foot = ring(STEM_R, N_STEM_FLAT, -PORT_LENGTH, VALVE_Y), ring(STEM_R, N_STEM_FLAT, lift, VALVE_Y)
         rim_upper = ring(VALVE_R, N_VALVE, lift, VALVE_Y)
         rim_lower = ring(VALVE_R, N_VALVE, lift + HEAD_THICKNESS, VALVE_Y)
         patches["head"] = between(top, port_exit, (-1.0, 0.0, 0.0))
@@ -152,18 +154,38 @@ def chamber(height, lift, valve=True, seat=True):
         raise SystemExit("the lift must be positive (a closed valve splits the domain)")
     seat_top, seat_head = ring(PORT_R, N_VALVE, -SEAT, VALVE_Y), ring(VALVE_R, N_VALVE, 0.0, VALVE_Y)
     port_top = ring(PORT_R, N_VALVE, -PORT_LENGTH, VALVE_Y)
-    stem_top = ring(STEM_R, N_STEM, -PORT_LENGTH, VALVE_Y)
-    stem_foot = ring(STEM_R, N_STEM, lift - SEAT, VALVE_Y)
-    face_inner = ring(PORT_R, N_VALVE, lift - SEAT, VALVE_Y)
+    face = lift - SEAT  # the flat top of the valve
+    if face - FILLET <= -PORT_LENGTH + FILLET:
+        raise SystemExit("the lift is too small for the stem between its two rounds")
+
+    def round_(x_wall, sign):
+        """The rings of a quarter round of radius FILLET between the stem
+        and the wall x = x_wall (sign +1: the wall lies at larger x than the
+        round), from the stem to the wall; a facet of the round is planar
+        (two rings of the same count)."""
+        rings = []
+        for k in range(N_FILLET + 1):
+            phi = 0.5 * math.pi * k / N_FILLET
+            r = STEM_R + FILLET * (1.0 - math.cos(phi))
+            x = x_wall - sign * FILLET * (1.0 - math.sin(phi))
+            rings.append(ring(r, N_STEM, x, VALVE_Y))
+        return rings
+
+    valve_round = round_(face, +1)
+    roof_round = round_(-PORT_LENGTH, -1)
+    stem = column(STEM_R, N_STEM, -PORT_LENGTH + FILLET, face - FILLET, VALVE_Y)
+    stem[0], stem[-1] = roof_round[0], valve_round[0]
+    face_inner = ring(PORT_R, N_VALVE, face, VALVE_Y)
     face_outer = ring(VALVE_R, N_VALVE, lift, VALVE_Y)
     rim_lower = ring(VALVE_R, N_VALVE, lift + MARGIN, VALVE_Y)
     patches["head"] = between(top, seat_head, (-1.0, 0.0, 0.0))
     patches["valve_seat"] = tube(seat_top, seat_head, +1)
     patches["port_wall"] = stack(column(PORT_R, N_VALVE, -PORT_LENGTH, -SEAT, VALVE_Y), +1)
-    patches["port_roof"] = between(port_top, stem_top, (-1.0, 0.0, 0.0))
-    patches["valve_stem"] = stack(column(STEM_R, N_STEM, -PORT_LENGTH, lift - SEAT, VALVE_Y), -1)
-    patches["valve_head"] = (between(face_inner, stem_foot, (1.0, 0.0, 0.0)) + tube(face_inner, face_outer, -1)
-                             + tube(face_outer, rim_lower, -1) + disc(rim_lower, (-1.0, 0.0, 0.0)))
+    patches["port_roof"] = between(port_top, roof_round[-1], (-1.0, 0.0, 0.0)) + stack(roof_round[::-1], -1)
+    patches["valve_stem"] = stack(stem, -1)
+    patches["valve_head"] = (stack(valve_round, -1) + between(face_inner, valve_round[-1], (1.0, 0.0, 0.0))
+                             + tube(face_inner, face_outer, -1) + tube(face_outer, rim_lower, -1)
+                             + disc(rim_lower, (-1.0, 0.0, 0.0)))
     return patches
 
 
