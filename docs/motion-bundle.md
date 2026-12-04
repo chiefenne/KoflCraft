@@ -93,6 +93,37 @@ on patches of different lists where they meet (the rim of a piston is on
 the piston and on the liner); its weights satisfy each of them. A node on a
 patch of `bodies[b].patches` and on a fixed patch is an error.
 
+**The wall and its mesh are two things.** The table gives every wall two
+velocities: that of the wall itself, which the flow sees, and that of its
+mesh nodes, `w_b * ds_b/dt * a_b`. On `bodies[b].patches` the two are
+equal. On the two sliding lists they differ:
+
+- A **liner** (`sliding_patches`) is a wall at rest: the flow sees a wall
+  velocity of zero. Its mesh lines slide along it with the piston. The
+  faces stretch, shrink and move; the surface they lie on does not.
+- A **valve stem** (`bodies[b].sliding_patches`) moves with the valve: the
+  flow sees the velocity of the valve. Its nodes move by less (weights
+  from 0 to 1), so they slide along the stem.
+
+Whatever lives on a wall belongs to the wall, not to the faces that cover
+it at the moment: the no-slip velocity, a wall temperature, a wall film. A
+solver that stores such a quantity on the boundary faces of a sliding
+patch carries it with the wall velocity and lets the faces move over it
+(the relative velocity is the wall velocity less the node velocity, along
+the wall), as it does for the gas in moving cells. A film on the liner
+thus rests on a wall at rest and is moved by the film model alone (on the
+liner: gravity), never by the sliding of the mesh. Where a sliding patch
+meets a rigid patch of a body (the rim of the piston on the liner), wall
+surface enters or leaves the flow domain; that edge is the line of nodes
+with weight 1.
+
+The bundle holds what this needs: the list a patch is in gives the wall
+velocity, the weights give the node velocity, and `motion.check` holds
+every sliding node on its surface (`max_boundary_deviation`, section 7).
+What 0.2 does not hold is the hand-over of face quantities at an event:
+`/faces` in the transfer file is reserved (section 6) and must be written
+before a wall film can pass an event.
+
 ## 3. motion.json
 
 A cylinder with a piston, two epochs and their events (numbers shortened):
@@ -493,3 +524,7 @@ A reader may refuse a bundle that breaks one of them.
   beyond `start` and `end`; the angles of a certificate entry and of
   `expected.domain_volume` lie inside the valid range of their epoch; the
   certificate has exactly one entry per epoch (section 3).
+- 2026-12-04: the wall and its mesh are told apart in words (section 2):
+  a liner is a wall at rest whose mesh lines slide; what lives on a wall
+  (a film) is carried by the wall, not by its faces. The four patch lists
+  are as they were.
