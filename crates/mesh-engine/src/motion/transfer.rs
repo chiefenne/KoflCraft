@@ -17,7 +17,7 @@ use mesh_algorithms::overlap::{Options, Stats, TetSoup, overlap};
 use mesh_core::geometry::Vec3;
 use mesh_io::MeshDirectory;
 use mesh_io::handoff::HandoffMesh;
-use mesh_io::motion::{Transfer, read_epoch, write_transfer};
+use mesh_io::motion::{Transfer, read_mesh, write_transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -408,7 +408,7 @@ impl Default for TransferOptions {
 }
 
 fn mesh_of(data: &[u8], which: &str) -> Result<HandoffMesh, EngineError> {
-    read_epoch(data).map(|e| e.mesh).map_err(|e| {
+    read_mesh(data).map(|e| e.mesh).map_err(|e| {
         EngineError::new(
             ErrorCode::InvalidArguments,
             format!("the {which} mesh: {e}"),

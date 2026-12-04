@@ -54,8 +54,17 @@ pub(crate) fn transfer(input: Value, ctx: &Context) -> Run {
     let cells = motion::transfer_cells(&new).map_err(|e| Diagnostic::from(e).with_path(&i.new))?;
     ctx.limit("cells", cells, |l| l.max_build_cells)?;
     let (dir, name) = ctx.target(&i.output)?;
-    let mut result = motion::transfer(&old, &new, &i.options, &dir, &name)
-        .map_err(|e| Diagnostic::from(e).with_path(&i.output))?;
+    let mut result = motion::transfer(&old, &new, &i.options, &dir, &name).map_err(|e| {
+        // a mesh that cannot be read names itself in the message
+        let path = if e.message.starts_with("the old mesh") {
+            &i.old
+        } else if e.message.starts_with("the new mesh") {
+            &i.new
+        } else {
+            &i.output
+        };
+        Diagnostic::from(e).with_path(path)
+    })?;
     let out = i.output.trim_end_matches('/');
     if let Some(files) = result["files"].as_array_mut() {
         for file in files {

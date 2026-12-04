@@ -272,11 +272,17 @@ pub struct Clipper {
     work: Vec<u8>,
     cuts: Vec<(u8, u8, u8)>,
     cap: Vec<(u8, u8)>,
+    /// Positions are kept relative to this point (see [`Clipper::clip`]).
+    origin: Vec3,
 }
 
 impl Clipper {
     /// The intersection of the positively oriented tetrahedra `a` and `b`
-    /// (point numbers of `oracle`).
+    /// (point numbers of `oracle`). Coordinates are taken relative to
+    /// `origin`, a point near both: a clipped vertex is then rounded at
+    /// the size of the cell and not at its distance from zero, which is
+    /// what the closure of small cells far from zero needs. The moment is
+    /// about `origin`.
     pub fn clip(&mut self, oracle: &mut Oracle, a: [u32; 4], b: [u32; 4], origin: Vec3) -> Piece {
         // a tetrahedron wholly on the outer side of a face of the other
         // has no volume in common with it
@@ -322,7 +328,7 @@ impl Clipper {
             self.kind
                 .push(if oracle.exact { Kind::A(i) } else { Kind::Free });
             self.mask.push(0x0F ^ (1 << i));
-            self.position.push(oracle.point(a[i]));
+            self.position.push(oracle.point(a[i]) - origin);
         }
         for (f, face) in self.loops.iter_mut().enumerate() {
             face.clear();
@@ -330,6 +336,7 @@ impl Clipper {
                 face.extend(LOOP[f].iter().map(|&i| i as u8));
             }
         }
+        self.origin = origin;
         for m in 0..4 {
             match self.clip_plane(oracle, m, &t) {
                 Step::Empty => return Piece::Empty,
@@ -379,9 +386,9 @@ impl Clipper {
             Kind::Free => {
                 let l = LOOP[m];
                 let (o, u, w) = (
-                    oracle.point(t.b[l[0]]),
-                    oracle.point(t.b[l[1]]),
-                    oracle.point(t.b[l[2]]),
+                    oracle.point(t.b[l[0]]) - self.origin,
+                    oracle.point(t.b[l[1]]) - self.origin,
+                    oracle.point(t.b[l[2]]) - self.origin,
                 );
                 let value = -(u - o).cross(w - o).dot(self.position[v] - o);
                 self.size[v] = value.abs();
@@ -555,15 +562,16 @@ impl Clipper {
             for &v in face {
                 let v = v as usize;
                 first.get_or_insert(v);
+                let local = |id: u32| oracle.point(id) - origin;
                 self.position[v] = match self.kind[v] {
-                    Kind::A(i) => oracle.point(t.a[i]),
-                    Kind::B(i) => oracle.point(t.b[i]),
+                    Kind::A(i) => local(t.a[i]),
+                    Kind::B(i) => local(t.b[i]),
                     Kind::EdgeA { p, q, k } => {
-                        let (x, y) = (oracle.point(t.a[p]), oracle.point(t.a[q]));
+                        let (x, y) = (local(t.a[p]), local(t.a[q]));
                         x + (y - x) * share(t.da[p][k], t.da[q][k])
                     }
                     Kind::EdgeB { p, q, f } => {
-                        let (x, y) = (oracle.point(t.b[p]), oracle.point(t.b[q]));
+                        let (x, y) = (local(t.b[p]), local(t.b[q]));
                         x + (y - x) * share(t.db[p][f], t.db[q][f])
                     }
                     Kind::Free => self.position[v],
@@ -596,7 +604,7 @@ impl Clipper {
         let volume = six / 6.0;
         Piece::Solid {
             volume,
-            moment: moment * (1.0 / 6.0) + (base - origin) * volume,
+            moment: moment * (1.0 / 6.0) + base * volume,
         }
     }
 }
@@ -777,7 +785,9 @@ pub struct Options {
     pub threads: usize,
     /// A pair is left out when its overlap is at most this fraction of the
     /// smaller of its two cells: what cells that only touch leave in
-    /// rounding.
+    /// rounding. What is left out is missing in the closure, so this stays
+    /// at the size of the rounding itself; the slivers between two meshes
+    /// whose wall points differ in the last bits are larger and are kept.
     pub drop: f64,
 }
 
@@ -786,7 +796,7 @@ impl Default for Options {
         Self {
             exact: true,
             threads: 0,
-            drop: 1e-12,
+            drop: 1e-15,
         }
     }
 }
@@ -1069,10 +1079,18 @@ impl<'a> Worker<'a> {
             }
             let smaller = new.volumes[j].min(old.volumes[i]);
             if volume > drop * smaller {
+                // the centroid of an overlap lies in the boxes of both
+                // cells; the rounding of a sliver can put it outside
+                let c = origin + moment * (1.0 / volume);
+                let (a, b) = (&bounds, &old.boxes[i]);
+                let within = |x: f64, k: usize| {
+                    let (low, high) = (a[k].max(b[k]), a[k + 3].min(b[k + 3]));
+                    if low <= high { x.clamp(low, high) } else { x }
+                };
                 pairs.push(Pair {
                     cell: i,
                     volume,
-                    centroid: origin + moment * (1.0 / volume),
+                    centroid: Vec3::new(within(c.x, 0), within(c.y, 1), within(c.z, 2)),
                 });
             } else if volume != 0.0 {
                 stats.dropped_pairs += 1;

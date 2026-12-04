@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
-use mesh_engine::motion::{self, MotionConfig};
+use mesh_engine::motion::{self, MotionConfig, TransferOptions};
 use mesh_engine::{ErrorCode, MeshDirectory, file_digest};
-use mesh_io::motion::{read_transfer, write_transfer};
+use mesh_io::motion::{Transfer, read_transfer, write_transfer};
 use serde_json::{Value, json};
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -434,4 +434,287 @@ fn the_estimate_counts_every_epoch() {
         .sum();
     assert_eq!(motion::cell_count(&config).unwrap() as u64, cells);
     assert_eq!(built["cells"], cells);
+}
+
+/// `config` with one more key.
+fn with(mut config: Value, key: &str, value: Value) -> Value {
+    config[key] = value;
+    config
+}
+
+/// The largest of the four closure measures of an event or a report.
+fn worst_closure(closure: &Value) -> f64 {
+    ["rows", "columns", "moments", "identity"]
+        .iter()
+        .map(|m| closure[*m].as_f64().unwrap())
+        .fold(0.0, f64::max)
+}
+
+/// Keep rule (SW-18). Invariant (MOT-14, MOT-16): the general overlap of
+/// polyhedra finds what the layer rule knows in closed form. Both cases
+/// are built twice, with `transfer` = `layers` and `polyhedral`: the same
+/// meshes, the same identity cells, the same rows, and every exact layer
+/// overlap again with its volume and centroid; a pair the layer rule does
+/// not have is a sliver between two planes that differ in the last bit.
+/// The bundle replays. A wrong side of a clipped vertex, a cell split
+/// along other triangles than its volume, or an identity cell taken for
+/// one that only looks alike breaks it; the closure alone would not see
+/// two wrong overlaps that cancel.
+#[test]
+fn polyhedral_events_find_the_exact_layer_overlaps() {
+    for (tag, config) in [("pc", cylinder_layers()), ("pv", valve_layers())] {
+        let (_, exact) = build(&format!("{tag}-l"), config.clone());
+        let (built, general) = build(
+            &format!("{tag}-p"),
+            with(config, "transfer", json!("polyhedral")),
+        );
+        let report = check(&general).unwrap();
+        assert_eq!(report["passed"], true, "{tag}: {}", report["failures"]);
+        let (a, b) = (index(&exact), index(&general));
+        assert_eq!(a["epochs"], b["epochs"], "{tag}");
+        assert_eq!(b["generator"]["config"]["transfer"], "polyhedral");
+        assert!(a["generator"]["config"].get("transfer").is_none());
+        let events = b["events"].as_array().unwrap();
+        assert!(events.len() > 2, "{tag}");
+        let (mut volume_miss, mut centroid_miss, mut sliver) = (0.0f64, 0.0f64, 0.0f64);
+        for (k, event) in events.iter().enumerate() {
+            assert_eq!(event["kind"], "polyhedral");
+            assert_eq!(a["events"][k]["kind"], "layers");
+            assert!(
+                worst_closure(&event["closure"]) < 1e-11,
+                "{tag} {k}: {event}"
+            );
+            let name = event["transfer"].as_str().unwrap();
+            let (l, p) = (
+                read_transfer(&exact[name]).unwrap(),
+                read_transfer(&general[name]).unwrap(),
+            );
+            assert_eq!(l.identity, p.identity, "{tag} {k}");
+            assert_eq!(l.rows, p.rows, "{tag} {k}");
+            for r in 0..l.rows.len() {
+                let size: f64 = l.row(r).map(|pair| pair.1).sum();
+                let mut found = 0;
+                for (i, volume, centroid) in p.row(r) {
+                    match l.row(r).find(|pair| pair.0 == i) {
+                        Some((_, want, at)) => {
+                            found += 1;
+                            volume_miss = volume_miss.max((volume - want).abs() / size);
+                            centroid_miss =
+                                centroid_miss.max((centroid - at).length() / size.cbrt());
+                        }
+                        None => sliver = sliver.max(volume / size),
+                    }
+                }
+                assert_eq!(found, l.row(r).count(), "{tag} {k}: row {r}");
+            }
+        }
+        assert!(volume_miss < 1e-11, "{tag}: {volume_miss}");
+        assert!(centroid_miss < 1e-9, "{tag}: {centroid_miss}");
+        assert!(sliver < 1e-11, "{tag}: {sliver}");
+        // the result says what the clipping did
+        let method = &built["events"][0]["method"];
+        assert!(method["tetrahedron_pairs_clipped"].as_u64().unwrap() > 0);
+    }
+}
+
+/// Keep rule (SW-18). Invariant (MOT-16): with `alternate` every second
+/// mesh has another cross-section between the same walls, so an event
+/// hands over between two meshes that share no cell: no identity cells,
+/// more pairs than rows, the closure of the certificate, and a bundle
+/// that replays. The period ends on the mesh it started with, which is
+/// all identity cells. `alternate` without `layers` or without a value is
+/// refused. A wall polygon that changes with the cross-section, or the
+/// alternate stack given to the wrong epochs, breaks it; the layer test
+/// above never has two cross-sections.
+#[test]
+fn meshes_with_other_cross_sections_hand_over() {
+    let cases = [
+        (
+            "ac",
+            with(
+                cylinder_layers(),
+                "alternate",
+                json!({"radial_cells": 3, "core_fraction": 0.45}),
+            ),
+        ),
+        (
+            "av",
+            with(
+                valve_layers(),
+                "alternate",
+                json!({"radial_cells": [2, 1, 2, 3], "core_fraction": 0.5}),
+            ),
+        ),
+    ];
+    for (tag, config) in cases {
+        let (_, files) = build(tag, config);
+        let report = check(&files).unwrap();
+        assert_eq!(report["passed"], true, "{tag}: {}", report["failures"]);
+        let index = index(&files);
+        assert_eq!(index["generator"]["config"]["transfer"], "polyhedral");
+        let epochs = index["epochs"].as_array().unwrap().len();
+        let events = index["events"].as_array().unwrap();
+        assert!(events.len() > 2, "{tag}");
+        let mut worst = 0.0f64;
+        for (k, event) in events.iter().enumerate() {
+            let to = (k + 1) % epochs;
+            assert_eq!(event["kind"], "polyhedral");
+            worst = worst.max(worst_closure(&event["closure"]));
+            let cells = &event["cells"];
+            let (identity, rows, pairs) = (
+                cells["identity"].as_u64().unwrap(),
+                cells["rows"].as_u64().unwrap(),
+                cells["pairs"].as_u64().unwrap(),
+            );
+            if k % 2 != to % 2 {
+                assert_eq!(identity, 0, "{tag} {k}");
+                assert!(2 * pairs > 3 * rows, "{tag} {k}: {cells}");
+            } else {
+                assert_eq!((rows, pairs), (0, 0), "{tag} {k}");
+            }
+        }
+        assert!(worst < 1e-11, "{tag}: {worst}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-alternate", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    let refused = [
+        (
+            json!({"case": "cylinder_piston", "axial_cells": 4, "alternate": {"radial_cells": 3}}),
+            "alternate needs layers",
+        ),
+        (
+            with(cylinder_layers(), "alternate", json!({})),
+            "radial_cells or core_fraction",
+        ),
+    ];
+    for (config, word) in refused {
+        let config: MotionConfig = serde_json::from_value(config).unwrap();
+        let error = motion::build(&config, &d, OsStr::new("b")).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidMotionConfig, "{error}");
+        assert!(error.message.contains(word), "{word}: {error}");
+        assert!(!dir.join("b").exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep rule (SW-18). Invariant (MOT-15, MOT-17, AG-08, AG-15):
+/// `motion::transfer` writes the operator between two mesh files of one
+/// domain with its report, and the operator back holds the same overlaps
+/// bit for bit; a mesh against itself is all identity cells; the estimate
+/// is the cell count of the new mesh. Two meshes of different domains (a
+/// cylinder with another clearance) are refused with
+/// `motion_transfer_open` and nothing is written, and a file that is no
+/// mesh is an argument error. Without the refusal an operator that loses
+/// volume would be handed to a solver as a good one; the bundle tests
+/// never see two domains.
+#[test]
+fn two_mesh_files_hand_over_and_back() {
+    let mesh = |tag: &str, radial: usize, axial: usize, fraction: f64, ratio: f64| -> Vec<u8> {
+        let (_, files) = build(
+            tag,
+            json!({"case": "cylinder_piston", "core_cells": 2, "radial_cells": radial,
+                   "axial_cells": axial, "core_fraction": fraction, "compression_ratio": ratio}),
+        );
+        files["epoch_000.vtkhdf"].clone()
+    };
+    let old = mesh("m-old", 2, 3, 0.6, 10.0);
+    let new = mesh("m-new", 3, 4, 0.45, 10.0);
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-transfer", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+
+    let options: TransferOptions = serde_json::from_value(json!({"back": true})).unwrap();
+    let report = motion::transfer(&old, &new, &options, &d, OsStr::new("t")).unwrap();
+    let cells = motion::transfer_cells(&new).unwrap();
+    assert_eq!(report["new"]["cells"], cells);
+    assert_eq!(report["kind"], "polyhedral");
+    assert_eq!(report["old"]["blake3"], file_digest(&old));
+    assert!(worst_closure(&report["closure"]) < 1e-11, "{report}");
+    assert!(
+        worst_closure(&report["back"]["closure"]) < 1e-11,
+        "{report}"
+    );
+    assert!(report["closure"]["domain_volume"].as_f64().unwrap() < 1e-12);
+    let t = read_transfer(&std::fs::read(dir.join("t/transfer.h5")).unwrap()).unwrap();
+    let back = read_transfer(&std::fs::read(dir.join("t/transfer_back.h5")).unwrap()).unwrap();
+    assert_eq!((t.to_cells(), back.from_cells), (cells, cells));
+    assert_eq!(back.to_cells(), t.from_cells);
+    assert_eq!(t.identity.iter().flatten().count(), 0);
+    let pairs = |t: &Transfer, swap: bool| -> Vec<(usize, usize, u64, [u64; 3])> {
+        let mut all = Vec::new();
+        for (r, &j) in t.rows.iter().enumerate() {
+            for (i, volume, c) in t.row(r) {
+                let (old, new) = if swap { (j, i) } else { (i, j) };
+                all.push((
+                    old,
+                    new,
+                    volume.to_bits(),
+                    [c.x, c.y, c.z].map(f64::to_bits),
+                ));
+            }
+        }
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(pairs(&t, false), pairs(&back, true));
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("t/transfer.json")).unwrap()).unwrap();
+    assert_eq!(written["closure"], report["closure"]);
+    assert_eq!(written["format"], "koflcraft.motion-transfer-report");
+
+    let same = motion::transfer(
+        &old,
+        &old,
+        &TransferOptions::default(),
+        &d,
+        OsStr::new("same"),
+    )
+    .unwrap();
+    assert_eq!(same["cells"]["rows"], 0);
+    assert_eq!(same["cells"]["identity"], same["old"]["cells"]);
+    assert!(!dir.join("same/transfer_back.h5").exists());
+
+    let longer = mesh("m-long", 3, 4, 0.45, 8.0);
+    let error = motion::transfer(
+        &old,
+        &longer,
+        &TransferOptions::default(),
+        &d,
+        OsStr::new("no"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::MotionTransferOpen, "{error}");
+    assert!(error.message.contains("same domain"), "{error}");
+    assert!(!dir.join("no").exists(), "a refused transfer left files");
+
+    let error = motion::transfer(
+        b"no mesh",
+        &new,
+        &TransferOptions::default(),
+        &d,
+        OsStr::new("no"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidArguments, "{error}");
+    assert!(error.message.starts_with("the old mesh"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep rule (SW-18). Invariant (MOT-11, MOT-16): `motion::check` refuses
+/// an event whose kind it does not know (`invalid_motion_bundle`), since a
+/// later kind may promise something the four measures do not check. Taking
+/// `kind` as free text breaks it.
+#[test]
+fn an_unknown_event_kind_is_refused() {
+    let (_, mut files) = build("kind", cylinder_layers());
+    let mut changed = index(&files);
+    changed["events"][0]["kind"] = json!("moving_least_squares");
+    set_index(&mut files, &changed);
+    let error = check(&files).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidMotionBundle);
+    assert!(error.message.contains("kind"), "{error}");
 }

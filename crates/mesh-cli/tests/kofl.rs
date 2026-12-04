@@ -1302,3 +1302,70 @@ fn motion_tools_build_and_check_a_bundle() {
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(again);
 }
+
+/// Keep rule (SW-18). Invariant (MOT-17, AG-12, AG-15): the hand-over
+/// between two mesh files is written through the command line alone:
+/// `--check` gives the cell count of the new mesh as an exact estimate and
+/// writes nothing, `kofl motion transfer ... --back` writes both
+/// operators and the report, and two meshes of different domains fail
+/// with `MOT004` and leave no directory. A tool missing from the
+/// registry, a `motion transfer` command that does not reach it or an
+/// estimate without its arm breaks it; the engine tests do not go through
+/// the command line.
+#[test]
+fn motion_transfer_hands_over_between_two_mesh_files() {
+    let dir = fresh("motion-transfer");
+    let cylinder = |name: &str, radial: usize, axial: usize, ratio: f64| {
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            format!(
+                r#"{{"case": "cylinder_piston", "core_cells": 2, "radial_cells": {radial},
+                    "axial_cells": {axial}, "compression_ratio": {ratio}}}"#
+            ),
+        )
+        .unwrap();
+        let (ok, built) = kofl_in(&dir, &["motion", "build", &format!("{name}.json"), name]);
+        assert!(ok, "{built}");
+        built["cells"].as_u64().unwrap()
+    };
+    cylinder("a", 2, 3, 10.0);
+    let cells = cylinder("b", 3, 4, 10.0);
+    cylinder("c", 3, 4, 8.0);
+    let (a, b, c) = (
+        "a/epoch_000.vtkhdf",
+        "b/epoch_000.vtkhdf",
+        "c/epoch_000.vtkhdf",
+    );
+    let (ok, estimate) = kofl_in(&dir, &["--check", "motion", "transfer", a, b, "ab"]);
+    assert!(ok, "{estimate}");
+    assert_eq!(estimate["cells"], cells);
+    assert_eq!(estimate["cells_basis"], "exact");
+    assert_eq!(estimate["files"][0], "ab");
+    assert!(!dir.join("ab").exists(), "--check must not build");
+    let (ok, written) = kofl_in(&dir, &["motion", "transfer", a, b, "ab", "--back"]);
+    assert!(ok, "{written}");
+    assert_eq!(written["format"], "koflcraft.motion-result");
+    assert_eq!(written["new"]["cells"], cells);
+    assert_eq!(written["cells"]["rows"], cells);
+    for measure in ["rows", "columns", "moments", "identity", "domain_volume"] {
+        assert!(
+            written["closure"][measure].as_f64().unwrap() < 1e-11,
+            "{measure}: {written}"
+        );
+    }
+    let files = written["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "{written}");
+    for file in files {
+        assert!(dir.join(file["path"].as_str().unwrap()).is_file(), "{file}");
+    }
+    std::fs::write(
+        dir.join("ac.json"),
+        format!(r#"{{"old": "{a}", "new": "{c}", "output": "ac"}}"#),
+    )
+    .unwrap();
+    let (ok, envelope) = kofl_in(&dir, &["call", "motion.transfer", "--input", "ac.json"]);
+    assert!(!ok);
+    assert_eq!(envelope["diagnostics"][0]["code"], "MOT004", "{envelope}");
+    assert!(!dir.join("ac").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
