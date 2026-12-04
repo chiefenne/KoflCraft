@@ -174,7 +174,7 @@ The guiding targets are:
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
   every acceptance mesh back in CI; MurmelCraft shows them.
-- **Motion bundles (KE0, first stage, unverified).** `kofl motion build`
+- **Motion bundles (KE0, first stage, partial).** `kofl motion build`
   writes the meshes of one cycle for a body on a prescribed periodic path
   (a piston on a crank-slider, a valve on a lift table): node weights, mesh
   changes with exact conservative transfer files, and a certificate of
