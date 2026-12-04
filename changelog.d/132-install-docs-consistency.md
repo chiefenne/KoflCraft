@@ -1,1 +1,0 @@
-- Install docs: the Linux start command for Kraxn now matches the version-free download file, the Linux ARM wording is no longer "from the next release", and `docs/install.md` points to the Kraxn quick install.

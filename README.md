@@ -41,7 +41,7 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 0.4.0 (tag `v0.4.0`).** Milestone M1
+> **Status: release 0.5.0 (tag `v0.5.0`).** Milestone M1
 > is done and verified: clipped Voronoi polyhedra in a box, validated,
 > exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
 > MCP server. STL input with size sources and boundary patches (M2), nonconvex
@@ -217,7 +217,7 @@ the Mac Apple's Command Line Tools).
 
 2. Start it:
    - **macOS:** open the `.dmg` and drag Kraxn into Applications, then
-     open it. From the release after v0.4.0 on, Kraxn is signed with an
+     open it. From v0.5.0 on, Kraxn is signed with an
      Apple Developer ID and notarized by Apple, so it opens with a
      normal double click. Kraxn from v0.4.0 and older is not signed, so
      macOS refuses it the first time ("cannot be opened" or "cannot
@@ -267,7 +267,7 @@ Each one holds `kofl` (the command line; `kofl mcp` is the MCP server) and
 unpacked folder on your `PATH` or copy the programs into a folder that is
 on it, such as `~/.local/bin` or `~/.cargo/bin`.
 
-From the release after v0.4.0 on, the Mac programs are signed with an
+From v0.5.0 on, the Mac programs are signed with an
 Apple Developer ID and notarized by Apple, so they start without a
 question. v0.4.0 and older are not signed, and macOS stops them the first
 time ("cannot be opened" or "cannot verify the developer").

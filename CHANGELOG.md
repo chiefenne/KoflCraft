@@ -8,12 +8,67 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
+| 0.5.0 (2026-12-05) | Block-dominant meshing, engine meshes | Motion bundles for FoehnCraft's moving piston and valve flows: `kofl motion build` writes the meshes of one cycle for a body on a prescribed periodic path with a certificate per mesh, `kofl motion check` replays a bundle from its files, and `kofl motion transfer` hands a field over between two general polyhedral meshes with exact overlap volumes (KE0, KE1); the cell layers at the rim of a cut keep their thickness; the Mac programs are signed with an Apple Developer ID and notarized by Apple, so they start without Open Anyway. |
 | 0.4.0 (2026-12-01) | Block-dominant meshing, one command | One meshing command, `kofl mesh`, for STL files, MurmelCraft's surface file and block topologies, with hexahedra swept into pipes, a plan to change, several inlets and outlets, symmetry planes and opening layers; the old build commands and their code are removed; the shared Linux install into `/opt/foehncraft/KoflCraft` with chosen permissions. |
 | 0.3.2 (2026-11-28) | Block-dominant meshing, follow-up | Kraxn, the installer of all three programs, on the release, and "Quick install with Kraxn" in the README; Linux ARM downloads; wall layers that retract where they fold, port caps meshed in their plane (the bare elbow STL in about 3 s), a bounded scaffold build and a regression ladder in CI. |
 | 0.3.1 (2026-11-28) | Block-dominant meshing, follow-up | Parallel tubes and reducers swept (heat exchanger tube side joined to both bonnets), tubes into box headers on coarse STLs, square cuts zipped at their corners, face overlay and non-conformal tet split (BS-16), README guide to connect an AI assistant. |
 | 0.3.0 (2026-11-28) | Block-dominant meshing, first steps | Region proposal (`regions.propose`: heat-method wall distance, flow potential, skeleton, regions) and sweep fill (`regions.fill`: swept O-grids of hexahedra joined conformally to polyhedra, MD-25; H-grid for rectangular ducts), with the elbow and the joined Manifold read back by FoehnCraft in the acceptance run; block T-junctions with a count solve, triangle and tet splits in 3D and a measured 3D trigger; ready-to-run programs for macOS, Linux and Windows on each release; README hero pictures. |
 | 0.2.0 (2026-11-27) | Galleries and install guide | Example gallery (eight block-mesher and eleven polyhedral entries), recipes and an application gallery (heat exchanger shell side, seven-tube furnace, three-element airfoil), every entry with its exact commands, checked numbers and a MurmelCraft picture; install guide for macOS, Linux and Windows. No change to the mesher, its file formats or its tools. |
 | 0.1.0 (2026-11-26) | M1 done, M2 to M5 and MB1 as prototypes | First release. Clipped Voronoi polyhedra in a box (M1, verified), convex STL meshing with size fields, geometry-derived sizes and boundary patch tools (M2), nonconvex ducts on a Rust scaffold with prism layers to the ports, named wall patches, flush openings, zero-thickness shells, polygon-prism layers and the solver rules of production codes (M3 to M5 prototypes), a block-structured mesher with templates (pipe, elbow, airfoil C-grid, multi-element airfoil), edit tools, elliptic smoothing and a layout optimiser (MB1), the blocked VTKHDF hand-off read by FoehnCraft and MurmelCraft, and one tool registry behind the CLI and the MCP server. **Every mesh checked before it is written; FoehnCraft reads every acceptance mesh back in CI; the seven-tube furnace (1.9 million cells) passes the solver rules.** |
+
+## 0.5.0 (2026-12-05) – motion bundles for engine meshes, signed Mac programs
+
+**In one paragraph.** KoflCraft 0.5.0 prepares the meshes of a flow with a
+moving piston or valve. `kofl motion build` writes a directory with one
+mesh per epoch of a cycle for a body on a prescribed periodic path (a
+crank-slider, a lift table), keeps the cell layers near a wanted thickness
+and renews the mesh when a layer gets too thin or too thick, and certifies
+every mesh; `kofl motion check` replays such a bundle from its files alone.
+`kofl motion transfer` computes the exact overlap volumes between two
+general polyhedral meshes of the same domain, so a field can be handed over
+without loss, and `motion.build` can use it for every event. Besides, the
+cell layers at the rim of a cut no longer squeeze when a nearby wall offset
+retracts layers. The Mac programs and the `.dmg` files are signed with an
+Apple Developer ID and notarized by Apple, so macOS starts them with a
+normal double click. No change to the mesh files of `kofl mesh`.
+
+### Highlights
+
+- **Motion bundles (`motion.build`, `motion.check`)**: the meshes of one
+  cycle, a weight per node, a certificate per mesh.
+- **Exact hand-over between two polyhedral meshes (`motion.transfer`)**,
+  refused with `MOT004` when the meshes do not bound the same domain.
+- **Signed and notarized Mac programs.**
+
+### Known limits
+
+- The motion tools are graded `partial`: their tests pass on two generated
+  geometries (`cylinder_piston`, `valve_in_pipe`) and no flow has run on a
+  bundle yet; valve closure (a lift of zero) and real engine geometry
+  follow.
+- Releases up to 0.4.0 stay unsigned (System Settings ▸ Privacy & Security
+  ▸ Open Anyway); Windows SmartScreen still asks once.
+
+### All changes
+
+- Install docs: the Linux start command for Kraxn now matches the version-free download file, the Linux ARM wording is no longer "from the next release", and `docs/install.md` points to the Kraxn quick install.
+- `--mesher auto`: the polyhedral region behind a cut no longer squeezes the layers at the cut's rim when the wall offset or a dual retry must retract layers nearby; the rim's free wall neighbours give way instead (the sweep placed the cut's layer rows already). A squeezed rim node sat off its sweep node and the join left a hexahedron open, so auto fell back to polyhedra everywhere (the heat exchanger's shell side from a 2 mm STL with 4 layers now joins: 1,840 hexahedra, 0 inverted faces, 43.8° at the cuts). The rims of STL openings and of patches without layers still yield as before.
+- **Motion bundles (KE0): the meshes of one cycle for a body on a prescribed periodic path.** The new tool `motion.build` (`kofl motion build CONFIG.json NEW_OUTPUT_DIR`) writes a directory that FoehnCraft reads for a flow with a moving piston or valve: one mesh file per epoch with a weight per node (`x = x0 + sum of w_b (s_b(theta) - s_b(rest)) a_b`), the index `motion.json` with the motion laws (crank-slider, harmonic, periodic table with linear, periodic cubic or monotone cubic interpolation), and `mesh-evidence.json`. The format is `koflcraft.motion-bundle` 0.2, on a page of its own ([docs/motion-bundle.md](docs/motion-bundle.md), requirements MOT-01 to MOT-13).
+- **Mesh changes with exact hand-over.** With `layers` in the configuration the cell layers between head and piston, or seat and valve head, stay near a wanted thickness: an event renews the mesh when a layer gets too thin or too thick, and a transfer file holds the exact overlap volumes and centroids between the cells of the two meshes. Cells that did not change are marked as the same cell and store nothing. Every transfer is measured four ways (rows, columns, first moments, identity cells); on the gallery cases all four close to 1e-14 or better.
+- **A certificate for every mesh.** `motion.build` moves each mesh through its range without flow and writes the smallest volume ratio, the largest non-orthogonality and aspect ratio, the smallest clearance between body and walls and the largest boundary deviation at every checked angle; a build that breaks a limit fails with `MOT001` and writes nothing.
+- **`motion.check` replays a bundle from its files alone** (`kofl motion check BUNDLE_DIR`): digests, laws against their check values, weights against the patch lists, every certificate number, the expected volumes and the closure of every transfer. A bundle that cannot be read fails with `MOT002`, one that fails a check with `MOT003` and the full report.
+- **Two generated test geometries** from the block mesher, as rings about the x axis: `cylinder_piston` (a closed cylinder with a piston on a crank-slider) and `valve_in_pipe` (a pipe with a port, a stem and a flat valve head on a lift table). `mesh.estimate` gives the exact cell count of a bundle before it is built. Gallery page [Motion bundles](docs/gallery/motion.md) with two pictures, recipes in [docs/recipes/motion.md](docs/recipes/motion.md), configurations in `examples/gallery/motion/`.
+- The blocked VTKHDF writer can add point arrays (`write_blocked_vtkhdf_with`); files without them are written as before.
+- Not in this stage: valve closure (a lift of zero, seals, regions), transfer of boundary faces, general polyhedral overlaps (stage KE1), real engine geometry. The feature is graded `partial`: its tests pass on the two generated geometries, and no flow has run on a bundle yet.
+- The crank-slider law is exactly 0 at top dead centre and a flat part of a `monotone_cubic` table is flat to the last bit (a lift of exactly 0 stays 0); the format page gives both evaluation orders (section 5, Rounding).
+- Docs: for the first start on macOS the README now gives System Settings ▸ Privacy & Security ▸ Security ▸ **Open Anyway** (the way Apple describes it) as the first option and the `xattr` command in the Terminal as the second.
+- **Hand-over between two general polyhedral meshes (KE1).** The new tool `motion.transfer` (`kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]`) writes, for two meshes of the same domain, the overlap volume and centroid of every pair of an old and a new cell into the transfer file of the motion bundle (`koflcraft.motion-transfer` 0.2, unchanged), with a report of how it closes; `--back` adds the way back, made of the same overlaps bit for bit. `kofl --check motion transfer …` gives the exact number of rows before anything is computed (requirements MOT-14 to MOT-17).
+- **Exact where two meshes touch.** Cells are taken as the signed tetrahedra the solver computes their volume with, so cells that are not convex and warped faces are handed over exactly for that geometry. Every side decision of the clipping is an exact predicate on points of the input, so faces of the two meshes that lie in one plane (shared walls, layers at the same height) need no tolerance. On two polyhedral meshes of the elbow with wall layers (5,307 and 8,903 cells) the operator closes to 3.7e-15 (rows), 2.9e-15 (columns) and 2.8e-13 (moments); the same clipping with floating-point decisions leaves cells open and closes to 1.6e-3 at best (benchmark and literature in [research/motion-polyhedral-overlap.md](research/motion-polyhedral-overlap.md)).
+- **Refused, not repaired.** Two meshes that do not bound the same domain to the limit `closure` (1e-10) fail with the new diagnostic `MOT004` and nothing is written: for example two triangulations of a curved wall, or a swept mesh that cuts a sharp corner edge of the wall against a mesh that keeps it.
+- **Polyhedral events in a motion bundle.** `motion.build` takes `"transfer": "polyhedral"` (the overlaps of every event by the general operator; `events[].kind` is then `polyhedral`) and `"alternate": {"radial_cells": …, "core_fraction": …}`, which gives every second mesh of the cycle another cross-section between the same walls, so the two meshes of an event share no cell. `motion.check` knows both kinds. A bundle built without these keys is the same byte for byte.
+- Two gallery entries with pictures (136 and 136b on [Meshes that move](docs/gallery/motion.md): an event of the cylinder between two different meshes, and the elbow hand-over, each with a field carried across by the transfer file alone), two recipes (136 and 136b in [docs/recipes/motion.md](docs/recipes/motion.md)), the configuration `examples/gallery/motion/cylinder-alternate/`, the benchmark `cargo run --release -p mesh-engine --example overlap_benchmark`, and one command that checks the whole feature on a machine with one PASS or FAIL line per step, `python3 tools/checks/motion_overlap.py`.
+- Not in this stage: boundary faces (`/faces` stays reserved; it needs a new format version), valve closure, speed (about 1,400 to 5,000 new cells per second on four threads). The feature is graded `partial`: no solver has applied a polyhedral transfer yet.
+- Release files: the Mac programs are now signed with an Apple Developer ID and notarized by Apple, so they start without **Open Anyway** and without the `xattr` command. The Executables workflow signs them with the hardened runtime and sends them to Apple's notary service; without the repository secrets (a fork) they stay ad hoc signed.
 
 ## 0.4.0 (2026-12-01) – one meshing command, `kofl mesh`
 
