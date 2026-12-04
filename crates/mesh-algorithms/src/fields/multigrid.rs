@@ -261,7 +261,7 @@ impl Multigrid {
         let mut strength = STRENGTH;
         while a.n > COARSEST && levels.len() < MAX_LEVELS {
             let diagonal = a.diagonal();
-            if diagonal.iter().any(|d| !(*d > 0.0)) {
+            if diagonal.iter().any(|d| d.is_nan() || *d <= 0.0) {
                 break;
             }
             let (of, count) = aggregate(&a, &diagonal, strength);

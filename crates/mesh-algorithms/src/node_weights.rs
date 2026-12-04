@@ -646,7 +646,7 @@ impl<'a> NodeWeights<'a> {
         }
         let m = chosen.len();
         let radius = support * 2.0 * self.sub.size;
-        if !(radius > 0.0) {
+        if radius.is_nan() || radius <= 0.0 {
             return Err("the support of the radial basis functions is not positive".into());
         }
         let kernel = |a: Vec3, b: Vec3| wendland((a - b).length() / radius);

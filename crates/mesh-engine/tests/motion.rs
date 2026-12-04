@@ -797,7 +797,7 @@ fn a_mesh_file_moves_by_its_weights_and_replays() {
     assert!(largest > first, "{volumes:?}");
 }
 
-/// Keep rule (SW-18). Invariant (MOT-21): two mesh files of a mesh case,
+/// Keep rule (SW-18). Invariant (MOT-18): two mesh files of a mesh case,
 /// stored at two angles where the bodies stand where the files have them,
 /// hand over at both events of the cycle by polyhedral overlaps that close
 /// to round-off, and the bundle replays. Taking the wrong rest angle for
@@ -844,4 +844,31 @@ fn a_mesh_moved_too_far_is_refused() {
         error.message.contains("epoch 0 (c.vtkhdf") && error.message.contains("theta ="),
         "{error}"
     );
+}
+
+/// Keep rule (SW-18). Invariant (MOT-20): limits stricter than the stored
+/// mesh are raised to it (non-orthogonality to its worst value at rest
+/// plus 2 degrees, aspect ratio times 1.25), the report keeps the asked
+/// ones apart, and the mesh is certified against the raised ones. Holding
+/// a mesh to limits its own stored state breaks, or losing the asked
+/// limits from the report, breaks it.
+#[test]
+fn limits_below_the_stored_mesh_are_raised_to_it() {
+    let mesh = cylinder_file("mesh-raise", 2, 10.0);
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "c.vtkhdf", "rest": 0}],
+                        "bodies": [piston(-1.0, 0.0005)], "sliding_patches": ["liner"],
+                        "limits": {"max_non_orthogonality_deg": 0.5, "max_aspect_ratio": 1.0}});
+    let (report, _) = build_mesh("mesh-raise-b", config, &[mesh]).unwrap();
+    let certificate = &report["certificate"];
+    assert_eq!(certificate["asked"]["max_non_orthogonality_deg"], 0.5);
+    let raised = certificate["limits"]["max_non_orthogonality_deg"]
+        .as_f64()
+        .unwrap();
+    let aspect = certificate["limits"]["max_aspect_ratio"].as_f64().unwrap();
+    assert!(raised > 2.5 && raised < 90.0, "{certificate}");
+    assert!(aspect > 1.25, "{certificate}");
+    let worst = certificate["worst_faces"][0]["max_non_orthogonality_deg"]
+        .as_f64()
+        .unwrap();
+    assert!(worst <= raised, "{certificate}");
 }

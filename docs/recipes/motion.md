@@ -16,6 +16,7 @@ rename the old one).
 | 134d | [Read what the check says](#motion-check) |
 | 136 | [Hand over between two mesh files](#motion-transfer) |
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
+| KE2a | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
 
 ---
 
@@ -219,3 +220,34 @@ event is slower to build (seconds instead of milliseconds) and closes to
 about 1e-14 instead of 1e-15. These keys are for testing a solver's
 hand-over on meshes that share nothing but their walls; a piston or valve
 case that only needs fresh layers is better off without them.
+
+<a id="motion-mesh-file"></a>
+## KE2a. Move a body in a mesh file of any geometry
+
+Mesh the domain with the body in one position, then tell `motion.build`
+which patches move and how:
+
+```
+kofl mesh chamber.stl chamber --settings settings.json
+kofl motion build valve-chamber.json valve-chamber
+kofl motion check valve-chamber
+```
+
+```json
+{"case": "mesh",
+ "meshes": [{"mesh": "chamber/foehncraft.vtkhdf", "rest": 0}],
+ "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+             "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.0015}}],
+ "sliding_patches": ["liner"]}
+```
+
+- `rest` is the angle at which the body stands as the mesh file has it.
+- `patches` move with the body; `sliding_patches` of a body slide along
+  it (a stem in its guide); the top-level `sliding_patches` are walls the
+  body slides along (a liner). Every other patch is fixed.
+- `"weights": {"method": "idw"}` (or `harmonic`, `graded`, `biharmonic`)
+  replaces the default `rbf`.
+- If the build answers `MOT001` "epoch 0 … breaks a limit at theta = …",
+  the body moves too far for one mesh: mesh the domain again with the body
+  near that angle and list both meshes, each with its own `rest`.
+

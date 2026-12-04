@@ -1,4 +1,4 @@
-# MOT-18: node weights that carry the motion of a body into any mesh
+# MOT-19: node weights that carry the motion of a body into any mesh
 
 Design note of ALG-16 for stage KE2 of the engine plan (moving meshes for FoehnCraft, requirements section 16a). Question: in a motion bundle every node moves by `x = x0 + Σ_b w_b (s_b(θ) − s_b(rest)) a_b` (format page, section 4). For a mesh that `kofl mesh` built from any geometry, which weights w_b in 0..1 make a body's motion fade into the mesh so that the mesh stays usable for the longest travel, and how fast are they? KE0 had only the analytic weights of a cylinder. The outcome is built in [`mesh_algorithms::node_weights`](../crates/mesh-algorithms/src/node_weights.rs) (the five methods), [`mesh_algorithms::fields::multigrid`](../crates/mesh-algorithms/src/fields/multigrid.rs) (the solver) and [`mesh_engine::motion`](../crates/mesh-engine/src/motion/weights.rs) (the boundary rule and the quality guard).
 
@@ -54,7 +54,7 @@ Where those faces are: almost all of them sit on top of the wall layers at conve
 | | RBF | 0.19 | room 60 / 26 | – / volume | 0.41 | 0.52 to 0.77 |
 | | IDW | 0.03 | 18 / 19 | aspect / volume | 0.16 | 1.00 to 1.00 |
 
-With the 45 degree seat (the fixture as it is now, 19,322 cells, lift 8 mm, probe 4 mm closed): harmonic 29.4 s, life 1.0 / 1.75 mm, wall cells 0.06 to 2.05; graded 1/d² 61.3 s, 0.5 / 7.5 mm, 0.99 to 1.00; RBF 3.5 s, 0.75 / 3.75 mm, 0.45 to 1.22; IDW 1.2 s, 0.5 / 1.5 mm, 1.00 to 1.00. All end at the non-orthogonality of faces that have up to 85.2° in the stored mesh. The table above is the flat valve (`make_chamber.py --flat`, default size).
+With the 45 degree seat (measured before the rounds at the stem corners were added to the fixture; 19,322 cells, lift 8 mm, probe 4 mm closed): harmonic 29.4 s, life 1.0 / 1.75 mm, wall cells 0.06 to 2.05; graded 1/d² 61.3 s, 0.5 / 7.5 mm, 0.99 to 1.00; RBF 3.5 s, 0.75 / 3.75 mm, 0.45 to 1.22; IDW 1.2 s, 0.5 / 1.5 mm, 1.00 to 1.00. All end at the non-orthogonality of faces that have up to 85.2° in the stored mesh. The table above is the flat valve (`make_chamber.py --flat`, default size).
 
 Biharmonic: no result (does not converge, see the solver). The valve lives 0.75 to 7.75 mm, the piston 4 to 60 mm: at the valve every method ends at the rim faces of the stored mesh, in 1 to 4 steps.
 
@@ -75,6 +75,7 @@ RBF is the default (decided with the maintainer, 2026-12-04): the longest life i
 - The weights are computed per epoch mesh; nothing makes the weights of two epochs agree. The transfer does not need it (it maps cells, not nodes).
 - The Laplace solves take 25 to 45 s on 167,000 nodes; a planner that tries many epochs needs the faster ones or a better coarse hierarchy.
 - The seat is a plain 45 degree cone: no seat insert, no pocket in the liner, one valve.
+- Two meshes of `kofl mesh` do not yet hand over. On the seat chamber `kofl mesh` leaves about 80 cells per mesh whose face fans cross each other (at the valve rim, the seat edge and the stem); its validation does not see them. The overlap of a cell with itself shows it (`cargo run --release -p mesh-engine --example overlap_self -- MESH`: the self-overlap of such a cell differs from its volume). Between two such meshes the overlap gets negative pairs (up to 6·10⁻³ of a cell), which format 0.2 forbids, and leaving them out leaves rows open by 2·10⁻³ to 6·10⁻³, so `motion.build` refuses the event. At 90 degree reentrant corners (stem into valve top, stem into port roof) the tangled cells even crossed the wall; the fixture now has rounds there and 32 stem facets, which stops that but not the inner tangles. The fix belongs to the mesher; the epoch planner (KE2b) waits for it. Bundles of one mesh, and of meshes that are free of such cells (the generated cases, the tests), are not affected.
 
 ## References
 

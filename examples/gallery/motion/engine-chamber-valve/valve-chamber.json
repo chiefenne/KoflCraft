@@ -1,0 +1,14 @@
+{
+  "case": "mesh",
+  "meshes": [{"mesh": "chamber/foehncraft.vtkhdf", "rest": 0}],
+  "bodies": [
+    {
+      "name": "valve",
+      "patches": ["valve_head"],
+      "sliding_patches": ["valve_stem"],
+      "axis": [1, 0, 0],
+      "motion": {"kind": "harmonic", "amplitude": 0.0015}
+    }
+  ],
+  "sliding_patches": ["liner"]
+}

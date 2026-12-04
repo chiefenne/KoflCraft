@@ -22,7 +22,8 @@ around the axis are not shown; they are the O-grid of the pipe template
 
 The last two entries are about the hand-over between two meshes that share
 no cell (stage KE1, the tool `motion.transfer`); their pictures show a
-field carried from the old mesh to the new one.
+field carried from the old mesh to the new one. The last entry builds a
+bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`).
 
 | # | Example | Body and law | Meshes, cells |
 |---|---|---|---|
@@ -30,6 +31,7 @@ field carried from the old mesh to the new one.
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,307 and 8,903 polyhedra |
+| KE2a | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 33,652 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -194,3 +196,46 @@ the two meshes does not close: … domain volume 3.84e-5 (limit 1e-10)".
 What these bundles are for: FoehnCraft's reader of motion bundles and its
 hand-over between meshes are tested on them. They are method tests, not
 engine geometry, and no flow has been computed on them yet.
+
+---
+
+<a id="engine-chamber-valve"></a>
+## KE2a. A valve that moves in a mesh of kofl mesh
+
+<img src="../figures/gallery/motion-engine-chamber-weights.png" alt="Top left: a cut through an engine chamber with a port, a valve stem and a valve head with a 45 degree seat, coloured by node weight: yellow at the valve, blending through green into dark blue at the head, the liner and the piston. Top right: a line chart over the crank angle; the worst face of the moved mesh stays near 88 degrees, below the dashed limit at 89.9 degrees that was raised to the stored mesh and far above the dotted asked limit of 75 degrees; a grey curve shows the valve travel down to 1.5 mm. Bottom: the polyhedral mesh with three thin wall layers around the valve, stored at 8 mm lift and moved 1.5 mm towards the seat; the layers keep their shape and the cells below the valve are squeezed." width="100%">
+
+A motion bundle from a mesh file of any geometry: the engine chamber of
+[test-fixtures/engine-chamber](../../test-fixtures/engine-chamber/README.md)
+(bore 86 mm, an offset valve with a 45 degree seat), meshed by `kofl mesh`
+and given to `motion.build` with `"case": "mesh"`. From the folder
+`examples/gallery/motion/engine-chamber-valve/`:
+
+```
+kofl mesh ../../../../test-fixtures/engine-chamber/chamber.stl chamber --settings ../../../../test-fixtures/engine-chamber/settings.json
+kofl motion build valve-chamber.json valve-chamber
+kofl motion check valve-chamber
+```
+
+`valve-chamber.json` names the mesh file, the angle where the valve stands
+as the file has it (`rest` 0, lift 8 mm), and the valve by its patches:
+`valve_head` moves with it, `valve_stem` slides along it in its guide, the
+`liner` is a wall the valve slides along; every other patch is fixed. The
+law is harmonic with `amplitude` 1.5 mm, so the valve closes by 1.5 mm at
+180 degrees and comes back.
+
+Every node gets a weight by radial basis functions (the default, 5.7 s for
+285,147 points): 1 on the valve, 0 on the fixed walls, blending in
+between. The mesh has faces of 88.1 degrees at rest, on top of the wall
+layers at the valve rim, so the limit of 75 degrees is raised to the stored
+mesh: its worst value plus 2 degrees, capped at 89.9. Moved, the worst face
+reaches 88.5 degrees at 180 degrees. The report names that face and its
+position; `motion check` replays the bundle with every check passed.
+
+The valve closes only 1.75 mm before a face passes the limit (it opens 8 mm,
+[research/motion-node-weights.md](../../research/motion-node-weights.md)):
+a whole valve lift needs several meshes, each stored at its own angle, and
+the hand-over between them. Two meshes of `kofl mesh` of this chamber do
+not hand over yet, because the mesher leaves about 80 cells per mesh whose
+faces fold ([pitfalls](../pitfalls.md#a-valid-mesh-can-hold-tangled-cells));
+that is being fixed in the mesher.
+

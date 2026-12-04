@@ -511,6 +511,59 @@ bundle cannot be read: a missing file, a wrong digest, an unknown
 version), `MOT003` (a check of the replay failed), `MOT004` (two meshes
 whose overlap operator does not close, `motion.transfer`).
 
+### Bundles from mesh files (`case`: `mesh`, stage KE2a)
+
+With `"case": "mesh"` the meshes of the bundle are not generated: they are
+mesh files of any geometry, as `kofl mesh` or an epoch file writes them,
+each stored at the angle `rest` where its bodies stand as the file shows
+them. `motion.build` gives every node a weight per body, moves each mesh
+through its range, certifies it, and finds the overlaps of every event by
+section 6 (`polyhedral`).
+
+```json
+{
+  "case": "mesh",
+  "meshes": [{"mesh": "chamber.vtkhdf", "rest": 0}],
+  "bodies": [{
+    "name": "valve", "patches": ["valve_head", "valve_seat"],
+    "sliding_patches": ["valve_stem"], "axis": [1, 0, 0],
+    "motion": {"kind": "harmonic", "amplitude": 0.001, "phase": 0}
+  }],
+  "sliding_patches": ["liner"]
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `meshes` | – | 1 to 400 entries `{"mesh": FILE, "rest": ANGLE}`, in rising `rest` within one `period`. A relative path is read from the working directory of the command. Mesh k serves from its `rest` to the `rest` of the next one (the last up to the first plus `period`); an event at that angle hands over to the next mesh |
+| `bodies` | – | `name`, `patches` (they move with the body), `sliding_patches` (they slide along the body, as a valve stem in its guide), `axis` (a unit vector), `motion` (a law of section 5). The body moves by `s(theta) − s(rest)` from the stored mesh |
+| `sliding_patches` | none | walls the bodies slide along (a liner): their nodes keep the weight their solve gives along the axis |
+| `fixed_patches` | every patch no list names | walls that never move |
+| `weights` | `{"method": "rbf"}` | how the weights reach the inside, below |
+| `period`, `overlap`, `certificate_step`, `limits` | 360, 2, 5, section 7 | as for the generated cases |
+
+The weight methods (`weights.method`), measured in
+[research/motion-node-weights.md](../research/motion-node-weights.md):
+
+| `method` | Keys | What it solves |
+|---|---|---|
+| `rbf` (default) | `centres` 2000, `support` 1 | Wendland C2 radial basis functions on farthest-point centres of the walls, `support` against the size of the domain. The longest life of the meshes in the benchmark; a few seconds on 150k points |
+| `harmonic` | – | Laplace's equation on the cells (polygon Laplacian): smooth, but the cells near a moving wall take most of the motion |
+| `graded` | `exponent` 2 | Laplace's equation with the diffusivity `1 / d^exponent`, `d` the distance to the moving wall: the near cells move more rigidly |
+| `biharmonic` | – | bilaplacian; slow, it may not converge on large meshes |
+| `idw` | `near` 0.25 | inverse distance weights from the wall nodes, each by its share of wall area |
+
+The limits of the certificate are raised to the stored mesh: a mesh of
+any geometry often has faces near 90 degrees at rest (at convex edges on
+top of wall layers). Each mesh is held to the larger of `limits` and its
+own worst value at rest plus 2 degrees for non-orthogonality (never 90)
+and times 1.25 for the aspect ratio; the index holds the raised limits,
+the asked ones and, per epoch, the worst face with its position. A mesh
+that breaks its limits inside its range is refused (`MOT001`) with the
+epoch, the angle and the place: store a mesh nearer to that angle. An
+event whose overlap does not close is refused too: the two meshes must
+bound the same domain at that angle.
+
 ### The hand-over between two mesh files
 
 `motion.transfer` takes two mesh files that KoflCraft wrote

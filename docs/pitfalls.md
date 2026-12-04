@@ -103,3 +103,11 @@ use VTU or OpenFOAM `polyMesh` (OPEN-12).
 ## Exact signs do not place a clipped vertex
 
 Clipping with exact side decisions is not enough when the new vertex on an edge is placed by the ratio of two rounded orientation determinants. Where the edge almost lies in the plane (two meshes whose side faces are the same plane up to the last bit, layer heights like 1/3), both determinants are rounding noise, the vertex lands anywhere on its edge, and the coordinates contradict the exact decisions: the overlap of two columns of prisms closed to 4e-3 instead of 1e-15, while lattices with exact zeros and meshes in general position both passed. `mesh_algorithms::overlap` therefore takes the exact determinant, rounded once (`predicates::orient3d_value`), wherever the rounded one is below 1e-3 of its term sizes. Test a clipping kernel on nearly coincident planes, not only on exactly coincident and general ones (`layered_columns_hand_over_as_in_closed_form`). The second trap of the same work: a threshold that drops small overlaps is itself the closure error (pairs up to 1e-12 of a cell dropped: closure 3e-13; 1e-15: closure 4e-15).
+
+## A valid mesh can hold tangled cells
+
+A cell whose faces are fans about their node average can fold: two fans of one cell cross each other although every face has positive area and the cell a positive volume. The mesh validation of `kofl mesh` passes such cells, and a solver computes with them as if nothing were wrong, but the overlap between two meshes then has negative pairs (the motion transfer forbids them, so the event is refused). The test is the overlap of a cell with itself: it equals the cell volume only if the cell does not fold (`cargo run --release -p mesh-engine --example overlap_self -- MESH.vtkhdf`). Found on the engine chamber (KE2a), about 80 cells per mesh at the valve rim, the seat edge and the stem; at 90 degree reentrant corners they even crossed the wall.
+
+## Point arrays of a mesh file are in GlobalPointIds order
+
+The points of a mesh file that `kofl mesh` writes are not in the order of the nodes inside the engine: a point value exported per node lands on the wrong point unless it is mapped through `PointData/GlobalPointIds`. A weights picture that looks like noise is this, not a bad solve.

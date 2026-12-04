@@ -45,7 +45,7 @@ It reuses the machinery of the two scripts above and writes to
 
 [motion_gallery.py](motion_gallery.py) makes the page
 [Motion bundles](../../docs/gallery/motion.md) and needs no MurmelCraft:
-`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe|cylinder-alternate|elbow-handover]`
+`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe|cylinder-alternate|elbow-handover|engine-chamber-valve]`
 (Python 3 with `pip install numpy matplotlib h5py`). It copies the
 configurations of `examples/gallery/motion/<entry>/` into the work folder,
 runs `kofl motion build` and `kofl motion check` on each, keeps the two
@@ -70,3 +70,9 @@ against the field itself. `elbow-handover` has no input folder: it meshes
 `test-fixtures/elbow/elbow.stl` twice with `kofl mesh` and runs
 `kofl motion transfer --back`; its numbers are in
 `<work>/motion/<entry>/handover.json`.
+The entry `engine-chamber-valve` meshes
+`test-fixtures/engine-chamber/chamber.stl` with `kofl mesh`, builds a
+bundle from that mesh file (`"case": "mesh"`) and draws the cut through
+the valve axis coloured by the node weight, the valve stored and moved by
+its weights at 180 degrees, and the worst face of the certificate over the
+cycle against the raised and the asked limit.
