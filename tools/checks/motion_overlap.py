@@ -132,6 +132,8 @@ def handover(status, out, err):
 
 
 def refused(status, out, err):
+    if status == 0:
+        return False, "not refused: a hand-over between two different domains was written"
     try:
         code = json.loads(err)["error"]["diagnostic"]
     except (ValueError, KeyError):
