@@ -729,5 +729,32 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::motion_tools_build_and_check_a_bundle",
 ]
 commands = ["python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery (builds and replays the five gallery bundles, holds an independent evaluation of the motion laws against the index)"]
-gaps = "The tests above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds), after his first macOS run had found two exact comparisons of the motion laws that missed by one rounding step (the laws are now exactly 0 at top dead centre and exactly flat on a flat part of a monotone table). FoehnCraft's reader (its stage EN0, not merged) replayed the five gallery bundles on 2026-12-04, as that work reported: the largest difference to the certificate was 3.7e-14 relative (domain volume); no flow has run on a bundle. motion.check reads only what motion.build writes: it refuses mesh files written with the HDF5 library (links in dense storage) and cells that are not polyhedra, so it cannot replay FoehnCraft's own example fixture. Two generated geometries only, one body per bundle, straight motion along x; transfers are layer overlaps of one zone (general polyhedra: KE1); no boundary-face transfers; no valve closure; the mesh files are read whole into memory by motion.check"
+gaps = "The tests above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds), after his first macOS run had found two exact comparisons of the motion laws that missed by one rounding step (the laws are now exactly 0 at top dead centre and exactly flat on a flat part of a monotone table). FoehnCraft's reader (its stage EN0, not merged) replayed the five gallery bundles on 2026-12-04, as that work reported: the largest difference to the certificate was 3.7e-14 relative (domain volume); no flow has run on a bundle. motion.check reads only what motion.build writes: it refuses mesh files written with the HDF5 library (links in dense storage) and cells that are not polyhedra, so it cannot replay FoehnCraft's own example fixture. Two generated geometries only, one body per bundle, straight motion along x; transfers are layer overlaps of one zone unless asked otherwise (general polyhedra: the feature motion-overlap); no boundary-face transfers; no valve closure; the mesh files are read whole into memory by motion.check"
 
+[[feature]]
+id = "motion-overlap"
+title = "Overlap operator between two polyhedral meshes: polyhedral events of a bundle and motion.transfer (KE1)"
+requirements = ["MOT-14", "MOT-15", "MOT-16", "MOT-17"]
+grade = "partial"
+how = "Cells as signed tetrahedra are clipped against each other with exact side decisions on input points (research/motion-polyhedral-overlap.md). Against closed forms: two tetrahedra (inside, cut, sharing a face, touching), lattices that share planes, edges and corners, and columns of prisms with layer heights like 1/3 (closure below 1e-13). On the generated cylinder and valve a bundle built with `transfer` = `polyhedral` finds every exact layer overlap again (volumes to 6e-15 of a cell, centroids to 3e-15 of its size) with the same identity cells, and with `alternate` (two cross-sections in turn, no common cell) every event closes to 6e-14 and the bundle replays. `kofl motion transfer` on two polyhedral meshes of the elbow with wall layers and cells that are not convex (5,307 and 8,903 cells, 54,638 overlaps): rows 3.7e-15, columns 2.9e-15, moments 2.8e-13, the way back made of the same overlaps bit for bit; the same elbow as swept hexahedra (another volume by 3.8e-5) and a cylinder with another clearance are refused with `MOT004` and nothing is written. Benchmark of 2026-12-04 (Linux x86_64, 4 threads): with floating-point decisions the same clipping leaves 1 to 2,328 cells open and closes to 1.6e-3 at best; with exact decisions none is open, rows close to 8.1e-15 and moments to 7.8e-14 or better, at 1.3 to 3.2 times the time"
+tests = [
+  "crates/mesh-algorithms/src/overlap.rs::two_tetrahedra_overlap_as_in_closed_form",
+  "crates/mesh-algorithms/src/overlap.rs::tetrahedra_that_share_planes_hand_over_completely",
+  "crates/mesh-algorithms/src/overlap.rs::the_overlap_is_symmetric_and_additive",
+  "crates/mesh-algorithms/src/overlap.rs::warped_meshes_of_one_domain_close",
+  "crates/mesh-algorithms/src/overlap.rs::layered_columns_hand_over_as_in_closed_form",
+  "crates/mesh-algorithms/src/overlap.rs::a_cell_that_is_not_convex_keeps_its_shape",
+  "crates/mesh-algorithms/src/predicates.rs::the_orientation_value_is_exact_near_zero",
+  "crates/mesh-algorithms/src/predicates.rs::the_step_predicate_is_exact",
+  "crates/mesh-io/src/motion.rs::a_mesh_with_unused_points_is_read_for_a_transfer",
+  "crates/mesh-engine/tests/motion.rs::polyhedral_events_find_the_exact_layer_overlaps",
+  "crates/mesh-engine/tests/motion.rs::meshes_with_other_cross_sections_hand_over",
+  "crates/mesh-engine/tests/motion.rs::two_mesh_files_hand_over_and_back",
+  "crates/mesh-engine/tests/motion.rs::an_unknown_event_kind_is_refused",
+  "crates/mesh-cli/tests/kofl.rs::motion_transfer_hands_over_between_two_mesh_files",
+]
+commands = [
+  "cargo run --release -p mesh-engine --example overlap_benchmark (exact against floating-point decisions on three mesh pairs; --large for the sizes of the note)",
+  "python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery cylinder-alternate elbow-handover (builds both gallery cases and carries a field across with the transfer files alone)",
+]
+gaps = "Run on Linux x86_64 only so far (release build, 2026-12-04); the maintainer's macOS run is pending. No solver has applied a polyhedral transfer yet: FoehnCraft's stage EN1 and its validation V2 (a smooth field and a vortex sent from mesh A to B and back many times) are the test of this operator in use. Speed: about 1,400 to 5,000 new cells per second on four threads, so a mesh of a million cells takes minutes to a quarter of an hour; both meshes, their tetrahedra and the operator are held in memory. The two meshes must bound the same polyhedral domain: two triangulations of a curved wall, or a swept mesh that cuts a sharp corner edge of the wall against a mesh that keeps it, are refused, not repaired. No transfer of boundary faces (`/faces` is reserved and needs format 0.3). The `moments` measure grows with the distance of the mesh from the origin against the cell size (2.8e-13 on the elbow). The generated cases keep their walls polygon for polygon; no engine geometry"

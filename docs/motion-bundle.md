@@ -4,7 +4,7 @@ For a flow with bodies that move on a prescribed, periodic path (the piston
 and the valves of an engine), KoflCraft computes the whole cycle before the
 run and hands it to [FoehnCraft](https://github.com/chiefenne/Foehncraft) as
 a **motion bundle**: a directory of files (requirements section 16a,
-MOT-01 to MOT-12; rule FC-10: files and tool calls only). The solver calls
+MOT-01 to MOT-17; rule FC-10: files and tool calls only). The solver calls
 no mesher during the run.
 
 This page is the contract between the two programs. **KoflCraft owns the
@@ -14,7 +14,8 @@ solver side.
 - Format name: `koflcraft.motion-bundle`
 - Format version: **0.2** (stage KE0). Version 0.1 was the starting draft of
   2026-12-04; [what changed](#changes-from-01) is listed at the end.
-- Written by `motion.build`, checked by `motion.check`
+- Written by `motion.build`, checked by `motion.check`; `motion.transfer`
+  writes a transfer file between any two mesh files of one domain
   ([tools.md](tools.md)); pictures in the
   [gallery](gallery/motion.md), short command sequences in the
   [recipes](recipes/motion.md).
@@ -27,6 +28,8 @@ cells get too thin or too thick, an **event** ends the epoch: the next
 epoch has another mesh, and a **transfer file** holds the overlap volumes
 between the cells of the two meshes, so the solver can hand the solution
 over without losing mass. Rows of cells that did not change are not stored.
+An event may change only the cell layers of a zone, or the whole mesh
+(stage KE1): the transfer file is the same in both cases.
 
 ## 1. Directory
 
@@ -207,6 +210,7 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 | `epochs[].weights` | for every body the name of its point array in the mesh file |
 | `events[]` | one per change of mesh, in the order of the cycle (section 6). With more than one epoch the last event leads from the last epoch back to epoch 0 at the end of the period; its `theta` is the end of the last epoch. With one epoch the list is empty |
 | `events[].closure` | how well the transfer closes, as `motion.build` measured it (section 6) |
+| `events[].kind` | `layers` or `polyhedral`: how the writer found the overlaps (section 6). The transfer file has the same layout for both and a reader applies it the same way; `motion.check` refuses another value |
 | `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.2 |
 | `certificate` | quality numbers per epoch and checked angle (section 7): exactly one entry per epoch, in the order of the epochs, its angles rising and inside `valid_from` to `valid_to` of its epoch. A reader refuses a bundle without it |
 | `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on; every angle lies inside `valid_from` to `valid_to` of that epoch. The solver's replay must match it to 1e-12 relative |
@@ -333,9 +337,55 @@ q_j = (1 / V_j) * Σ_i V_ij * ( q_i + grad q_i · (c_ij − x_i) )
 
 conserves every quantity to round-off (the first two) and reproduces a
 linear field exactly (the third). An identity cell copies its value.
-`kind` says how the pairs were found: `layers` are exact overlaps of cell
-layers along straight columns (KE0); general polyhedral overlaps come with
-stage KE1.
+`kind` says how the pairs were found. The file has the same layout for
+both kinds, and a reader applies it the same way.
+
+- `layers` (KE0): exact overlaps of cell layers along straight columns.
+  The cells outside the layered zone are identity cells.
+- `polyhedral` (KE1): overlaps of general polyhedral cells, for two meshes
+  that share nothing but the boundary of the domain.
+
+### Polyhedral overlaps
+
+How `motion.build` (with `transfer` = `polyhedral` or `alternate`) and
+`motion.transfer` find them; the benchmark and the literature are in
+[research/motion-polyhedral-overlap.md](../research/motion-polyhedral-overlap.md).
+
+- **The cell is the certificate's cell.** A cell is the sum of the
+  tetrahedra over its faces (cell centre, face node average, two
+  neighbouring face nodes), each with the sign of its orientation, as in
+  section 7. So a cell that is not convex, or has a warped face, is handed
+  over exactly for the geometry the solver computes with: its tetrahedra
+  that count negative are taken off. V_ij is the sum of signed
+  tetrahedron overlaps, c_ij comes from their first moments.
+- **Exact decisions.** Two tetrahedra are clipped against each other
+  plane by plane, and every decision "on which side of this plane" is an
+  exact predicate on points of the two meshes. Faces of the two meshes
+  that lie in one plane (shared walls, layers at the same height) need no
+  tolerance and no perturbation, and a corner is placed from exact values
+  where rounded ones would be noise.
+- **Identity cells.** A new cell with the same nodes (to 1e-12 of its
+  size) and the same faces as an old cell is an identity cell, as for
+  `layers`.
+- **Rounding.** A pair whose volume is below 1e-15 of the smaller of its
+  two cells is left out. Faces that coincide on the drawing but differ in
+  the last bits of their nodes can leave pairs of 1e-15 to 1e-12 of a
+  cell: they are true overlaps of the stored nodes, and a reader treats
+  them as any pair. A pair centroid lies inside the bounding boxes of both
+  cells.
+- **Closure.** The measures are round-off, not bitwise zero: 1e-15 to
+  1e-14 for rows and columns, up to about 1e-12 for moments on the cases
+  measured so far. A writer refuses a transfer above the limit `closure`
+  (1e-10).
+- **The same domain.** Both meshes must bound the same polyhedron. The
+  generated cases do: the walls of all their meshes are the same polygons.
+  Two triangulations of a curved wall do not, and neither does a mesh
+  without nodes on a sharp corner edge of the wall against one that has
+  them. Such a pair
+  does not close and is refused (`MOT001` in a build, `MOT004` in
+  `motion.transfer`), never written with a silent loss.
+- **Cost.** Seconds where layer overlaps take milliseconds: about 1,400 to
+  5,000 new cells per second on four threads, both meshes in memory.
 
 ## 7. The certificate
 
@@ -381,13 +431,14 @@ A limit that is broken fails whatever the stored number says.
 
 ## 8. Tools
 
-Both tools read one JSON input and answer with the usual result envelope
+The tools read one JSON input and answer with the usual result envelope
 ([tools.md](tools.md)); nothing is interactive. On the command line:
 
 ```sh
 kofl motion build CONFIG.json NEW_OUTPUT_DIR   # the tool motion.build
 kofl motion check BUNDLE_DIR                   # the tool motion.check
 kofl --check motion build CONFIG.json NEW_OUTPUT_DIR   # the cell count only, nothing written
+kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]   # the tool motion.transfer
 ```
 
 `CONFIG.json` holds the object that is `config` in the tool input. Each
@@ -399,6 +450,7 @@ failure prints `{"error": {"code": …, "diagnostic": "MOT00x", "message":
 |---|---|---|
 | `motion.build` | start-build | writes a new bundle directory from a configuration: `{"config": {"case": …}, "output": "DIR"}` |
 | `motion.check` | read | `{"bundle": "DIR"}`: reads the bundle from its files only and replays it without flow: every digest, every motion law against its check values, the weights of every patch against the table of section 2, the certificate numbers, the expected volumes, and the four closure measures of every transfer. Fails with `MOT003` and the full report when one check fails |
+| `motion.transfer` | start-build | `{"old": "A.vtkhdf", "new": "B.vtkhdf", "output": "DIR"}`: writes the transfer file between two mesh files of the same domain into a new directory, outside a bundle (below). Fails with `MOT004` when the operator does not close |
 
 Cases of `motion.build` in this stage (generated, no input files; both are
 block topologies of rings around the x axis, built by the block mesher
@@ -436,6 +488,8 @@ unknown key is refused. Lengths in metres, angles in degrees.
 | `core_cells` | both | 4 | cells along a side of the square core: a quarter of the cells around |
 | `core_fraction` | both | 0.6 | half the side of the core against the innermost radius (0.1 to 0.9) |
 | `layers` | both | none | `{"spacing": …, "growth": 1.5, "min": 2}` |
+| `transfer` | both | `layers` | how the overlaps of an event are found: `layers` (exact slabs of the layered zone) or `polyhedral` (general overlaps of all cells, section 6). The index names it only when it is `polyhedral` |
+| `alternate` | both | none | `{"radial_cells": …, "core_fraction": …}`, one or both: every second mesh of the cycle gets this cross-section between the same walls (for the valve `radial_cells` is the list of four). Needs `layers`; its events are `polyhedral`. A method test: meshes that share no cell |
 | `motion` | both | see below | a motion law of section 5 in place of the default |
 | `period` | both | 360 | the period of theta; a multiple of 360 for a crank-slider |
 | `overlap` | both | 2 | how far before its `start` an epoch is certified (`valid_from`) |
@@ -454,7 +508,26 @@ and `monotone_cubic`.
 
 Diagnostics: `MOT001` (the configuration cannot be built), `MOT002` (the
 bundle cannot be read: a missing file, a wrong digest, an unknown
-version), `MOT003` (a check of the replay failed).
+version), `MOT003` (a check of the replay failed), `MOT004` (two meshes
+whose overlap operator does not close, `motion.transfer`).
+
+### The hand-over between two mesh files
+
+`motion.transfer` takes two mesh files that KoflCraft wrote
+(`foehncraft.vtkhdf` of `kofl mesh`, or epoch files) and writes into a new
+directory:
+
+| File | Content |
+|---|---|
+| `transfer.h5` | the transfer from `old` to `new` in the format of section 6 (`from_epoch` 0, `to_epoch` 1, `theta` 0). Cells are numbered by `CellData/OriginalCellIds` of the mesh files |
+| `transfer_back.h5` | with `"back": true` (`--back`): the transfer from `new` to `old`, made of the same overlaps bit for bit |
+| `transfer.json` | the report, format `koflcraft.motion-transfer-report` 0.1: `old` and `new` (cells, points, BLAKE3 digest of the mesh file), `cells` (`identity`, `rows`, `pairs`), `limit`, `closure` (the four measures and `domain_volume`, the difference of the two mesh volumes against the old one), `method` (counts of the computation: tetrahedra, clipped pairs, exact evaluations, pairs left out as rounding), `back` (cells and closure of the way back), `files` with their digests, `limitations` |
+
+Input keys: `old`, `new`, `output`; optional `closure` (the limit, 1e-10)
+and `back` (false). The estimate (`kofl --check motion transfer …`) is
+exact: one row per cell of the new mesh. Nothing is written when the
+operator does not close. The meshes are read whole, without a motion rule:
+what is stored is handed over.
 
 ### Bundles from another writer
 
@@ -524,6 +597,12 @@ A reader may refuse a bundle that breaks one of them.
   beyond `start` and `end`; the angles of a certificate entry and of
   `expected.domain_volume` lie inside the valid range of their epoch; the
   certificate has exactly one entry per epoch (section 3).
+- 2026-12-04 (stage KE1): `events[].kind` has a second value,
+  `polyhedral` (section 6), for bundles built with `transfer` =
+  `polyhedral` or `alternate`. The transfer file and every other entry
+  are as they were, and a bundle built without these keys is the same
+  file byte for byte. A reader that applies transfers need not know the
+  kind; one that checks it must accept both.
 - 2026-12-04: the wall and its mesh are told apart in words (section 2):
   a liner is a wall at rest whose mesh lines slide; what lives on a wall
   (a film) is carried by the wall, not by its faces. The four patch lists

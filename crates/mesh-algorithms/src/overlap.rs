@@ -818,6 +818,10 @@ pub struct Stats {
     /// relative to the smaller cell.
     pub dropped_pairs: u64,
     pub largest_dropped: f64,
+    /// Threads that stopped before their rows were done (a fault of the
+    /// program): their rows are missing, and the caller must refuse the
+    /// result.
+    pub threads_lost: u64,
 }
 
 impl Stats {
@@ -952,7 +956,7 @@ pub fn overlap(
     .min(rows.len().max(1));
     let next = AtomicUsize::new(0);
     const CHUNK: usize = 32;
-    let work = || {
+    let work = || -> Part {
         let mut done: Vec<(usize, Vec<Pair>)> = Vec::new();
         let mut stats = Stats::default();
         let mut state = Worker::new(new, old, options.exact);
@@ -968,19 +972,20 @@ pub fn overlap(
         stats.exact_evaluations = state.oracle.exact_evaluations;
         (done, stats)
     };
-    let parts: Vec<(Vec<(usize, Vec<Pair>)>, Stats)> = if threads <= 1 {
-        vec![work()]
+    let parts: Vec<Option<Part>> = if threads <= 1 {
+        vec![Some(work())]
     } else {
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
+            handles.into_iter().map(|h| h.join().ok()).collect()
         })
     };
     let mut result: Vec<Vec<Pair>> = (0..rows.len()).map(|_| Vec::new()).collect();
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        threads_lost: parts.iter().filter(|p| p.is_none()).count() as u64,
+        ..Stats::default()
+    };
+    let parts = parts.into_iter().flatten();
     for (done, part) in parts {
         stats.add(&part);
         for (r, pairs) in done {
@@ -989,6 +994,10 @@ pub fn overlap(
     }
     (result, stats)
 }
+
+/// What one thread of [`overlap`] hands back: its rows by their place in
+/// `rows`, and its counts.
+type Part = (Vec<(usize, Vec<Pair>)>, Stats);
 
 /// The buffers of one thread of [`overlap`].
 struct Worker<'a> {

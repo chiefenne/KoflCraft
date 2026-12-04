@@ -14,6 +14,8 @@ rename the old one).
 | 134b | [Keep the layers near one thickness](#motion-layers) |
 | 134c | [Give your own motion law](#motion-law) |
 | 134d | [Read what the check says](#motion-check) |
+| KE1 | [Hand over between two mesh files](#motion-transfer) |
+| KE1b | [Change the whole mesh at an event](#motion-polyhedral) |
 
 ---
 
@@ -115,3 +117,98 @@ that differs from its digest, an unknown version). A bundle that reads
 but does not hold ends with `MOT003` and the first failure as a
 sentence; `kofl call motion.check --input check.json` with
 `{"bundle": "DIR"}` prints the full report in the result envelope.
+
+<a id="motion-transfer"></a>
+## KE1. Hand over between two mesh files
+
+Two meshes of the same domain, any cells: `kofl motion transfer` writes
+the overlap volume and centroid of every pair of an old and a new cell,
+which is what a conservative second-order hand-over of a solution needs.
+The meshes are `foehncraft.vtkhdf` files of `kofl mesh` or epoch files of
+a bundle.
+
+```
+kofl --check motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover   # rows to compute, nothing written
+kofl motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover --back
+```
+
+`handover/` holds `transfer.h5` (old to new), with `--back` also
+`transfer_back.h5` (new to old), and the report `transfer.json`. What to
+look at in the report:
+
+- `closure`: `rows` (each new cell is filled), `columns` (each old cell
+  is handed over completely), `moments` (the overlap centroids reproduce
+  the old centroids) and `domain_volume` (the two meshes have the same
+  volume). All are near 1e-15 to 1e-12; the limit is `limit`, 1e-10.
+- `cells`: `identity` (cells that are the same in both meshes and are
+  copied), `rows` (new cells with overlaps) and `pairs` (overlaps).
+
+Reading the file takes a few lines (Python with h5py and numpy; cells are
+numbered by `OriginalCellIds` of the mesh files):
+
+```python
+import h5py, numpy as np
+with h5py.File("handover/transfer.h5") as f:
+    rows, offsets = f["cells/rows"][:], f["cells/offsets"][:]
+    old, volume = f["cells/columns"][:], f["cells/volumes"][:]
+new = np.repeat(rows, np.diff(offsets))           # the new cell of every pair
+q_new = np.bincount(new, volume * q_old[old]) / np.bincount(new, volume)   # first order, conservative
+```
+
+(`q_old` is one value per old cell. A cell with `cells/identity` ≥ 0 has
+no pairs and copies the value of that old cell; the second-order formula
+with gradients and `cells/centroids` is in
+[motion-bundle.md, section 6](../motion-bundle.md#6-events-and-transfer-files).)
+
+`MOT004` means the two meshes do not fill the same domain to the limit,
+and nothing is written. The usual reason: the walls of the two meshes are
+not the same faces, for example two different triangulations of a curved
+wall, or a swept mesh without nodes on a sharp corner edge of the wall
+against a mesh that has them. Mesh both from the same wall triangulation.
+The limit is the input `closure` of the tool (below), but an operator
+written above 1e-10 no longer conserves what a solver hands over.
+
+As a tool call (`kofl call motion.transfer --input transfer-input.json`,
+or over MCP); `closure` and `back` are optional:
+
+```json
+{"old": "OLD/foehncraft.vtkhdf", "new": "NEW/foehncraft.vtkhdf", "output": "handover",
+ "back": true, "closure": 1e-10}
+```
+
+Speed: about 1,400 to 5,000 new cells per second on four threads; both
+meshes and the result are held in memory. Boundary faces have no
+hand-over yet: after it, a solver takes boundary values from its boundary
+conditions.
+
+<a id="motion-polyhedral"></a>
+## KE1b. Change the whole mesh at an event
+
+By default the events of a bundle change only cell layers, and their
+overlaps are slabs (`"kind": "layers"`). Two keys of the configuration ask
+for the general hand-over (`"kind": "polyhedral"`):
+
+```json
+{"case": "cylinder_piston", "core_cells": 6, "radial_cells": 5,
+ "layers": {"spacing": 0.004, "growth": 1.5, "min": 2},
+ "alternate": {"radial_cells": 4, "core_fraction": 0.45}}
+```
+
+`alternate` gives every second mesh of the cycle another cross-section
+(other `radial_cells`, other `core_fraction`, or both) between the same
+walls, so each event changes all cells. It needs `layers`.
+`"transfer": "polyhedral"` without `alternate` keeps the meshes as they
+are and only computes their overlaps the general way; use it to compare
+the two kinds on the same bundle.
+
+```
+kofl motion build cylinder-alternate.json cylinder-alternate
+kofl motion check cylinder-alternate
+```
+
+`events[]` of the result and of `motion.json` name the kind, the cells
+(`identity`, `rows`, `pairs`) and the four closure measures; a polyhedral
+event is slower to build (seconds instead of milliseconds) and closes to
+about 1e-14 instead of 1e-15. These keys are for testing a solver's
+hand-over on meshes that share nothing but their walls; a piston or valve
+case that only needs fresh layers is better off without them.

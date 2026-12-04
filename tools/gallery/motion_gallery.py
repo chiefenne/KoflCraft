@@ -12,6 +12,11 @@ laws evaluated here (an implementation of its own, held against the check
 values of motion.json), and the cut through the axis is coloured by the
 node weight.
 
+The two hand-over entries (cylinder-alternate, elbow-handover) are drawn by
+draw_handover: a smooth field is put on the old mesh and taken to the new
+mesh with the formula of docs/motion-bundle.md, section 6, from the transfer
+file alone (overlap volumes and centroids), as a solver does it.
+
 Needs Python 3 with numpy, h5py and matplotlib. MurmelCraft is not used:
 it shows a mesh as stored, and these pictures show it moved.
 """
@@ -28,6 +33,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.ticker
 import numpy as np
 from matplotlib.collections import PolyCollection
 from matplotlib.patches import Rectangle
@@ -56,6 +62,24 @@ ENTRIES = {
         "figure": "motion-valve-in-pipe.png",
         "title": "Valve in a pipe: the valve opens into the pipe, the gap gains layers",
     },
+    "cylinder-alternate": {
+        "builds": [("cylinder-alternate.json", "cylinder-alternate")],
+        "handover": {"bundle": "cylinder-alternate", "event": 4},
+        "figure": "motion-polyhedral-event.png",
+        "title": "Hand-over between two different meshes of the cylinder (event 4 of 10, at 109°)",
+    },
+    "elbow-handover": {
+        "commands": [
+            ["mesh", "{repo}/test-fixtures/elbow/elbow.stl", "elbow-coarse", "--level", "coarse"],
+            ["mesh", "{repo}/test-fixtures/elbow/elbow.stl", "elbow-medium", "--level", "medium"],
+            ["motion", "transfer", "elbow-coarse/foehncraft.vtkhdf", "elbow-medium/foehncraft.vtkhdf",
+             "elbow-handover", "--back"],
+        ],
+        "handover": {"old": "elbow-coarse/foehncraft.vtkhdf", "new": "elbow-medium/foehncraft.vtkhdf",
+                     "transfer": "elbow-handover"},
+        "figure": "motion-transfer-elbow.png",
+        "title": "Hand-over between two polyhedral meshes of an elbow (kofl motion transfer)",
+    },
 }
 
 INK = "#1f2933"
@@ -64,6 +88,8 @@ GRID = "#e5e7eb"
 SOLID = "#c9ced6"
 LINE = "#2563eb"
 EVENT = "#9ca3af"
+OLD = "#2563eb"
+NEW = "#ea580c"
 
 
 # --- the motion laws of docs/motion-bundle.md, section 5 -------------------
@@ -333,6 +359,325 @@ def draw(entry, spec, bundle):
     return out
 
 
+# --- hand-over between two meshes ------------------------------------------
+
+
+def read_cells(path, arrays=()):
+    """Points, faces, the faces of every cell under its KoflCraft number
+    (OriginalCellIds, the number a transfer file uses; ghost cells left
+    out) and the point arrays asked for."""
+    with h5py.File(path, "r") as f:
+        g = f["VTKHDF/internal"]
+        points = g["Points"][:]
+        weights = [g["PointData"][a][:] for a in arrays]
+        n_points, n_cells = g["NumberOfPoints"][:], g["NumberOfCells"][:]
+        n_faces, n_ids = g["NumberOfFaces"][:], g["NumberOfFaceConnectivityIds"][:]
+        n_links = g["NumberOfPolyhedronToFaceIds"][:]
+        offsets, conn = g["FaceOffsets"][:], g["FaceConnectivity"][:]
+        cell_offsets, cell_faces = g["PolyhedronOffsets"][:], g["PolyhedronToFaces"][:]
+        number, ghost = g["CellData/OriginalCellIds"][:], g["CellData/vtkGhostType"][:]
+        faces, cells = [], {}
+        p0 = o0 = c0 = k0 = q0 = l0 = 0
+        for part in range(len(n_points)):
+            off = offsets[o0 : o0 + n_faces[part] + 1]
+            ids = conn[c0 : c0 + n_ids[part]] + p0
+            f0 = len(faces)
+            faces.extend(ids[off[k] : off[k + 1]] for k in range(n_faces[part]))
+            own = cell_offsets[q0 : q0 + n_cells[part] + 1]
+            links = cell_faces[l0 : l0 + n_links[part]] + f0
+            for c in range(n_cells[part]):
+                if ghost[k0 + c] == 0:
+                    cells[int(number[k0 + c])] = links[own[c] : own[c + 1]]
+            p0 += n_points[part]
+            o0 += n_faces[part] + 1
+            c0 += n_ids[part]
+            k0 += n_cells[part]
+            q0 += n_cells[part] + 1
+            l0 += n_links[part]
+    return points, faces, cells, weights
+
+
+def slice_cells(points, faces, cells, axis, value):
+    """The cut of every cell with the plane x[axis] = value: cell number ->
+    closed polygons in the two other coordinates. A point of the cut lies
+    on a mesh edge, so the pieces of a cell are joined by the edges."""
+    d = points[:, axis] - value
+    above = d > 0
+    keep = [k for k in range(3) if k != axis]
+    out = {}
+    for cell, own in cells.items():
+        links = {}
+        for f in own:
+            face = faces[f]
+            side = above[face]
+            if side.all() or not side.any():
+                continue
+            n = len(face)
+            cross = []
+            for k in range(n):
+                a, b = int(face[k]), int(face[(k + 1) % n])
+                if above[a] != above[b]:
+                    t = d[a] / (d[a] - d[b])
+                    cross.append(((min(a, b), max(a, b)), points[a] + t * (points[b] - points[a])))
+            if len(cross) > 2:  # a face that is not convex: pair the crossings along the cut line
+                spread = np.ptp(np.array([x for _, x in cross]), axis=0)
+                cross.sort(key=lambda c: c[1][int(np.argmax(spread))])
+            for k in range(0, len(cross) - 1, 2):
+                (p, xp), (q, xq) = cross[k], cross[k + 1]
+                links.setdefault(p, [xp, []])[1].append(q)
+                links.setdefault(q, [xq, []])[1].append(p)
+        loops = []
+        while links:
+            start = next(iter(links))
+            loop, at, before = [], start, None
+            while at in links:
+                x, around = links.pop(at)
+                loop.append(x[keep])
+                ahead = [q for q in around if q != before and q in links]
+                if not ahead:
+                    break
+                before, at = at, ahead[0]
+            if len(loop) > 2:
+                loops.append(np.array(loop))
+        if loops:
+            out[cell] = loops
+    return out
+
+
+def read_transfer(path):
+    with h5py.File(path, "r") as f:
+        g = f["cells"]
+        t = {k: g[k][:] for k in ("identity", "rows", "offsets", "columns", "volumes", "centroids")}
+        t["from_cells"], t["to_cells"] = int(f.attrs["from_cells"]), int(f.attrs["to_cells"])
+    return t
+
+
+def hand_over(t, field, gradient):
+    """The second-order hand-over of docs/motion-bundle.md, section 6, from
+    the transfer file alone: the old cells get the field at their centroid
+    and its gradient, the new cells q_j = sum V_ij (q_i + grad q_i (c_ij -
+    x_i)) / V_j. Returns the old values, the new values, the field at the
+    new centroids, the two integrals and the old cells per new cell. Only
+    for a transfer without identity cells (both entries here)."""
+    if (t["identity"] >= 0).any():
+        raise SystemExit("this picture needs a hand-over without identity cells")
+    v, c, col = t["volumes"], t["centroids"], t["columns"]
+    row = np.repeat(t["rows"], np.diff(t["offsets"]))
+    v_old = np.bincount(col, weights=v, minlength=t["from_cells"])
+    v_new = np.bincount(row, weights=v, minlength=t["to_cells"])
+    x_old = np.column_stack([np.bincount(col, weights=v * c[:, k], minlength=t["from_cells"]) for k in range(3)])
+    x_new = np.column_stack([np.bincount(row, weights=v * c[:, k], minlength=t["to_cells"]) for k in range(3)])
+    x_old /= v_old[:, None]
+    x_new /= v_new[:, None]
+    q_old = field(x_old)
+    pieces = q_old[col] + np.einsum("pk,pk->p", gradient(x_old)[col], c - x_old[col])
+    q_new = np.bincount(row, weights=v * pieces, minlength=t["to_cells"]) / v_new
+    return {
+        "old": q_old,
+        "new": q_new,
+        "exact": field(x_new),
+        "integral_old": float(np.sum(v_old * q_old)),
+        "integral_new": float(np.sum(v_new * q_new)),
+        "partners": np.diff(t["offsets"]),
+    }
+
+
+def blob(centre, width, slope):
+    """A smooth field for the pictures, with its gradient: a bump of 1 at
+    `centre` (lengths scaled by `width`) on a ramp along x."""
+    centre, width = np.array(centre), np.array(width)
+
+    def field(x):
+        u = (x - centre) / width
+        return np.exp(-np.sum(u * u, axis=1)) + slope * x[:, 0]
+
+    def gradient(x):
+        u = (x - centre) / width
+        g = -2 * u / width * np.exp(-np.sum(u * u, axis=1))[:, None]
+        g[:, 0] += slope
+        return g
+
+    return field, gradient
+
+
+def style(ax, grid_axis="y"):
+    ax.grid(axis=grid_axis, color=GRID, lw=0.8)
+    ax.tick_params(colors=MUTED, labelsize=8, length=2)
+    for name, side in ax.spines.items():
+        side.set_visible(name == "bottom")
+        side.set_color(GRID)
+
+
+def draw_handover(entry, spec, folder):
+    how = spec["handover"]
+    if "bundle" in how:
+        # an event of a bundle: both meshes moved to the angle of the event
+        bundle = folder / how["bundle"]
+        index = json.loads((bundle / "motion.json").read_text())
+        event = index["events"][how["event"]]
+        period = index["parameter"]["period"]
+        bodies = index["bodies"]
+        laws = [Law(b["motion"], period) for b in bodies]
+        config = index["generator"]["config"]
+        radius = config["bore"] / 2
+        meshes = []
+        for k in (event["from"], event["to"]):
+            epoch = index["epochs"][k]
+            points, faces, cells, weights = read_cells(bundle / epoch["mesh"], [epoch["weights"][b["name"]] for b in bodies])
+            for body, law, w in zip(bodies, laws, weights):
+                step = (law(event["theta"]) - law(epoch["rest"])) * np.array(body["axis"])
+                points = points + w[:, None] * step[None, :]
+            meshes.append((points, faces, cells))
+        transfer = read_transfer(bundle / event["transfer"])
+        closures = [(f"{e['theta']:g}°", e["closure"]) for e in index["events"]]
+        length = float(meshes[0][0][:, 0].max())
+        # millimetres; the picture has x along the axis downwards, as the other cylinder pictures
+        scale, axis, value = 1e3, 2, 1e-7 * radius
+        to_picture = lambda loop: np.column_stack((loop[:, 1], loop[:, 0])) * scale
+        field, gradient = blob((0.62 * length, 0.35 * radius, 0.0), (0.22 * length, 0.45 * radius, 2 * radius), 0.25 / length)
+        extent = (-radius * scale * 1.04, radius * scale * 1.04, length * scale * 1.03, -length * scale * 0.03)
+        zoom = (0.05 * radius * scale, 0.72 * radius * scale, length * scale * 1.0, length * scale * 0.66)
+        labels = ("y, mm", "x along the axis, mm")
+        names = (f"before: mesh {event['from']}", f"after: mesh {event['to']}")
+        facts = f"{event['cells']['pairs']:,} overlaps of {transfer['from_cells']:,} old with {transfer['to_cells']:,} new cells"
+        sub = ("Cut through the axis at the angle of the event; the two meshes differ in their layers and in their cross-section.\n"
+               "A field is put on the old mesh and taken to the new one with the overlap volumes and centroids of the hand-over file.")
+        closure_title = "closure of every hand-over of the cycle"
+    else:
+        meshes = []
+        for key in ("old", "new"):
+            points, faces, cells, _ = read_cells(folder / how[key])
+            meshes.append((points, faces, cells))
+        transfer = read_transfer(folder / how["transfer"] / "transfer.h5")
+        report = json.loads((folder / how["transfer"] / "transfer.json").read_text())
+        closures = [("old to new", report["closure"]), ("new to old", report["back"]["closure"])]
+        scale, axis, value = 1.0, 2, 0.5 + 1e-7
+        to_picture = lambda loop: loop
+        low, high = meshes[0][0].min(axis=0), meshes[0][0].max(axis=0)
+        field, gradient = blob(how.get("centre", (2.45, 0.6, 0.5)), (0.55, 0.45, 2.0), 0.12)
+        extent = (low[0] - 0.05, high[0] + 0.05, low[1] - 0.05, high[1] + 0.05)
+        zoom = how.get("zoom", (1.75, 2.45, 0.55, 1.25))
+        labels = ("x, m", "y, m")
+        names = ("old mesh", "new mesh")
+        facts = f"{report['cells']['pairs']:,} overlaps of {transfer['from_cells']:,} old with {transfer['to_cells']:,} new cells"
+        sub = ("Cut through the middle of the duct (z = 0.5); no cell of one mesh is a cell of the other.\n"
+               "A field is put on the old mesh and taken to the new one with the overlap volumes and centroids of the hand-over file.")
+        closure_title = "closure of the hand-over, there and back"
+
+    result = hand_over(transfer, field, gradient)
+    cuts = [slice_cells(points, faces, cells, axis, value) for points, faces, cells in meshes]
+    low, high = float(result["old"].min()), float(result["old"].max())
+
+    width = extent[1] - extent[0]
+    tall = abs(extent[3] - extent[2])
+    mesh_height = min(6.2, 4.1 * tall / width + 0.4)
+    height = mesh_height + 3.7
+    fig = plt.figure(figsize=(14, height), dpi=120, facecolor="white")
+    grid = fig.add_gridspec(2, 12, height_ratios=[mesh_height, 2.0], hspace=0.36, wspace=1.9,
+                            left=0.05, right=0.925, top=1 - 1.3 / height, bottom=0.55 / height)
+    fig.text(0.05, 1 - 0.36 / height, spec["title"], ha="left", fontsize=15, color=INK, weight="bold")
+    fig.text(0.05, 1 - 0.56 / height, sub, ha="left", va="top", fontsize=9.5, color=MUTED, linespacing=1.5)
+    axes = []
+    for k in range(2):
+        ax = fig.add_subplot(grid[0, 4 * k : 4 * k + 4])
+        axes.append(ax)
+        values = result["old" if k == 0 else "new"]
+        polygons, colours = [], []
+        for cell, loops in cuts[k].items():
+            for loop in loops:
+                polygons.append(to_picture(loop))
+                colours.append(values[cell])
+        coll = PolyCollection(polygons, array=np.array(colours), cmap="viridis", clim=(low, high),
+                              edgecolors="white", linewidths=0.3, zorder=2)
+        ax.add_collection(coll)
+        count = transfer["from_cells"] if k == 0 else transfer["to_cells"]
+        ax.set_title(f"{names[k]}  ·  {count:,} cells", fontsize=11, color=INK)
+        ax.add_patch(Rectangle((zoom[0], zoom[2]), zoom[1] - zoom[0], zoom[3] - zoom[2], fill=False,
+                               ec=INK, lw=0.9, ls=(0, (3, 2)), zorder=3))
+    ax = fig.add_subplot(grid[0, 8:12])
+    axes.append(ax)
+    for k, colour in ((0, OLD), (1, NEW)):
+        lines = [np.vstack((to_picture(loop), to_picture(loop)[:1])) for loops in cuts[k].values() for loop in loops]
+        # the old lines wider, so that a line both meshes share shows both colours
+        ax.add_collection(matplotlib.collections.LineCollection(lines, colors=colour, linewidths=2.6 if k == 0 else 1.0,
+                                                               zorder=2 + k, alpha=0.55 if k == 0 else 1.0))
+    ax.set_title("both in the dashed frame", fontsize=11, color=INK, loc="left")
+    ax.plot([], [], color=OLD, lw=2.6, alpha=0.55, label="old")
+    ax.plot([], [], color=NEW, lw=1.0, label="new")
+    ax.legend(loc="lower right", bbox_to_anchor=(1.02, 0.995), fontsize=9, frameon=False, ncol=2, handlelength=1.6,
+              columnspacing=1.2, borderaxespad=0.2)
+    for k, ax in enumerate(axes):
+        box = extent if k < 2 else zoom
+        ax.set_xlim(box[0], box[1])
+        ax.set_ylim(box[2], box[3])
+        ax.set_aspect("equal")
+        ax.tick_params(colors=MUTED, labelsize=8, length=2)
+        for side in ax.spines.values():
+            side.set_visible(k == 2)
+            side.set_color(GRID)
+        ax.set_xlabel(labels[0], color=MUTED, fontsize=9)
+        if k == 0:
+            ax.set_ylabel(labels[1], color=MUTED, fontsize=9)
+    box = axes[-1].get_position()
+    bar_axis = fig.add_axes([0.945, box.y0, 0.011, box.height])
+    bar = fig.colorbar(coll, cax=bar_axis, orientation="vertical")
+    bar.set_label("the field (cell values)", color=INK, fontsize=9)
+    bar.ax.tick_params(colors=MUTED, labelsize=8)
+    bar.outline.set_visible(False)
+
+    panels = [fig.add_subplot(grid[1, 0:4]), fig.add_subplot(grid[1, 4:8]), fig.add_subplot(grid[1, 8:12])]
+    # 1: old cells per new cell
+    partners = result["partners"]
+    counts = np.bincount(partners)
+    panels[0].bar(np.arange(len(counts)), counts, color=LINE, width=0.8)
+    panels[0].set_xlim(0, len(counts))
+    panels[0].xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+    panels[0].set_xlabel("old cells a new cell takes from", color=MUTED, fontsize=9)
+    panels[0].set_title(facts, fontsize=10, color=INK, loc="left")
+    # 2: the closure measures against the limit
+    marks = {"rows": ("o", LINE), "columns": ("s", "#059669"), "moments": ("^", "#7c3aed")}
+    for name, (mark, colour) in marks.items():
+        panels[1].plot(range(len(closures)), [max(c[name], 1e-17) for _, c in closures], mark, color=colour,
+                       ms=5.5, label=name, ls="none")
+    panels[1].axhline(1e-10, color="#b45309", lw=1.2, ls=(0, (4, 3)))
+    panels[1].text(len(closures) - 0.55, 1.6e-10, "limit 1e-10", color=MUTED, fontsize=8, va="bottom", ha="right")
+    panels[1].set_yscale("log")
+    panels[1].set_ylim(1e-17, 1e-8)
+    panels[1].set_xlim(-0.6, len(closures) - 0.4)
+    panels[1].set_xticks(range(len(closures)))
+    panels[1].set_xticklabels([name for name, _ in closures], fontsize=8)
+    panels[1].legend(loc="center right", fontsize=8, frameon=False, ncol=3, bbox_to_anchor=(1.0, 0.62))
+    panels[1].set_title(closure_title, fontsize=10, color=INK, loc="left")
+    # 3: the field on the new mesh against the field itself
+    span = high - low
+    panels[2].plot([low, high], [low, high], color=EVENT, lw=1)
+    panels[2].plot(result["exact"], result["new"], ".", color=LINE, ms=2.5)
+    worst = float(np.abs(result["new"] - result["exact"]).max()) / span
+    drift = abs(result["integral_new"] - result["integral_old"]) / abs(result["integral_old"])
+    panels[2].set_xlabel("the field at the centroid of the new cell", color=MUTED, fontsize=9)
+    panels[2].set_ylabel("after the hand-over", color=MUTED, fontsize=9)
+    kept = "integral kept to the last digit" if drift == 0 else f"integral kept to {drift:.0e}"
+    panels[2].set_title(f"{kept}; values within {100 * worst:.1f} % of the range",
+                        fontsize=10, color=INK, loc="left")
+    for ax in panels:
+        style(ax)
+    FIGURES.mkdir(parents=True, exist_ok=True)
+    out = FIGURES / spec["figure"]
+    fig.savefig(out)
+    plt.close(fig)
+    numbers = {
+        "pairs": int(len(transfer["volumes"])),
+        "old_cells_per_new_cell": {"mean": float(partners.mean()), "max": int(partners.max())},
+        "integral_old": result["integral_old"],
+        "integral_new": result["integral_new"],
+        "integral_drift": drift,
+        "largest_difference_to_the_field": worst,
+        "closure": {name: c for name, c in closures},
+    }
+    (folder / "handover.json").write_text(json.dumps(numbers, indent=1) + "\n")
+    return out
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
@@ -346,16 +691,24 @@ def main():
         folder = work / "motion" / name
         if folder.exists():
             shutil.rmtree(folder)
-        shutil.copytree(INPUTS / name, folder)
+        if (INPUTS / name).exists():
+            shutil.copytree(INPUTS / name, folder)
+        else:
+            folder.mkdir(parents=True)
+        commands = [[part.replace("{repo}", str(REPO)) for part in c] for c in spec.get("commands", [])]
+        for config, out in spec.get("builds", []):
+            commands += [["motion", "build", config, out], ["motion", "check", out]]
         results = {}
-        for config, out in spec["builds"]:
-            for command in (["motion", "build", config, out], ["motion", "check", out]):
-                run = subprocess.run([kofl, *command], cwd=folder, capture_output=True, text=True)
-                if run.returncode != 0:
-                    raise SystemExit(f"kofl {' '.join(command)} failed in {folder}:\n{run.stderr}")
-                results[" ".join(command)] = json.loads(run.stdout)
+        for command in commands:
+            run = subprocess.run([kofl, *command], cwd=folder, capture_output=True, text=True)
+            if run.returncode != 0:
+                raise SystemExit(f"kofl {' '.join(command)} failed in {folder}:\n{run.stderr}")
+            results[" ".join(command).replace(str(REPO) + "/", "")] = json.loads(run.stdout)
         (folder / "results.json").write_text(json.dumps(results, indent=1) + "\n")
-        figure = draw(name, spec, folder / spec["draw"])
+        if "handover" in spec:
+            figure = draw_handover(name, spec, folder)
+        else:
+            figure = draw(name, spec, folder / spec["draw"])
         print(f"{name}: {figure.relative_to(REPO)}")
 
 

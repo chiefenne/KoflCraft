@@ -265,6 +265,12 @@ pub(crate) fn operator(
         .filter(|&j| identity[j].is_none())
         .collect();
     let (pairs, stats) = overlap(&new_soup, &old_soup, &rows, &active, options);
+    if stats.threads_lost > 0 {
+        return Err(failed(format!(
+            "{} threads of the overlap stopped before their rows were done; this is a fault of the program",
+            stats.threads_lost
+        )));
+    }
     if options.exact && stats.inconsistent > 0 {
         return Err(failed(format!(
             "{} clipped bodies did not close with exact side decisions; this is a fault of the program",
@@ -461,7 +467,8 @@ pub fn transfer(
                 return Err(failed(format!("the operator back: {problem}")));
             }
             let c = closure(b, &new.cell_volumes(), &old.cell_volumes());
-            if !(c.worst() <= options.closure) {
+            let worst = c.worst();
+            if worst.is_nan() || worst > options.closure {
                 return Err(open_error(format!(
                     "the operator from the new mesh back to the old one does not close: rows {:e}, columns {:e}, moments {:e}, identity {:e} (limit {:e})",
                     c.rows, c.columns, c.moments, c.identity, options.closure
