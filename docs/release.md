@@ -41,5 +41,8 @@ To attach them to a release that exists already, run Executables by hand
 with `tag` = `v<version>` and *upload* checked (unchecked, it only builds,
 and the files are an artifact of the run). A pull request that changes
 `executables.yml` builds everything without uploading. The Mac builds are
-signed ad hoc only, not with an Apple Developer ID, so macOS asks once
-before the first start (README, "Download a release").
+signed with the Apple Developer ID and notarized by Apple (repository
+secrets `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
+`APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`; how
+to renew them is in MurmelCraft's `docs/release.md`, "Signing the Mac
+programs"). Without the secrets (a fork) they are signed ad hoc only.
