@@ -219,9 +219,13 @@ the Mac Apple's Command Line Tools).
    - **macOS:** open the `.dmg` and drag Kraxn into Applications, then
      open it. Kraxn is not signed with an Apple Developer ID, so the first
      time macOS refuses it ("cannot be opened" or "cannot verify the
-     developer"): open System Settings ▸ Privacy & Security, scroll down
-     and click **Open Anyway** (on macOS 14 and older a right-click on
-     Kraxn ▸ **Open** ▸ **Open** also works). Or in Terminal:
+     developer"). Allow it in System Settings, the way Apple describes
+     it ([Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac)):
+     open **System Settings ▸ Privacy & Security**, scroll down to
+     **Security**, click **Open Anyway** beside Kraxn (the button stays
+     for about an hour after the refused start) and enter your login
+     password. On macOS 14 and older a right-click on Kraxn ▸ **Open** ▸
+     **Open** also works. The second option is the Terminal:
      `xattr -dr com.apple.quarantine /Applications/Kraxn.app`.
    - **Windows:** double-click the `.exe`. When SmartScreen says
      "Windows protected your PC", click **More info** ▸ **Run anyway**.
@@ -263,14 +267,19 @@ on it, such as `~/.local/bin` or `~/.cargo/bin`.
 
 The Mac programs are not signed with an Apple Developer ID, so macOS stops
 them the first time ("cannot be opened" or "cannot verify the developer").
-Clear the download mark once, in the unpacked folder:
+Allow them once in System Settings, the way Apple describes it
+([Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac)): start a
+program (macOS refuses), open **System Settings ▸ Privacy & Security**,
+scroll down to **Security**, click **Open Anyway** (the button stays for
+about an hour after the refused start) and enter your login password.
+The second option is the Terminal: clear the download mark once, in the
+unpacked folder,
 
 ```sh
 xattr -dr com.apple.quarantine .
 ```
 
-(or try to start it, then System Settings ▸ Privacy & Security ▸ **Open
-Anyway**). Windows SmartScreen may warn the same way: **More info** ▸
+Windows SmartScreen may warn the same way: **More info** ▸
 **Run anyway**. To check a download: `shasum -a 256 -c SHA256SUMS.txt
 --ignore-missing` (macOS), `sha256sum -c SHA256SUMS.txt --ignore-missing`
 (Linux), `certutil -hashfile <file> SHA256` (Windows).
