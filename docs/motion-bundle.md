@@ -216,7 +216,7 @@ value moves the body in the direction of `axis`. Angles are in the unit of
 
 | `kind` | Inputs | Law |
 |---|---|---|
-| `crank_slider` | `stroke`, `rod`, `pin_offset` e, `tdc` | with r = stroke/2: `s = -( r + sqrt(rod² - e²) - r cos(phi) - sqrt(rod² - (r sin(phi) - e)²) )`. For e = 0 this is 0 at top dead centre and −stroke at bottom dead centre, so the axis points from the piston to the head. Needs rod > r + \|e\| |
+| `crank_slider` | `stroke`, `rod`, `pin_offset` e, `tdc` | with r = stroke/2: `s = r (cos(phi) - 1) + ( sqrt(rod² - (r sin(phi) - e)²) - sqrt(rod² - e²) )`, the pin height less its value at `tdc`. It is 0 at top dead centre and, for e = 0, −stroke at bottom dead centre, so the axis points from the piston to the head. Needs rod > r + \|e\| |
 | `harmonic` | `amplitude`, `phase` | `s = -amplitude/2 * (1 - cos(2 pi (theta - phase) / period))` |
 | `table` | `theta` (strictly rising, inside one period), `s` (same length), `interpolation` | interpolation in the table, continued periodically: the value at `theta[0] + period` is `s[0]`. A table may repeat its first point at the end (`theta[n-1] - theta[0]` = period, with the same `s`); a reader drops that point. KoflCraft writes tables without it |
 
@@ -243,6 +243,24 @@ value moves the body in the direction of `axis`. Angles are in the unit of
 
 For a valve the axis points along the opening direction and `s` is the
 lift. A lift of zero (a closed valve) is not part of 0.2.
+
+**Rounding.** Two programs agree on a law to the tolerance of `check`,
+not to the last bit. KoflCraft evaluates two of the laws in an order that
+keeps what matters exact, and a reader that relies on these properties
+does the same:
+
+- `crank_slider` as it stands above, the crank's part and the rod's part
+  each as a difference of like terms: exactly 0 at `tdc`. (Summing the pin
+  height first, `r + sqrt(rod² - e²)`, and subtracting it leaves about
+  1e-17 m.)
+- `monotone_cubic` from the nearer knot. With `b(x) = x² (3 - 2x)`: the
+  value part is `s_i + (s_{i+1} - s_i) b(t)` for t ≤ 1/2 and `s_{i+1} -
+  (s_{i+1} - s_i) b(1 - t)` above, and the slope part `h_i t (1 - t) (m_i
+  (1 - t) - m_{i+1} t)` is added to it. This is the curve of the formula
+  above; a flat part is then flat to the last bit (a lift of exactly 0
+  stays exactly 0) and each end of an interval is its knot value. The sum
+  of the four basis functions times the values is not: it misses a flat
+  value by one rounding step here and there.
 
 ## 6. Events and transfer files
 

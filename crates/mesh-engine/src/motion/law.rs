@@ -52,8 +52,8 @@ enum Kind {
         rod: f64,
         e: f64,
         tdc: f64,
-        /// `r + sqrt(rod² − e²)`: the pin height at `tdc`.
-        top: f64,
+        /// `sqrt(rod² − e²)`: the rod's part of the pin height at `tdc`.
+        reach: f64,
     },
     Harmonic {
         amplitude: f64,
@@ -156,7 +156,7 @@ impl Law {
                     rod: *rod,
                     e: *pin_offset,
                     tdc: *tdc,
-                    top: r + (rod * rod - pin_offset * pin_offset).sqrt(),
+                    reach: (rod * rod - pin_offset * pin_offset).sqrt(),
                 }
             }
             MotionLaw::Harmonic { amplitude, phase } => {
@@ -265,11 +265,14 @@ impl Law {
                 rod,
                 e,
                 tdc,
-                top,
+                reach,
             } => {
+                // the crank's part and the rod's part are each a difference
+                // of like terms, so both are 0 at `tdc` and the law is
+                // exactly 0 there (the sum r + reach − r − reach is not)
                 let phi = (theta - tdc).to_radians();
                 let lateral = r * phi.sin() - e;
-                -(top - r * phi.cos() - (rod * rod - lateral * lateral).sqrt())
+                r * (phi.cos() - 1.0) + ((rod * rod - lateral * lateral).sqrt() - reach)
             }
             Kind::Harmonic { amplitude, phase } => {
                 let angle = std::f64::consts::TAU * (theta - phase) / self.period;
@@ -307,12 +310,21 @@ impl Law {
                             + u * u * u * (m[j] - m[i]) / (6.0 * h)
                     }
                     Interpolation::MonotoneCubic => {
+                        // The Hermite curve, written from the nearer knot:
+                        // with `blend(x) = 3x² − 2x³` the value part is
+                        // s_i + (s_j − s_i) blend(t), or the same from s_j.
+                        // So a flat part (equal values, slopes 0) is flat
+                        // to the last bit and each end is its knot value;
+                        // the sum of basis functions times values is not.
                         let t = u / h;
-                        let (t2, t3) = (t * t, t * t * t);
-                        (2.0 * t3 - 3.0 * t2 + 1.0) * s[i]
-                            + (t3 - 2.0 * t2 + t) * h * m[i]
-                            + (-2.0 * t3 + 3.0 * t2) * s[j]
-                            + (t3 - t2) * h * m[j]
+                        let back = 1.0 - t;
+                        let blend = |x: f64| x * x * (3.0 - 2.0 * x);
+                        let value = if t <= 0.5 {
+                            s[i] + (s[j] - s[i]) * blend(t)
+                        } else {
+                            s[j] - (s[j] - s[i]) * blend(back)
+                        };
+                        value + h * t * back * (m[i] * back - m[j] * t)
                     }
                 }
             }
@@ -348,10 +360,12 @@ mod tests {
         }
     }
 
-    /// Invariant (MOT-03): the crank-slider is 0 at top dead centre and
-    /// −stroke at bottom dead centre, has the closed-form value at 90°,
-    /// and shifts with `tdc`. A sign error, a missing square root or
-    /// degrees taken as radians breaks one of the values.
+    /// Invariant (MOT-03): the crank-slider is exactly 0 at top dead
+    /// centre (with a pin offset too) and −stroke at bottom dead centre,
+    /// has the closed-form value at 90° to a few rounding steps, and
+    /// shifts with `tdc`. A sign error, a missing square root or degrees
+    /// taken as radians breaks one of the values; summing the pin height
+    /// before subtracting it (r + reach − r − reach) breaks the exact 0.
     #[test]
     fn the_crank_slider_has_its_closed_form_values() {
         let law = |tdc: f64, e: f64| {
@@ -368,11 +382,15 @@ mod tests {
         };
         let l = law(0.0, 0.0);
         assert_eq!(l.s(0.0), 0.0);
-        assert!((l.s(180.0) + 0.086).abs() < 1e-17);
+        assert_eq!(l.s(720.0), 0.0);
+        assert!((l.s(180.0) + 0.086).abs() < 1e-16);
+        // the closed form, summed in another order: equal to a few
+        // rounding steps of 0.05 (7e-18 each), not to the bit
         let at90 = -(0.043 + 0.148 - (0.148f64 * 0.148 - 0.043 * 0.043).sqrt());
-        assert!((l.s(90.0) - at90).abs() < 1e-17);
+        assert!((l.s(90.0) - at90).abs() < 1e-16);
         assert!((l.s(450.0) - at90).abs() < 1e-15);
-        assert!((law(10.0, 0.0).s(100.0) - at90).abs() < 1e-17);
+        assert!((law(10.0, 0.0).s(100.0) - at90).abs() < 1e-16);
+        assert_eq!(law(10.0, 0.0).s(10.0), 0.0);
         // with an offset the pin is higher than at tdc a little before it
         let o = law(0.0, 0.004);
         assert_eq!(o.s(0.0), 0.0);
@@ -411,9 +429,11 @@ mod tests {
     /// knots, repeats after one period and is continuous across the wrap;
     /// the periodic spline also has a continuous first and second
     /// derivative at every knot (the wrap included), and the monotone
-    /// curve stays inside its neighbours, so the flat part stays flat. A
-    /// wrong wrap index, a wrong cyclic solve or a wrong basis function
-    /// breaks one of these.
+    /// curve stays inside its neighbours, so the flat part stays flat to
+    /// the last bit (a lift of exactly 0 stays exactly 0). A wrong wrap
+    /// index, a wrong cyclic solve or a wrong basis function breaks one of
+    /// these; summing basis functions times values (which add up to 1 only
+    /// to rounding) breaks the exact flat part.
     #[test]
     fn tables_interpolate_periodically() {
         let period = 360.0;
@@ -456,6 +476,30 @@ mod tests {
         for i in 0..=100 {
             let v = monotone.s(60.0 + 60.0 * i as f64 / 100.0);
             assert!((0.001..=0.004).contains(&v));
+        }
+        // next to a knot, on either side, the curve is still inside
+        for k in [60.0, 120.0, 180.0, 240.0, 300.0] {
+            for side in [-1e-9, -1e-12, 1e-12, 1e-9] {
+                let v = monotone.s(k + side);
+                assert!((0.001..=0.009).contains(&v), "{k} {side}");
+            }
+        }
+        // a valve that rests on a lift of 0: exactly 0 on the whole flat part
+        let closing = Law::new(
+            &MotionLaw::Table {
+                theta: vec![0.0, 60.0, 120.0, 180.0, 240.0, 300.0],
+                s: vec![0.0, 0.0, 0.004, 0.009, 0.004, 0.0],
+                interpolation: Interpolation::MonotoneCubic,
+            },
+            period,
+        )
+        .unwrap();
+        for i in 0..=600 {
+            let t = 300.0 + 120.0 * i as f64 / 600.0;
+            assert_eq!(closing.s(t), 0.0, "{t}");
+        }
+        for i in 1..600 {
+            assert!(closing.s(60.0 + 240.0 * i as f64 / 600.0) > 0.0);
         }
         // the spline overshoots next to the flat part; that is its nature
         assert!((0..100).any(|i| spline.s(i as f64 * 0.6) < 0.001));
