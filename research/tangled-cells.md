@@ -57,6 +57,10 @@ The built check names exactly the cells of the ground truth, on this mesh, on th
 - **Move points until no fan crosses.** Garimella, Kim & Berndt (2013) follow their dual of a tetrahedral mesh by "a mesh untangling and quality improvement technique" (abstract; the full text was not read). Garanzha, Kaporin, Kudryavtseva, Protais, Ray & Sokolov (2021) untangle maps by minimising a regularised distortion energy that penalises inverted simplices, in two and three dimensions, with no guarantee stated in the abstract. Applied here the unknowns would be the free points of the dual (tetrahedron and face centroids), the simplices the fan tetrahedra of each cell. It would keep the cell count. Not built: the fan's apex and the cell centre are averages of the unknowns, the layer points cannot move, and without a guarantee the split stays as the net behind it. The benchmark below is what it would have to beat.
 - **Keep the pieces of a bent face as several faces.** Exact and free of new cells, but a change of the hand-off rule "one face per pair of cells" that FoehnCraft's reader and the motion bundle rely on. Not built.
 
+## Decision
+
+The maintainer chose on two cards (2026-12-04): the mesher **splits** tangled cells, the variant built and measured below, and a mesh that still has a tangled cell is **refused**, not written with a warning.
+
 ## Benchmark of the fix
 
 Same machine. "Before" is main at 3d48bc1. Largest non-orthogonality is unchanged in all four (89.92°, 89.99°, 89.17°, 89.94°).
@@ -70,6 +74,21 @@ Same machine. "Before" is main at 3d48bc1. Largest non-orthogonality is unchange
 
 The elbow at the default level (with its patch map, the mesh of the fast tests) goes from 5,307 cells with 4 tangled to 5,319 with none.
 
+Gallery and ladder meshes, same machine, 2026-12-04 (after the maintainer's decision). "Tangled before" is the count of the check on the mesh of main; the self-overlap named the same cells wherever it was run (all but the three largest).
+
+| Mesh | Cells before | Tangled before | Cells after | Tangled after |
+|---|---|---|---|---|
+| Box with local sizes (gallery M2) | 13,831 | 17 | 13,911 (+0.6 %) | 0 |
+| Manifold with its settings (gallery 26) | 137,682 | not counted | 138,115 (+0.3 %) | 0 |
+| Furnace, one tube (gallery 57) | 16,458 | 80 | 16,917 (+2.8 %) | 0 |
+| Furnace, yielding side walls (gallery 60) | 38,276 | 19 | 38,441 (+0.4 %) | 0 |
+| Furnace, hex core (gallery 60) | 17,753 | 132 | 18,930 (+6.6 %) | 0 |
+| Pipe with baffle and plate (gallery 70) | 34,368 | 321 | 36,311 (+5.7 %) | 0 |
+| Seven-tube furnace (ladder) | 222,715 | not counted | 223,340 (+0.3 %) | 0 |
+| Heat exchanger shell side (ladder) | 178,135 | not counted | 179,946 (+1.0 %) | 0 |
+
+The cost per tangled cell is five to six cells on the chamber, the box and the furnace and about nine on the hex-core furnace and the yielding variant; the pipe with shells has the most tangled cells (0.9 % of its cells, six new cells for each) and the hex-core furnace the largest gain in cells. The seven-tube furnace and the heat exchanger stay inside their ladder bands (5 %).
+
 The tangle rule only in the repeat pass (and not when a cell is first parted) gave 35,058 cells on the chamber in 20 rounds, each split tangling a neighbour; with the rule in both places it was 34,123 in 7 rounds, and it is 34,050 since rounding no longer counts as a tangle (point 4 of the method; before, parts with flat faces that are not convex were split for nothing). Leaving the faces towards the not yet parted rest of a cell out of the tangle test changed the counts by less than 0.3 % either way and was dropped.
 
 ## Limits
@@ -78,7 +97,8 @@ The tangle rule only in the repeat pass (and not when a cell is first parted) ga
 - A part of a split cell has the cell's site as a corner. Where neither a step into the part nor the mean of its nodes sees every face, the Gmsh export (which fans a cell from a point) fans the part from that corner, of which it is a cone; before, such a part got a new point at the corner's place and tetrahedra of zero volume (one part on the coarse elbow).
 - A cell whose layer prism is tangled and cannot be split further squeezes the layers under it (the existing retry) and, if that does not help, the build stops with the count of tangled cells.
 - Contact without crossing is not reported; a crossing shallower than the rounding allowance is not reported.
-- Not run here: furnace, heat exchanger, T-junction, Manifold with its settings (long runs; the regression ladder covers the first two on a pull request and all in the full run). A mesh there that keeps a tangled cell after the splits is now refused where it was written before.
+- Not run here: the T-junction, the Voronoi core, and the regression ladder as such (its cases were built one by one with their scripts, without its time and memory budgets). A mesh that keeps a tangled cell after the splits is now refused where it was written before.
+- The split leaves small parts: the smallest core cell of the box with local sizes went from 0.0087 to 0.0024 in size (cube root of the volume).
 
 ## Sources
 

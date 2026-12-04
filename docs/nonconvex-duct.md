@@ -108,7 +108,7 @@ Measured when these sections were written, with the fixture partitions of
 before `kofl mesh`; `test-fixtures/manifold/settings.json` resolves to the
 Manifold partition, and the [regression
 ladder](../tests/ladder/ladder.toml) builds it with `kofl mesh` today
-(137,682 cells).
+(138,115 cells).
 
 | Case | Core tetrahedra | Core polyhedra | Wall prisms | Fluid volume | Inlet / outlet area |
 |---|---:|---:|---:|---:|---:|

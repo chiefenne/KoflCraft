@@ -164,7 +164,7 @@ The guiding targets are:
   yielding layers, zero-thickness baffles and plates, polygon-prism layers,
   grading, an opt-in hex core; validity by the rules of production
   finite-volume codes. The seven-tube furnace of FoehnCraft's gallery
-  builds with 222,715 cells in about 80 s
+  builds with 223,340 cells in about 80 s
   ([application gallery](docs/applications.md)).
 - **Block-structured meshes (MB1).** Templates for a channel, a pipe, an
   elbow, an airfoil C-grid and a multi-element airfoil, TFI and elliptic
