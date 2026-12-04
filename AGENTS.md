@@ -96,6 +96,8 @@ Usage: [docs/mesh.md](docs/mesh.md) (`kofl mesh`, the one meshing command),
 [docs/m1-usage.md](docs/m1-usage.md),
 [docs/m2-stl.md](docs/m2-stl.md),
 [docs/foehncraft.md](docs/foehncraft.md),
+[docs/motion-bundle.md](docs/motion-bundle.md) (`kofl motion`, the meshes
+of one cycle for a moving body),
 [docs/tools.md](docs/tools.md),
 [docs/nonconvex-duct.md](docs/nonconvex-duct.md).
 

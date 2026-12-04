@@ -685,3 +685,104 @@ pub(crate) fn block_split_block() -> Value {
         &[],
     )
 }
+
+/// The input `config` of `motion.build` (MOT-09, MOT-10).
+pub(crate) fn motion_config() -> Value {
+    let positive = json!({"type": "number", "exclusiveMinimum": 0});
+    let number = json!({"type": "number"});
+    let count = json!({"type": "integer", "minimum": 1});
+    let fraction = json!({"type": "number", "exclusiveMinimum": 0.1, "exclusiveMaximum": 0.9});
+    let numbers = json!({"type": "array", "items": number});
+    let layers = input(
+        json!({"spacing": positive, "growth": {"type": "number", "exclusiveMinimum": 1},
+               "min": count}),
+        &["growth", "min"],
+    );
+    let limits = input(
+        json!({"min_volume_ratio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+               "max_non_orthogonality_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 90},
+               "max_aspect_ratio": {"type": "number", "minimum": 1},
+               "max_boundary_deviation": {"type": "number", "minimum": 0},
+               "closure": positive}),
+        &[
+            "min_volume_ratio",
+            "max_non_orthogonality_deg",
+            "max_aspect_ratio",
+            "max_boundary_deviation",
+            "closure",
+        ],
+    );
+    let law = json!({"oneOf": [
+        input(json!({"kind": {"const": "crank_slider"}, "stroke": positive, "rod": positive,
+                     "pin_offset": number, "tdc": number}), &["pin_offset", "tdc"]),
+        input(json!({"kind": {"const": "harmonic"}, "amplitude": number, "phase": number}),
+              &["phase"]),
+        input(json!({"kind": {"const": "table"}, "theta": numbers, "s": numbers,
+                     "interpolation": {"enum": ["linear", "cubic_periodic", "monotone_cubic"]}}),
+              &[]),
+    ]});
+    let cylinder = input(
+        json!({"case": {"const": "cylinder_piston"}, "bore": positive, "stroke": positive,
+               "rod": positive, "pin_offset": number,
+               "compression_ratio": {"type": "number", "exclusiveMinimum": 1},
+               "core_cells": count, "radial_cells": count, "core_fraction": fraction,
+               "axial_cells": count, "layers": layers, "motion": law, "period": positive,
+               "overlap": {"type": "number", "minimum": 0}, "certificate_step": positive,
+               "event_step": positive, "limits": limits}),
+        &[
+            "bore",
+            "stroke",
+            "rod",
+            "pin_offset",
+            "compression_ratio",
+            "core_cells",
+            "radial_cells",
+            "core_fraction",
+            "axial_cells",
+            "layers",
+            "motion",
+            "period",
+            "overlap",
+            "certificate_step",
+            "event_step",
+            "limits",
+        ],
+    );
+    let valve = input(
+        json!({"case": {"const": "valve_in_pipe"}, "stem_radius": positive,
+               "port_radius": positive, "valve_radius": positive, "pipe_radius": positive,
+               "port_length": positive, "head_thickness": positive, "pipe_length": positive,
+               "lift_min": positive, "lift_max": positive, "core_cells": count,
+               "radial_cells": {"type": "array", "items": count, "minItems": 4, "maxItems": 4},
+               "core_fraction": fraction, "port_cells": count, "gap_cells": count,
+               "side_cells": count, "below_cells": count, "layers": layers, "motion": law,
+               "period": positive, "overlap": {"type": "number", "minimum": 0},
+               "certificate_step": positive, "event_step": positive, "limits": limits}),
+        &[
+            "stem_radius",
+            "port_radius",
+            "valve_radius",
+            "pipe_radius",
+            "port_length",
+            "head_thickness",
+            "pipe_length",
+            "lift_min",
+            "lift_max",
+            "core_cells",
+            "radial_cells",
+            "core_fraction",
+            "port_cells",
+            "gap_cells",
+            "side_cells",
+            "below_cells",
+            "layers",
+            "motion",
+            "period",
+            "overlap",
+            "certificate_step",
+            "event_step",
+            "limits",
+        ],
+    );
+    json!({"oneOf": [cylinder, valve]})
+}

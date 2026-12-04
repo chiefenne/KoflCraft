@@ -42,3 +42,19 @@ an earlier run without meshing again.
 It reuses the machinery of the two scripts above and writes to
 `docs/figures/applications/`. The heat exchanger needs `pip install gmsh`
 (its STEP file is read by Gmsh, not by KoflCraft), the furnace gmsh and numpy.
+
+[motion_gallery.py](motion_gallery.py) makes the page
+[Motion bundles](../../docs/gallery/motion.md) and needs no MurmelCraft:
+`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe]`
+(Python 3 with `pip install numpy matplotlib h5py`). It copies the
+configurations of `examples/gallery/motion/<entry>/` into the work folder,
+runs `kofl motion build` and `kofl motion check` on each, keeps the two
+results of every bundle in `<work>/motion/<entry>/results.json`, and draws
+one figure per entry with matplotlib from the files of the bundles alone:
+the cut through the axis of two meshes of the cycle, coloured by the
+weight of the moving body, and three curves over the cycle (the motion
+law, the cell count per mesh with the events, the smallest volume ratio of
+the certificate against its limit). The script evaluates the motion law
+itself and stops when it differs from the check values of the bundle; when
+a mesh file lacks the weight array, it lists the point arrays the file
+holds.

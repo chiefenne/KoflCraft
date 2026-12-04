@@ -1223,3 +1223,82 @@ fn a_coarse_round_pipe_retries_its_wall_and_settings_keep_the_tolerance() {
     assert_eq!(a["summary"]["cells"], b["summary"]["cells"]);
     assert_eq!(a["file_hash"], b["file_hash"]);
 }
+
+/// Keep rule (SW-18). Invariant (MOT-09, MOT-11, AG-12, AG-15): the motion
+/// bundle is built and replayed through the command line alone: the
+/// estimate of `--check` is the cell count the build reports and builds
+/// nothing, `kofl motion check` passes on the bundle and fails with
+/// `MOT002` once a file is changed, a configuration that cannot be built
+/// fails with `MOT001`, and the journal of the session replays. A tool
+/// missing from the registry, a `motion` command that does not reach it
+/// or an estimate without the `motion.build` arm breaks it; the engine
+/// tests do not go through the command line.
+#[test]
+fn motion_tools_build_and_check_a_bundle() {
+    let dir = fresh("motion");
+    std::fs::write(
+        dir.join("valve.json"),
+        r#"{"case": "valve_in_pipe", "core_cells": 2, "radial_cells": [1, 2, 1, 2],
+            "port_cells": 3, "side_cells": 1, "below_cells": 4, "layers": {"spacing": 0.0015}}"#,
+    )
+    .unwrap();
+    let (ok, estimate) = kofl_in(&dir, &["--check", "motion", "build", "valve.json", "valve"]);
+    assert!(ok, "{estimate}");
+    assert_eq!(estimate["cells_basis"], "exact");
+    assert_eq!(estimate["files"][0], "valve");
+    assert!(!dir.join("valve").exists(), "--check must not build");
+    let (ok, built) = kofl_in(
+        &dir,
+        &[
+            "--journal",
+            "j.jsonl",
+            "motion",
+            "build",
+            "valve.json",
+            "valve",
+        ],
+    );
+    assert!(ok, "{built}");
+    assert_eq!(built["format"], "koflcraft.motion-result");
+    assert_eq!(built["cells"], estimate["cells"]);
+    let epochs = built["epochs"].as_array().unwrap().len();
+    assert!(epochs > 2);
+    for file in built["files"].as_array().unwrap() {
+        assert!(dir.join(file["path"].as_str().unwrap()).is_file(), "{file}");
+    }
+    let (ok, checked) = kofl_in(&dir, &["--journal", "j.jsonl", "motion", "check", "valve"]);
+    assert!(ok, "{checked}");
+    assert_eq!(checked["passed"], true);
+    assert_eq!(checked["events"].as_array().unwrap().len(), epochs);
+
+    // the session replays in a fresh directory
+    let again = fresh("motion-replay");
+    std::fs::copy(dir.join("valve.json"), again.join("valve.json")).unwrap();
+    std::fs::copy(dir.join("j.jsonl"), again.join("j.jsonl")).unwrap();
+    let (ok, replay) = kofl_in(&again, &["run", "--script", "j.jsonl"]);
+    assert!(ok, "{replay}");
+
+    // a changed file is found, and the envelope says which
+    let path = dir.join("valve/transfer_000.h5");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(dir.join("check.json"), r#"{"bundle": "valve"}"#).unwrap();
+    let (ok, envelope) = kofl_in(&dir, &["call", "motion.check", "--input", "check.json"]);
+    assert!(!ok);
+    assert_eq!(envelope["diagnostics"][0]["code"], "MOT002", "{envelope}");
+
+    std::fs::write(
+        dir.join("bad.json"),
+        r#"{"config": {"case": "cylinder_piston", "motion": {"kind": "harmonic", "amplitude": -0.03}},
+            "output": "bad"}"#,
+    )
+    .unwrap();
+    let (ok, envelope) = kofl_in(&dir, &["call", "motion.build", "--input", "bad.json"]);
+    assert!(!ok);
+    assert_eq!(envelope["diagnostics"][0]["code"], "MOT001", "{envelope}");
+    assert!(!dir.join("bad").exists());
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(again);
+}

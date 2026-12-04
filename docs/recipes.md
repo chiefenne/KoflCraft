@@ -12,6 +12,7 @@ its gallery entry.
 |---|---|---|
 | [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft | 37, 44b, 48, 71, 76 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates | 30, 57, 60, 62, 64, 70 |
+| [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report | KE0, KE0b, KE0c, KE0d (temporary numbers until the feature's pull request) |
 
 ## All recipes by number
 

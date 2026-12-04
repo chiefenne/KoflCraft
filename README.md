@@ -174,6 +174,14 @@ The guiding targets are:
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
   every acceptance mesh back in CI; MurmelCraft shows them.
+- **Motion bundles (KE0, first stage, unverified).** `kofl motion build`
+  writes the meshes of one cycle for a body on a prescribed periodic path
+  (a piston on a crank-slider, a valve on a lift table): node weights, mesh
+  changes with exact conservative transfer files, and a certificate of
+  every mesh over its range; `kofl motion check` replays a bundle from its
+  files alone. Two generated test geometries so far, no valve closure
+  ([docs/motion-bundle.md](docs/motion-bundle.md),
+  [gallery](docs/gallery/motion.md)).
 - **For agents.** One tool registry behind `kofl` and the MCP server (read
   and write roots), JSON in and out, journal and replay, an exact estimate
   before every build and approvals for large ones ([docs/tools.md](docs/tools.md)).
@@ -467,6 +475,7 @@ Claude Code adds the server for the current folder only.
 | STL input, size sources and boundary patches | [docs/m2-stl.md](docs/m2-stl.md) |
 | The polyhedral mesher: nonconvex STL volumes and wall layers | [docs/nonconvex-duct.md](docs/nonconvex-duct.md) |
 | Block-structured meshes (templates, smoothing, edit tools) | [docs/block-mesher.md](docs/block-mesher.md) |
+| Motion bundles: the meshes of one cycle for moving bodies (format, tools) | [docs/motion-bundle.md](docs/motion-bundle.md) |
 | Examples with pictures, recipes, engineering applications | [docs/gallery.md](docs/gallery.md), [docs/recipes.md](docs/recipes.md), [docs/applications.md](docs/applications.md) |
 | Recorded chats with an AI assistant over MCP | [docs/chats.md](docs/chats.md) |
 | Verification grade and gaps of every feature | [docs/status.md](docs/status.md) |

@@ -39,6 +39,13 @@ over without losing mass. Rows of cells that did not change are not stored.
   mesh-evidence.json     hashes of every file, summary of every mesh
 ```
 
+`mesh-evidence.json` is the evidence file of every KoflCraft hand-off
+([foehncraft.md](foehncraft.md)): its `summary` and `patches` are those of
+the first epoch, `files` holds the BLAKE3 digest of every file of the
+directory, `meshes` the validation summary and the patch areas of every
+epoch, and `motion` the name and version of this format. FoehnCraft does
+not need it; it is the record of what the mesher checked.
+
 Lengths are in metres. The cycle parameter `theta` is the crank angle in
 degrees unless `parameter` says otherwise. Epoch and event numbers have at
 least three digits.
@@ -156,6 +163,7 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 
 | Field | Meaning |
 |---|---|
+| `generator` | the program, its version, the tool, the case, and under `config` the input with every default written out: `motion.build` with this `config` writes the same bundle again |
 | `parameter` | name and unit of theta, and the `period` after which every law and the epoch list repeat |
 | `bodies[].name` | a name that is a FoehnCraft boundary name (letters, digits, `_`, `-`) |
 | `bodies[].patches`, `bodies[].sliding_patches` | the wall patches that are surfaces of the body: the ones whose nodes move with it, and the ones whose nodes slide (section 2) |
@@ -187,7 +195,8 @@ and any field it must not ignore: `knots`, non-empty seals or regions.
   point of each partition, in the order of `Points`. Points that several
   partitions hold carry the same value in each, so a reader may take the
   value from any of them (join by `GlobalPointIds`).
-- The root attributes `koflcraft_motion_format` (`koflcraft.motion-bundle`),
+- Three text attributes of the group `/VTKHDF`, beside `koflcraft_version`:
+  `koflcraft_motion_format` (`koflcraft.motion-bundle`),
   `koflcraft_motion_format_version` and `koflcraft_motion_epoch` (the index
   as text).
 
@@ -282,8 +291,10 @@ stage KE1.
 ## 7. The certificate
 
 `motion.build` moves every epoch through its valid range without flow and
-writes one row of numbers per checked angle (the ends of the range and
-every multiple of the certificate step between them). `motion.check`
+writes one row of numbers per checked angle: `valid_from`, `start`,
+`valid_to` and every multiple of the certificate step between them
+(`certificate_step` of the configuration, 5 degrees unless given), in
+rising order. `motion.check`
 computes them again from the files alone and fails when one differs or
 breaks a limit. The geometry is the one FoehnCraft uses: a cell is the sum
 of the tetrahedra from one of its points over the triangles (face node
@@ -295,16 +306,45 @@ average, edge) of its faces.
 | `min_volume_ratio` | the smallest V(theta) / V(rest) of a cell | not below `min_volume_ratio`; a volume ≤ 0 always fails |
 | `max_non_orthogonality_deg` | the largest angle between the area vector of an interior face and the line from the owner's centroid to the neighbour's | not above `max_non_orthogonality_deg` |
 | `max_aspect_ratio` | the largest ratio, over the cells, of the longest to the shortest distance from the cell centroid to the centroids of its faces | not above `max_aspect_ratio` |
-| `min_clearance` | the smallest distance between a node that moves with a body (a patch of `bodies[b].patches` that is not sliding) and a node of a fixed wall or of another body; node to node | reported; a clearance ≤ 0 fails |
+| `min_clearance` | the smallest distance between a node that moves with a body (a node of a patch in `bodies[b].patches`) and a node of a patch in `fixed_patches` or a node that moves with another body; node to node. `null` when the mesh has no such pair of nodes | reported; a clearance ≤ 0 fails |
 | `max_boundary_deviation` | the largest distance a node of a sliding or fixed patch has moved out of its patch, measured along the normal of the patch at the node (area-weighted over the faces of the patch around it, at rest), and the largest error of a rigid node against its body | not above `max_boundary_deviation` (metres) |
 
 `closure` in the limits is the bound for the four transfer measures of
-section 6.
+section 6, and for the change of the domain volume across an event.
+
+`motion.check` computes every number again with the same code, so on the
+machine that wrote the bundle the numbers are equal. Between machines and
+compilers they may differ in the last digits, so a number counts as
+different only outside these tolerances:
+
+| Number | Tolerance |
+|---|---|
+| a motion law against its check values | 1e-12 of the largest \|s\| |
+| `domain_volume`, `expected.domain_volume` | 1e-12 relative |
+| `min_volume_ratio` | 1e-10 |
+| `max_non_orthogonality_deg` | 1e-6 relative plus 1e-4 degrees |
+| `max_aspect_ratio` | 1e-9 relative |
+| `min_clearance` | 1e-9 relative plus 1e-15 m; `null` must meet `null` |
+| `max_boundary_deviation` | the limit `max_boundary_deviation`, at least 1e-15 m |
+| angles (`start`, `end`, `theta` of an event) | 1e-9 degrees |
+
+A limit that is broken fails whatever the stored number says.
 
 ## 8. Tools
 
 Both tools read one JSON input and answer with the usual result envelope
-([tools.md](tools.md)); nothing is interactive.
+([tools.md](tools.md)); nothing is interactive. On the command line:
+
+```sh
+kofl motion build CONFIG.json NEW_OUTPUT_DIR   # the tool motion.build
+kofl motion check BUNDLE_DIR                   # the tool motion.check
+kofl --check motion build CONFIG.json NEW_OUTPUT_DIR   # the cell count only, nothing written
+```
+
+`CONFIG.json` holds the object that is `config` in the tool input. Each
+command prints the result of its tool as JSON and ends with status 0; a
+failure prints `{"error": {"code": …, "diagnostic": "MOT00x", "message":
+…}}` and ends with status 1.
 
 | Tool | Kind | Does |
 |---|---|---|
@@ -325,7 +365,43 @@ events. With `layers` (`spacing`, `growth`, `min`) the layered zone (the
 cylinder; the gap between seat and valve head) keeps its cell layers
 between `spacing / growth` and `spacing * growth` thick: when a layer
 leaves that range, an event ends the epoch and the next mesh has
-`round(height / spacing)` layers, at least `min`.
+`round(height / spacing)` layers, at least `min`. The cycle is scanned in
+steps of `event_step`, so an event lies on a multiple of it. The last
+event of the cycle leads back to the first mesh.
+
+The keys of a configuration; every one but `case` has a default, and an
+unknown key is refused. Lengths in metres, angles in degrees.
+
+| Key | Case | Default | Meaning |
+|---|---|---|---|
+| `case` | both | – | `cylinder_piston` or `valve_in_pipe` |
+| `bore`, `stroke`, `rod`, `pin_offset` | cylinder | 0.086, 0.086, 0.148, 0 | the cylinder and its crank-slider |
+| `compression_ratio` | cylinder | 10 | (clearance + stroke) / clearance; the head is flat, so the clearance height at top dead centre is stroke / (ratio − 1) |
+| `axial_cells` | cylinder | 8 | cell layers between head and piston; not together with `layers` |
+| `radial_cells` | cylinder | 4 | cells from the core to the liner |
+| `stem_radius`, `port_radius`, `valve_radius`, `pipe_radius` | valve | 0.003, 0.012, 0.016, 0.025 | the four radii, rising |
+| `port_length`, `head_thickness`, `pipe_length` | valve | 0.03, 0.004, 0.09 | inlet to seat plane, thickness of the valve head, inlet to outlet |
+| `lift_min`, `lift_max` | valve | 0.001, 0.008 | smallest and largest lift of the default law |
+| `radial_cells` | valve | [2, 4, 2, 4] | cells of the four bands: inside the stem radius (below the valve), stem to port, port to valve rim, rim to pipe |
+| `port_cells`, `gap_cells`, `side_cells`, `below_cells` | valve | 8, 4, 2, 12 | cell layers of the four zones along the axis; `gap_cells` not together with `layers` |
+| `core_cells` | both | 4 | cells along a side of the square core: a quarter of the cells around |
+| `core_fraction` | both | 0.6 | half the side of the core against the innermost radius (0.1 to 0.9) |
+| `layers` | both | none | `{"spacing": …, "growth": 1.5, "min": 2}` |
+| `motion` | both | see below | a motion law of section 5 in place of the default |
+| `period` | both | 360 | the period of theta; a multiple of 360 for a crank-slider |
+| `overlap` | both | 2 | how far before its `start` an epoch is certified (`valid_from`) |
+| `certificate_step` | both | 5 | the step of the certificate rows |
+| `event_step` | both | 1 | the step of the search for events |
+| `limits` | both | section 7 | the five limits of the certificate |
+
+The default law of the cylinder is the crank-slider of `stroke`, `rod` and
+`pin_offset` with top dead centre at 0. The default law of the valve is a
+table of twelve points of a raised cosine, `lift_min + (lift_max −
+lift_min) (1 − cos(2 pi theta / period)) / 2` at twelve equal steps of the
+period, with `cubic_periodic`: the smallest lift at 0, the largest at half
+the period. The examples in
+`examples/gallery/motion/` hold a 720 degree lift table with a flat part
+and `monotone_cubic`.
 
 Diagnostics: `MOT001` (the configuration cannot be built), `MOT002` (the
 bundle cannot be read: a missing file, a wrong digest, an unknown

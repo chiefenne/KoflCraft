@@ -357,6 +357,8 @@ struct Internal {
     cell_ghosts: Obj,
     global_point_ids: Obj,
     point_ghosts: Obj,
+    /// The extra point arrays, in the order given.
+    extra_point_data: Vec<Obj>,
     block_owned_cells: Obj,
     block_bounds: Obj,
     zone_names: Obj,
@@ -401,6 +403,51 @@ pub fn write_blocked_vtkhdf(
     block_cells: usize,
     out: &mut dyn Write,
 ) -> io::Result<()> {
+    write_blocked_vtkhdf_with(mesh, metadata, &[], block_cells, out)
+}
+
+/// A float64 array with one value per point of the mesh, written into the
+/// `PointData` of the block `internal` (the node weights of a motion
+/// bundle, `docs/motion-bundle.md`). A point that several partitions hold
+/// gets the same value in each.
+#[derive(Clone, Copy, Debug)]
+pub struct PointField<'a> {
+    pub name: &'a str,
+    pub values: &'a [f64],
+}
+
+/// The names the layout uses in `PointData`.
+const RESERVED_POINT_DATA: [&str; 2] = ["GlobalPointIds", "vtkGhostType"];
+
+/// [`write_blocked_vtkhdf`] with extra point arrays. Without any, the file
+/// is byte for byte the one of [`write_blocked_vtkhdf`].
+pub fn write_blocked_vtkhdf_with(
+    mesh: &HandoffMesh,
+    metadata: &[(&str, String)],
+    point_fields: &[PointField<'_>],
+    block_cells: usize,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    for (i, field) in point_fields.iter().enumerate() {
+        if field.values.len() != mesh.points.len() {
+            return Err(io::Error::other(format!(
+                "the point array {} has {} values for {} points",
+                field.name,
+                field.values.len(),
+                mesh.points.len()
+            )));
+        }
+        if field.name.is_empty()
+            || field.name.contains('/')
+            || RESERVED_POINT_DATA.contains(&field.name)
+            || point_fields[..i].iter().any(|f| f.name == field.name)
+        {
+            return Err(io::Error::other(format!(
+                "the point array name {:?} is empty, taken or holds a slash",
+                field.name
+            )));
+        }
+    }
     let patches: Vec<usize> = (0..mesh.patches.len())
         .filter(|&p| !mesh.patch_faces(p).is_empty())
         .collect();
@@ -478,6 +525,10 @@ pub fn write_blocked_vtkhdf(
     let point_data = file.group(g, "PointData");
     let global_point_ids = i64s(&mut file, point_data, "GlobalPointIds", total_points);
     let point_ghosts = file.dataset(point_data, "vtkGhostType", Element::U8, &[total_points]);
+    let extra_point_data: Vec<Obj> = point_fields
+        .iter()
+        .map(|f| file.dataset(point_data, f.name, Element::F64, &[total_points]))
+        .collect();
     let field_data = file.group(g, "FieldData");
     let block_owned_cells = i64s(&mut file, field_data, "BlockOwnedCells", nb);
     let block_bounds = file.dataset(field_data, "BlockBounds", Element::F64, &[nb, 6]);
@@ -520,6 +571,7 @@ pub fn write_blocked_vtkhdf(
         cell_ghosts,
         global_point_ids,
         point_ghosts,
+        extra_point_data,
         block_owned_cells,
         block_bounds,
         zone_names,
@@ -592,6 +644,7 @@ pub fn write_blocked_vtkhdf(
         &cells,
         &plan,
         &internal,
+        point_fields,
         &zone_entries,
         zone_width,
         &mut local,
@@ -609,6 +662,7 @@ fn write_internal(
     cells: &CellFaceList,
     plan: &Plan,
     d: &Internal,
+    point_fields: &[PointField<'_>],
     zone_entries: &[String],
     zone_width: usize,
     local: &mut [u32],
@@ -747,6 +801,12 @@ fn write_internal(
     for b in 0..blocks {
         for &p in plan.partition_points(b) {
             w.u8(u8::from(plan.point_owner[p] as usize != b))?;
+        }
+    }
+    for (&ds, field) in d.extra_point_data.iter().zip(point_fields) {
+        w.begin(ds)?;
+        for &p in &plan.points {
+            w.f64(field.values[p])?;
         }
     }
 

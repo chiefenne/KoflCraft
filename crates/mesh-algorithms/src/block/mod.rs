@@ -13,6 +13,7 @@ pub mod layout;
 pub mod multi_element;
 pub mod overlay;
 pub mod quality3d;
+pub mod revolved;
 pub mod smooth;
 pub mod templates;
 pub mod tri_center;

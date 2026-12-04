@@ -1,0 +1,6 @@
+{
+  "case": "valve_in_pipe",
+  "lift_min": 0.001,
+  "lift_max": 0.008,
+  "gap_cells": 4
+}
