@@ -22,6 +22,7 @@
 
 #![allow(clippy::needless_range_loop)] // parallel per-node and per-tet arrays
 
+pub mod multigrid;
 pub mod regions;
 pub mod remainder;
 pub mod sparse;

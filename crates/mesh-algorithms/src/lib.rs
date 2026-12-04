@@ -6,6 +6,7 @@ pub mod duct;
 pub mod fields;
 pub mod hexcore;
 pub mod neighbours;
+pub mod node_weights;
 pub mod overlap;
 pub mod planar;
 pub mod predicates;

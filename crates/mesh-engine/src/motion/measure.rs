@@ -251,6 +251,18 @@ pub(crate) struct Row {
     pub max_boundary_deviation: f64,
 }
 
+/// The interior face of a moved mesh with the largest non-orthogonality
+/// ([`Replay::worst_face`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceBar {
+    /// Interior faces above the limit.
+    pub above: usize,
+    pub face: usize,
+    /// Its non-orthogonality now and in the stored mesh, degrees.
+    pub angle: f64,
+    pub stored: f64,
+}
+
 /// An epoch mesh that is moved and measured.
 pub(crate) struct Replay {
     /// The mesh; its points are the moved ones after [`Replay::move_to`].
@@ -265,6 +277,9 @@ pub(crate) struct Replay {
     /// Node, unit normal of its patch there (at rest), kind of the patch.
     surface: Vec<(usize, Vec3, PatchKind)>,
     steps: Vec<Vec3>,
+    /// The cosine of the non-orthogonality of every interior face of the
+    /// stored mesh, once [`Replay::remember_faces`] was called.
+    rest_cosine: Vec<f64>,
 }
 
 impl Replay {
@@ -320,7 +335,71 @@ impl Replay {
             walls,
             surface,
             steps,
+            rest_cosine: Vec::new(),
         }
+    }
+
+    /// Keep the non-orthogonality of every interior face of the mesh as
+    /// it is now (the stored mesh) for [`Replay::worst_face`].
+    pub fn remember_faces(&mut self) {
+        let cells = self.cells();
+        self.rest_cosine = (0..self.mesh.neighbour.len())
+            .map(|f| self.face_cosine(f, &cells))
+            .collect();
+    }
+
+    /// The cosine of the angle between the area vector of interior face
+    /// `f` and the line between the centroids of its two cells.
+    fn face_cosine(&self, f: usize, cells: &[(f64, Vec3)]) -> f64 {
+        let mesh = &self.mesh;
+        let (area, _) = face_centre(&mesh.points, mesh.face(f));
+        let line = cells[mesh.neighbour[f]].1 - cells[mesh.owner[f]].1;
+        let c = area.dot(line) / (area.length() * line.length());
+        if c.is_nan() { -1.0 } else { c }
+    }
+
+    /// The interior face with the largest non-orthogonality of the mesh
+    /// as it was last moved, and how many faces are above `limit`.
+    /// `None` without [`Replay::remember_faces`] or without interior
+    /// faces.
+    pub fn worst_face(&self, cells: &[(f64, Vec3)], limit: f64) -> Option<FaceBar> {
+        if self.rest_cosine.len() != self.mesh.neighbour.len() {
+            return None;
+        }
+        let degrees = |c: f64| c.clamp(-1.0, 1.0).acos().to_degrees();
+        let mut worst: Option<FaceBar> = None;
+        let mut above = 0;
+        for (f, rest) in self.rest_cosine.iter().enumerate() {
+            let angle = degrees(self.face_cosine(f, cells));
+            above += usize::from(angle > limit);
+            if worst.as_ref().is_none_or(|w| angle > w.angle) {
+                worst = Some(FaceBar {
+                    above: 0,
+                    face: f,
+                    angle,
+                    stored: degrees(*rest),
+                });
+            }
+        }
+        worst.map(|w| FaceBar { above, ..w })
+    }
+
+    /// The non-orthogonality of every interior face of the mesh as it
+    /// was last moved, degrees.
+    pub fn face_angles(&self, cells: &[(f64, Vec3)]) -> Vec<f64> {
+        (0..self.mesh.neighbour.len())
+            .map(|f| {
+                self.face_cosine(f, cells)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            })
+            .collect()
+    }
+
+    /// The area centroid of face `f` of the mesh as it was last moved.
+    pub fn face_position(&self, f: usize) -> Vec3 {
+        face_centre(&self.mesh.points, self.mesh.face(f)).1
     }
 
     /// The weights of every point, per body.

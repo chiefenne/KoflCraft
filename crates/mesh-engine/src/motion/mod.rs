@@ -13,6 +13,7 @@ mod check;
 pub mod law;
 mod measure;
 mod transfer;
+mod weights;
 
 use std::collections::BTreeMap;
 
@@ -26,6 +27,10 @@ pub use law::{Interpolation, MotionLaw};
 pub use transfer::{
     TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,
     TRANSFER_REPORT_VERSION, TransferOptions, transfer, transfer_cells,
+};
+pub use weights::{
+    ASPECT_ALLOWANCE, AXIS_IN_WALL, FACE_ALLOWANCE_DEG, FACE_CAP_DEG, MovedMesh, Quality,
+    WeightMethod, WorstFace,
 };
 
 use crate::{EngineError, ErrorCode};
