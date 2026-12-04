@@ -28,8 +28,8 @@ field carried from the old mesh to the new one.
 |---|---|---|---|
 | 134 | [A cylinder with a piston](#cylinder-piston) | piston, crank-slider | 1 mesh, 1,560; with layers 10 meshes, 312 to 2,808 |
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
-| KE1 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
-| KE1b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,307 and 8,903 polyhedra |
+| 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
+| 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,307 and 8,903 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -110,7 +110,7 @@ below the stem), smallest clearance between valve head and seat 1.0 mm
 against the limit of 0.2, clearance 0.5 mm.
 
 <a id="cylinder-alternate"></a>
-## KE1. A hand-over between two different meshes
+## 136. A hand-over between two different meshes
 
 <img src="../figures/gallery/motion-polyhedral-event.png" alt="Top: two cuts through the axis of the cylinder at 109 degrees, the mesh before the event with 12 cell layers and the mesh after it with 18 layers and other radial lines. Both carry the same smooth field, a yellow bump right of the axis on a dark blue ground, in coarser and finer cells. A third panel shows both meshes inside a dashed frame near the piston: wide blue lines of the old mesh and thin orange lines of the new one, which cross each other and coincide on two layers. Bottom: a bar chart of the old cells a new cell takes from, 1 to 12 with the most at 4; the closure measures rows, columns and moments of all ten hand-overs between 1e-15 and 2e-14, far below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
 
@@ -147,7 +147,7 @@ their walls, for the solver's general hand-over. `"transfer":
 overlaps again by cutting (volumes to 6e-15 of a cell, 7.5 s).
 
 <a id="elbow-handover"></a>
-## KE1b. A hand-over between two meshes of an elbow
+## 136b. A hand-over between two meshes of an elbow
 
 <img src="../figures/gallery/motion-transfer-elbow.png" alt="Top: two cuts through the middle of an L-shaped duct, meshed with 5,307 and with 8,903 polyhedral cells, thin layers along the walls. Both carry the same smooth field, a yellow bump in the corner of the duct on a dark blue ground. A third panel shows both meshes inside a dashed frame at the inner corner: wide blue lines of the old cells and thin orange lines of the new cells cross each other without a common line except at the walls. Bottom: a bar chart of the old cells a new cell takes from, 1 to 19 with the most at 6; the closure measures there and back, rows and columns near 3e-15 and moments near 4e-13, below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
 

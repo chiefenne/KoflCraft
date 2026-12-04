@@ -14,8 +14,8 @@ rename the old one).
 | 134b | [Keep the layers near one thickness](#motion-layers) |
 | 134c | [Give your own motion law](#motion-law) |
 | 134d | [Read what the check says](#motion-check) |
-| KE1 | [Hand over between two mesh files](#motion-transfer) |
-| KE1b | [Change the whole mesh at an event](#motion-polyhedral) |
+| 136 | [Hand over between two mesh files](#motion-transfer) |
+| 136b | [Change the whole mesh at an event](#motion-polyhedral) |
 
 ---
 
@@ -119,7 +119,7 @@ sentence; `kofl call motion.check --input check.json` with
 `{"bundle": "DIR"}` prints the full report in the result envelope.
 
 <a id="motion-transfer"></a>
-## KE1. Hand over between two mesh files
+## 136. Hand over between two mesh files
 
 Two meshes of the same domain, any cells: `kofl motion transfer` writes
 the overlap volume and centroid of every pair of an old and a new cell,
@@ -189,7 +189,7 @@ hand-over yet: after it, a solver takes boundary values from its boundary
 conditions.
 
 <a id="motion-polyhedral"></a>
-## KE1b. Change the whole mesh at an event
+## 136b. Change the whole mesh at an event
 
 By default the events of a bundle change only cell layers, and their
 overlaps are slabs (`"kind": "layers"`). Two keys of the configuration ask
