@@ -232,6 +232,12 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
                 "epoch {k}: start, end, rest and the valid range are not in order"
             ));
         }
+        if e.start - e.valid_from > period || e.valid_to - e.end > period {
+            failures.push(format!(
+                "epoch {k}: the valid range {} to {} reaches more than one period beyond start or end",
+                e.valid_from, e.valid_to
+            ));
+        }
         if let Some(next) = index.epochs.get(k + 1)
             && !close(next.start, e.end, 0.0, ANGLE_TOLERANCE)
         {

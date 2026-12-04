@@ -171,14 +171,14 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 | `bodies[].motion` | the motion law (section 5) |
 | `bodies[].check` | values of `s_b` written by the mesher at 13 angles over the period. A reader evaluates its own law there and refuses the bundle when a value differs by more than 1e-12 of the largest \|s\|. Two programs need not agree bitwise in their sine and cosine, so this is a tolerance check |
 | `epochs[].start`, `end` | the solver uses this mesh for `start` ≤ theta < `end`. The epochs follow each other without a gap; the first starts where the cycle starts and the last ends one period later |
-| `epochs[].valid_from`, `valid_to` | the range the mesh is certified for. `valid_from` lies before `start` by the overlap, so the new mesh also exists at the old time levels of a multi-step time scheme. `valid_from` of the first epoch can be negative |
+| `epochs[].valid_from`, `valid_to` | the range the mesh is certified for. `valid_from` lies before `start` by the overlap, so the new mesh also exists at the old time levels of a multi-step time scheme. `valid_from` of the first epoch can be negative. `valid_from` ≤ `rest` ≤ `valid_to`, and the range reaches at most one period before `start` and at most one period after `end` |
 | `epochs[].rest` | the angle at which the mesh is stored |
 | `epochs[].weights` | for every body the name of its point array in the mesh file |
 | `events[]` | one per change of mesh, in the order of the cycle (section 6). With more than one epoch the last event leads from the last epoch back to epoch 0 at the end of the period; its `theta` is the end of the last epoch. With one epoch the list is empty |
 | `events[].closure` | how well the transfer closes, as `motion.build` measured it (section 6) |
 | `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.2 |
-| `certificate` | quality numbers per epoch and checked angle (section 7). A reader refuses a bundle without it |
-| `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on. The solver's replay must match it to 1e-12 relative |
+| `certificate` | quality numbers per epoch and checked angle (section 7): exactly one entry per epoch, in the order of the epochs, its angles rising and inside `valid_from` to `valid_to` of its epoch. A reader refuses a bundle without it |
+| `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on; every angle lies inside `valid_from` to `valid_to` of that epoch. The solver's replay must match it to 1e-12 relative |
 | `files` | BLAKE3 digest (lower-case hex) of every epoch and transfer file |
 | `limitations` | what this bundle does not hold, in plain sentences |
 
@@ -475,5 +475,21 @@ compares with `expected` and with the certificate.
 - The certificate rows also hold `domain_volume`; the limits also hold
   `max_boundary_deviation` and `closure`; `expected.domain_volume` names
   the epoch of every value.
-- Epochs carry `cells` and `points`; mesh files carry three root
-  attributes.
+- Epochs carry `cells` and `points`; mesh files carry three attributes
+  of `/VTKHDF`.
+
+## Made exact within 0.2
+
+No file that KoflCraft writes changed with these, so the version stayed.
+A reader may refuse a bundle that breaks one of them.
+
+- 2026-12-04: the entries that are the mesher's own record and that a
+  reader accepts a bundle without (section 8, bundles from another
+  writer).
+- 2026-12-04: the order of evaluation of `crank_slider` and
+  `monotone_cubic` (section 5, rounding). Values moved by about 1e-17 m.
+- 2026-12-04, from a damage check of the solver's reader with 2,140 broken
+  index files: the valid range of an epoch reaches at most one period
+  beyond `start` and `end`; the angles of a certificate entry and of
+  `expected.domain_volume` lie inside the valid range of their epoch; the
+  certificate has exactly one entry per epoch (section 3).

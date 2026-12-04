@@ -303,6 +303,10 @@ fn a_changed_bundle_does_not_pass() {
         "none of the patch lists",
     );
     change(
+        &|i| i["epochs"][1]["valid_from"] = json!(-400.0),
+        "more than one period",
+    );
+    change(
         &|i| i["certificate"]["limits"]["max_aspect_ratio"] = json!(1.5),
         "max_aspect_ratio",
     );
