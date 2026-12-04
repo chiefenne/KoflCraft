@@ -407,6 +407,30 @@ Diagnostics: `MOT001` (the configuration cannot be built), `MOT002` (the
 bundle cannot be read: a missing file, a wrong digest, an unknown
 version), `MOT003` (a check of the replay failed).
 
+### Bundles from another writer
+
+`motion.check` certifies what `motion.build` wrote, so it is strict. It
+wants every entry of sections 3, 4 and 7, every cell as a polyhedron (VTK
+type 42 with its face streams, as KoflCraft writes all cells), and mesh
+files in the part of HDF5 that KoflCraft and MurmelCraft write (links and
+attributes in compact storage, contiguous data sets). A bundle without one
+of these fails with `MOT002`, also when a solver would read it.
+
+A reader, in turn, does not depend on what only the mesher knows. The
+following entries are the mesher's own record, and a reader accepts a
+bundle without them, for example a test fixture that a solver writes for
+itself: `mesh-evidence.json`, `certificate.definitions`, the rows
+`min_clearance` and `max_boundary_deviation`, the limits
+`max_boundary_deviation` and `closure`, and the three `koflcraft_motion_*`
+attributes of the mesh files. Every other entry of `motion.json` is
+required. Where `min_clearance` is given, a value of 0 or less is refused.
+
+FoehnCraft's own example (`foehn motion example`: a box chamber with a
+piston, hexahedra, written with the HDF5 library) is such a fixture.
+`motion.check` refuses it; its index, check values, weights and volumes
+were held against the closed forms of this page with a separate script on
+2026-12-04 (law values to 4e-17 m, volumes to 3e-15 relative).
+
 ## 9. What the solver side does with it
 
 Outside this repository, for orientation: FoehnCraft reads the bundle
