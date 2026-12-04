@@ -32,6 +32,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl report ARTIFACT.json
   kofl export ARTIFACT.json vtu|gmsh|gmsh-2.2|foehncraft|foehncraft-vtkhdf OUTPUT
   kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
+  kofl motion build CONFIG.json NEW_OUTPUT_DIR
+  kofl motion check BUNDLE_DIR
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
@@ -51,6 +53,10 @@ A bundle hands its mesh to FoehnCraft as the blocked binary
 foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
 `--check` prints the estimate of a build command (`mesh.estimate`:
 cells, memory, output, files) instead of running it.
+`kofl motion build` writes a motion bundle (the meshes of one cycle
+of a moving piston or valve, with node weights and hand-over files;
+docs/motion-bundle.md) and `kofl motion check` replays one from its
+files (`motion.build`, `motion.check`).
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
@@ -225,6 +231,13 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
             "mesh.export",
             json!({ "artifact": text(artifact)?, "format": text(format)?, "output": text(output)? }),
         ),
+        ("motion", [verb, config, output]) if verb == "build" => C(
+            "motion.build",
+            json!({ "config": read_json(config)?, "output": text(output)? }),
+        ),
+        ("motion", [verb, bundle]) if verb == "check" => {
+            C("motion.check", json!({ "bundle": text(bundle)? }))
+        }
         _ => return Err(usage()),
     };
     Ok(request)

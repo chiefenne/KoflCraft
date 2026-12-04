@@ -258,6 +258,31 @@ pub const CODES: &[Code] = &[
         "A result could not be serialized.",
         None,
     ),
+    code(
+        "MOT001",
+        "invalid_motion_config",
+        Error,
+        "The configuration of a motion bundle cannot be built: a value is out of range, the body reaches a wall, or a mesh breaks a limit of the certificate during the cycle.",
+        Some(
+            "Follow the message: it names the value, the epoch and the angle. `layers` renews the mesh during the cycle.",
+        ),
+    ),
+    code(
+        "MOT002",
+        "invalid_motion_bundle",
+        Error,
+        "A motion bundle cannot be read: a file is missing, a digest differs, the format version is unknown or a reserved field is in use.",
+        Some("Build the bundle again with `motion.build` of this version; do not edit its files."),
+    ),
+    code(
+        "MOT003",
+        "motion_check_failed",
+        Error,
+        "A motion bundle reads, but a check of its replay failed: a law, a weight, a certificate number, an expected volume or the closure of a transfer. The result holds the full report.",
+        Some(
+            "Read `failures` in the report: every failed check is one sentence with the epoch and the angle. Do not run a flow on this bundle; build it again with `motion.build`.",
+        ),
+    ),
 ];
 
 /// The code of a snake-case name, or `MESH003` for an unknown engine code.
@@ -369,6 +394,9 @@ mod tests {
             ExportFailed,
             IoError,
             SerializationFailed,
+            InvalidMotionConfig,
+            InvalidMotionBundle,
+            MotionCheckFailed,
         ] {
             let name = serde_json::to_value(e).unwrap();
             let name = name.as_str().unwrap();

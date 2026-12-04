@@ -17,6 +17,7 @@ mod grading;
 pub mod journal;
 mod markdown;
 mod mesh;
+mod motion;
 mod page;
 mod patch;
 mod regions;
@@ -34,6 +35,7 @@ pub use estimate::{ESTIMATE_FORMAT, EstimateInput};
 pub use journal::{Journal, ReplayInput, call_journaled};
 pub use markdown::markdown;
 pub use mesh::{ArtifactInput, ConfigInput, ExportInput, GenerateInput, ReportInput};
+pub use motion::MOTION_RESULT_FORMAT;
 
 pub const RESULT_FORMAT: &str = "koflcraft.tool-result";
 pub const CATALOGUE_FORMAT: &str = "koflcraft.tool-catalogue";
@@ -762,6 +764,33 @@ pub static TOOLS: &[Tool] = &[
         input_schema: schemas::block_set_patch,
         output_schema: schemas::block_edit_result,
         run: block::set_patch,
+    },
+    Tool {
+        id: "motion.build",
+        version: 1,
+        action: Action::StartBuild,
+        summary: "Write a motion bundle (`koflcraft.motion-bundle` 0.2, docs/motion-bundle.md, MOT-01 to MOT-12) into a new directory: the meshes of one cycle of a flow with a body on a prescribed periodic path, for FoehnCraft. `config.case` is a generated test geometry, built by the block mesher as rings about the x axis: `cylinder_piston` (a closed cylinder between a flat head and a piston on a crank-slider; `bore`, `stroke`, `rod`, `pin_offset`, `compression_ratio`) or `valve_in_pipe` (a pipe with a narrower port, a stem and a flat valve head that opens into the pipe; the radii, lengths and `lift_min`, `lift_max`). `motion` replaces the default law (`crank_slider`, `harmonic`, or a periodic `table` with `linear`, `cubic_periodic` or `monotone_cubic` interpolation). Without `layers` the bundle has one mesh (`epoch_000.vtkhdf`) whose nodes follow the body by their weight (the point array `weight_<body>`); with `layers` (`spacing`, `growth`, `min`) the cell layers between head and piston, or seat and valve head, stay near `spacing`: an event renews the mesh when a layer leaves `spacing / growth` to `spacing * growth`, and a transfer file (`transfer_<k>.h5`) holds the exact overlap volumes and centroids between the cells of the two meshes. Every mesh is moved through its valid range without flow and certified (`certificate` in `motion.json`: smallest volume ratio, non-orthogonality, aspect ratio, clearance, boundary deviation, against `limits`); the build fails with `MOT001` when a limit breaks or a transfer does not close. Also writes `motion.json` (the index) and `mesh-evidence.json`.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"config": schemas::motion_config(), "output": schemas::path()}),
+                &[],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.motion-result`: epochs, events with their closure, the worst certificate numbers, files with their BLAKE3 digest, `next`"}),
+        run: motion::build,
+    },
+    Tool {
+        id: "motion.check",
+        version: 1,
+        action: Action::Read,
+        summary: "Replay a motion bundle from its files alone, without flow (docs/motion-bundle.md, section 8): the BLAKE3 digest of every file, every motion law against its check values, the chain of epochs over one period, the weights of every patch against the four patch lists (exactly 1 on a body's own patches, exactly 0 on fixed ones), every certificate row and expected domain volume computed again from the moved nodes, and the four closure measures (rows, columns, moments, identity) and the domain volume of every transfer. A bundle that cannot be read fails with `MOT002`; a bundle that reads but fails a check fails with `MOT003`, and the result holds the full report with every failure as a sentence.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || schemas::input(json!({"bundle": schemas::path()}), &[]),
+        output_schema: || json!({"type": "object", "description": "`koflcraft.motion-result`: `passed`, `failures`, and what was measured per law, epoch and event"}),
+        run: motion::check,
     },
     Tool {
         id: "mesh.estimate",

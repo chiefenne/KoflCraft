@@ -4,6 +4,11 @@ How KoflCraft hands a volume mesh to the companion solver
 [FoehnCraft](https://github.com/chiefenne/Foehncraft) (requirements section
 16). The two programs meet only through files.
 
+For a flow with moving bodies (a piston, a valve) the hand-off is a
+**motion bundle**: several of these mesh files with node weights, transfer
+files between them and an index. Its format has a page of its own,
+[motion-bundle.md](motion-bundle.md).
+
 ## Files
 
 | File | Where | What FoehnCraft gets |

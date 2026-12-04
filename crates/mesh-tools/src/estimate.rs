@@ -85,6 +85,7 @@ pub(crate) fn cells(
             };
             duct::cell_count(&p.stl, &p.map, &p.resolved.partition)?
         }
+        "motion.build" => crate::motion::cells(input)?,
         "journal.replay" => {
             let (n, b) = replay_cells(input, ctx)?;
             basis = b;

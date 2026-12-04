@@ -9,6 +9,7 @@ mod export;
 pub mod fill;
 pub mod handoff;
 mod join;
+pub mod motion;
 pub mod patches;
 pub mod ports;
 pub mod proposals;
@@ -55,6 +56,12 @@ pub enum ErrorCode {
     ExportFailed,
     IoError,
     SerializationFailed,
+    /// A motion bundle configuration that cannot be built (`MOT001`).
+    InvalidMotionConfig,
+    /// A motion bundle that cannot be read (`MOT002`).
+    InvalidMotionBundle,
+    /// A motion bundle that fails a check of its replay (`MOT003`).
+    MotionCheckFailed,
 }
 
 #[derive(Debug, Serialize)]

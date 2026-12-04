@@ -1,0 +1,6 @@
+{
+  "case": "valve_in_pipe",
+  "lift_min": 0.001,
+  "lift_max": 0.008,
+  "layers": {"spacing": 0.001, "growth": 1.5, "min": 2}
+}

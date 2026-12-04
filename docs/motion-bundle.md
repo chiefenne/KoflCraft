@@ -1,0 +1,530 @@
+# The motion bundle: meshes that move through one cycle
+
+For a flow with bodies that move on a prescribed, periodic path (the piston
+and the valves of an engine), KoflCraft computes the whole cycle before the
+run and hands it to [FoehnCraft](https://github.com/chiefenne/Foehncraft) as
+a **motion bundle**: a directory of files (requirements section 16a,
+MOT-01 to MOT-12; rule FC-10: files and tool calls only). The solver calls
+no mesher during the run.
+
+This page is the contract between the two programs. **KoflCraft owns the
+format.** A change here gets a new `format_version` and is told to the
+solver side.
+
+- Format name: `koflcraft.motion-bundle`
+- Format version: **0.2** (stage KE0). Version 0.1 was the starting draft of
+  2026-12-04; [what changed](#changes-from-01) is listed at the end.
+- Written by `motion.build`, checked by `motion.check`
+  ([tools.md](tools.md)); pictures in the
+  [gallery](gallery/motion.md), short command sequences in the
+  [recipes](recipes/motion.md).
+
+## The method in short
+
+The cycle is cut into **epochs**. Inside an epoch the mesh keeps its
+topology and every node follows the bodies by fixed **weights**. When the
+cells get too thin or too thick, an **event** ends the epoch: the next
+epoch has another mesh, and a **transfer file** holds the overlap volumes
+between the cells of the two meshes, so the solver can hand the solution
+over without losing mass. Rows of cells that did not change are not stored.
+
+## 1. Directory
+
+```
+<bundle>/
+  motion.json            the index (this format)
+  epoch_000.vtkhdf       one mesh per epoch
+  epoch_001.vtkhdf
+  transfer_000.h5        one hand-over per event
+  mesh-evidence.json     hashes of every file, summary of every mesh
+```
+
+`mesh-evidence.json` is the evidence file of every KoflCraft hand-off
+([foehncraft.md](foehncraft.md)): its `summary` and `patches` are those of
+the first epoch, `files` holds the BLAKE3 digest of every file of the
+directory, `meshes` the validation summary and the patch areas of every
+epoch, and `motion` the name and version of this format. FoehnCraft does
+not need it; it is the record of what the mesher checked.
+
+Lengths are in metres. The cycle parameter `theta` is the crank angle in
+degrees unless `parameter` says otherwise. Epoch and event numbers have at
+least three digits.
+
+## 2. The motion rule
+
+A node with the rest position `x0` (its coordinates in the epoch file) is
+at
+
+```
+x(theta) = x0 + sum over bodies b of  w_b * ( s_b(theta) - s_b(rest) ) * a_b
+```
+
+- `w_b` is the weight of the node for body b, from 0 to 1, stored per point
+  in the epoch file (section 4).
+- `s_b(theta)` is the scalar displacement of body b along its unit axis
+  `a_b` from its motion law (section 5).
+- `rest` is the value of theta at which the epoch mesh is stored
+  (`epochs[].rest`). The stored mesh is a valid mesh on its own.
+- Order of evaluation (the solver's, mirrored by the mesher): `d_b =
+  s_b(theta) - s_b(rest)`; the vector `d_b * a_b` is formed first; then,
+  for the bodies in the order of `bodies`, `x += w_b * (d_b * a_b)`: one
+  multiplication and one addition per body and coordinate.
+
+The rule holds for every theta in `valid_from` to `valid_to` of the epoch,
+and every motion law is periodic, so theta may be reduced by whole periods.
+
+**Walls.** A wall that is a surface of a body moves with that body: its
+velocity for the no-slip condition is the velocity of the body,
+`ds_b/dt * a_b`, whatever its nodes do. The nodes of a wall either move
+with the body (weight 1), stay (weight 0) or slide inside the wall surface
+(a liner, a valve stem). The normal velocity of every wall follows from
+the swept volumes of its faces, which keeps the geometric conservation law
+exact. Four lists in `motion.json` say which is which:
+
+| A patch is listed in | Its nodes | Its wall velocity |
+|---|---|---|
+| `bodies[b].patches` | move with body b: `w_b` = 1 exactly, every other weight 0 | velocity of body b |
+| `bodies[b].sliding_patches` | slide inside the surface, which the motion of body b maps onto itself (a valve stem); weights from 0 to 1 | velocity of body b |
+| `sliding_patches` | slide inside a surface at rest (a liner); weights from 0 to 1 | zero |
+| `fixed_patches` | do not move: every weight 0 exactly | zero (or the boundary condition of an inlet or outlet) |
+
+Every patch of the mesh is in exactly one of the four lists. A node may lie
+on patches of different lists where they meet (the rim of a piston is on
+the piston and on the liner); its weights satisfy each of them. A node on a
+patch of `bodies[b].patches` and on a fixed patch is an error.
+
+**The wall and its mesh are two things.** The table gives every wall two
+velocities: that of the wall itself, which the flow sees, and that of its
+mesh nodes, `w_b * ds_b/dt * a_b`. On `bodies[b].patches` the two are
+equal. On the two sliding lists they differ:
+
+- A **liner** (`sliding_patches`) is a wall at rest: the flow sees a wall
+  velocity of zero. Its mesh lines slide along it with the piston. The
+  faces stretch, shrink and move; the surface they lie on does not.
+- A **valve stem** (`bodies[b].sliding_patches`) moves with the valve: the
+  flow sees the velocity of the valve. Its nodes move by less (weights
+  from 0 to 1), so they slide along the stem.
+
+Whatever lives on a wall belongs to the wall, not to the faces that cover
+it at the moment: the no-slip velocity, a wall temperature, a wall film. A
+solver that stores such a quantity on the boundary faces of a sliding
+patch carries it with the wall velocity and lets the faces move over it
+(the relative velocity is the wall velocity less the node velocity, along
+the wall), as it does for the gas in moving cells. A film on the liner
+thus rests on a wall at rest and is moved by the film model alone (on the
+liner: gravity), never by the sliding of the mesh. Where a sliding patch
+meets a rigid patch of a body (the rim of the piston on the liner), wall
+surface enters or leaves the flow domain; that edge is the line of nodes
+with weight 1.
+
+The bundle holds what this needs: the list a patch is in gives the wall
+velocity, the weights give the node velocity, and `motion.check` holds
+every sliding node on its surface (`max_boundary_deviation`, section 7).
+What 0.2 does not hold is the hand-over of face quantities at an event:
+`/faces` in the transfer file is reserved (section 6) and must be written
+before a wall film can pass an event.
+
+## 3. motion.json
+
+A cylinder with a piston, two epochs and their events (numbers shortened):
+
+```json
+{
+  "format": "koflcraft.motion-bundle",
+  "format_version": "0.2",
+  "generator": {"program": "koflcraft", "version": "0.4.0", "tool": "motion.build",
+                "case": "cylinder_piston", "config": {"…": "the input, every default written out"}},
+  "parameter": {"name": "crank_angle", "unit": "deg", "period": 360.0},
+  "bodies": [
+    {"name": "piston",
+     "patches": ["piston"],
+     "sliding_patches": [],
+     "axis": [-1.0, 0.0, 0.0],
+     "motion": {"kind": "crank_slider", "stroke": 0.086, "rod": 0.148,
+                "pin_offset": 0.0, "tdc": 0.0},
+     "check": {"theta": [0.0, 27.7, 55.4], "s": [0.0, -0.0064, -0.0239]}}
+  ],
+  "sliding_patches": ["liner"],
+  "fixed_patches": ["head"],
+  "epochs": [
+    {"index": 0, "mesh": "epoch_000.vtkhdf", "rest": 0.0,
+     "start": 0.0, "end": 31.0, "valid_from": -2.0, "valid_to": 31.0,
+     "cells": 1280, "points": 1605,
+     "weights": {"piston": "weight_piston"}},
+    {"index": 1, "mesh": "epoch_001.vtkhdf", "rest": 31.0,
+     "start": 31.0, "end": 360.0, "valid_from": 29.0, "valid_to": 360.0,
+     "cells": 1600, "points": 1926,
+     "weights": {"piston": "weight_piston"}}
+  ],
+  "events": [
+    {"index": 0, "theta": 31.0, "from": 0, "to": 1, "kind": "layers",
+     "transfer": "transfer_000.h5",
+     "cells": {"identity": 0, "rows": 1600, "pairs": 2880},
+     "closure": {"rows": 2.2e-16, "columns": 3.3e-16, "moments": 1.1e-16,
+                 "identity": 0.0},
+     "seals_opened": [], "seals_closed": [], "regions_joined": [], "regions_split": []},
+    {"index": 1, "theta": 360.0, "from": 1, "to": 0, "kind": "layers",
+     "transfer": "transfer_001.h5", "…": "…"}
+  ],
+  "certificate": {
+    "limits": {"min_volume_ratio": 0.2, "max_non_orthogonality_deg": 75.0,
+               "max_aspect_ratio": 200.0, "max_boundary_deviation": 1e-12,
+               "closure": 1e-10},
+    "definitions": "docs/motion-bundle.md, section 7",
+    "epochs": [
+      {"index": 0, "theta": [-2.0, 0.0, 5.0, 31.0],
+       "domain_volume": [5.56e-5, 5.55e-5, 5.68e-5, 1.02e-4],
+       "min_volume_ratio": [1.0, 1.0, 1.02, 1.84],
+       "max_non_orthogonality_deg": [18.4, 18.4, 18.4, 18.4],
+       "max_aspect_ratio": [4.1, 4.1, 4.0, 3.2],
+       "min_clearance": [0.0096, 0.0096, 0.0098, 0.0176],
+       "max_boundary_deviation": [0.0, 0.0, 0.0, 0.0]}
+    ]
+  },
+  "expected": {
+    "domain_volume": {"theta": [0.0, 5.0], "epoch": [0, 0], "value": [5.55e-5, 5.68e-5]}
+  },
+  "files": [{"path": "epoch_000.vtkhdf", "blake3": "…"},
+            {"path": "epoch_001.vtkhdf", "blake3": "…"},
+            {"path": "transfer_000.h5", "blake3": "…"},
+            {"path": "transfer_001.h5", "blake3": "…"}],
+  "limitations": ["…"]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `generator` | the program, its version, the tool, the case, and under `config` the input with every default written out: `motion.build` with this `config` writes the same bundle again |
+| `parameter` | name and unit of theta, and the `period` after which every law and the epoch list repeat |
+| `bodies[].name` | a name that is a FoehnCraft boundary name (letters, digits, `_`, `-`) |
+| `bodies[].patches`, `bodies[].sliding_patches` | the wall patches that are surfaces of the body: the ones whose nodes move with it, and the ones whose nodes slide (section 2) |
+| `bodies[].axis` | the unit vector `a_b` |
+| `bodies[].motion` | the motion law (section 5) |
+| `bodies[].check` | values of `s_b` written by the mesher at 13 angles over the period. A reader evaluates its own law there and refuses the bundle when a value differs by more than 1e-12 of the largest \|s\|. Two programs need not agree bitwise in their sine and cosine, so this is a tolerance check |
+| `epochs[].start`, `end` | the solver uses this mesh for `start` ≤ theta < `end`. The epochs follow each other without a gap; the first starts where the cycle starts and the last ends one period later |
+| `epochs[].valid_from`, `valid_to` | the range the mesh is certified for. `valid_from` lies before `start` by the overlap, so the new mesh also exists at the old time levels of a multi-step time scheme. `valid_from` of the first epoch can be negative. `valid_from` ≤ `rest` ≤ `valid_to`, and the range reaches at most one period before `start` and at most one period after `end` |
+| `epochs[].rest` | the angle at which the mesh is stored |
+| `epochs[].weights` | for every body the name of its point array in the mesh file |
+| `events[]` | one per change of mesh, in the order of the cycle (section 6). With more than one epoch the last event leads from the last epoch back to epoch 0 at the end of the period; its `theta` is the end of the last epoch. With one epoch the list is empty |
+| `events[].closure` | how well the transfer closes, as `motion.build` measured it (section 6) |
+| `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.2 |
+| `certificate` | quality numbers per epoch and checked angle (section 7): exactly one entry per epoch, in the order of the epochs, its angles rising and inside `valid_from` to `valid_to` of its epoch. A reader refuses a bundle without it |
+| `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on; every angle lies inside `valid_from` to `valid_to` of that epoch. The solver's replay must match it to 1e-12 relative |
+| `files` | BLAKE3 digest (lower-case hex) of every epoch and transfer file |
+| `limitations` | what this bundle does not hold, in plain sentences |
+
+A reader refuses a `format_version` with another number before the dot
+while that number is not 0, any other 0.x version than the ones it knows,
+and any field it must not ignore: `knots`, non-empty seals or regions.
+
+## 4. Epoch files
+
+`epoch_<k>.vtkhdf` is the blocked VTKHDF hand-off of
+[foehncraft.md](foehncraft.md#blocked-vtkhdf) (layout 1), unchanged, plus:
+
+- `PointData/weight_<body>` in the block `internal`: one 64-bit float per
+  point of each partition, in the order of `Points`. Points that several
+  partitions hold carry the same value in each, so a reader may take the
+  value from any of them (join by `GlobalPointIds`).
+- Three text attributes of the group `/VTKHDF`, beside `koflcraft_version`:
+  `koflcraft_motion_format` (`koflcraft.motion-bundle`),
+  `koflcraft_motion_format_version` and `koflcraft_motion_epoch` (the index
+  as text).
+
+The coordinates in the file are the mesh at `rest`. Cell numbers used
+anywhere in the bundle are `CellData/OriginalCellIds`, point numbers are
+`PointData/GlobalPointIds`, and a boundary face is named by its patch and
+its position in the patch's block.
+
+Not in 0.2: extra knots in theta per node (for motion a weighted sum
+cannot give). The field name `knots` is reserved.
+
+## 5. Motion laws
+
+Every law gives `s(theta)` in metres along the axis of its body; a positive
+value moves the body in the direction of `axis`. Angles are in the unit of
+`parameter`. With degrees, `phi = (theta - tdc) * pi / 180`.
+
+| `kind` | Inputs | Law |
+|---|---|---|
+| `crank_slider` | `stroke`, `rod`, `pin_offset` e, `tdc` | with r = stroke/2: `s = r (cos(phi) - 1) + ( sqrt(rod² - (r sin(phi) - e)²) - sqrt(rod² - e²) )`, the pin height less its value at `tdc`. It is 0 at top dead centre and, for e = 0, −stroke at bottom dead centre, so the axis points from the piston to the head. Needs rod > r + \|e\| |
+| `harmonic` | `amplitude`, `phase` | `s = -amplitude/2 * (1 - cos(2 pi (theta - phase) / period))` |
+| `table` | `theta` (strictly rising, inside one period), `s` (same length), `interpolation` | interpolation in the table, continued periodically: the value at `theta[0] + period` is `s[0]`. A table may repeat its first point at the end (`theta[n-1] - theta[0]` = period, with the same `s`); a reader drops that point. KoflCraft writes tables without it |
+
+`interpolation` of a table:
+
+- `linear`: straight lines between neighbours (at least 2 knots).
+- `cubic_periodic`: the periodic cubic spline with two continuous
+  derivatives through the knots (at least 3 knots). It is unique: with the
+  intervals `h_i = theta_{i+1} - theta_i` (indices wrap around the period)
+  the second derivatives `M_i` solve the cyclic system `h_{i-1} M_{i-1} +
+  2 (h_{i-1} + h_i) M_i + h_i M_{i+1} = 6 ( (s_{i+1} - s_i) / h_i - (s_i -
+  s_{i-1}) / h_{i-1} )`, and on interval i with `u = theta - theta_i`:
+  `s = s_i + u ( (s_{i+1} - s_i) / h_i - h_i (2 M_i + M_{i+1}) / 6 ) + u² M_i / 2 + u³ (M_{i+1} - M_i) / (6 h_i)`.
+  It can overshoot next to a flat part, so it is for smooth tables.
+- `monotone_cubic`: a cubic Hermite curve on every interval with the slopes
+  of Fritsch and Butland (1984), which has one continuous derivative and
+  never leaves the range of two neighbouring values, so a lift table with a
+  flat part stays flat (at least 3 knots). With the secants `d_i =
+  (s_{i+1} - s_i) / h_i`: the slope at knot i is `m_i = 0` when `d_{i-1} *
+  d_i <= 0`, else `m_i = (w1 + w2) / (w1 / d_{i-1} + w2 / d_i)` with `w1 =
+  2 h_i + h_{i-1}` and `w2 = h_i + 2 h_{i-1}`. On interval i with `t =
+  (theta - theta_i) / h_i`:
+  `s = (2t³ - 3t² + 1) s_i + (t³ - 2t² + t) h_i m_i + (-2t³ + 3t²) s_{i+1} + (t³ - t²) h_i m_{i+1}`.
+
+For a valve the axis points along the opening direction and `s` is the
+lift. A lift of zero (a closed valve) is not part of 0.2.
+
+**Rounding.** Two programs agree on a law to the tolerance of `check`,
+not to the last bit. KoflCraft evaluates two of the laws in an order that
+keeps what matters exact, and a reader that relies on these properties
+does the same:
+
+- `crank_slider` as it stands above, the crank's part and the rod's part
+  each as a difference of like terms: exactly 0 at `tdc`. (Summing the pin
+  height first, `r + sqrt(rod² - e²)`, and subtracting it leaves about
+  1e-17 m.)
+- `monotone_cubic` from the nearer knot. With `b(x) = x² (3 - 2x)`: the
+  value part is `s_i + (s_{i+1} - s_i) b(t)` for t ≤ 1/2 and `s_{i+1} -
+  (s_{i+1} - s_i) b(1 - t)` above, and the slope part `h_i t (1 - t) (m_i
+  (1 - t) - m_{i+1} t)` is added to it. This is the curve of the formula
+  above; a flat part is then flat to the last bit (a lift of exactly 0
+  stays exactly 0) and each end of an interval is its knot value. The sum
+  of the four basis functions times the values is not: it misses a flat
+  value by one rounding step here and there.
+
+## 6. Events and transfer files
+
+At an event the solver leaves epoch `from` and enters epoch `to` at
+`theta`. Both meshes are moved to `theta` by the rule of section 2 (for the
+event at the end of the period, epoch 0 is taken at `theta` minus the
+period). They fill the same domain.
+
+`transfer_<k>.h5` is an HDF5 file (superblock 2, contiguous little-endian
+data sets, written by KoflCraft's own writer, as the mesh files are):
+
+| Path | Type | Content |
+|---|---|---|
+| attributes of `/` | text, integers | `format` = `koflcraft.motion-transfer`, `format_version` = `0.2`, `from_epoch`, `to_epoch`, `from_cells`, `to_cells` |
+| `/theta` | float64 [1] | the angle of the event |
+| `/cells/identity` | int64 [to_cells] | for every cell j of the new mesh: the cell of the old mesh that is the same cell, or −1 when cell j has a row below |
+| `/cells/rows` | int64 [R] | the new cells that have a row, rising |
+| `/cells/offsets` | int64 [R + 1] | row r owns the pairs `offsets[r]` to `offsets[r+1]` − 1 |
+| `/cells/columns` | int64 [P] | the old cell i of every pair |
+| `/cells/volumes` | float64 [P] | the overlap volume V_ij of every pair, m³ |
+| `/cells/centroids` | float64 [P, 3] | the centroid c_ij of every overlap |
+| `/faces/<patch>/…` | | reserved: the same seven data sets for the boundary faces of a patch, with areas in place of volumes. Not written in 0.2 |
+
+What holds, and what `motion.check` measures on every transfer (the
+largest value of each goes to `events[].closure`):
+
+| Name | Statement | Measure |
+|---|---|---|
+| `rows` | the overlaps of a new cell fill it: Σ_i V_ij = V_j | largest \|Σ_i V_ij − V_j\| / V_j |
+| `columns` | an old cell is handed over completely: Σ_j V_ij = V_i, where an identity cell j counts with V_j | largest \|Σ_j V_ij − V_i\| / V_i |
+| `moments` | the overlap centroids are consistent with the old cell: Σ_j V_ij c_ij = V_i x_i | largest \|Σ_j V_ij c_ij − V_i x_i\| / (V_i · V_i^(1/3)) over the old cells with rows |
+| `identity` | an identity cell has the same volume in both meshes | largest \|V_j − V_i\| / V_i |
+
+All four are zero up to round-off. With them the second-order hand-over
+
+```
+q_j = (1 / V_j) * Σ_i V_ij * ( q_i + grad q_i · (c_ij − x_i) )
+```
+
+conserves every quantity to round-off (the first two) and reproduces a
+linear field exactly (the third). An identity cell copies its value.
+`kind` says how the pairs were found: `layers` are exact overlaps of cell
+layers along straight columns (KE0); general polyhedral overlaps come with
+stage KE1.
+
+## 7. The certificate
+
+`motion.build` moves every epoch through its valid range without flow and
+writes one row of numbers per checked angle: `valid_from`, `start`,
+`valid_to` and every multiple of the certificate step between them
+(`certificate_step` of the configuration, 5 degrees unless given), in
+rising order. `motion.check`
+computes them again from the files alone and fails when one differs or
+breaks a limit. The geometry is the one FoehnCraft uses: a cell is the sum
+of the tetrahedra from one of its points over the triangles (face node
+average, edge) of its faces.
+
+| Number | Definition | Limit |
+|---|---|---|
+| `domain_volume` | the sum of the cell volumes | – |
+| `min_volume_ratio` | the smallest V(theta) / V(rest) of a cell | not below `min_volume_ratio`; a volume ≤ 0 always fails |
+| `max_non_orthogonality_deg` | the largest angle between the area vector of an interior face and the line from the owner's centroid to the neighbour's | not above `max_non_orthogonality_deg` |
+| `max_aspect_ratio` | the largest ratio, over the cells, of the longest to the shortest distance from the cell centroid to the centroids of its faces | not above `max_aspect_ratio` |
+| `min_clearance` | the smallest distance between a node that moves with a body (a node of a patch in `bodies[b].patches`) and a node of a patch in `fixed_patches` or a node that moves with another body; node to node. `null` when the mesh has no such pair of nodes | reported; a clearance ≤ 0 fails |
+| `max_boundary_deviation` | the largest distance a node of a sliding or fixed patch has moved out of its patch, measured along the normal of the patch at the node (area-weighted over the faces of the patch around it, at rest), and the largest error of a rigid node against its body | not above `max_boundary_deviation` (metres) |
+
+`closure` in the limits is the bound for the four transfer measures of
+section 6, and for the change of the domain volume across an event.
+
+`motion.check` computes every number again with the same code, so on the
+machine that wrote the bundle the numbers are equal. Between machines and
+compilers they may differ in the last digits, so a number counts as
+different only outside these tolerances:
+
+| Number | Tolerance |
+|---|---|
+| a motion law against its check values | 1e-12 of the largest \|s\| |
+| `domain_volume`, `expected.domain_volume` | 1e-12 relative |
+| `min_volume_ratio` | 1e-10 |
+| `max_non_orthogonality_deg` | 1e-6 relative plus 1e-4 degrees |
+| `max_aspect_ratio` | 1e-9 relative |
+| `min_clearance` | 1e-9 relative plus 1e-15 m; `null` must meet `null` |
+| `max_boundary_deviation` | the limit `max_boundary_deviation`, at least 1e-15 m |
+| angles (`start`, `end`, `theta` of an event) | 1e-9 degrees |
+
+A limit that is broken fails whatever the stored number says.
+
+## 8. Tools
+
+Both tools read one JSON input and answer with the usual result envelope
+([tools.md](tools.md)); nothing is interactive. On the command line:
+
+```sh
+kofl motion build CONFIG.json NEW_OUTPUT_DIR   # the tool motion.build
+kofl motion check BUNDLE_DIR                   # the tool motion.check
+kofl --check motion build CONFIG.json NEW_OUTPUT_DIR   # the cell count only, nothing written
+```
+
+`CONFIG.json` holds the object that is `config` in the tool input. Each
+command prints the result of its tool as JSON and ends with status 0; a
+failure prints `{"error": {"code": …, "diagnostic": "MOT00x", "message":
+…}}` and ends with status 1.
+
+| Tool | Kind | Does |
+|---|---|---|
+| `motion.build` | start-build | writes a new bundle directory from a configuration: `{"config": {"case": …}, "output": "DIR"}` |
+| `motion.check` | read | `{"bundle": "DIR"}`: reads the bundle from its files only and replays it without flow: every digest, every motion law against its check values, the weights of every patch against the table of section 2, the certificate numbers, the expected volumes, and the four closure measures of every transfer. Fails with `MOT003` and the full report when one check fails |
+
+Cases of `motion.build` in this stage (generated, no input files; both are
+block topologies of rings around the x axis, built by the block mesher
+with transfinite interpolation):
+
+| `case` | Geometry | Body | Patches |
+|---|---|---|---|
+| `cylinder_piston` | a closed cylinder from the head at x = 0 to the piston: O-grid with an H-core | `piston`, crank-slider (or any law given as `motion`), axis −x | `head` (fixed), `liner` (sliding), `piston` |
+| `valve_in_pipe` | a pipe with a narrower port, a valve stem on the axis and a flat valve head below the port exit that opens into the wider pipe | `valve`, lift table with `cubic_periodic` (or any law given as `motion`), axis +x | `inlet`, `port_wall`, `seat`, `outlet` (fixed), `pipe_wall` (sliding), `valve_stem` (sliding patch of the body), `valve_head` |
+
+Without `layers` in the configuration a bundle has one epoch and no
+events. With `layers` (`spacing`, `growth`, `min`) the layered zone (the
+cylinder; the gap between seat and valve head) keeps its cell layers
+between `spacing / growth` and `spacing * growth` thick: when a layer
+leaves that range, an event ends the epoch and the next mesh has
+`round(height / spacing)` layers, at least `min`. The cycle is scanned in
+steps of `event_step`, so an event lies on a multiple of it. The last
+event of the cycle leads back to the first mesh.
+
+The keys of a configuration; every one but `case` has a default, and an
+unknown key is refused. Lengths in metres, angles in degrees.
+
+| Key | Case | Default | Meaning |
+|---|---|---|---|
+| `case` | both | – | `cylinder_piston` or `valve_in_pipe` |
+| `bore`, `stroke`, `rod`, `pin_offset` | cylinder | 0.086, 0.086, 0.148, 0 | the cylinder and its crank-slider |
+| `compression_ratio` | cylinder | 10 | (clearance + stroke) / clearance; the head is flat, so the clearance height at top dead centre is stroke / (ratio − 1) |
+| `axial_cells` | cylinder | 8 | cell layers between head and piston; not together with `layers` |
+| `radial_cells` | cylinder | 4 | cells from the core to the liner |
+| `stem_radius`, `port_radius`, `valve_radius`, `pipe_radius` | valve | 0.003, 0.012, 0.016, 0.025 | the four radii, rising |
+| `port_length`, `head_thickness`, `pipe_length` | valve | 0.03, 0.004, 0.09 | inlet to seat plane, thickness of the valve head, inlet to outlet |
+| `lift_min`, `lift_max` | valve | 0.001, 0.008 | smallest and largest lift of the default law |
+| `radial_cells` | valve | [2, 4, 2, 4] | cells of the four bands: inside the stem radius (below the valve), stem to port, port to valve rim, rim to pipe |
+| `port_cells`, `gap_cells`, `side_cells`, `below_cells` | valve | 8, 4, 2, 12 | cell layers of the four zones along the axis; `gap_cells` not together with `layers` |
+| `core_cells` | both | 4 | cells along a side of the square core: a quarter of the cells around |
+| `core_fraction` | both | 0.6 | half the side of the core against the innermost radius (0.1 to 0.9) |
+| `layers` | both | none | `{"spacing": …, "growth": 1.5, "min": 2}` |
+| `motion` | both | see below | a motion law of section 5 in place of the default |
+| `period` | both | 360 | the period of theta; a multiple of 360 for a crank-slider |
+| `overlap` | both | 2 | how far before its `start` an epoch is certified (`valid_from`) |
+| `certificate_step` | both | 5 | the step of the certificate rows |
+| `event_step` | both | 1 | the step of the search for events |
+| `limits` | both | section 7 | the five limits of the certificate |
+
+The default law of the cylinder is the crank-slider of `stroke`, `rod` and
+`pin_offset` with top dead centre at 0. The default law of the valve is a
+table of twelve points of a raised cosine, `lift_min + (lift_max −
+lift_min) (1 − cos(2 pi theta / period)) / 2` at twelve equal steps of the
+period, with `cubic_periodic`: the smallest lift at 0, the largest at half
+the period. The examples in
+`examples/gallery/motion/` hold a 720 degree lift table with a flat part
+and `monotone_cubic`.
+
+Diagnostics: `MOT001` (the configuration cannot be built), `MOT002` (the
+bundle cannot be read: a missing file, a wrong digest, an unknown
+version), `MOT003` (a check of the replay failed).
+
+### Bundles from another writer
+
+`motion.check` certifies what `motion.build` wrote, so it is strict. It
+wants every entry of sections 3, 4 and 7, every cell as a polyhedron (VTK
+type 42 with its face streams, as KoflCraft writes all cells), and mesh
+files in the part of HDF5 that KoflCraft and MurmelCraft write (links and
+attributes in compact storage, contiguous data sets). A bundle without one
+of these fails with `MOT002`, also when a solver would read it.
+
+A reader, in turn, does not depend on what only the mesher knows. The
+following entries are the mesher's own record, and a reader accepts a
+bundle without them, for example a test fixture that a solver writes for
+itself: `mesh-evidence.json`, `certificate.definitions`, the rows
+`min_clearance` and `max_boundary_deviation`, the limits
+`max_boundary_deviation` and `closure`, and the three `koflcraft_motion_*`
+attributes of the mesh files. Every other entry of `motion.json` is
+required. Where `min_clearance` is given, a value of 0 or less is refused.
+
+FoehnCraft's own example (`foehn motion example`: a box chamber with a
+piston, hexahedra, written with the HDF5 library) is such a fixture.
+`motion.check` refuses it; its index, check values, weights and volumes
+were held against the closed forms of this page with a separate script on
+2026-12-04 (law values to 4e-17 m, volumes to 3e-15 relative).
+
+## 9. What the solver side does with it
+
+Outside this repository, for orientation: FoehnCraft reads the bundle
+named in `[mesh_motion] bundle = "…"`, refuses it without certificate,
+moves the nodes by section 2 on every step, computes the swept volumes
+from the node positions, and at an event applies the transfer and repairs
+the face fluxes. Its `motion.replay` moves the bundle without flow and
+compares with `expected` and with the certificate.
+
+## Changes from 0.1
+
+- `epochs[].overlap` is replaced by `valid_from` and `valid_to`: the new
+  mesh must exist *before* its `start` for the old time levels, which the
+  one number of 0.1 did not say.
+- `events` and the transfer files are defined (section 6); a bundle built
+  without `layers` still has none.
+- A body has `sliding_patches` of its own (a valve stem): the wall
+  velocity comes from the body, not from the nodes (section 2). The rule
+  "weight exactly 1 on `bodies[].patches`" stays as it was.
+- Table interpolation: `cubic_periodic` is now defined (the periodic
+  spline with two continuous derivatives, as the solver reads it) and
+  `monotone_cubic` is new, for lift tables with flat parts; `check` holds
+  13 angles.
+- The certificate rows also hold `domain_volume`; the limits also hold
+  `max_boundary_deviation` and `closure`; `expected.domain_volume` names
+  the epoch of every value.
+- Epochs carry `cells` and `points`; mesh files carry three attributes
+  of `/VTKHDF`.
+
+## Made exact within 0.2
+
+No file that KoflCraft writes changed with these, so the version stayed.
+A reader may refuse a bundle that breaks one of them.
+
+- 2026-12-04: the entries that are the mesher's own record and that a
+  reader accepts a bundle without (section 8, bundles from another
+  writer).
+- 2026-12-04: the order of evaluation of `crank_slider` and
+  `monotone_cubic` (section 5, rounding). Values moved by about 1e-17 m.
+- 2026-12-04, from a damage check of the solver's reader with 2,140 broken
+  index files: the valid range of an epoch reaches at most one period
+  beyond `start` and `end`; the angles of a certificate entry and of
+  `expected.domain_volume` lie inside the valid range of their epoch; the
+  certificate has exactly one entry per epoch (section 3).
+- 2026-12-04: the wall and its mesh are told apart in words (section 2):
+  a liner is a wall at rest whose mesh lines slide; what lives on a wall
+  (a film) is carried by the wall, not by its faces. The four patch lists
+  are as they were.

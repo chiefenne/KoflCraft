@@ -1,0 +1,559 @@
+//! The generated test geometries of stage KE0: what `motion.build` takes
+//! as `config`, and each case resolved into a stack of rings about the x
+//! axis ([`mesh_algorithms::block::revolved`]) whose axial stations follow
+//! one body.
+
+use mesh_algorithms::block::revolved::{RingStack, StackFace};
+use mesh_core::geometry::Vec3;
+use mesh_io::handoff::PatchRole;
+use serde::{Deserialize, Serialize};
+
+use super::law::{Interpolation, Law, MotionLaw};
+use super::{Limits, config_error};
+use crate::EngineError;
+
+/// Keep the cell layers of the layered zone near one thickness: an event
+/// renews the mesh when a layer leaves `spacing / growth` to `spacing *
+/// growth`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layers {
+    /// The wanted thickness of a layer, m.
+    pub spacing: f64,
+    #[serde(default = "default_growth")]
+    pub growth: f64,
+    /// The fewest layers.
+    #[serde(default = "default_min_layers")]
+    pub min: usize,
+}
+
+fn default_growth() -> f64 {
+    1.5
+}
+fn default_min_layers() -> usize {
+    2
+}
+fn default_period() -> f64 {
+    360.0
+}
+fn default_overlap() -> f64 {
+    2.0
+}
+fn default_certificate_step() -> f64 {
+    5.0
+}
+fn default_event_step() -> f64 {
+    1.0
+}
+fn default_core_fraction() -> f64 {
+    0.6
+}
+
+macro_rules! defaults {
+    ($($name:ident: $t:ty = $value:expr;)*) => {
+        $(fn $name() -> $t { $value })*
+    };
+}
+
+defaults! {
+    bore: f64 = 0.086;
+    stroke: f64 = 0.086;
+    rod: f64 = 0.148;
+    compression_ratio: f64 = 10.0;
+    cylinder_core_cells: usize = 4;
+    cylinder_radial_cells: usize = 4;
+    stem_radius: f64 = 0.003;
+    port_radius: f64 = 0.012;
+    valve_radius: f64 = 0.016;
+    pipe_radius: f64 = 0.025;
+    port_length: f64 = 0.03;
+    head_thickness: f64 = 0.004;
+    pipe_length: f64 = 0.09;
+    lift_min: f64 = 0.001;
+    lift_max: f64 = 0.008;
+    valve_core_cells: usize = 4;
+    valve_radial_cells: [usize; 4] = [2, 4, 2, 4];
+    port_cells: usize = 8;
+    side_cells: usize = 2;
+    below_cells: usize = 12;
+}
+
+/// The layers of the layered zone when neither `axial_cells` nor `layers`
+/// is given.
+const DEFAULT_CYLINDER_LAYERS: usize = 8;
+const DEFAULT_GAP_LAYERS: usize = 4;
+
+/// A closed cylinder from the head at x = 0 to a piston on a crank.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CylinderPiston {
+    #[serde(default = "bore")]
+    pub bore: f64,
+    #[serde(default = "stroke")]
+    pub stroke: f64,
+    #[serde(default = "rod")]
+    pub rod: f64,
+    #[serde(default)]
+    pub pin_offset: f64,
+    /// (clearance + stroke) / clearance: the head is flat, so the
+    /// clearance height at top dead centre is stroke / (ratio − 1).
+    #[serde(default = "compression_ratio")]
+    pub compression_ratio: f64,
+    /// Cells along a side of the core: a quarter of the cells around.
+    #[serde(default = "cylinder_core_cells")]
+    pub core_cells: usize,
+    #[serde(default = "cylinder_radial_cells")]
+    pub radial_cells: usize,
+    #[serde(default = "default_core_fraction")]
+    pub core_fraction: f64,
+    /// Cell layers between head and piston; not with `layers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axial_cells: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Layers>,
+    /// The law of the piston; the crank-slider of `stroke`, `rod` and
+    /// `pin_offset` with top dead centre at 0 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionLaw>,
+    #[serde(default = "default_period")]
+    pub period: f64,
+    /// How far before its start an epoch's mesh is certified, degrees.
+    #[serde(default = "default_overlap")]
+    pub overlap: f64,
+    #[serde(default = "default_certificate_step")]
+    pub certificate_step: f64,
+    #[serde(default = "default_event_step")]
+    pub event_step: f64,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// A pipe with a narrower port, a valve stem on the axis and a flat valve
+/// head below the port exit.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValveInPipe {
+    #[serde(default = "stem_radius")]
+    pub stem_radius: f64,
+    #[serde(default = "port_radius")]
+    pub port_radius: f64,
+    #[serde(default = "valve_radius")]
+    pub valve_radius: f64,
+    #[serde(default = "pipe_radius")]
+    pub pipe_radius: f64,
+    /// From the inlet at x = 0 to the port exit (the seat plane).
+    #[serde(default = "port_length")]
+    pub port_length: f64,
+    #[serde(default = "head_thickness")]
+    pub head_thickness: f64,
+    /// From the inlet to the outlet.
+    #[serde(default = "pipe_length")]
+    pub pipe_length: f64,
+    /// Smallest and largest lift of the default law.
+    #[serde(default = "lift_min")]
+    pub lift_min: f64,
+    #[serde(default = "lift_max")]
+    pub lift_max: f64,
+    #[serde(default = "valve_core_cells")]
+    pub core_cells: usize,
+    /// Radial cells of the four bands: inside the stem radius (below the
+    /// valve only), stem to port, port to valve rim, valve rim to pipe.
+    #[serde(default = "valve_radial_cells")]
+    pub radial_cells: [usize; 4],
+    #[serde(default = "default_core_fraction")]
+    pub core_fraction: f64,
+    #[serde(default = "port_cells")]
+    pub port_cells: usize,
+    /// Cell layers in the gap between seat and valve head; not with `layers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_cells: Option<usize>,
+    #[serde(default = "side_cells")]
+    pub side_cells: usize,
+    #[serde(default = "below_cells")]
+    pub below_cells: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Layers>,
+    /// The lift law; a table with `cubic_periodic` through twelve points
+    /// of a raised cosine from `lift_min` (at 0) to `lift_max` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionLaw>,
+    #[serde(default = "default_period")]
+    pub period: f64,
+    #[serde(default = "default_overlap")]
+    pub overlap: f64,
+    #[serde(default = "default_certificate_step")]
+    pub certificate_step: f64,
+    #[serde(default = "default_event_step")]
+    pub event_step: f64,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// The input of `motion.build`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "case", rename_all = "snake_case")]
+pub enum MotionConfig {
+    CylinderPiston(CylinderPiston),
+    ValveInPipe(ValveInPipe),
+}
+
+/// A case resolved: the stack, how its stations follow the body, and the
+/// patch lists of the index.
+pub(crate) struct Case {
+    pub name: &'static str,
+    pub body: &'static str,
+    pub axis: Vec3,
+    pub law: MotionLaw,
+    pub period: f64,
+    pub radii: Vec<f64>,
+    pub radial_cells: Vec<usize>,
+    pub core_cells: usize,
+    pub core_fraction: f64,
+    /// The stations where the law is 0.
+    pub base_stations: Vec<f64>,
+    /// Whether a station moves with the body (1) or stays (0).
+    pub station_weights: Vec<f64>,
+    pub active: Vec<Vec<bool>>,
+    /// Axial cells of every zone; the layered zone's is the start value.
+    pub axial_cells: Vec<usize>,
+    pub layered_zone: usize,
+    pub layers: Option<Layers>,
+    pub patch_of: fn(StackFace) -> &'static str,
+    /// Role of every patch, then the four lists.
+    pub roles: Vec<(&'static str, PatchRole)>,
+    pub body_patches: Vec<&'static str>,
+    pub body_sliding: Vec<&'static str>,
+    pub sliding: Vec<&'static str>,
+    pub fixed: Vec<&'static str>,
+    pub overlap: f64,
+    pub certificate_step: f64,
+    pub event_step: f64,
+    pub limits: Limits,
+}
+
+fn cylinder_patch(face: StackFace) -> &'static str {
+    match face {
+        StackFace::Low { .. } => "head",
+        StackFace::High { .. } => "piston",
+        _ => "liner",
+    }
+}
+
+fn valve_patch(face: StackFace) -> &'static str {
+    match face {
+        StackFace::Low { zone: 0, .. } => "inlet",
+        StackFace::High { zone: 3, .. } => "outlet",
+        StackFace::Outer { band: 3, .. } => "pipe_wall",
+        StackFace::Outer { zone: 0, .. } => "port_wall",
+        StackFace::Low { zone: 1, .. } => "seat",
+        StackFace::Inner { band: 1, .. } => "valve_stem",
+        _ => "valve_head",
+    }
+}
+
+fn positive(value: f64, what: &str) -> Result<(), EngineError> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(config_error(format!("{what} must be a positive number")))
+    }
+}
+
+/// What both cases share.
+struct Common<'a> {
+    layers: &'a Option<Layers>,
+    fixed_cells: Option<usize>,
+    cells_name: &'a str,
+    period: f64,
+    overlap: f64,
+    certificate_step: f64,
+    event_step: f64,
+    limits: &'a Limits,
+}
+
+fn common(c: Common<'_>) -> Result<(), EngineError> {
+    let Common {
+        layers,
+        fixed_cells,
+        cells_name,
+        period,
+        overlap,
+        certificate_step,
+        event_step,
+        limits,
+    } = c;
+    positive(period, "period")?;
+    positive(certificate_step, "certificate_step")?;
+    positive(event_step, "event_step")?;
+    if !(overlap.is_finite() && overlap >= 0.0 && overlap < period) {
+        return Err(config_error(
+            "overlap must be at least 0 and below the period",
+        ));
+    }
+    if period / certificate_step > 100_000.0 || period / event_step > 1_000_000.0 {
+        return Err(config_error(
+            "certificate_step or event_step is too small for the period",
+        ));
+    }
+    if let Some(l) = layers {
+        if fixed_cells.is_some() {
+            return Err(config_error(format!(
+                "give {cells_name} (one mesh for the whole cycle) or layers (the mesh is renewed), not both"
+            )));
+        }
+        positive(l.spacing, "layers.spacing")?;
+        if !(l.growth.is_finite() && l.growth > 1.0) {
+            return Err(config_error("layers.growth must be above 1"));
+        }
+        if l.min == 0 {
+            return Err(config_error("layers.min must be at least 1"));
+        }
+    }
+    if fixed_cells == Some(0) {
+        return Err(config_error(format!("{cells_name} must be at least 1")));
+    }
+    let ok = limits.min_volume_ratio > 0.0
+        && limits.min_volume_ratio <= 1.0
+        && limits.max_non_orthogonality_deg > 0.0
+        && limits.max_non_orthogonality_deg < 90.0
+        && limits.max_aspect_ratio >= 1.0
+        && limits.max_boundary_deviation >= 0.0
+        && limits.closure > 0.0;
+    if !ok {
+        return Err(config_error(
+            "limits: min_volume_ratio must lie in 0 to 1, max_non_orthogonality_deg in 0 to 90, max_aspect_ratio at least 1, max_boundary_deviation at least 0, closure above 0",
+        ));
+    }
+    Ok(())
+}
+
+impl MotionConfig {
+    /// The case with every default written out, for the index.
+    pub fn resolved(&self) -> Self {
+        let mut config = self.clone();
+        match &mut config {
+            Self::CylinderPiston(c) => {
+                if c.layers.is_none() && c.axial_cells.is_none() {
+                    c.axial_cells = Some(DEFAULT_CYLINDER_LAYERS);
+                }
+                if c.motion.is_none() {
+                    c.motion = Some(MotionLaw::CrankSlider {
+                        stroke: c.stroke,
+                        rod: c.rod,
+                        pin_offset: c.pin_offset,
+                        tdc: 0.0,
+                    });
+                }
+            }
+            Self::ValveInPipe(v) => {
+                if v.layers.is_none() && v.gap_cells.is_none() {
+                    v.gap_cells = Some(DEFAULT_GAP_LAYERS);
+                }
+                if v.motion.is_none() {
+                    let n = 12;
+                    let theta: Vec<f64> = (0..n).map(|k| v.period * k as f64 / n as f64).collect();
+                    let s = (0..n)
+                        .map(|k| {
+                            let angle = std::f64::consts::TAU * k as f64 / n as f64;
+                            v.lift_min + (v.lift_max - v.lift_min) * 0.5 * (1.0 - angle.cos())
+                        })
+                        .collect();
+                    v.motion = Some(MotionLaw::Table {
+                        theta,
+                        s,
+                        interpolation: Interpolation::CubicPeriodic,
+                    });
+                }
+            }
+        }
+        config
+    }
+
+    /// Check the configuration and resolve it into its stack.
+    pub(crate) fn case(&self) -> Result<Case, EngineError> {
+        match self.resolved() {
+            Self::CylinderPiston(c) => {
+                common(Common {
+                    layers: &c.layers,
+                    fixed_cells: c.axial_cells,
+                    cells_name: "axial_cells",
+                    period: c.period,
+                    overlap: c.overlap,
+                    certificate_step: c.certificate_step,
+                    event_step: c.event_step,
+                    limits: &c.limits,
+                })?;
+                positive(c.bore, "bore")?;
+                positive(c.stroke, "stroke")?;
+                if !(c.compression_ratio.is_finite() && c.compression_ratio > 1.0) {
+                    return Err(config_error("compression_ratio must be above 1"));
+                }
+                let clearance = c.stroke / (c.compression_ratio - 1.0);
+                let Some(law) = c.motion else {
+                    return Err(config_error("the cylinder has no motion law"));
+                };
+                Ok(Case {
+                    name: "cylinder_piston",
+                    body: "piston",
+                    axis: Vec3::new(-1.0, 0.0, 0.0),
+                    law,
+                    period: c.period,
+                    radii: vec![0.5 * c.bore],
+                    radial_cells: vec![c.radial_cells],
+                    core_cells: c.core_cells,
+                    core_fraction: c.core_fraction,
+                    base_stations: vec![0.0, clearance],
+                    station_weights: vec![0.0, 1.0],
+                    active: vec![vec![true]],
+                    axial_cells: vec![c.axial_cells.unwrap_or(1)],
+                    layered_zone: 0,
+                    layers: c.layers,
+                    patch_of: cylinder_patch,
+                    roles: vec![
+                        ("head", PatchRole::Wall),
+                        ("piston", PatchRole::Wall),
+                        ("liner", PatchRole::Wall),
+                    ],
+                    body_patches: vec!["piston"],
+                    body_sliding: vec![],
+                    sliding: vec!["liner"],
+                    fixed: vec!["head"],
+                    overlap: c.overlap,
+                    certificate_step: c.certificate_step,
+                    event_step: c.event_step,
+                    limits: c.limits,
+                })
+            }
+            Self::ValveInPipe(v) => {
+                common(Common {
+                    layers: &v.layers,
+                    fixed_cells: v.gap_cells,
+                    cells_name: "gap_cells",
+                    period: v.period,
+                    overlap: v.overlap,
+                    certificate_step: v.certificate_step,
+                    event_step: v.event_step,
+                    limits: &v.limits,
+                })?;
+                positive(v.stem_radius, "stem_radius")?;
+                positive(v.port_length, "port_length")?;
+                positive(v.head_thickness, "head_thickness")?;
+                if !(v.port_radius > v.stem_radius
+                    && v.valve_radius > v.port_radius
+                    && v.pipe_radius > v.valve_radius
+                    && v.pipe_radius.is_finite())
+                {
+                    return Err(config_error(
+                        "the radii must rise: stem_radius < port_radius < valve_radius < pipe_radius",
+                    ));
+                }
+                if !(v.lift_min > 0.0 && v.lift_max >= v.lift_min && v.lift_max.is_finite()) {
+                    return Err(config_error(
+                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.2",
+                    ));
+                }
+                if !(v.pipe_length.is_finite() && v.pipe_length > v.port_length + v.head_thickness)
+                {
+                    return Err(config_error(
+                        "pipe_length must be longer than port_length + head_thickness",
+                    ));
+                }
+                let Some(law) = v.motion else {
+                    return Err(config_error("the valve has no motion law"));
+                };
+                let seat = v.port_length;
+                Ok(Case {
+                    name: "valve_in_pipe",
+                    body: "valve",
+                    axis: Vec3::new(1.0, 0.0, 0.0),
+                    law,
+                    period: v.period,
+                    radii: vec![v.stem_radius, v.port_radius, v.valve_radius, v.pipe_radius],
+                    radial_cells: v.radial_cells.to_vec(),
+                    core_cells: v.core_cells,
+                    core_fraction: v.core_fraction,
+                    base_stations: vec![0.0, seat, seat, seat + v.head_thickness, v.pipe_length],
+                    station_weights: vec![0.0, 0.0, 1.0, 1.0, 0.0],
+                    active: vec![
+                        vec![false, true, false, false],
+                        vec![false, true, true, true],
+                        vec![false, false, false, true],
+                        vec![true, true, true, true],
+                    ],
+                    axial_cells: vec![
+                        v.port_cells,
+                        v.gap_cells.unwrap_or(1),
+                        v.side_cells,
+                        v.below_cells,
+                    ],
+                    layered_zone: 1,
+                    layers: v.layers,
+                    patch_of: valve_patch,
+                    roles: vec![
+                        ("inlet", PatchRole::Inlet),
+                        ("outlet", PatchRole::Outlet),
+                        ("port_wall", PatchRole::Wall),
+                        ("seat", PatchRole::Wall),
+                        ("pipe_wall", PatchRole::Wall),
+                        ("valve_stem", PatchRole::Wall),
+                        ("valve_head", PatchRole::Wall),
+                    ],
+                    body_patches: vec!["valve_head"],
+                    body_sliding: vec!["valve_stem"],
+                    sliding: vec!["pipe_wall"],
+                    fixed: vec!["inlet", "port_wall", "seat", "outlet"],
+                    overlap: v.overlap,
+                    certificate_step: v.certificate_step,
+                    event_step: v.event_step,
+                    limits: v.limits,
+                })
+            }
+        }
+    }
+}
+
+impl Case {
+    /// The stations when the law has the value `s`.
+    pub fn stations(&self, s: f64) -> Vec<f64> {
+        let step = s * self.axis.x;
+        self.base_stations
+            .iter()
+            .zip(&self.station_weights)
+            .map(|(x, w)| x + w * step)
+            .collect()
+    }
+
+    /// The stack at the law value `s` with `layers` cells in the layered zone.
+    pub fn stack(&self, s: f64, layers: usize) -> RingStack {
+        let mut axial_cells = self.axial_cells.clone();
+        axial_cells[self.layered_zone] = layers;
+        RingStack {
+            radii: self.radii.clone(),
+            radial_cells: self.radial_cells.clone(),
+            core_cells: self.core_cells,
+            core_fraction: self.core_fraction,
+            stations: self.stations(s),
+            axial_cells,
+            active: self.active.clone(),
+        }
+    }
+
+    /// The height of the layered zone at the law value `s`.
+    pub fn layered_height(&self, s: f64) -> f64 {
+        let x = self.stations(s);
+        x[self.layered_zone + 1] - x[self.layered_zone]
+    }
+
+    /// The role of a patch.
+    pub fn role(&self, name: &str) -> PatchRole {
+        self.roles
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(PatchRole::Wall, |(_, r)| *r)
+    }
+
+    /// The checked law.
+    pub fn law(&self) -> Result<Law, EngineError> {
+        Law::new(&self.law, self.period).map_err(|e| config_error(format!("motion: {e}")))
+    }
+}

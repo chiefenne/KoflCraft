@@ -7,6 +7,7 @@ mod gmsh;
 pub mod handoff;
 pub mod hdf5;
 pub mod hdf5_read;
+pub mod motion;
 mod msh;
 pub mod picture;
 pub mod surface_file;

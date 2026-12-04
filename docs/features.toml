@@ -700,3 +700,34 @@ tests = [
 ]
 commands = ["cargo m1 --require-foehn (fill: the elbow meshed by kofl mesh --mesher auto, read back by FoehnCraft)"]
 gaps = "Long thin rectangular cuts fail (one similarity per cap, scaled by the short side), no symmetry planes behind the cuts; a square branch flush with a wall of the box behind it does not finish (the scaffold boundary recovery splits without end); the box keeps the polyhedral mesher's own quality (85 to 89 deg inside the Manifold box and the bonnets)"
+
+[[feature]]
+id = "motion-bundle"
+title = "Motion bundle: the meshes of one cycle with node weights and hand-over files (motion.build, motion.check)"
+requirements = ["MOT-01", "MOT-02", "MOT-03", "MOT-04", "MOT-05", "MOT-06", "MOT-07", "MOT-08", "MOT-09", "MOT-10", "MOT-11", "MOT-12"]
+grade = "partial"
+how = "`kofl motion build` writes format `koflcraft.motion-bundle` 0.2 (docs/motion-bundle.md) for the two generated test geometries, a cylinder with a piston and a valve in a pipe, as ring stacks of the block mesher put onto their exact extrusion; `kofl motion check` replays a bundle from its files. Built and replayed on 2026-12-04 (Linux x86_64, release build): cylinder 86 x 86 mm with one mesh (1,560 cells) and with layers of 4 mm (10 meshes, 10 hand-overs), valve with one mesh (3,776 cells), with layers of 1 mm (7 meshes) and with a 720 degree lift table (`monotone_cubic`, 7 meshes); every check passed, the transfers close to 1e-14 or better (rows, columns, moments, identity), the numbers computed again from the files equal the certificate bitwise, and the cylinder volume follows the crank-slider to 2e-15 relative. Bundles changed by hand were caught: a wrong digest, a missing file, an unknown version and `knots` as `MOT002`; a changed law value, weight, patch list, limit, expected volume and transfer volume as `MOT003`. The gallery script evaluates the motion laws with an implementation of its own (Python) against the check values of the index"
+tests = [
+  "crates/mesh-engine/tests/motion.rs::bundles_replay_from_their_files",
+  "crates/mesh-engine/tests/motion.rs::the_cylinder_volume_follows_the_crank",
+  "crates/mesh-engine/tests/motion.rs::layer_events_close_and_keep_the_other_cells",
+  "crates/mesh-engine/tests/motion.rs::a_changed_bundle_does_not_pass",
+  "crates/mesh-engine/tests/motion.rs::impossible_configurations_are_refused",
+  "crates/mesh-engine/tests/motion.rs::the_estimate_counts_every_epoch",
+  "crates/mesh-engine/src/motion/law.rs::the_crank_slider_has_its_closed_form_values",
+  "crates/mesh-engine/src/motion/law.rs::tables_interpolate_periodically",
+  "crates/mesh-engine/src/motion/law.rs::tables_are_checked",
+  "crates/mesh-engine/src/motion/law.rs::the_harmonic_law_and_the_check_values",
+  "crates/mesh-engine/src/motion/measure.rs::the_tree_finds_the_nearest_point",
+  "crates/mesh-engine/src/motion/measure.rs::a_face_centre_is_the_area_centroid",
+  "crates/mesh-io/src/motion.rs::a_transfer_file_reads_back_as_written",
+  "crates/mesh-io/src/motion.rs::broken_operators_are_refused",
+  "crates/mesh-io/src/motion.rs::an_epoch_file_reads_back_as_written",
+  "crates/mesh-io/src/motion.rs::no_point_arrays_means_the_old_file",
+  "crates/mesh-algorithms/src/block/revolved.rs::a_valve_stack_grids_to_its_polygon_volume",
+  "crates/mesh-algorithms/src/block/revolved.rs::broken_stacks_are_refused",
+  "crates/mesh-cli/tests/kofl.rs::motion_tools_build_and_check_a_bundle",
+]
+commands = ["python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery (builds and replays the five gallery bundles, holds an independent evaluation of the motion laws against the index)"]
+gaps = "The tests above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds), after his first macOS run had found two exact comparisons of the motion laws that missed by one rounding step (the laws are now exactly 0 at top dead centre and exactly flat on a flat part of a monotone table). FoehnCraft's reader (its stage EN0, not merged) replayed the five gallery bundles on 2026-12-04, as that work reported: the largest difference to the certificate was 3.7e-14 relative (domain volume); no flow has run on a bundle. motion.check reads only what motion.build writes: it refuses mesh files written with the HDF5 library (links in dense storage) and cells that are not polyhedra, so it cannot replay FoehnCraft's own example fixture. Two generated geometries only, one body per bundle, straight motion along x; transfers are layer overlaps of one zone (general polyhedra: KE1); no boundary-face transfers; no valve closure; the mesh files are read whole into memory by motion.check"
+

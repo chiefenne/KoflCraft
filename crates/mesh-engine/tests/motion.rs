@@ -1,0 +1,437 @@
+//! The motion bundle (requirements section 16a, `docs/motion-bundle.md`):
+//! `motion::build` writes it, `motion::check` replays it from the files.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+
+use mesh_engine::motion::{self, MotionConfig};
+use mesh_engine::{ErrorCode, MeshDirectory, file_digest};
+use mesh_io::motion::{read_transfer, write_transfer};
+use serde_json::{Value, json};
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+/// Build `config` and return the report of the build and every file.
+fn build(tag: &str, config: Value) -> (Value, Files) {
+    let config: MotionConfig = serde_json::from_value(config).unwrap();
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    let report = motion::build(&config, &d, OsStr::new("b")).unwrap();
+    let mut files = Files::new();
+    for entry in std::fs::read_dir(dir.join("b")).unwrap() {
+        let entry = entry.unwrap();
+        files.insert(
+            entry.file_name().into_string().unwrap(),
+            std::fs::read(entry.path()).unwrap(),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (report, files)
+}
+
+fn check(files: &Files) -> Result<Value, mesh_engine::EngineError> {
+    motion::check(&mut |name| {
+        files
+            .get(name)
+            .cloned()
+            .ok_or_else(|| "no such file".to_string())
+    })
+}
+
+fn index(files: &Files) -> Value {
+    serde_json::from_slice(&files["motion.json"]).unwrap()
+}
+
+fn set_index(files: &mut Files, index: &Value) {
+    files.insert("motion.json".into(), serde_json::to_vec(index).unwrap());
+}
+
+fn cylinder_layers() -> Value {
+    json!({"case": "cylinder_piston", "core_cells": 2, "radial_cells": 2,
+           "layers": {"spacing": 0.006}})
+}
+
+fn valve_layers() -> Value {
+    json!({"case": "valve_in_pipe", "core_cells": 2, "radial_cells": [1, 2, 1, 2],
+           "port_cells": 3, "side_cells": 1, "below_cells": 4,
+           "layers": {"spacing": 0.0015}})
+}
+
+/// Keep rule (SW-18). Invariant (MOT-01, MOT-04, MOT-11): a bundle of
+/// either case, with one mesh or with layer events, replays from its files
+/// with every check passed, and the replay computes the numbers the build
+/// wrote. A weight that is not exact on a patch, a certificate row or an
+/// expected volume computed on other geometry than the files hold, or a
+/// file the index does not name, breaks it. No other test reads a bundle
+/// back.
+#[test]
+fn bundles_replay_from_their_files() {
+    let cases = [
+        (
+            "c1",
+            json!({"case": "cylinder_piston", "core_cells": 2, "radial_cells": 2, "axial_cells": 3}),
+            1,
+        ),
+        ("c2", cylinder_layers(), 0),
+        (
+            "v1",
+            json!({"case": "valve_in_pipe", "core_cells": 2, "radial_cells": [1, 2, 1, 2],
+                      "port_cells": 3, "gap_cells": 2, "side_cells": 1, "below_cells": 4}),
+            1,
+        ),
+        ("v2", valve_layers(), 0),
+    ];
+    for (tag, config, single) in cases {
+        let (built, files) = build(tag, config);
+        let epochs = built["epochs"].as_array().unwrap().len();
+        let events = built["events"].as_array().unwrap().len();
+        if single == 1 {
+            assert_eq!((epochs, events), (1, 0), "{tag}");
+        } else {
+            assert!(epochs > 2 && events == epochs, "{tag}: {epochs} {events}");
+        }
+        // the files: every epoch and transfer, the index and the evidence
+        assert_eq!(files.len(), epochs + events + 2, "{tag}");
+        let report = check(&files).unwrap();
+        assert_eq!(report["passed"], true, "{tag}: {}", report["failures"]);
+        assert_eq!(
+            report["expected_volumes"]["largest_relative_difference"],
+            0.0
+        );
+        for epoch in report["epochs"].as_array().unwrap() {
+            let d = &epoch["certificate"]["largest_difference"];
+            assert_eq!(d["domain_volume"], 0.0, "{tag}");
+            assert_eq!(d["min_volume_ratio"], 0.0, "{tag}");
+        }
+        let index = index(&files);
+        // the first mesh rests where the cycle starts, before its start it is certified too
+        assert_eq!(index["epochs"][0]["valid_from"], -2.0);
+        assert_eq!(index["epochs"][0]["rest"], 0.0);
+        assert_eq!(
+            index["bodies"][0]["check"]["theta"]
+                .as_array()
+                .unwrap()
+                .len(),
+            13
+        );
+    }
+}
+
+/// Keep rule (SW-18). Invariant (MOT-10): the domain volume of the
+/// cylinder at any angle is the area of the polygon the grid puts in
+/// place of the bore circle times the distance from the head to the
+/// piston of the crank-slider, to round-off: the nodes follow the piston
+/// exactly. A weight that is not linear along the axis, a node the snap
+/// to the extrusion misses, or a wrong sign of the axis breaks it; the
+/// replay test would not notice, since build and check share the rule.
+#[test]
+fn the_cylinder_volume_follows_the_crank() {
+    let (_, files) = build(
+        "volume",
+        json!({"case": "cylinder_piston", "bore": 0.08, "stroke": 0.09, "rod": 0.15,
+               "compression_ratio": 11.0, "core_cells": 3, "radial_cells": 2, "axial_cells": 4}),
+    );
+    let index = index(&files);
+    let n = 12.0f64; // cells around: 4 core_cells
+    let area = 0.5 * n * 0.04 * 0.04 * (std::f64::consts::TAU / n).sin();
+    let (r, rod, clearance) = (0.045f64, 0.15f64, 0.09 / 10.0);
+    let rows = &index["certificate"]["epochs"][0];
+    let thetas = rows["theta"].as_array().unwrap();
+    assert!(thetas.len() > 70);
+    for (theta, volume) in thetas.iter().zip(rows["domain_volume"].as_array().unwrap()) {
+        let phi = theta.as_f64().unwrap().to_radians();
+        let down = r + rod - r * phi.cos() - (rod * rod - (r * phi.sin()).powi(2)).sqrt();
+        let want = area * (clearance + down);
+        let got = volume.as_f64().unwrap();
+        assert!((got / want - 1.0).abs() < 1e-12, "{theta}: {got} {want}");
+    }
+    // the piston is nearest to the head at top dead centre: the clearance height
+    let nearest = rows["min_clearance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .fold(f64::INFINITY, f64::min);
+    assert!((nearest - clearance).abs() < 1e-15, "{nearest}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-05, MOT-06): at every event the
+/// transfer closes (each new cell is filled, each old cell is handed over
+/// completely, the overlap centroids reproduce the old centroid), the
+/// cells of zones whose layers did not change are identity cells, and the
+/// last event leads back to the first mesh. A wrong overlap length, a
+/// column paired with the wrong old cells or a block mapped with the
+/// wrong offset breaks the closure; the layer rule keeps every mesh
+/// within its growth, which a wrong event angle breaks.
+#[test]
+fn layer_events_close_and_keep_the_other_cells() {
+    let (_, files) = build("events", valve_layers());
+    let index = index(&files);
+    let events = index["events"].as_array().unwrap();
+    let epochs = index["epochs"].as_array().unwrap();
+    // cells of a cross-section: disc 4 + 8, rings 16, 8, 16; the gap holds bands 1 to 3
+    let gap_section = 16 + 8 + 16;
+    let outside = 3 * 16 + 16 + 4 * (12 + 16 + 8 + 16);
+    for (k, event) in events.iter().enumerate() {
+        let to = (k + 1) % epochs.len();
+        assert_eq!(event["from"], k);
+        assert_eq!(event["to"], to);
+        assert_eq!(event["theta"], epochs[k]["end"]);
+        let closure = &event["closure"];
+        for measure in ["rows", "columns", "moments", "identity"] {
+            assert!(
+                closure[measure].as_f64().unwrap() < 1e-12,
+                "{k} {measure}: {closure}"
+            );
+        }
+        let (old, new) = (
+            epochs[k]["cells"].as_u64().unwrap(),
+            epochs[to]["cells"].as_u64().unwrap(),
+        );
+        let (identity, rows) = (
+            event["cells"]["identity"].as_u64().unwrap(),
+            event["cells"]["rows"].as_u64().unwrap(),
+        );
+        assert_eq!(identity + rows, new);
+        if old == new {
+            // the same layers on both sides: nothing but identity cells
+            assert_eq!(rows, 0);
+        } else {
+            assert_eq!(identity, outside);
+            assert_eq!(rows % gap_section, 0);
+        }
+        let t = read_transfer(&files[event["transfer"].as_str().unwrap()]).unwrap();
+        assert_eq!((t.from_epoch, t.to_epoch), (k, to));
+        assert_eq!(t.from_cells as u64, old);
+    }
+    assert_eq!(events.last().unwrap()["theta"], 360.0);
+    // The cylinder never sits at its fewest layers after the start, so the
+    // layer rule alone bounds it: with growth 1.5 no cell is squeezed
+    // below 1 / 1.5² of its stored volume (0.44; an event waits at most
+    // one event step).
+    let (built, _) = build("growth", cylinder_layers());
+    let worst = built["certificate"]["worst"]["min_volume_ratio"]
+        .as_f64()
+        .unwrap();
+    assert!(worst > 0.4, "{worst}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-11, AG-08): the check never reports
+/// a changed bundle as good. A file that differs from its digest, a
+/// missing file, an unknown version and a reserved field are errors of
+/// reading (`invalid_motion_bundle`); a bundle whose numbers no longer fit
+/// (a law, the patch lists, a limit, an expected volume, a transfer that
+/// does not close) reads and fails with the failure named. Dropping one
+/// of the checks of `motion::check` breaks its case here, and nothing
+/// else feeds it a wrong bundle.
+#[test]
+fn a_changed_bundle_does_not_pass() {
+    let (_, files) = build("changed", cylinder_layers());
+    let unreadable = |files: &Files, what: &str| {
+        let error = check(files).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidMotionBundle,
+            "{what}: {error}"
+        );
+        error.message
+    };
+    let fails = |files: &Files, word: &str| {
+        let report = check(files).unwrap();
+        assert_eq!(report["passed"], false, "{word}");
+        let failures = report["failures"].to_string();
+        assert!(failures.contains(word), "{word}: {failures}");
+    };
+
+    // reading
+    let mut f = files.clone();
+    let n = f["epoch_001.vtkhdf"].len();
+    f.get_mut("epoch_001.vtkhdf").unwrap()[n / 2] ^= 1;
+    assert!(unreadable(&f, "digest").contains("BLAKE3"));
+    let mut f = files.clone();
+    f.remove("transfer_000.h5");
+    unreadable(&f, "missing file");
+    for (what, change) in [
+        ("version", json!({"format_version": "0.3"})),
+        ("format", json!({"format": "koflcraft.mesh-evidence"})),
+        ("knots", json!({"knots": []})),
+        (
+            "unit",
+            json!({"parameter": {"name": "crank_angle", "unit": "rad", "period": 360.0}}),
+        ),
+    ] {
+        let mut f = files.clone();
+        let mut i = index(&f);
+        for (key, value) in change.as_object().unwrap() {
+            i[key] = value.clone();
+        }
+        set_index(&mut f, &i);
+        unreadable(&f, what);
+    }
+    let mut f = files.clone();
+    let mut i = index(&f);
+    i["events"][0]["seals_closed"] = json!(["intake"]);
+    set_index(&mut f, &i);
+    assert!(unreadable(&f, "seals").contains("seals"));
+
+    // replay
+    let change = |edit: &dyn Fn(&mut Value), word: &str| {
+        let mut f = files.clone();
+        let mut i = index(&f);
+        edit(&mut i);
+        set_index(&mut f, &i);
+        fails(&f, word);
+    };
+    change(
+        &|i| {
+            let s = i["bodies"][0]["check"]["s"][4].as_f64().unwrap();
+            i["bodies"][0]["check"]["s"][4] = json!(s * (1.0 + 1e-9));
+        },
+        "law of piston",
+    );
+    change(
+        &|i| {
+            i["sliding_patches"] = json!([]);
+            i["fixed_patches"] = json!(["head", "liner"]);
+        },
+        "patch liner",
+    );
+    change(
+        &|i| i["fixed_patches"] = json!([]),
+        "none of the patch lists",
+    );
+    change(
+        &|i| i["epochs"][1]["valid_from"] = json!(-400.0),
+        "more than one period",
+    );
+    change(
+        &|i| i["certificate"]["limits"]["max_aspect_ratio"] = json!(1.5),
+        "max_aspect_ratio",
+    );
+    change(
+        &|i| {
+            let v = i["certificate"]["epochs"][1]["min_volume_ratio"][2]
+                .as_f64()
+                .unwrap();
+            i["certificate"]["epochs"][1]["min_volume_ratio"][2] = json!(v + 1e-6);
+        },
+        "min_volume_ratio",
+    );
+    change(
+        &|i| {
+            let v = i["expected"]["domain_volume"]["value"][6].as_f64().unwrap();
+            i["expected"]["domain_volume"]["value"][6] = json!(v * (1.0 + 1e-9));
+        },
+        "domain volume of epoch 1",
+    );
+    change(&|i| i["epochs"][1]["start"] = json!(17.0), "epoch 1 starts");
+    change(
+        &|i| {
+            i["events"].as_array_mut().unwrap().pop();
+        },
+        "events for",
+    );
+
+    // a transfer that hands over a little too much of one cell
+    let mut f = files.clone();
+    let mut t = read_transfer(&f["transfer_001.h5"]).unwrap();
+    t.volumes[3] *= 1.0 + 1e-6;
+    let mut bytes = Vec::new();
+    write_transfer(&t, &mut bytes).unwrap();
+    let mut i = index(&f);
+    let entry = i["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["path"] == "transfer_001.h5")
+        .unwrap();
+    entry["blake3"] = json!(file_digest(&bytes));
+    f.insert("transfer_001.h5".into(), bytes);
+    set_index(&mut f, &i);
+    fails(&f, "does not close");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-09, AG-08): a configuration that
+/// cannot give a valid bundle is refused with `invalid_motion_config` and
+/// nothing is written: a body that reaches a wall, a mesh that breaks a
+/// limit during the cycle (with the hint to use `layers`), counts and
+/// layers given together. Dropping the certificate check of the build or
+/// a check of the configuration breaks it.
+#[test]
+fn impossible_configurations_are_refused() {
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-refused", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    let cases = [
+        (
+            json!({"case": "cylinder_piston", "motion": {"kind": "harmonic", "amplitude": -0.03}}),
+            "reaches a wall",
+        ),
+        (
+            json!({"case": "cylinder_piston", "core_cells": 2, "radial_cells": 1, "axial_cells": 1,
+                "limits": {"max_aspect_ratio": 3.0}}),
+            "give `layers`",
+        ),
+        (
+            json!({"case": "cylinder_piston", "axial_cells": 4, "layers": {"spacing": 0.004}}),
+            "not both",
+        ),
+        (
+            json!({"case": "cylinder_piston", "compression_ratio": 1.0}),
+            "compression_ratio",
+        ),
+        (
+            json!({"case": "cylinder_piston", "period": 300.0}),
+            "multiple of 360",
+        ),
+        (
+            json!({"case": "valve_in_pipe", "valve_radius": 0.03}),
+            "radii must rise",
+        ),
+        (
+            json!({"case": "valve_in_pipe", "lift_min": 0.0}),
+            "lift_min",
+        ),
+        (
+            json!({"case": "valve_in_pipe", "motion": {"kind": "table", "interpolation": "linear",
+                "theta": [0.0, 180.0], "s": [0.002, 0.07]}}),
+            "reaches a wall",
+        ),
+    ];
+    for (config, word) in cases {
+        let config: MotionConfig = serde_json::from_value(config).unwrap();
+        let error = motion::build(&config, &d, OsStr::new("b")).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidMotionConfig,
+            "{word}: {error}"
+        );
+        assert!(error.message.contains(word), "{word}: {error}");
+        assert!(motion::cell_count(&config).is_err() || word == "give `layers`");
+        assert!(
+            !dir.join("b").exists(),
+            "{word}: a refused build left files"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep rule (SW-18). Invariant (MOT-09, AG-15): the estimate of a build
+/// is the sum of the cells of its epochs. A plan that the estimate and
+/// the build make differently breaks it.
+#[test]
+fn the_estimate_counts_every_epoch() {
+    let config: MotionConfig = serde_json::from_value(valve_layers()).unwrap();
+    let (built, _) = build("estimate", valve_layers());
+    let cells: u64 = built["epochs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["cells"].as_u64().unwrap())
+        .sum();
+    assert_eq!(motion::cell_count(&config).unwrap() as u64, cells);
+    assert_eq!(built["cells"], cells);
+}
