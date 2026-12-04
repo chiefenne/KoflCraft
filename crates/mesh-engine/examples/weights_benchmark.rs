@@ -84,7 +84,7 @@ fn cases() -> Vec<Case> {
             mesh: 0,
             bodies: vec![valve()],
             sliding: names(&["liner"]),
-            fixed: names(&["head", "port_wall", "port_roof", "piston"]),
+            fixed: names(&["head", "valve_seat", "port_wall", "port_roof", "piston"]),
             moved: 0,
             room: [7.5e-3, 26e-3],
             probe: -4e-3,
@@ -97,7 +97,7 @@ fn cases() -> Vec<Case> {
             mesh: 0,
             bodies: vec![piston()],
             sliding: names(&["liner", "valve_stem"]),
-            fixed: names(&["head", "port_wall", "port_roof", "valve_head"]),
+            fixed: names(&["head", "valve_seat", "port_wall", "port_roof", "valve_head"]),
             moved: 0,
             room: [60e-3, 26e-3],
             probe: 14e-3,
@@ -220,7 +220,15 @@ fn main() -> Result<(), String> {
         "limits: volume ratio >= {}, non-orthogonality <= {} deg, aspect ratio <= {} (each raised to the stored mesh where that is beyond it)",
         limits.min_volume_ratio, limits.max_non_orthogonality_deg, limits.max_aspect_ratio
     );
-    for case in cases() {
+    for mut case in cases() {
+        // a patch list may name patches a mesh has not (the seat of the chamber)
+        let present: Vec<String> = meshes[case.mesh]
+            .patches
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        case.fixed.retain(|p| present.contains(p));
+        case.sliding.retain(|p| present.contains(p));
         if case_name.as_ref().is_some_and(|n| n != case.name) {
             continue;
         }

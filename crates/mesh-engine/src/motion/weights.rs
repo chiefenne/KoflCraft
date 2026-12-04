@@ -45,10 +45,12 @@ fn default_near() -> f64 {
 }
 
 /// The method of the weights as the configuration names it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+/// The default is RBF: the longest life of the meshes in the benchmark
+/// (research/motion-node-weights.md), decided with the maintainer on
+/// 2026-12-04.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WeightMethod {
-    #[default]
     Harmonic,
     Graded {
         #[serde(default = "default_exponent")]
@@ -65,6 +67,15 @@ pub enum WeightMethod {
         #[serde(default = "default_near")]
         near: f64,
     },
+}
+
+impl Default for WeightMethod {
+    fn default() -> Self {
+        Self::Rbf {
+            centres: default_centres(),
+            support: default_support(),
+        }
+    }
 }
 
 impl WeightMethod {

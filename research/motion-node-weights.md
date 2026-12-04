@@ -54,6 +54,8 @@ Where those faces are: almost all of them sit on top of the wall layers at conve
 | | RBF | 0.19 | room 60 / 26 | – / volume | 0.41 | 0.52 to 0.77 |
 | | IDW | 0.03 | 18 / 19 | aspect / volume | 0.16 | 1.00 to 1.00 |
 
+With the 45 degree seat (the fixture as it is now, 19,322 cells, lift 8 mm, probe 4 mm closed): harmonic 29.4 s, life 1.0 / 1.75 mm, wall cells 0.06 to 2.05; graded 1/d² 61.3 s, 0.5 / 7.5 mm, 0.99 to 1.00; RBF 3.5 s, 0.75 / 3.75 mm, 0.45 to 1.22; IDW 1.2 s, 0.5 / 1.5 mm, 1.00 to 1.00. All end at the non-orthogonality of faces that have up to 85.2° in the stored mesh. The table above is the flat valve (`make_chamber.py --flat`, default size).
+
 Biharmonic: no result (does not converge, see the solver). The valve lives 0.75 to 7.75 mm, the piston 4 to 60 mm: at the valve every method ends at the rim faces of the stored mesh, in 1 to 4 steps.
 
 ## What the numbers say
@@ -65,14 +67,14 @@ Biharmonic: no result (does not converge, see the solver). The valve lives 0.75 
 
 ## Decision
 
-Open: the default method is put to the maintainer (card in the KE2 thread). All five stay selectable in the configuration (`weights.method`); the benchmark is the evidence.
+RBF is the default (decided with the maintainer, 2026-12-04): the longest life in all three cases at 0.2 to 4 s. The stretch or squeeze of the wall layers it causes shows in the certificate. The other four stay selectable in the configuration (`weights.method`); the benchmark is the evidence.
 
 ## Limits
 
 - One mesh, coarse on purpose (three layers). The trends were the same on a 3 mm mesh of the chamber (34,017 cells; IDW valve life 0.5 / 1.0 mm, stored maximum 85.4°), but the table above is one geometry.
 - The weights are computed per epoch mesh; nothing makes the weights of two epochs agree. The transfer does not need it (it maps cells, not nodes).
 - The Laplace solves take 25 to 45 s on 167,000 nodes; a planner that tries many epochs needs the faster ones or a better coarse hierarchy.
-- The valve has no seat yet (flat head, no cone, no pocket in the liner).
+- The seat is a plain 45 degree cone: no seat insert, no pocket in the liner, one valve.
 
 ## References
 

@@ -3,20 +3,23 @@
 its patch map: the generated test geometry of stage KE2 (node weights and
 epochs for any geometry).
 
-    python3 make_chamber.py OUT.stl [--height H] [--lift L] [--cylinder]
+    python3 make_chamber.py OUT.stl [--height H] [--lift L] [--cylinder] [--flat]
 
 Lengths in metres. The x axis is the axis of the cylinder: the flat head
 lies in x = 0, the piston in x = H. A port (a short pipe) leaves the head
 towards -x, off the cylinder axis; a valve stem runs along the port axis
-and carries a flat valve head below the port exit, L away from the head.
+and carries the valve head. The port ends in a 45 degree seat cut into
+the head; the valve carries the same cone, L lower (L = 0 would close it).
+With --flat the valve is a flat disc L below the head and there is no
+seat.
 The top of the port is closed by the wall `port_roof` (the ring around
 the stem is not an opening `kofl mesh` takes). Round walls are prisms:
 every facet is a plane, parallel or normal to x, so a node that slides
 along x stays in its facet. With --cylinder the port and the valve are
 left out.
 
-Patches: head, liner, piston, and with the valve port_wall, port_roof,
-valve_stem, valve_head.
+Patches: head, liner, piston, and with the valve valve_seat (not with
+--flat), port_wall, port_roof, valve_stem, valve_head.
 """
 import argparse
 import hashlib
@@ -27,6 +30,8 @@ BORE = 0.086
 VALVE_Y = 0.014          # the valve axis, off the cylinder axis
 PORT_R, VALVE_R, STEM_R = 0.014, 0.017, 0.004
 PORT_LENGTH, HEAD_THICKNESS = 0.030, 0.004
+SEAT = VALVE_R - PORT_R  # the width of the 45 degree seat, along x and across
+MARGIN = 0.0015          # the cylindrical edge of the valve below the seat
 N_CYLINDER, N_VALVE, N_STEM = 64, 32, 16
 
 
@@ -106,7 +111,20 @@ def tube(lower, upper, outward):
     return tris
 
 
-def chamber(height, lift, valve=True):
+def column(radius, n, x0, x1, y0, step=0.002):
+    """The wall of a prism from x0 to x1 in rings about `step` apart (short
+    facets: the wall remesh starts from triangles of about its size)."""
+    count = max(1, round(abs(x1 - x0) / step))
+    rings = [ring(radius, n, x0 + (x1 - x0) * k / count, y0) for k in range(count)]
+    rings.append(ring(radius, n, x1, y0))
+    return rings
+
+
+def stack(rings, outward):
+    return [t for k in range(len(rings) - 1) for t in tube(rings[k], rings[k + 1], outward)]
+
+
+def chamber(height, lift, valve=True, seat=True):
     r = BORE / 2
     patches = {}
     top, bottom = ring(r, N_CYLINDER, 0.0), ring(r, N_CYLINDER, height)
@@ -115,15 +133,37 @@ def chamber(height, lift, valve=True):
     if not valve:
         patches["head"] = disc(top, (-1.0, 0.0, 0.0))
         return patches
-    port_exit, port_top = ring(PORT_R, N_VALVE, 0.0, VALVE_Y), ring(PORT_R, N_VALVE, -PORT_LENGTH, VALVE_Y)
-    stem_top, stem_foot = ring(STEM_R, N_STEM, -PORT_LENGTH, VALVE_Y), ring(STEM_R, N_STEM, lift, VALVE_Y)
-    rim_upper, rim_lower = ring(VALVE_R, N_VALVE, lift, VALVE_Y), ring(VALVE_R, N_VALVE, lift + HEAD_THICKNESS, VALVE_Y)
-    patches["head"] = between(top, port_exit, (-1.0, 0.0, 0.0))
-    patches["port_wall"] = tube(port_top, port_exit, +1)
+    if not seat:
+        port_exit, port_top = ring(PORT_R, N_VALVE, 0.0, VALVE_Y), ring(PORT_R, N_VALVE, -PORT_LENGTH, VALVE_Y)
+        stem_top, stem_foot = ring(STEM_R, N_STEM, -PORT_LENGTH, VALVE_Y), ring(STEM_R, N_STEM, lift, VALVE_Y)
+        rim_upper = ring(VALVE_R, N_VALVE, lift, VALVE_Y)
+        rim_lower = ring(VALVE_R, N_VALVE, lift + HEAD_THICKNESS, VALVE_Y)
+        patches["head"] = between(top, port_exit, (-1.0, 0.0, 0.0))
+        patches["port_wall"] = tube(port_top, port_exit, +1)
+        patches["port_roof"] = between(port_top, stem_top, (-1.0, 0.0, 0.0))
+        patches["valve_stem"] = tube(stem_top, stem_foot, -1)
+        patches["valve_head"] = (between(rim_upper, stem_foot, (1.0, 0.0, 0.0)) + tube(rim_upper, rim_lower, -1)
+                                 + disc(rim_lower, (-1.0, 0.0, 0.0)))
+        return patches
+    # the seat: a 45 degree cone from the port (radius PORT_R, x = -SEAT)
+    # to the head (radius VALVE_R, x = 0); the valve carries the same cone,
+    # `lift` lower, so it closes on the seat at lift 0
+    if lift <= 0.0:
+        raise SystemExit("the lift must be positive (a closed valve splits the domain)")
+    seat_top, seat_head = ring(PORT_R, N_VALVE, -SEAT, VALVE_Y), ring(VALVE_R, N_VALVE, 0.0, VALVE_Y)
+    port_top = ring(PORT_R, N_VALVE, -PORT_LENGTH, VALVE_Y)
+    stem_top = ring(STEM_R, N_STEM, -PORT_LENGTH, VALVE_Y)
+    stem_foot = ring(STEM_R, N_STEM, lift - SEAT, VALVE_Y)
+    face_inner = ring(PORT_R, N_VALVE, lift - SEAT, VALVE_Y)
+    face_outer = ring(VALVE_R, N_VALVE, lift, VALVE_Y)
+    rim_lower = ring(VALVE_R, N_VALVE, lift + MARGIN, VALVE_Y)
+    patches["head"] = between(top, seat_head, (-1.0, 0.0, 0.0))
+    patches["valve_seat"] = tube(seat_top, seat_head, +1)
+    patches["port_wall"] = stack(column(PORT_R, N_VALVE, -PORT_LENGTH, -SEAT, VALVE_Y), +1)
     patches["port_roof"] = between(port_top, stem_top, (-1.0, 0.0, 0.0))
-    patches["valve_stem"] = tube(stem_top, stem_foot, -1)
-    patches["valve_head"] = (between(rim_upper, stem_foot, (1.0, 0.0, 0.0)) + tube(rim_upper, rim_lower, -1)
-                             + disc(rim_lower, (-1.0, 0.0, 0.0)))
+    patches["valve_stem"] = stack(column(STEM_R, N_STEM, -PORT_LENGTH, lift - SEAT, VALVE_Y), -1)
+    patches["valve_head"] = (between(face_inner, stem_foot, (1.0, 0.0, 0.0)) + tube(face_inner, face_outer, -1)
+                             + tube(face_outer, rim_lower, -1) + disc(rim_lower, (-1.0, 0.0, 0.0)))
     return patches
 
 
@@ -170,8 +210,9 @@ def main():
     parser.add_argument("--height", type=float, default=0.040, help="head to piston")
     parser.add_argument("--lift", type=float, default=0.008, help="head to valve head")
     parser.add_argument("--cylinder", action="store_true", help="no port and no valve")
+    parser.add_argument("--flat", action="store_true", help="a flat valve without seat (the first benchmark)")
     args = parser.parse_args()
-    patches = chamber(args.height, args.lift, not args.cylinder)
+    patches = chamber(args.height, args.lift, not args.cylinder, not args.flat)
     facets = write(args.out, patches, {})
     print(f"{args.out}: {facets} facets, volume {volume(patches):.6e} m3, patches {', '.join(patches)}")
 
