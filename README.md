@@ -181,7 +181,10 @@ The guiding targets are:
   every mesh over its range; `kofl motion check` replays a bundle from its
   files alone. Two generated test geometries so far, no valve closure
   ([docs/motion-bundle.md](docs/motion-bundle.md),
-  [gallery](docs/gallery/motion.md)).
+  [gallery](docs/gallery/motion.md)). `kofl motion transfer` (KE1) writes
+  the same conservative hand-over between any two polyhedral meshes of one
+  domain: overlap volume and centroid of every pair of cells, by clipping
+  with exact decisions, closed to round-off or refused.
 - **For agents.** One tool registry behind `kofl` and the MCP server (read
   and write roots), JSON in and out, journal and replay, an exact estimate
   before every build and approvals for large ones ([docs/tools.md](docs/tools.md)).

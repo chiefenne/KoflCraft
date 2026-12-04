@@ -712,6 +712,14 @@ pub(crate) fn motion_config() -> Value {
             "closure",
         ],
     );
+    let transfer = json!({"enum": ["layers", "polyhedral"]});
+    let radial_four = json!({"type": "array", "items": count, "minItems": 4, "maxItems": 4});
+    let alternate = |radial: &Value| {
+        input(
+            json!({"radial_cells": radial, "core_fraction": fraction}),
+            &["radial_cells", "core_fraction"],
+        )
+    };
     let law = json!({"oneOf": [
         input(json!({"kind": {"const": "crank_slider"}, "stroke": positive, "rod": positive,
                      "pin_offset": number, "tdc": number}), &["pin_offset", "tdc"]),
@@ -726,7 +734,8 @@ pub(crate) fn motion_config() -> Value {
                "rod": positive, "pin_offset": number,
                "compression_ratio": {"type": "number", "exclusiveMinimum": 1},
                "core_cells": count, "radial_cells": count, "core_fraction": fraction,
-               "axial_cells": count, "layers": layers, "motion": law, "period": positive,
+               "axial_cells": count, "layers": layers, "transfer": transfer,
+               "alternate": alternate(&count), "motion": law, "period": positive,
                "overlap": {"type": "number", "minimum": 0}, "certificate_step": positive,
                "event_step": positive, "limits": limits}),
         &[
@@ -740,6 +749,8 @@ pub(crate) fn motion_config() -> Value {
             "core_fraction",
             "axial_cells",
             "layers",
+            "transfer",
+            "alternate",
             "motion",
             "period",
             "overlap",
@@ -753,9 +764,10 @@ pub(crate) fn motion_config() -> Value {
                "port_radius": positive, "valve_radius": positive, "pipe_radius": positive,
                "port_length": positive, "head_thickness": positive, "pipe_length": positive,
                "lift_min": positive, "lift_max": positive, "core_cells": count,
-               "radial_cells": {"type": "array", "items": count, "minItems": 4, "maxItems": 4},
+               "radial_cells": radial_four,
                "core_fraction": fraction, "port_cells": count, "gap_cells": count,
-               "side_cells": count, "below_cells": count, "layers": layers, "motion": law,
+               "side_cells": count, "below_cells": count, "layers": layers,
+               "transfer": transfer, "alternate": alternate(&radial_four), "motion": law,
                "period": positive, "overlap": {"type": "number", "minimum": 0},
                "certificate_step": positive, "event_step": positive, "limits": limits}),
         &[
@@ -776,6 +788,8 @@ pub(crate) fn motion_config() -> Value {
             "side_cells",
             "below_cells",
             "layers",
+            "transfer",
+            "alternate",
             "motion",
             "period",
             "overlap",

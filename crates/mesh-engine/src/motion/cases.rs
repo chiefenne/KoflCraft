@@ -27,6 +27,35 @@ pub struct Layers {
     pub min: usize,
 }
 
+/// How the hand-over of an event is computed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferKind {
+    /// Exact overlaps of cell layers along straight columns (stage KE0).
+    #[default]
+    Layers,
+    /// Overlaps of general polyhedra (stage KE1, MOT-14).
+    Polyhedral,
+}
+
+impl TransferKind {
+    fn is_layers(&self) -> bool {
+        *self == Self::Layers
+    }
+}
+
+/// Another cross-section for every second mesh of the cycle (epochs 1, 3,
+/// ...): the walls stay the same polygons, the cells inside differ, so an
+/// event hands over between two meshes that share no interior face.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alternate<R> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radial_cells: Option<R>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_fraction: Option<f64>,
+}
+
 fn default_growth() -> f64 {
     1.5
 }
@@ -111,6 +140,12 @@ pub struct CylinderPiston {
     pub axial_cells: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Layers>,
+    /// How an event hands over; `alternate` always takes `polyhedral`.
+    #[serde(default, skip_serializing_if = "TransferKind::is_layers")]
+    pub transfer: TransferKind,
+    /// `radial_cells` and `core_fraction` of every second mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<Alternate<usize>>,
     /// The law of the piston; the crank-slider of `stroke`, `rod` and
     /// `pin_offset` with top dead centre at 0 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +208,12 @@ pub struct ValveInPipe {
     pub below_cells: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Layers>,
+    /// How an event hands over; `alternate` always takes `polyhedral`.
+    #[serde(default, skip_serializing_if = "TransferKind::is_layers")]
+    pub transfer: TransferKind,
+    /// `radial_cells` and `core_fraction` of every second mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<Alternate<[usize; 4]>>,
     /// The lift law; a table with `cubic_periodic` through twelve points
     /// of a raised cosine from `lift_min` (at 0) to `lift_max` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +259,9 @@ pub(crate) struct Case {
     pub axial_cells: Vec<usize>,
     pub layered_zone: usize,
     pub layers: Option<Layers>,
+    pub transfer: TransferKind,
+    /// `radial_cells` and `core_fraction` of the epochs 1, 3, ...
+    pub alternate: Option<(Vec<usize>, f64)>,
     pub patch_of: fn(StackFace) -> &'static str,
     /// Role of every patch, then the four lists.
     pub roles: Vec<(&'static str, PatchRole)>,
@@ -261,6 +305,8 @@ fn positive(value: f64, what: &str) -> Result<(), EngineError> {
 
 /// What both cases share.
 struct Common<'a> {
+    /// Whether `alternate` is given, and whether it changes anything.
+    alternate: Option<bool>,
     layers: &'a Option<Layers>,
     fixed_cells: Option<usize>,
     cells_name: &'a str,
@@ -273,6 +319,7 @@ struct Common<'a> {
 
 fn common(c: Common<'_>) -> Result<(), EngineError> {
     let Common {
+        alternate,
         layers,
         fixed_cells,
         cells_name,
@@ -282,6 +329,19 @@ fn common(c: Common<'_>) -> Result<(), EngineError> {
         event_step,
         limits,
     } = c;
+    match alternate {
+        Some(false) => {
+            return Err(config_error(
+                "alternate needs radial_cells or core_fraction: the cross-section of every second mesh",
+            ));
+        }
+        Some(true) if layers.is_none() => {
+            return Err(config_error(
+                "alternate needs layers: without them the cycle has one mesh and no event",
+            ));
+        }
+        _ => {}
+    }
     positive(period, "period")?;
     positive(certificate_step, "certificate_step")?;
     positive(event_step, "event_step")?;
@@ -333,6 +393,9 @@ impl MotionConfig {
         let mut config = self.clone();
         match &mut config {
             Self::CylinderPiston(c) => {
+                if c.alternate.is_some() {
+                    c.transfer = TransferKind::Polyhedral;
+                }
                 if c.layers.is_none() && c.axial_cells.is_none() {
                     c.axial_cells = Some(DEFAULT_CYLINDER_LAYERS);
                 }
@@ -346,6 +409,9 @@ impl MotionConfig {
                 }
             }
             Self::ValveInPipe(v) => {
+                if v.alternate.is_some() {
+                    v.transfer = TransferKind::Polyhedral;
+                }
                 if v.layers.is_none() && v.gap_cells.is_none() {
                     v.gap_cells = Some(DEFAULT_GAP_LAYERS);
                 }
@@ -374,6 +440,10 @@ impl MotionConfig {
         match self.resolved() {
             Self::CylinderPiston(c) => {
                 common(Common {
+                    alternate: c
+                        .alternate
+                        .as_ref()
+                        .map(|a| a.radial_cells.is_some() || a.core_fraction.is_some()),
                     layers: &c.layers,
                     fixed_cells: c.axial_cells,
                     cells_name: "axial_cells",
@@ -408,6 +478,13 @@ impl MotionConfig {
                     axial_cells: vec![c.axial_cells.unwrap_or(1)],
                     layered_zone: 0,
                     layers: c.layers,
+                    transfer: c.transfer,
+                    alternate: c.alternate.map(|a| {
+                        (
+                            vec![a.radial_cells.unwrap_or(c.radial_cells)],
+                            a.core_fraction.unwrap_or(c.core_fraction),
+                        )
+                    }),
                     patch_of: cylinder_patch,
                     roles: vec![
                         ("head", PatchRole::Wall),
@@ -426,6 +503,10 @@ impl MotionConfig {
             }
             Self::ValveInPipe(v) => {
                 common(Common {
+                    alternate: v
+                        .alternate
+                        .as_ref()
+                        .map(|a| a.radial_cells.is_some() || a.core_fraction.is_some()),
                     layers: &v.layers,
                     fixed_cells: v.gap_cells,
                     cells_name: "gap_cells",
@@ -488,6 +569,13 @@ impl MotionConfig {
                     ],
                     layered_zone: 1,
                     layers: v.layers,
+                    transfer: v.transfer,
+                    alternate: v.alternate.map(|a| {
+                        (
+                            a.radial_cells.unwrap_or(v.radial_cells).to_vec(),
+                            a.core_fraction.unwrap_or(v.core_fraction),
+                        )
+                    }),
                     patch_of: valve_patch,
                     roles: vec![
                         ("inlet", PatchRole::Inlet),
@@ -523,15 +611,21 @@ impl Case {
             .collect()
     }
 
-    /// The stack at the law value `s` with `layers` cells in the layered zone.
-    pub fn stack(&self, s: f64, layers: usize) -> RingStack {
+    /// The stack of epoch `epoch` at the law value `s` with `layers` cells
+    /// in the layered zone. The epochs 1, 3, ... have the cross-section of
+    /// `alternate` when that is given.
+    pub fn stack(&self, s: f64, layers: usize, epoch: usize) -> RingStack {
         let mut axial_cells = self.axial_cells.clone();
         axial_cells[self.layered_zone] = layers;
+        let (radial_cells, core_fraction) = match &self.alternate {
+            Some((cells, fraction)) if epoch % 2 == 1 => (cells.clone(), *fraction),
+            _ => (self.radial_cells.clone(), self.core_fraction),
+        };
         RingStack {
             radii: self.radii.clone(),
-            radial_cells: self.radial_cells.clone(),
+            radial_cells,
             core_cells: self.core_cells,
-            core_fraction: self.core_fraction,
+            core_fraction,
             stations: self.stations(s),
             axial_cells,
             active: self.active.clone(),

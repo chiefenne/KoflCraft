@@ -45,7 +45,7 @@ It reuses the machinery of the two scripts above and writes to
 
 [motion_gallery.py](motion_gallery.py) makes the page
 [Motion bundles](../../docs/gallery/motion.md) and needs no MurmelCraft:
-`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe]`
+`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe|cylinder-alternate|elbow-handover]`
 (Python 3 with `pip install numpy matplotlib h5py`). It copies the
 configurations of `examples/gallery/motion/<entry>/` into the work folder,
 runs `kofl motion build` and `kofl motion check` on each, keeps the two
@@ -58,3 +58,15 @@ the certificate against its limit). The script evaluates the motion law
 itself and stops when it differs from the check values of the bundle; when
 a mesh file lacks the weight array, it lists the point arrays the file
 holds.
+The entries `cylinder-alternate` and `elbow-handover` (the hand-over
+between two meshes that share no cell) are drawn another way: both meshes
+are cut by a plane cell by cell, a smooth field is put on the old mesh and
+taken to the new one with the overlap volumes and centroids of the
+transfer file (the second-order formula of
+[motion-bundle.md](../../docs/motion-bundle.md), section 6, evaluated by
+the script), and the lower panels show the old cells per new cell, the
+closure measures against their limit and the values after the hand-over
+against the field itself. `elbow-handover` has no input folder: it meshes
+`test-fixtures/elbow/elbow.stl` twice with `kofl mesh` and runs
+`kofl motion transfer --back`; its numbers are in
+`<work>/motion/<entry>/handover.json`.

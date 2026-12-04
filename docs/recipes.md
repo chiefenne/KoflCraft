@@ -12,7 +12,7 @@ its gallery entry.
 |---|---|---|
 | [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft | 37, 44b, 48, 71, 76 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates | 30, 57, 60, 62, 64, 70 |
-| [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report | 134, 134b, 134c, 134d |
+| [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event | 134, 134b, 134c, 134d, 136, 136b |
 
 ## All recipes by number
 
@@ -33,3 +33,5 @@ its gallery entry.
 | 134b | [Keep the layers near one thickness](recipes/motion.md#motion-layers) | [Meshes that move](recipes/motion.md) |
 | 134c | [Give your own motion law](recipes/motion.md#motion-law) | [Meshes that move](recipes/motion.md) |
 | 134d | [Read what the check says](recipes/motion.md#motion-check) | [Meshes that move](recipes/motion.md) |
+| 136 | [Hand over between two mesh files](recipes/motion.md#motion-transfer) | [Meshes that move](recipes/motion.md) |
+| 136b | [Change the whole mesh at an event](recipes/motion.md#motion-polyhedral) | [Meshes that move](recipes/motion.md) |

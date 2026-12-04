@@ -12,6 +12,7 @@ mod cases;
 mod check;
 pub mod law;
 mod measure;
+mod transfer;
 
 use std::collections::BTreeMap;
 
@@ -19,9 +20,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use build::{build, cell_count};
-pub use cases::{CylinderPiston, Layers, MotionConfig, ValveInPipe};
+pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
 pub use check::check;
 pub use law::{Interpolation, MotionLaw};
+pub use transfer::{
+    TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,
+    TRANSFER_REPORT_VERSION, TransferOptions, transfer, transfer_cells,
+};
 
 use crate::{EngineError, ErrorCode};
 
@@ -35,6 +40,9 @@ pub const INDEX_FILE: &str = "motion.json";
 pub const DEFINITIONS: &str = "docs/motion-bundle.md, section 7";
 /// The kind of an event whose transfer holds exact overlaps of cell layers.
 pub const EVENT_LAYERS: &str = "layers";
+/// The kind of an event whose transfer holds overlaps of general polyhedra
+/// (stage KE1, [`transfer`]).
+pub const EVENT_POLYHEDRAL: &str = "polyhedral";
 
 /// The root attributes of an epoch file.
 pub const ATTRIBUTE_FORMAT: &str = "koflcraft_motion_format";

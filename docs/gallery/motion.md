@@ -20,10 +20,16 @@ motion laws and colours the cut through the axis by the weight. The cells
 around the axis are not shown; they are the O-grid of the pipe template
 ([gallery 37b](block.md#pipe-ogrid)).
 
+The last two entries are about the hand-over between two meshes that share
+no cell (stage KE1, the tool `motion.transfer`); their pictures show a
+field carried from the old mesh to the new one.
+
 | # | Example | Body and law | Meshes, cells |
 |---|---|---|---|
 | 134 | [A cylinder with a piston](#cylinder-piston) | piston, crank-slider | 1 mesh, 1,560; with layers 10 meshes, 312 to 2,808 |
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
+| 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
+| 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,307 and 8,903 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -102,6 +108,88 @@ non-orthogonality 13.8°, largest aspect ratio 18.6 (the small cells
 below the stem), smallest clearance between valve head and seat 1.0 mm
 (the smallest lift). `valve-lift-table`: smallest volume ratio 0.26
 against the limit of 0.2, clearance 0.5 mm.
+
+<a id="cylinder-alternate"></a>
+## 136. A hand-over between two different meshes
+
+<img src="../figures/gallery/motion-polyhedral-event.png" alt="Top: two cuts through the axis of the cylinder at 109 degrees, the mesh before the event with 12 cell layers and the mesh after it with 18 layers and other radial lines. Both carry the same smooth field, a yellow bump right of the axis on a dark blue ground, in coarser and finer cells. A third panel shows both meshes inside a dashed frame near the piston: wide blue lines of the old mesh and thin orange lines of the new one, which cross each other and coincide on two layers. Bottom: a bar chart of the old cells a new cell takes from, 1 to 12 with the most at 4; the closure measures rows, columns and moments of all ten hand-overs between 1e-15 and 2e-14, far below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
+
+The cylinder of entry 134, but every second mesh of the cycle has another
+cross-section: `"alternate": {"radial_cells": 4, "core_fraction": 0.45}`
+beside 5 radial cells and a core of 0.6. Layers and cross-section change
+together at every event, so no cell of the old mesh is a cell of the new
+one, and no overlap is a plain slab between two layers. The hand-over is
+found by cutting every new cell against the old cells it meets
+(`"kind": "polyhedral"` in `events[]`; [motion-bundle.md, section 6](../motion-bundle.md#6-events-and-transfer-files)).
+
+```
+kofl motion build cylinder-alternate.json cylinder-alternate
+kofl motion check cylinder-alternate
+```
+
+10 meshes (312, 396, 780, 1,056, 1,872, 2,376 cells and back) and 10
+hand-overs with 1,904 to 11,424 overlaps; the build takes 4.4 s on four
+threads, against 0.3 s for the layer overlaps of entry 134. Check: rows
+and columns of every hand-over close to 2.2e-15 or better, the moments to
+1.9e-14, against the limit of 1e-10.
+
+The picture shows the event at 109°: 1,872 old and 2,376 new cells,
+11,424 overlaps, 4.8 old cells per new cell on average and at most 12. The
+script puts a smooth field on the old mesh and takes it to the new one
+with the formula of the format page, from the hand-over file alone: the
+integral of the field is the same to the last digit, and the new values
+lie within 1.2 % of the range of the field at the new centroids. That is
+the script's arithmetic, not a flow.
+
+`alternate` is a method test: it makes meshes that share nothing but
+their walls, for the solver's general hand-over. `"transfer":
+"polyhedral"` alone keeps the meshes of entry 134 and finds their layer
+overlaps again by cutting (volumes to 6e-15 of a cell, 7.5 s).
+
+<a id="elbow-handover"></a>
+## 136b. A hand-over between two meshes of an elbow
+
+<img src="../figures/gallery/motion-transfer-elbow.png" alt="Top: two cuts through the middle of an L-shaped duct, meshed with 5,307 and with 8,903 polyhedral cells, thin layers along the walls. Both carry the same smooth field, a yellow bump in the corner of the duct on a dark blue ground. A third panel shows both meshes inside a dashed frame at the inner corner: wide blue lines of the old cells and thin orange lines of the new cells cross each other without a common line except at the walls. Bottom: a bar chart of the old cells a new cell takes from, 1 to 19 with the most at 6; the closure measures there and back, rows and columns near 3e-15 and moments near 4e-13, below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
+
+`kofl motion transfer` writes the hand-over between any two mesh files of
+the same domain, without a bundle. Here: the elbow fixture, meshed twice
+with polyhedra and wall layers. From the repository root (`kofl` does not
+create the folder above an output, so `out/` is made first):
+
+```
+mkdir -p out
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-coarse --level coarse
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-medium --level medium
+kofl --check motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover
+kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover --back
+```
+
+The `--check` line prints the estimate (8,903 rows) and writes nothing.
+`out/elbow-handover/` holds `transfer.h5` (old to new), `transfer_back.h5`
+(new to old, the same overlaps bit for bit) and the report
+`transfer.json`. 54,638 overlaps, 6.1 old cells per new cell on average
+and at most 19; no cell is the same in both meshes. Closure: rows
+3.7e-15, columns 2.9e-15, moments 2.8e-13 (back 5.2e-13), and the two
+meshes have the same volume to 6.4e-15. Some cells of these meshes are
+not convex; they are handled exactly (768 and 1,497 of the tetrahedra the
+cells are made of count negative). 6.4 s on four threads.
+
+The field of the picture: integral kept to 1e-16, values within 3.3 % of
+the range of the field at the new centroids (the cells are coarse against
+the bump).
+
+Two meshes that do not bound the same domain are refused, and nothing is
+written. The same elbow as swept hexahedra (`--mesher auto`, 19,200
+cells) has no node on the two corner edges of the bend, so its cells cut
+the corners: a volume of 4.99981 against 5.
+
+```
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-hex --mesher auto
+kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-hex/foehncraft.vtkhdf out/elbow-refused
+```
+
+The second command ends with status 1 and `MOT004`: "the operator between
+the two meshes does not close: … domain volume 3.84e-5 (limit 1e-10)".
 
 What these bundles are for: FoehnCraft's reader of motion bundles and its
 hand-over between meshes are tested on them. They are method tests, not

@@ -345,6 +345,20 @@ fn part<'a, T>(v: &'a [T], start: usize, n: usize, what: &str) -> Result<&'a [T]
 /// partitions repeat must have bitwise the same coordinates and values in
 /// each.
 pub fn read_epoch(data: &[u8]) -> Result<EpochMesh, MotionFileError> {
+    read_blocked(data, true)
+}
+
+/// Read any blocked VTKHDF mesh file KoflCraft writes (`foehncraft.vtkhdf`
+/// of a mesh directory, an epoch file), for `motion.transfer`. Unlike
+/// [`read_epoch`] it takes a file whose `GlobalPointIds` leave numbers out
+/// (a mesh that does not use every point of its builder): the points are
+/// then numbered in the rising order of their ids. Cell numbers are
+/// `OriginalCellIds` in both.
+pub fn read_mesh(data: &[u8]) -> Result<EpochMesh, MotionFileError> {
+    read_blocked(data, false)
+}
+
+fn read_blocked(data: &[u8], every_point: bool) -> Result<EpochMesh, MotionFileError> {
     let h = H5::new(data)?;
     let root = h.object("/VTKHDF")?;
     if text_attribute(&h, &root, "Type")?.as_deref() != Some("PartitionedDataSetCollection") {
@@ -369,9 +383,19 @@ pub fn read_epoch(data: &[u8]) -> Result<EpochMesh, MotionFileError> {
         return fail("the partition counts of the cells' block differ in length");
     }
     let xyz = triples(&h, &format!("{g}/Points"))?;
-    let global = ids(&h, &format!("{g}/PointData/GlobalPointIds"))?;
+    let mut global = ids(&h, &format!("{g}/PointData/GlobalPointIds"))?;
     if global.len() != xyz.len() {
         return fail("GlobalPointIds and Points differ in length");
+    }
+    // the ids in use, rising: the numbers of the points when ids are left out
+    let mut used: Vec<usize> = Vec::new();
+    if !every_point {
+        used.clone_from(&global);
+        used.sort_unstable();
+        used.dedup();
+        for id in &mut global {
+            *id = used.binary_search(id).unwrap_or(usize::MAX);
+        }
     }
     let face_offsets = ids(&h, &format!("{g}/FaceOffsets"))?;
     let face_connectivity = ids(&h, &format!("{g}/FaceConnectivity"))?;
@@ -542,7 +566,14 @@ pub fn read_epoch(data: &[u8]) -> Result<EpochMesh, MotionFileError> {
             source_name: None,
             role,
         });
-        let local = ids(&h, &format!("{base}/PointData/GlobalPointIds"))?;
+        let mut local = ids(&h, &format!("{base}/PointData/GlobalPointIds"))?;
+        if !every_point {
+            for id in &mut local {
+                *id = used
+                    .binary_search(id)
+                    .map_err(|_| MotionFileError(format!("patch {name}: a point no cell uses")))?;
+            }
+        }
         let offsets = ids(&h, &format!("{base}/Polygons/Offsets"))?;
         let conn = ids(&h, &format!("{base}/Polygons/Connectivity"))?;
         for w in offsets.windows(2) {
@@ -613,6 +644,77 @@ mod tests {
             patches_from_names(&["inlet", "outlet", "walls"]),
         )
         .unwrap()
+    }
+
+    /// Keep rule (SW-18). Invariant (MOT-17): `read_mesh` reads a mesh
+    /// file whose builder kept points no cell uses (the polyhedral mesher
+    /// does), with the cells, patches and volumes of the mesh, while
+    /// `read_epoch` refuses it: a motion epoch needs every point for its
+    /// weights. A point taken by its id instead of its rank puts cells on
+    /// wrong coordinates; no other test writes such a file.
+    #[test]
+    fn a_mesh_with_unused_points_is_read_for_a_transfer() {
+        let full = column(3);
+        // the same cells with two points no cell uses, one before the
+        // others and one between them
+        let mut points = vec![Vec3::new(9.0, 9.0, 9.0)];
+        points.extend_from_slice(&full.points[..6]);
+        points.push(Vec3::new(8.0, 8.0, 8.0));
+        points.extend_from_slice(&full.points[6..]);
+        let moved = |v: usize| if v < 6 { v + 1 } else { v + 2 };
+        let mut cells = Vec::new();
+        let mut boundary = Vec::new();
+        for (c, faces) in full.cell_faces().iter().enumerate() {
+            let rings: Vec<Vec<usize>> = faces
+                .iter()
+                .map(|&(f, out)| {
+                    let mut ring: Vec<usize> = full.face(f).iter().map(|&v| moved(v)).collect();
+                    if !out {
+                        ring.reverse();
+                    }
+                    ring
+                })
+                .collect();
+            cells.push(CellFaces {
+                faces: rings,
+                zone: full.cell_zone[c],
+            });
+        }
+        for p in 0..full.patches.len() {
+            for f in full.patch_faces(p) {
+                boundary.push((full.face(f).iter().map(|&v| moved(v)).collect(), p));
+            }
+        }
+        let sparse = HandoffMesh::from_cells(
+            points,
+            cells,
+            full.zones.clone(),
+            &boundary,
+            full.patches.clone(),
+        )
+        .unwrap();
+        let mut file = Vec::new();
+        crate::vtkhdf::write_blocked_vtkhdf(&sparse, &[], 2, &mut file).unwrap();
+        assert!(read_epoch(&file).is_err());
+        let read = read_mesh(&file).unwrap().mesh;
+        assert_eq!(read.cell_count(), 3);
+        assert_eq!(read.points.len(), full.points.len());
+        assert_eq!(read.cell_volumes(), full.cell_volumes());
+        let names = |m: &HandoffMesh| -> Vec<(String, usize)> {
+            (0..m.patches.len())
+                .map(|p| (m.patches[p].name.clone(), m.patch_faces(p).len()))
+                .collect()
+        };
+        assert_eq!(names(&read), names(&full));
+        // a file with every point reads the same both ways
+        let mut file = Vec::new();
+        crate::vtkhdf::write_blocked_vtkhdf(&full, &[], 2, &mut file).unwrap();
+        let (a, b) = (
+            read_epoch(&file).unwrap().mesh,
+            read_mesh(&file).unwrap().mesh,
+        );
+        assert_eq!(a.points, b.points);
+        assert_eq!(a.cell_volumes(), b.cell_volumes());
     }
 
     fn transfer() -> Transfer {

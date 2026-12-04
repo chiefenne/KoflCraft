@@ -283,6 +283,15 @@ pub const CODES: &[Code] = &[
             "Read `failures` in the report: every failed check is one sentence with the epoch and the angle. Do not run a flow on this bundle; build it again with `motion.build`.",
         ),
     ),
+    code(
+        "MOT004",
+        "motion_transfer_open",
+        Error,
+        "The overlap operator between two meshes does not close: a cell of the new mesh meets no cell of the old one, or the overlaps do not fill the cells of both meshes to the limit. The two meshes do not fill the same domain.",
+        Some(
+            "The message holds the measures. Two meshes close to round-off only when they bound the same polyhedral domain: the same triangulation of every wall. Nothing was written; `closure` of `motion.transfer` sets the limit.",
+        ),
+    ),
 ];
 
 /// The code of a snake-case name, or `MESH003` for an unknown engine code.
@@ -397,6 +406,7 @@ mod tests {
             InvalidMotionConfig,
             InvalidMotionBundle,
             MotionCheckFailed,
+            MotionTransferOpen,
         ] {
             let name = serde_json::to_value(e).unwrap();
             let name = name.as_str().unwrap();

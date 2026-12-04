@@ -21,7 +21,7 @@ use super::law::Law;
 use super::measure::{Replay, Row, classify, closure, row_problem, weight_problems};
 use super::{
     ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION,
-    BundleIndex, INDEX_FILE, bundle_error,
+    BundleIndex, EVENT_LAYERS, EVENT_POLYHEDRAL, INDEX_FILE, bundle_error,
 };
 use crate::EngineError;
 
@@ -115,6 +115,12 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             return Err(bundle_error(format!(
                 "event {} opens or closes seals or regions, which format 0.2 reserves",
                 event.index
+            )));
+        }
+        if event.kind != EVENT_LAYERS && event.kind != EVENT_POLYHEDRAL {
+            return Err(bundle_error(format!(
+                "event {} has the kind {:?}; format 0.2 has {EVENT_LAYERS:?} and {EVENT_POLYHEDRAL:?}",
+                event.index, event.kind
             )));
         }
     }

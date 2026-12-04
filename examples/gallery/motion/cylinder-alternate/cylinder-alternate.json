@@ -1,0 +1,11 @@
+{
+  "case": "cylinder_piston",
+  "bore": 0.086,
+  "stroke": 0.086,
+  "rod": 0.148,
+  "compression_ratio": 10.0,
+  "core_cells": 6,
+  "radial_cells": 5,
+  "layers": {"spacing": 0.004, "growth": 1.5, "min": 2},
+  "alternate": {"radial_cells": 4, "core_fraction": 0.45}
+}
