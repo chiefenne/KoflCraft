@@ -21,7 +21,7 @@ number.
 |---|---|---|
 | [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), elliptic smoothing with wall sliding, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b |
 | [Polyhedral and layered meshes](gallery/polyhedral.md) | Voronoi and median-dual meshes: a box, a box STL with local sizes, an elbow polyhedral and with `--mesher auto`, the Manifold duct (by hand and from a bare STL), FoehnCraft's furnace with one and seven tubes, yielding layers, a hex core, and a pipe with a baffle, a plate and a probe made tool by tool | M1, M2, M3, 26, 30, 57, 57b, 60, 70 |
-| [Meshes that move](gallery/motion.md) | the motion bundle for FoehnCraft: the meshes of one cycle of a cylinder with a piston and of a valve in a pipe, node weights, renewed cell layers and their hand-over files; cuts through the axis coloured by the weight | KE0, KE0b (temporary numbers until the feature's pull request) |
+| [Meshes that move](gallery/motion.md) | the motion bundle for FoehnCraft: the meshes of one cycle of a cylinder with a piston and of a valve in a pipe, node weights, renewed cell layers and their hand-over files; cuts through the axis coloured by the weight | 134, 134b |
 | [README slideshow](gallery/readme-tour.md) | the Manifold duct (polyhedral core, prism layers) as still images with captions | — |
 
 ## All examples by number
@@ -45,3 +45,5 @@ number.
 | 70 | [Baffle, plate and probe in a pipe](gallery/polyhedral.md#pipe-shells) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
 | 71 | [A flat corner split into three blocks](gallery/block.md#triangle-split) | [Block-structured meshes](gallery/block.md) |
 | 71b | [A triangle and a tetrahedron as hexahedra](gallery/block.md#tri-center) | [Block-structured meshes](gallery/block.md) |
+| 134 | [A cylinder with a piston](gallery/motion.md#cylinder-piston) | [Meshes that move](gallery/motion.md) |
+| 134b | [A valve in a pipe](gallery/motion.md#valve-in-pipe) | [Meshes that move](gallery/motion.md) |

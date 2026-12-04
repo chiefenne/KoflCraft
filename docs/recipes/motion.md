@@ -8,20 +8,17 @@ the gallery page [Meshes that move](../gallery/motion.md). `kofl` is
 `target/release/kofl`, and outputs must not exist yet (IO003: delete or
 rename the old one).
 
-The recipes carry the temporary number KE0 (the stage of the engine
-plan) until the pull request of this feature gives them its number.
-
 | # | Recipe |
 |---|---|
-| KE0 | [Write and check a motion bundle](#motion-build) |
-| KE0b | [Keep the layers near one thickness](#motion-layers) |
-| KE0c | [Give your own motion law](#motion-law) |
-| KE0d | [Read what the check says](#motion-check) |
+| 134 | [Write and check a motion bundle](#motion-build) |
+| 134b | [Keep the layers near one thickness](#motion-layers) |
+| 134c | [Give your own motion law](#motion-law) |
+| 134d | [Read what the check says](#motion-check) |
 
 ---
 
 <a id="motion-build"></a>
-## KE0. Write and check a motion bundle
+## 134. Write and check a motion bundle
 
 One JSON file is the whole input; every key but `case` has a default:
 
@@ -49,7 +46,7 @@ The other case is `"case": "valve_in_pipe"` (keys `stem_radius`,
 `core_cells` is a quarter of the cells around the axis in both cases.
 
 <a id="motion-layers"></a>
-## KE0b. Keep the layers near one thickness
+## 134b. Keep the layers near one thickness
 
 With one mesh the layers between head and piston stretch by the
 compression ratio. `layers` renews the mesh instead (leave `axial_cells`
@@ -74,7 +71,7 @@ relax `limits` (`min_volume_ratio`, `max_non_orthogonality_deg`,
 `max_aspect_ratio`, `max_boundary_deviation`, `closure`).
 
 <a id="motion-law"></a>
-## KE0c. Give your own motion law
+## 134c. Give your own motion law
 
 `motion` replaces the default law of the body. A lift table over a 720°
 cycle, flat while the valve rests:
@@ -97,7 +94,7 @@ or `monotone_cubic` (never leaves the range of two neighbours). The
 table repeats after `period`; do not repeat the first point.
 
 <a id="motion-check"></a>
-## KE0d. Read what the check says
+## 134d. Read what the check says
 
 `kofl motion check DIR` reads only the files. It prints the report and
 ends with exit code 0 when everything holds:

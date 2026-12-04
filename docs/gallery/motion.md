@@ -20,14 +20,10 @@ motion laws and colours the cut through the axis by the weight. The cells
 around the axis are not shown; they are the O-grid of the pipe template
 ([gallery 37b](block.md#pipe-ogrid)).
 
-The entries carry the temporary numbers KE0 and KE0b (the stage of the
-engine plan) until the pull request of this feature gives them its
-number.
-
 | # | Example | Body and law | Meshes, cells |
 |---|---|---|---|
-| KE0 | [A cylinder with a piston](#cylinder-piston) | piston, crank-slider | 1 mesh, 1,560; with layers 10 meshes, 312 to 2,808 |
-| KE0b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
+| 134 | [A cylinder with a piston](#cylinder-piston) | piston, crank-slider | 1 mesh, 1,560; with layers 10 meshes, 312 to 2,808 |
+| 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -37,7 +33,7 @@ and the closure of every hand-over.
 ---
 
 <a id="cylinder-piston"></a>
-## KE0. A cylinder with a piston
+## 134. A cylinder with a piston
 
 <img src="../figures/gallery/motion-cylinder-piston.png" alt="Top: four cuts through the axis of a cylinder at 0, 60, 110 and 180 degrees crank angle. The head is at the top, the grey piston below moves down, and the cell layers between them, coloured from dark blue at the head (weight 0) to yellow at the piston (weight 1), grow from 2 to 18 layers. Bottom: three curves over the crank angle: the piston displacement from 0 to minus 86 mm, the cells of the mesh in use as steps from 312 to 2,808 and back, and the smallest cell volume against the stored mesh, a saw-tooth between 0.63 and 1.65 that restarts at 1 at each of the ten grey event lines." width="100%">
 
@@ -71,7 +67,7 @@ The volume of the one-mesh bundle follows the crank-slider times the
 area of the 24-sided polygon to round-off.
 
 <a id="valve-in-pipe"></a>
-## KE0b. A valve in a pipe
+## 134b. A valve in a pipe
 
 <img src="../figures/gallery/motion-valve-in-pipe.png" alt="Top: four cuts through the axis of a pipe at 0, 70, 120 and 180 degrees. A narrow port comes from the top with a grey valve stem on the axis; below the port exit a grey flat valve head moves down into the wider pipe. The cells in the port are dark blue (weight 0), the cells beside and just below the valve head are yellow (weight 1), the cells further down fade back to dark blue at the outlet, and the gap between the port exit and the valve head gains layers from 2 to 8. Bottom: three curves over the angle: the valve lift from 1 to 8 mm, the cells of the mesh in use as steps from 3,456 to 4,416 and back, and the smallest cell volume against the stored mesh, which stays between 0.5 and 1 and restarts at 1 at each of the seven grey event lines." width="100%">
 
