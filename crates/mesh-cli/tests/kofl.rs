@@ -265,10 +265,12 @@ fn estimates_match_the_built_cell_counts() {
             assert!(actual > predicted, "{actual} {predicted}");
         } else {
             // Polyhedral: cells split at reentrant edges or where they
-            // break the solver rules come after the estimate (26 on the
-            // elbow at the default level); the basis must say so.
+            // break the solver rules come after the estimate (38 on the
+            // elbow at the default level: 26 until CORE-09 made a tangled
+            // cell break the rules, the other 12 come from splitting
+            // those); the basis must say so.
             assert!(basis.contains("solver rules"), "{basis}");
-            assert_eq!(actual, predicted + 26, "{args:?}");
+            assert_eq!(actual, predicted + 38, "{args:?}");
         }
     }
     let (ok, _) = kofl_in(&dir, &["--check", "check", "m.json"]);

@@ -37,7 +37,7 @@ pub struct EstimateInput {
 const EXACT: &str = "exact";
 /// `cells_basis` of a polyhedral mesh.
 const SPLIT_BASIS: &str = "exact before cells are split at reentrant wall edges or where they \
-    break the solver rules, which needs the built layers (median dual: 26 on the elbow at the \
+    break the solver rules, which needs the built layers (median dual: 38 on the elbow at the \
     default level)";
 
 /// `cells_basis` of `kofl mesh --mesher auto`.

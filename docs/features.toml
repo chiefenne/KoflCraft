@@ -295,6 +295,27 @@ commands = []
 gaps = "Ports are kept as they are; scaffold mean ratio floor 0.05 against Gmsh's 0.26, no vertex smoothing; features by dihedral angle only; a finer wall makes the Manifold mesh 2.4 times larger and its build about 3 minutes"
 
 [[feature]]
+id = "tangled-cells"
+title = "No tangled cells: the tangle check of every written mesh and the split in the polyhedral mesher (CORE-09)"
+requirements = ["CORE-09"]
+grade = "partial"
+how = "The faces of a cell, each fanned from its node average as the solver takes it, are tested pair by pair with exact side decisions on the mesh points and an allowance of 256 rounding steps (research/tangled-cells.md). Closed forms: a cube and an L-shaped bar with flat faces are clean, also turned and shifted 40 times; the bar with two faces merged into one bent face is tangled; a fan that touches a face, or misses it by one rounding step, is not. One of the 79 tangled cells of an engine chamber mesh, as it was exported, fails the solver rules on the tangle alone. Against a reference that shares nothing with the check, the overlap of a mesh with itself (MOT-14): on that chamber mesh (33,652 cells, 2026-12-04, Linux x86_64) both name the same 79 cells, the check in 0.7 s, the reference in 46 s, where the classical rule 'every fan triangle faces the centroid' names 3,091; on the coarse elbow both named the same 4 cells before the split and name none after. With the split in the polyhedral mesher: chamber 34,050 cells (+1.2 %), chamber with a flat valve 34,242 (+0.7 %), elbow fine 14,797 (+0.2 %), Manifold coarse 59,580 (+1.0 %), each with 0 tangled cells, the same largest non-orthogonality and up to 1.1 s more build time; the chamber, the elbow and the Manifold then overlap themselves exactly (0 rows off). A mesh with a tangled cell gets no evidence and no bundle (`MESH006` with the count and a place); the evidence (format 1.2) carries `summary.tangled_cells`"
+tests = [
+  "crates/mesh-algorithms/src/tangle.rs::flat_faces_do_not_tangle_also_when_they_are_not_convex",
+  "crates/mesh-algorithms/src/tangle.rs::a_bent_face_whose_fan_cuts_through_a_neighbour_is_tangled",
+  "crates/mesh-algorithms/src/tangle.rs::touching_and_rounding_are_not_a_crossing",
+  "crates/mesh-algorithms/src/tangle.rs::a_turned_cell_with_flat_faces_is_not_tangled_by_rounding",
+  "crates/mesh-algorithms/src/duct/verify.rs::the_merge_of_two_faces_can_tangle_a_cell",
+  "crates/mesh-algorithms/src/duct/verify.rs::a_tangled_cell_fails_the_solver_rules_on_the_tangle_alone",
+  "crates/mesh-io/src/handoff.rs::a_cell_that_the_merge_tangles_is_counted",
+  "crates/mesh-engine/src/handoff.rs::a_mesh_with_a_tangled_cell_gets_no_evidence",
+  "crates/mesh-engine/tests/tangle.rs::the_elbow_mesh_hands_over_to_itself_exactly",
+  "crates/mesh-cli/tests/workflow.rs::median_dual_core_stays_available_and_valid_on_the_elbow",
+]
+commands = ["python3 tools/checks/tangled_cells.py (builds kofl, runs the tests above, meshes the elbow and the Manifold and compares the check with the self-overlap on both, then runs the regression ladder of pull requests)"]
+gaps = "Only the split is built: untangling by moving points (Garimella, Kim and Berndt 2013; Garanzha et al. 2021) and keeping the pieces of a bent face as several faces are not, and the maintainer's cards of 2026-12-04 on the mending and on refuse or warn are open. The split costs about five cells per tangled cell on the chamber. Measured on four meshes on Linux x86_64 only; the furnace, the heat exchanger, the T-junction and the Manifold with its settings were not rebuilt with the rule in the cloud, and a mesh that keeps a tangled cell after the splits is now refused where it was written before. The swept and block meshers have the check at the export and no repair (their gallery meshes of the ladder: 0 tangled). The Voronoi and hex cores were not measured. A contact without a crossing and a crossing shallower than the rounding allowance are not reported. FoehnCraft does not repeat the check. The engine chamber fixture is on the branch of stage KE2, not in this repository state; the chamber numbers were measured with it"
+
+[[feature]]
 id = "foehncraft-handoff"
 title = "FoehnCraft hand-off: MSH 4.1, single-file VTU or blocked VTKHDF, names, evidence (FC-01, FC-02, FC-04 to FC-06)"
 requirements = ["FC-01", "FC-02", "FC-04", "FC-05", "FC-06"]

@@ -14,9 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::{EngineError, ErrorCode};
 
 pub const EVIDENCE_FORMAT: &str = "koflcraft.mesh-evidence";
+/// 1.2 (2026-12-04): `summary.tangled_cells` (CORE-09), an added key.
 /// 1.1 (2026-11-24): `files` holds BLAKE3 hashes, named by `file_hash`;
 /// 1.0 had SHA-256 and no `file_hash`.
-pub const EVIDENCE_FORMAT_VERSION: &str = "1.1";
+pub const EVIDENCE_FORMAT_VERSION: &str = "1.2";
 
 /// The name of the FoehnCraft VTU in a bundle.
 pub const FOEHNCRAFT_VTU: &str = "foehncraft.vtu";
@@ -131,7 +132,27 @@ pub(crate) fn evidence_with(
             unspecified.join(", ")
         ));
     }
-    let inverted = mesh.inverted_faces();
+    let summary = mesh.summary();
+    // A tangled cell (CORE-09) is refused whatever mesher made it: it is
+    // closed and has a positive volume, so nothing downstream would name it.
+    if summary.tangled_cells > 0 {
+        let cells = mesh.tangled_cells();
+        let place = cells
+            .first()
+            .and_then(|&c| mesh.cell_volumes().get(c).map(|v| v.1))
+            .map_or(String::new(), |c| {
+                format!(", the first near ({:.6}, {:.6}, {:.6})", c.x, c.y, c.z)
+            });
+        return Err(EngineError::new(
+            ErrorCode::ValidationFailed,
+            format!(
+                "{} of {} cells are tangled (two faces of a cell pass through each other){place}; no mesh is written",
+                cells.len(),
+                summary.cells
+            ),
+        ));
+    }
+    let inverted = summary.inverted_faces;
     if inverted > 0 {
         limitations.push(format!(
             "{inverted} interior faces have S·d ≤ 0; FoehnCraft reports such a mesh as invalid"
@@ -143,7 +164,7 @@ pub(crate) fn evidence_with(
         format_version: EVIDENCE_FORMAT_VERSION,
         koflcraft_version: env!("CARGO_PKG_VERSION"),
         generator: generator.to_string(),
-        summary: mesh.summary(),
+        summary,
         patches: mesh.patches.clone(),
         file_hash: mesh_io::FILE_HASH,
         files: files.to_vec(),
@@ -152,4 +173,87 @@ pub(crate) fn evidence_with(
     };
     serde_json::to_vec_pretty(&evidence)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh_core::geometry::Vec3;
+    use mesh_io::handoff::{CellFaces, patches_from_names};
+
+    /// A bar with the arrowhead section (0,0), (1,0), (d,d), (0,1) in x
+    /// and z, and the cell around its outer corner. The hand-off merges
+    /// the two faces they share into one bent face, fanned from
+    /// (1/3, 1/2, 1/3): beyond the notch for d = 0.3 (the fan passes
+    /// through the notch faces), inside the bar for d = 0.4.
+    fn arrowhead_bar(d: f64) -> HandoffMesh {
+        let bar = [(0., 0.), (1., 0.), (d, d), (0., 1.)];
+        let around = [(-0.5, -0.5), (1., -0.5), (-0.5, 1.)];
+        let mut points: Vec<Vec3> = Vec::new();
+        for y in [0., 1.] {
+            points.extend(bar.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        for y in [0., 1.] {
+            points.extend(around.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        let inner = vec![
+            vec![0, 1, 2, 3],
+            vec![7, 6, 5, 4],
+            vec![1, 5, 6, 2],
+            vec![2, 6, 7, 3],
+            vec![0, 4, 5, 1],
+            vec![3, 7, 4, 0],
+        ];
+        let outer = vec![
+            vec![8, 9, 1, 0, 3, 10],
+            vec![13, 7, 4, 5, 12, 11],
+            vec![8, 11, 12, 9],
+            vec![9, 12, 5, 1],
+            vec![10, 3, 7, 13],
+            vec![8, 10, 13, 11],
+            vec![1, 5, 4, 0],
+            vec![0, 4, 7, 3],
+        ];
+        let boundary: Vec<(Vec<usize>, usize)> = inner[..4]
+            .iter()
+            .chain(&outer[..6])
+            .map(|ring| (ring.clone(), 0))
+            .collect();
+        let cells = [inner, outer]
+            .into_iter()
+            .map(|faces| CellFaces { faces, zone: 0 })
+            .collect();
+        HandoffMesh::from_cells(
+            points,
+            cells,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["walls"]),
+        )
+        .unwrap()
+    }
+
+    /// Keep rule (SW-18). Invariant (CORE-09): a mesh with a tangled cell
+    /// gets no evidence, whatever mesher made it, so its bundle is not
+    /// kept; the error counts the cells and names a place. The same two
+    /// cells with a notch the fan stays clear of get evidence 1.2 with
+    /// `summary.tangled_cells` 0. Breaks if a tangled cell becomes a note
+    /// under `limitations`: such a cell is closed and has a positive
+    /// volume, so no reader would refuse the file.
+    #[test]
+    fn a_mesh_with_a_tangled_cell_gets_no_evidence() {
+        let error = evidence(&arrowhead_bar(0.3), "test", &[]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ValidationFailed);
+        assert!(
+            error.message.starts_with("1 of 2 cells are tangled")
+                && error.message.contains("the first near ("),
+            "{}",
+            error.message
+        );
+        let sound = evidence(&arrowhead_bar(0.4), "test", &[]).unwrap();
+        let sound: serde_json::Value = serde_json::from_slice(&sound).unwrap();
+        assert_eq!(sound["format_version"], "1.2");
+        assert_eq!(sound["summary"]["tangled_cells"], 0);
+        assert_eq!(sound["summary"]["cells"], 2);
+    }
 }

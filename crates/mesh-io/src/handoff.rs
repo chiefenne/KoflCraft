@@ -229,6 +229,10 @@ pub struct HandoffSummary {
     pub merged_faces: usize,
     /// Interior faces with S·d ≤ 0 (see [`HandoffMesh::inverted_faces`]).
     pub inverted_faces: usize,
+    /// Cells whose shell passes through itself (see
+    /// [`HandoffMesh::tangled_cells`]). KoflCraft's own check: FoehnCraft
+    /// does not count them.
+    pub tangled_cells: usize,
     pub patches: Vec<PatchSummary>,
     pub zones: Vec<ZoneSummary>,
 }
@@ -627,6 +631,68 @@ impl HandoffMesh {
             .count()
     }
 
+    /// The tangled cells, rising: cells whose shell (every face fanned from
+    /// its node average, as FoehnCraft takes it) passes through itself
+    /// ([`mesh_algorithms::tangle`], CORE-09). Such a cell is closed and has
+    /// a positive volume, but it counts some space twice: the overlap of
+    /// two meshes no longer adds up cell by cell (`motion.transfer`).
+    pub fn tangled_cells(&self) -> Vec<usize> {
+        let cells = self.cell_face_list();
+        let measures = self.cell_measures();
+        let count = self.cell_count();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 64)
+            .min(count.div_ceil(4096).max(1));
+        let chunk = count.div_ceil(workers).max(1);
+        let (cells, measures) = (&cells, &measures);
+        let scan = move |range: std::ops::Range<usize>| {
+            let mut shell = mesh_algorithms::tangle::Shell::default();
+            let mut rings: Vec<Vec<usize>> = Vec::new();
+            let mut found = Vec::new();
+            for c in range {
+                rings.clear();
+                for (f, out) in cells.cell(c) {
+                    let mut ring = self.face(f).to_vec();
+                    if !out {
+                        ring.reverse();
+                    }
+                    rings.push(ring);
+                }
+                if mesh_algorithms::tangle::tangled(
+                    &mut shell,
+                    &self.points,
+                    rings.iter().map(Vec::as_slice),
+                    measures[c].3,
+                ) {
+                    found.push(c);
+                }
+            }
+            found
+        };
+        if workers == 1 {
+            return scan(0..count);
+        }
+        let scan = &scan;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|w| {
+                    scope.spawn(move || scan((w * chunk).min(count)..((w + 1) * chunk).min(count)))
+                })
+                .collect();
+            // a worker that panicked leaves its cells unreported: scan them here
+            handles
+                .into_iter()
+                .enumerate()
+                .flat_map(|(w, h)| {
+                    h.join().unwrap_or_else(|_| {
+                        scan((w * chunk).min(count)..((w + 1) * chunk).min(count))
+                    })
+                })
+                .collect()
+        })
+    }
+
     fn check_cells(&self) -> Result<(), HandoffError> {
         for (c, (v, closure, total, _)) in self.cell_measures().into_iter().enumerate() {
             if !(v > 0.0 && v.is_finite()) {
@@ -681,6 +747,7 @@ impl HandoffMesh {
             max_relative_closure: measures.iter().map(|m| m.1 / m.2).fold(0.0, f64::max),
             merged_faces: self.merged_faces,
             inverted_faces: self.inverted_faces(),
+            tangled_cells: self.tangled_cells().len(),
             patches,
             zones,
         }
@@ -1213,6 +1280,80 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(error.0.contains("no boundary face"), "{error}");
+    }
+
+    /// A bar with the arrowhead section (0,0), (1,0), (d,d), (0,1) in x
+    /// and z, and the cell around its outer corner: they share the bar's
+    /// two outer sides, two flat faces.
+    fn arrowhead_bar(d: f64) -> HandoffMesh {
+        let bar = [(0., 0.), (1., 0.), (d, d), (0., 1.)];
+        let around = [(-0.5, -0.5), (1., -0.5), (-0.5, 1.)];
+        let mut points: Vec<Vec3> = Vec::new();
+        for y in [0., 1.] {
+            points.extend(bar.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        for y in [0., 1.] {
+            points.extend(around.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        let inner = vec![
+            vec![0, 1, 2, 3],
+            vec![7, 6, 5, 4],
+            vec![1, 5, 6, 2],
+            vec![2, 6, 7, 3],
+            vec![0, 4, 5, 1],
+            vec![3, 7, 4, 0],
+        ];
+        let outer = vec![
+            vec![8, 9, 1, 0, 3, 10],
+            vec![13, 7, 4, 5, 12, 11],
+            vec![8, 11, 12, 9],
+            vec![9, 12, 5, 1],
+            vec![10, 3, 7, 13],
+            vec![8, 10, 13, 11],
+            vec![1, 5, 4, 0],
+            vec![0, 4, 7, 3],
+        ];
+        let boundary: Vec<(Vec<usize>, usize)> = inner[..4]
+            .iter()
+            .chain(&outer[..6])
+            .map(|ring| (ring.clone(), 0))
+            .collect();
+        let cells = [inner, outer]
+            .into_iter()
+            .map(|faces| CellFaces { faces, zone: 0 })
+            .collect();
+        HandoffMesh::from_cells(
+            points,
+            cells,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["walls"]),
+        )
+        .unwrap()
+    }
+
+    /// Keep rule (SW-18). Invariant (CORE-09): the summary counts the
+    /// cells of which two faces pass through each other, on the faces as
+    /// they are written. The bar's two outer sides become one bent face,
+    /// fanned from its node average (1/3, 1/2, 1/3): with the notch at
+    /// d = 0.3 that point lies beyond the notch and the fan passes through
+    /// both notch faces, with d = 0.4 it lies inside the bar. Either mesh
+    /// is closed and has no inverted face, so no other number of the
+    /// summary tells them apart. Breaks if the count is taken before the
+    /// merge or from the cell's own polygons.
+    #[test]
+    fn a_cell_that_the_merge_tangles_is_counted() {
+        let tangled = arrowhead_bar(0.3);
+        assert_eq!(tangled.merged_faces, 1);
+        assert_eq!(tangled.tangled_cells(), vec![0]);
+        let sound = arrowhead_bar(0.4);
+        assert_eq!(sound.tangled_cells(), Vec::<usize>::new());
+        for (mesh, count) in [(&tangled, 1), (&sound, 0)] {
+            let s = mesh.summary();
+            assert_eq!(s.tangled_cells, count);
+            assert_eq!((s.cells, s.inverted_faces), (2, 0));
+            assert!(s.max_relative_closure < 1e-15, "{}", s.max_relative_closure);
+        }
     }
 
     #[test]

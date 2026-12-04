@@ -1231,7 +1231,7 @@ No fields.
 | `MESH003` | `generation_failed` | error | Mesh generation failed. |  |
 | `MESH004` | `invalid_connectivity` | error | The mesh connectivity is inconsistent (artifact or hand-off mesh). |  |
 | `MESH005` | `digest_mismatch` | error | An artifact's stored digest does not match its content: it was changed after it was built. | Generate the artifact again. |
-| `MESH006` | `validation_failed` | error | The mesh failed validation (closure, orientation, volume or area conservation, layer collision). |  |
+| `MESH006` | `validation_failed` | error | The mesh failed validation (closure, orientation, volume or area conservation, layer collision, tangled cells). |  |
 | `MESH007` | `invalid_size_field` | error | The size field is invalid (sizes, gradation, frames, shapes) or asks for more seeds than allowed. | Keep min_size <= every source size <= max_size and gradation > 1; raise the sizes to need fewer seeds. |
 | `PATCH001` | `invalid_patch_map` | error | A patch map does not belong to its STL or does not give every facet exactly one patch (BC-06): another file's digest, another facet count, a bad index, an empty or repeated patch, or facet_patches and a map together. | Start again from `patch.init` on this STL, or pass the map that was written for it. |
 | `PATCH002` | `unknown_patch` | error | The patch map has no patch of this name. | Run `patch.list` for the names. |
