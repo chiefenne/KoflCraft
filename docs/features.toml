@@ -754,6 +754,7 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::motion_transfer_hands_over_between_two_mesh_files",
 ]
 commands = [
+  "python3 tools/checks/motion_overlap.py (one command for a machine check: builds kofl, runs the tests of the feature, the benchmark and the gallery commands, one PASS or FAIL line per step)",
   "cargo run --release -p mesh-engine --example overlap_benchmark (exact against floating-point decisions on three mesh pairs; --large for the sizes of the note)",
   "python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery cylinder-alternate elbow-handover (builds both gallery cases and carries a field across with the transfer files alone)",
 ]

@@ -496,5 +496,6 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `two_mesh_files_hand_over_and_back` in [crates/mesh-engine/tests/motion.rs](../crates/mesh-engine/tests/motion.rs)
 - `an_unknown_event_kind_is_refused` in [crates/mesh-engine/tests/motion.rs](../crates/mesh-engine/tests/motion.rs)
 - `motion_transfer_hands_over_between_two_mesh_files` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
+- `python3 tools/checks/motion_overlap.py (one command for a machine check: builds kofl, runs the tests of the feature, the benchmark and the gallery commands, one PASS or FAIL line per step)` (CI)
 - `cargo run --release -p mesh-engine --example overlap_benchmark (exact against floating-point decisions on three mesh pairs; --large for the sizes of the note)` (CI)
 - `python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery cylinder-alternate elbow-handover (builds both gallery cases and carries a field across with the transfer files alone)` (CI)

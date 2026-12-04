@@ -178,6 +178,11 @@ or over MCP); `closure` and `back` are optional:
  "back": true, "closure": 1e-10}
 ```
 
+To check the whole feature on a machine, `python3
+tools/checks/motion_overlap.py` builds `kofl`, runs its tests, the
+benchmark and the gallery commands and prints one PASS or FAIL line per
+step (logs under `target/motion-overlap-check/`).
+
 Speed: about 1,400 to 5,000 new cells per second on four threads; both
 meshes and the result are held in memory. Boundary faces have no
 hand-over yet: after it, a solver takes boundary values from its boundary
