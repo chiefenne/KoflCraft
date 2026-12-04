@@ -128,11 +128,13 @@ The meshes are `foehncraft.vtkhdf` files of `kofl mesh` or epoch files of
 a bundle.
 
 ```
-kofl --check motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover   # rows to compute, nothing written
+kofl --check motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover
 kofl motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover --back
 ```
 
-`handover/` holds `transfer.h5` (old to new), with `--back` also
+The first line prints the rows to compute and writes nothing. The folder
+above the output must exist (`mkdir -p` it; `kofl` answers `IO003` "No
+such file or directory" otherwise). `handover/` holds `transfer.h5` (old to new), with `--back` also
 `transfer_back.h5` (new to old), and the report `transfer.json`. What to
 look at in the report:
 

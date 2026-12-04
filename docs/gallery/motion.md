@@ -153,15 +153,18 @@ overlaps again by cutting (volumes to 6e-15 of a cell, 7.5 s).
 
 `kofl motion transfer` writes the hand-over between any two mesh files of
 the same domain, without a bundle. Here: the elbow fixture, meshed twice
-with polyhedra and wall layers. From the repository root:
+with polyhedra and wall layers. From the repository root (`kofl` does not
+create the folder above an output, so `out/` is made first):
 
 ```
+mkdir -p out
 kofl mesh test-fixtures/elbow/elbow.stl out/elbow-coarse --level coarse
 kofl mesh test-fixtures/elbow/elbow.stl out/elbow-medium --level medium
-kofl --check motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover   # 8,903 rows, nothing written
+kofl --check motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover
 kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover --back
 ```
 
+The `--check` line prints the estimate (8,903 rows) and writes nothing.
 `out/elbow-handover/` holds `transfer.h5` (old to new), `transfer_back.h5`
 (new to old, the same overlaps bit for bit) and the report
 `transfer.json`. 54,638 overlaps, 6.1 old cells per new cell on average
@@ -183,8 +186,10 @@ the corners: a volume of 4.99981 against 5.
 ```
 kofl mesh test-fixtures/elbow/elbow.stl out/elbow-hex --mesher auto
 kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-hex/foehncraft.vtkhdf out/elbow-refused
-# MOT004: the operator between the two meshes does not close: … domain volume 3.84e-5 (limit 1e-10)
 ```
+
+The second command ends with status 1 and `MOT004`: "the operator between
+the two meshes does not close: … domain volume 3.84e-5 (limit 1e-10)".
 
 What these bundles are for: FoehnCraft's reader of motion bundles and its
 hand-over between meshes are tested on them. They are method tests, not
