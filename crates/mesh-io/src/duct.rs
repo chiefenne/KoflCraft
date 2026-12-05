@@ -420,10 +420,24 @@ pub fn gmsh(mesh: &DuctMesh, version: GmshVersion, out: &mut dyn Write) -> io::R
 /// polyhedra as face rings, patches inlet, outlet, walls; one zone `fluid`
 /// (the regions of the partition are a construction aid, not cell zones).
 pub fn handoff(mesh: &DuctMesh) -> Result<HandoffMesh, HandoffError> {
+    handoff_zoned(mesh, None, vec!["fluid".to_string()])
+}
+
+/// [`handoff`] with a cell zone per cell (`cell_zone[c]` indexes `zones`);
+/// `None` puts every cell in `zones[0]`.
+pub fn handoff_zoned(
+    mesh: &DuctMesh,
+    cell_zone: Option<&[usize]>,
+    zones: Vec<String>,
+) -> Result<HandoffMesh, HandoffError> {
+    if cell_zone.is_some_and(|z| z.len() != mesh.cells.len()) {
+        return Err(HandoffError("one zone per cell is needed".into()));
+    }
     let cells: Vec<CellFaces> = mesh
         .cells
         .iter()
-        .map(|cell| {
+        .enumerate()
+        .map(|(c, cell)| {
             let faces: Vec<Vec<usize>> = match &cell.element {
                 Element::Tet(n) => [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
                     .iter()
@@ -439,7 +453,8 @@ pub fn handoff(mesh: &DuctMesh) -> Result<HandoffMesh, HandoffError> {
                 }
                 Element::Polyhedron(p) => p.faces.clone(),
             };
-            CellFaces { faces, zone: 0 }.outward(&mesh.points)
+            let zone = cell_zone.map_or(0, |z| z[c]);
+            CellFaces { faces, zone }.outward(&mesh.points)
         })
         .collect();
     let mut cells: Vec<CellFaces> = cells;
@@ -459,13 +474,7 @@ pub fn handoff(mesh: &DuctMesh) -> Result<HandoffMesh, HandoffError> {
     for (patch, &t) in patches.iter_mut().zip(&used) {
         patch.role = crate::handoff::PatchRole::from_name(&mesh.patches[t - 1].1);
     }
-    HandoffMesh::from_cells(
-        mesh.points.clone(),
-        cells,
-        vec!["fluid".to_string()],
-        &boundary,
-        patches,
-    )
+    HandoffMesh::from_cells(mesh.points.clone(), cells, zones, &boundary, patches)
 }
 
 /// The patch ids that have boundary faces, ascending; every one must be
