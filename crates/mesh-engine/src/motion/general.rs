@@ -15,7 +15,7 @@ use mesh_io::vtkhdf::{BLOCK_CELLS, PointField, write_blocked_vtkhdf_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::law::{Law, MotionLaw};
+use super::law::{Law, MotionInput};
 use super::transfer::operator;
 use super::weights::{MovedMesh, WeightMethod};
 use super::{
@@ -53,7 +53,7 @@ pub struct MeshBody {
     pub sliding_patches: Vec<String>,
     /// The direction the body moves in when its law grows (normalised).
     pub axis: [f64; 3],
-    pub motion: MotionLaw,
+    pub motion: MotionInput,
 }
 
 /// A mesh of the cycle and the angle it is stored at.
@@ -176,7 +176,11 @@ impl MeshCase {
         let mut bodies = Vec::new();
         let mut laws = Vec::new();
         for b in &self.bodies {
-            let law = Law::new(&b.motion, self.period)
+            let motion = b
+                .motion
+                .to_file()
+                .map_err(|e| config_error(format!("the motion of {}: {e}", b.name)))?;
+            let law = Law::new(&motion, self.period)
                 .map_err(|e| config_error(format!("the motion of {}: {e}", b.name)))?;
             let (theta, s) = law.check_values();
             bodies.push(Body {
@@ -184,7 +188,7 @@ impl MeshCase {
                 patches: b.patches.clone(),
                 sliding_patches: b.sliding_patches.clone(),
                 axis: b.axis,
-                motion: b.motion.clone(),
+                motion,
                 check: LawCheck { theta, s },
             });
             laws.push(law);
