@@ -254,7 +254,7 @@ fn a_changed_bundle_does_not_pass() {
     f.remove("transfer_000.h5");
     unreadable(&f, "missing file");
     for (what, change) in [
-        ("version", json!({"format_version": "0.3"})),
+        ("version", json!({"format_version": "0.4"})),
         ("format", json!({"format": "koflcraft.mesh-evidence"})),
         ("knots", json!({"knots": []})),
         (
@@ -284,6 +284,11 @@ fn a_changed_bundle_does_not_pass() {
         set_index(&mut f, &i);
         fails(&f, word);
     };
+    // a 0.2 index is read, but its epoch files must say 0.2 as well
+    change(
+        &|i| i["format_version"] = json!("0.2"),
+        "koflcraft_motion_format_version",
+    );
     change(
         &|i| {
             let s = i["bodies"][0]["check"]["s"][4].as_f64().unwrap();

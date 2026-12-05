@@ -550,7 +550,7 @@ pub(crate) fn write_bundle(
             ),
             "boundary faces have no transfer (/faces is reserved): after an event the solver takes boundary values from its boundary conditions".to_string(),
             "events hand over by overlaps of general polyhedra (kind `polyhedral`): closed to the limit of the certificate, not exact to the last bit".to_string(),
-            "no valve closure: a lift of zero, seals and regions are not part of format 0.2".to_string(),
+            "no valve closure: a lift of zero, seals and regions are not part of format 0.3".to_string(),
             "flow accuracy on these meshes is untested".to_string(),
         ],
     };

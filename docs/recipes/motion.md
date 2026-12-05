@@ -90,7 +90,7 @@ cycle, flat while the valve rests:
 
 `s` is the displacement along the axis of the body in metres: the lift
 for the valve (it must stay above 0, a closed valve is not part of
-format 0.2), and 0 down to minus the stroke for the piston. Kinds:
+format 0.3), and 0 down to minus the stroke for the piston. Kinds:
 `crank_slider` (`stroke`, `rod`, `pin_offset`, `tdc`), `harmonic`
 (`amplitude`, `phase`) and `table` with `linear`, `cubic_periodic`
 (smooth, two continuous derivatives, can overshoot next to a flat part)

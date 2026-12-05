@@ -42,9 +42,13 @@ pub use weights::{
 use crate::{EngineError, ErrorCode};
 
 pub const BUNDLE_FORMAT: &str = "koflcraft.motion-bundle";
-/// 0.2 (2026-12-04, stage KE0): the first version KoflCraft writes; 0.1
-/// was the draft the two programs started from.
-pub const BUNDLE_FORMAT_VERSION: &str = "0.2";
+/// 0.3 (2026-12-05, stage KE2b): the overlap volume of a pair can be
+/// negative, where a moved cell is tangled. 0.2 (2026-12-04, stage KE0):
+/// the first version KoflCraft writes; 0.1 was the draft the two programs
+/// started from.
+pub const BUNDLE_FORMAT_VERSION: &str = "0.3";
+/// The versions [`check`] reads: 0.2 is 0.3 with positive pair volumes.
+pub const READ_FORMAT_VERSIONS: [&str; 2] = ["0.2", "0.3"];
 /// The index of a bundle.
 pub const INDEX_FILE: &str = "motion.json";
 /// Where the certificate numbers are defined.
