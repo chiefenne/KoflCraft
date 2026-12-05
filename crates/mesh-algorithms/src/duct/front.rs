@@ -126,7 +126,11 @@ pub(super) fn advance(
                     direction[i] = direction[i] + tangent * (residual / tangent.dot(tangent));
                     basis.push(tangent / tangent.length());
                 } else if residual.abs() > 1e-3 {
-                    return Err(format!("incompatible sharp wall normals at vertex {i}"));
+                    let x = original[i];
+                    return Err(format!(
+                        "incompatible sharp wall normals at vertex {i} ({:.6}, {:.6}, {:.6}): more wall directions meet there than layers can follow; a finer size on the curved wall there helps",
+                        x.x, x.y, x.z
+                    ));
                 }
             }
         }
@@ -249,7 +253,7 @@ pub(super) fn advance(
                 points[v] = original[v] + direction[v] * total;
             }
             let moved = |v: usize| original[v] + direction[v] * total;
-            let folded = piece
+            let folds: Vec<&[usize; 3]> = piece
                 .faces
                 .iter()
                 .filter(|t| {
@@ -257,10 +261,15 @@ pub(super) fn advance(
                     let [p, q, r] = t.map(|v| original[v]);
                     (b - a).cross(c - a).dot((q - p).cross(r - p)) <= 0.0
                 })
-                .count();
-            if folded > 0 {
+                .collect();
+            if let Some(t) = folds.first() {
+                let at = original[t[0]];
                 return Err(format!(
-                    "{folded} facets of a patch without layers fold where the layers meet it"
+                    "{} facets of a patch without layers fold where the layers meet it (one at {:.6}, {:.6}, {:.6}); a finer size there or thinner layers help",
+                    folds.len(),
+                    at.x,
+                    at.y,
+                    at.z
                 ));
             }
         }
@@ -654,7 +663,11 @@ fn slip_patches(
                 // at its free edges: each side is a plane of its own
                 let back_to_back = facets[f].plane.normal().dot(facets[g].plane.normal())
                     < -1.0 + PORT_NORMAL_SLACK;
-                if back_to_back || patches[f] != patches[g] {
+                // a fold (a rotor interface turning round a corner of its
+                // profile) separates two pieces, each planar or gently
+                // curved, as two planes of one patch meet at an edge
+                let fold = facets[f].plane.normal().dot(facets[g].plane.normal()) < CURVED_SLIP_COS;
+                if back_to_back || fold || patches[f] != patches[g] {
                     continue;
                 }
                 let (x, y) = (root(&mut parent, f), root(&mut parent, g));

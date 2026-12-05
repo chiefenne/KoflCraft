@@ -93,6 +93,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
 | `mesher.block` | `block`: the grid algorithm, `{"kind": "variational"}` (default), `{"kind": "elliptic", "wall_sliding": true}` or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
+| `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
@@ -138,6 +139,54 @@ kofl mesh pipe.stl mesh-probe --settings probe.json
 `shell.add`, `shell.list` and `shell.remove` do the same for `shells`;
 `shell.list` with the STL as `geometry` shows the default shell sizes
 ([nonconvex-duct.md](nonconvex-duct.md#thin-shells-baffles-and-plates)).
+
+## Rotor and stator zones
+
+`zones` splits the fluid into a rotating zone and a still one, for
+FoehnCraft's moving reference frame (`[[mrf]] zone = "rotor"`) or, later,
+a sliding mesh. The rotor is a region of revolution: a meridian profile of
+(r, z) points about an axis, open to the axis at the ends that touch it.
+
+```json
+"zones": {
+  "rotors": [{ "name": "rotor", "origin": [0, 0, 0], "axis": [0, 0, 1],
+               "profile": [[0, 0.0613], [0.06, 0.0613], [0.06, 0.1053],
+                           [0.012, 0.1053], [0.012, 0.25]],
+               "size": 0.002 }],
+  "stator": "stator",
+  "interface": "internal"
+}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `rotors[].name`, `stator` | the zone names in the hand-off (`zone_names`); the stator is the rest of the fluid, `stator` by default |
+| `rotors[].origin`, `.axis` | the axis of revolution |
+| `rotors[].profile` | the meridian, (r, z) along the axis from `origin`; r = 0 only at the ends; straight pieces, no self-crossing |
+| `rotors[].size` | the cell size on the interface (default: the local size there); never coarser than the chord rule allows |
+| `interface` | `internal` (default): one mesh, the interface faces are interior faces between the zones (MRF); `patches`: the two sides stay boundaries `stator_to_rotor` and `rotor_to_stator` with role `interface` (sliding mesh) |
+
+How it is built: the interface is meshed as a surface of revolution, rings
+round the axis with the local size, and goes into the tetrahedral scaffold
+as an inner constrained surface, like a [shell](nonconvex-duct.md#thin-shells-baffles-and-plates).
+Both sides get the same cells, wall layers grow on the walls of both zones,
+and every cell is labelled by the side of the interface it lies on. In
+`internal` mode the two sides are welded, so the hand-off has one interior
+face between each pair of cells. The report's `zones` section gives the
+cells per zone, the interface faces and area of each side (they agree to
+round-off), and `frame_flux`: |S·(Ω×r)| / (|S| |Ω×r|) of the interface
+faces, 0 on an exact surface of revolution. The faces are flat polygons on
+a curved surface, so it is small but not zero (about 1e-3 on average); this
+is what FoehnCraft's MRF003 warning measures.
+
+An end of the profile that is not on the axis has to meet the boundary along
+a patch edge: the interface takes the wall's points there. A stirred tank
+whose rotor column reaches the liquid surface therefore splits the surface
+patch at the column's radius (`surface_symmetry` and
+`surface_rotor_symmetry` in the [stirred tank](applications.md#stirred-tank)).
+Zones need the median-dual core and refuse `layers.yield_on` and the layers
+of openings (`layers.openings.count` 0 when the model has inlets or outlets).
+The Gmsh viewer file (`--gmsh`) still has one volume group.
 
 ## Mesher auto
 

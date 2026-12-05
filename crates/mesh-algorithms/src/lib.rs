@@ -11,6 +11,7 @@ pub mod overlap;
 pub mod planar;
 pub mod predicates;
 pub mod remesh;
+pub mod revolved_surface;
 pub mod scaffold;
 pub mod shell_surface;
 pub mod sizing;

@@ -154,6 +154,17 @@ impl Rings {
     fn iter(&self) -> impl Iterator<Item = &[usize]> + '_ {
         (0..self.len()).map(|i| self.get(i))
     }
+    /// [`Rings::load`] with every node through `canon` (the welded twin of
+    /// a node, see [`FaceTable::canon`]).
+    fn load_mapped(&mut self, element: &Element, canon: Option<&[usize]>) {
+        self.load(element);
+        if let Some(c) = canon {
+            for v in &mut self.flat {
+                *v = c[*v];
+            }
+        }
+    }
+
     /// The faces of an element, in the order of [`Element::faces`].
     fn load(&mut self, element: &Element) {
         self.clear();
@@ -496,10 +507,22 @@ fn face_count(element: &Element) -> usize {
 /// map is split into shards by hash, built in parallel.
 pub(super) struct FaceTable {
     shards: Vec<KeyMap<Users>>,
+    /// Nodes that are welded after the build (the two sides of a rotor
+    /// interface) and their twin: the faces are keyed by the twins, so the
+    /// pieces of an interface are faces between two cells, as exported.
+    canon: Option<Vec<usize>>,
 }
 
 impl FaceTable {
+    fn canon(&self) -> Option<&[usize]> {
+        self.canon.as_deref()
+    }
+
     pub(super) fn new(cells: &[Cell]) -> Result<Self, String> {
+        Self::new_mapped(cells, None)
+    }
+
+    pub(super) fn new_mapped(cells: &[Cell], canon: Option<Vec<usize>>) -> Result<Self, String> {
         let count = threads();
         let rings: usize = cells.iter().map(|c| face_count(&c.element)).sum();
         let shards = chunked(count, 1, |shard| {
@@ -509,7 +532,7 @@ impl FaceTable {
             );
             let mut buffer = Rings::default();
             for (id, cell) in cells.iter().enumerate() {
-                buffer.load(&cell.element);
+                buffer.load_mapped(&cell.element, canon.as_deref());
                 for ring in buffer.iter() {
                     let key = FaceKey::new(ring);
                     if Self::shard_of(key.hash, count) == shard.start {
@@ -521,7 +544,7 @@ impl FaceTable {
             }
             map
         })?;
-        Ok(Self { shards })
+        Ok(Self { shards, canon })
     }
 
     fn shard_of(hash: u64, count: usize) -> usize {
@@ -543,7 +566,7 @@ impl FaceTable {
 
     /// The cells that share a face with the cell, ascending, and itself not.
     fn neighbours(&self, id: usize, element: &Element, buffer: &mut Rings) -> Vec<usize> {
-        buffer.load(element);
+        buffer.load_mapped(element, self.canon());
         let mut out: Vec<usize> = buffer
             .iter()
             .flat_map(|r| self.users(r).iter().copied())
@@ -558,7 +581,7 @@ impl FaceTable {
     /// other cells that use those faces.
     fn update(&mut self, id: usize, element: &Element, add: bool) -> Vec<usize> {
         let mut buffer = Rings::default();
-        buffer.load(element);
+        buffer.load_mapped(element, self.canon.as_deref());
         let count = self.shards.len();
         let mut others = Vec::new();
         for ring in buffer.iter() {
@@ -618,7 +641,7 @@ impl Verdict {
 
 impl Exported {
     fn evaluate(&mut self, p: &[Vec3], table: &FaceTable, id: usize, element: &Element) -> Verdict {
-        self.rings.load(element);
+        self.rings.load_mapped(element, table.canon());
         self.tagged.clear();
         self.merged.clear();
         self.across.clear();
@@ -851,8 +874,13 @@ pub(super) struct ExportedCheck {
 }
 
 impl ExportedCheck {
-    pub(super) fn new(p: &[Vec3], cells: &[Cell]) -> Result<Self, String> {
-        let table = FaceTable::new(cells)?;
+    /// `canon`: see [`FaceTable::canon`].
+    pub(super) fn new(
+        p: &[Vec3],
+        cells: &[Cell],
+        canon: Option<Vec<usize>>,
+    ) -> Result<Self, String> {
+        let table = FaceTable::new_mapped(cells, canon)?;
         let (rules, _, failing) = solver_rules_on(p, cells, &table)?;
         if crate::trace_enabled() && rules.failing_cells > 0 {
             eprintln!(
@@ -1974,7 +2002,7 @@ mod tests {
     #[test]
     fn local_recheck_matches_the_whole_mesh() {
         let (mut p, mut cells) = octahedron();
-        let mut check = ExportedCheck::new(&p, &cells).expect("check");
+        let mut check = ExportedCheck::new(&p, &cells, None).expect("check");
         let whole = |p: &[Vec3], cells: &[Cell]| -> Vec<(usize, Vec<usize>)> {
             solver_rules_and_volumes(p, cells).expect("check").2
         };

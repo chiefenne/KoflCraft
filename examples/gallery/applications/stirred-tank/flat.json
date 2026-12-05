@@ -1,0 +1,110 @@
+{
+ "size": {
+  "sources": [
+   {
+    "kind": "datum",
+    "name": "impeller",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0,
+      0,
+      0.0613
+     ],
+     "end": [
+      0,
+      0,
+      0.1053
+     ],
+     "radius": 0.06
+    },
+    "size": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "column",
+    "shape": {
+     "type": "segment",
+     "start": [
+      0,
+      0,
+      0.1053
+     ],
+     "end": [
+      0,
+      0,
+      0.25
+     ]
+    },
+    "size": 0.0012,
+    "distance": 0.013
+   },
+   {
+    "kind": "datum",
+    "name": "liquid_level",
+    "shape": {
+     "type": "plane",
+     "point": [
+      0,
+      0,
+      0.25
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    },
+    "size": 0.002,
+    "distance": 0.004
+   }
+  ]
+ },
+ "zones": {
+  "rotors": [
+   {
+    "name": "rotor",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "profile": [
+     [
+      0,
+      0.061333
+     ],
+     [
+      0.06,
+      0.061333
+     ],
+     [
+      0.06,
+      0.105333
+     ],
+     [
+      0.012,
+      0.105333
+     ],
+     [
+      0.012,
+      0.25
+     ]
+    ]
+   }
+  ]
+ },
+ "advanced": {
+  "max_relative_geometry_error": 0.01
+ },
+ "layers": {
+  "count": 3,
+  "first_height": 0.0002,
+  "growth": 1.2
+ }
+}

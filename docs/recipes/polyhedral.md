@@ -17,6 +17,7 @@ not exist yet (IO003: delete or rename the old one).
 | 62 | [Propose patches and write a FoehnCraft skeleton](#propose) |
 | 64 | [Refine where you say](#grading) |
 | 70 | [Add a baffle or a plate](#shells) |
+| 146 | [Give a rotor its own cell zone](#zones) |
 
 ---
 
@@ -113,3 +114,29 @@ A planar convex polygon; the part inside the fluid is meshed, and it may
 reach past the wall. Each shell becomes two wall patches, `<name>` and
 `<name>_back`. Optional `size` and `edge_size` set its cell size and the
 size along its free edges. Gallery [70](../gallery/polyhedral.md#pipe-shells).
+
+<a id="zones"></a>
+## 146. Give a rotor its own cell zone
+
+Add `zones` to the settings: the rotor as a meridian profile, (r, z) about
+the axis, from the axis round the impeller and back to the axis or out to
+a patch edge.
+
+```json
+{"zones": {"rotors": [{"name": "rotor", "origin": [0, 0, 0], "axis": [0, 0, 1],
+                       "profile": [[0, 0.061], [0.06, 0.061], [0.06, 0.105], [0, 0.105]]}]}}
+```
+
+```
+kofl mesh tank.stl mesh-tank --settings zones.json
+```
+
+The hand-off has the zones `stator` and `rotor` and no interface patch: the
+interface faces are interior faces, ready for `[[mrf]] zone = "rotor"` in
+FoehnCraft. `"interface": "patches"` keeps the two sides as the boundaries
+`stator_to_rotor` and `rotor_to_stator` for a sliding mesh. The report's
+`zones` section has the cells per zone and the interface area of each side.
+A profile end away from the axis must meet a patch edge of the STL (split
+the patch there). Application [A4](../applications.md#stirred-tank);
+settings in [mesh.md](../mesh.md#rotor-and-stator-zones).
+

@@ -19,6 +19,7 @@ pub mod settings;
 pub mod sizing;
 pub mod skeleton;
 pub mod surface;
+pub mod zones;
 
 use std::fmt;
 
