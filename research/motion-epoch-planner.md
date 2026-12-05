@@ -23,11 +23,32 @@ Design note of ALG-16 for stage KE2b of the engine plan (moving meshes for Foehn
 
 ## Benchmark
 
-To be filled with the measured runs (flat-valve chamber, valve lift 8 → 2 → 8 mm over 360°; piston and valve over 720°).
+Flat-valve chamber of `test-fixtures/engine-chamber/flat.stl` (bore 86 mm, valve lift 8 mm at rest), meshed by `kofl mesh` with the fixture's `settings.json` (`size.max` 0.003, `advanced.feature_angle` 2), RBF weights, default limits raised to each stored mesh, overlap 2°, `plan.step` 2°. The valve follows a harmonic law with amplitude 6 mm: lift 8 → 2 → 8 mm over 360°. Linux x86_64, four threads, release build, 2026-12-05.
+
+| | `start` (Lucchini et al. 2014) | `both_ways` (candidate) |
+|---|---|---|
+| epochs = hand-overs | 9 | 7 |
+| meshes built (kept) | 10 (9) | 12 (7) |
+| epoch lengths | 14 to 90° | 16 to 108° |
+| cells per mesh | 33,352 to 34,434 | 33,135 to 35,826 |
+| what ended the epochs | non-orthogonality 8×, end of cycle 1× | non-orthogonality 6×, end of cycle 1× |
+| worst closure (rows, columns, moments) | 4.6e-14, 5.3e-14, 2.6e-12 | 6.0e-14, 6.0e-14, 2.9e-12 |
+| `kofl motion check` | passed | passed |
+| time: plan (meshes, weights, march) | 243 s (122, 85, 37) | 353 s (167, 115, 71) |
+| time: bundle (certificate, hand-overs) | 688 s | 587 s |
+| total | 15.5 min | 15.7 min |
+
+The `both_ways` plan is the gallery entry KE2b ([picture](../docs/figures/gallery/motion-engine-planner.png): the valve lift, the epochs with the angle of each mesh, three of the meshes). Epochs of `start`: 0–68, 68–94, 94–114, 114–128, 128–152, 152–242, 242–272, 272–324, 324–360°, each mesh at the start. Epochs of `both_ways` (rest in brackets): 0–68 (0), 68–114 (96), 114–130 (114), 130–238 (162), 238–266 (238), 266–302 (284), 302–360° (322).
+
+**Reading.** Every epoch but the last ended on the non-orthogonality of a face on top of the wall layers at the valve rim, against the limit raised to the stored mesh (its worst face plus 2°): the faces there have 86 to 88° at rest, so a mesh has about 2° of slack. On this valve a mesh lives about as long backwards as forwards, so storing it ahead pays: two epochs fewer, so two hand-overs fewer for the solver (each hand-over interpolates the flow), for two more meshes in the plan. The total time is the same, because the hand-overs (about 75 s each for two meshes of 34,000 polyhedra) cost more than a mesh (10 to 14 s) and its weights (about 10 s). Five of the meshes stored ahead did not live back to the start of their epoch and were built again nearer; the guess (the back life of the last mesh, less the overlap) misses where the life changes quickly along the cycle, near the smallest lift.
+
+**Decision.** `both_ways` is the default (fewer hand-overs at the same build time; card of 2026-12-05, pending the maintainer's tap); `start` stays as an option.
+
+**The engine cycle** (piston on a crank-slider, stroke 56 mm, and the valve on a lift table, over 720°): with `size.max` 0.005 `kofl mesh` could not mesh the moved STL at single angles (42°, 54°) and at every angle from 58° to beyond 84° (the wall at the port roof by the stem could not be recovered; the same STL made fresh by `make_chamber.py` fails the same way, so it is the mesher, not the moved STL). With `size.max` 0.003 the STL at 64° meshes (33,125 cells).
 
 ## Limits
 
-- `kofl mesh` fails on the seat chamber at 13 of 23 valve lifts between 2 and 8 mm (the wall at the stem cannot be recovered; or one or two cells keep a face that points inwards). The planner steps around a failure by at most three steps, which does not cross ranges of failures as wide as 6.0 to 6.4 mm; the mesher is fixed in its own thread (decided with the maintainer on 2026-12-05). The benchmark therefore uses the flat valve.
+- `kofl mesh` fails on the seat chamber at 13 of 23 valve lifts between 2 and 8 mm (the wall at the stem cannot be recovered; or one or two cells keep a face that points inwards), and on the flat chamber with `size.max` 0.005 over a range of piston positions. The planner steps back through the whole earlier epoch, which crosses single failed angles but not a range wider than that epoch; the mesher is fixed in its own thread (decided with the maintainer on 2026-12-05). The benchmark therefore uses the flat valve.
 - The weights of two epochs are not related; the transfer maps cells, not nodes, so this is not needed.
 - A hand-over of two meshes of 34,000 polyhedra takes about 75 s on four threads: for a cycle with many events this dominates the build, not the plan.
 

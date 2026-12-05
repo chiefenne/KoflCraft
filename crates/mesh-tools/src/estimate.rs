@@ -50,6 +50,11 @@ const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built
     counted as two cells per wall triangle and layer (built: 0.76 on the elbow fixture, 2.08 on \
     Manifold); cells are also added at reentrant wall edges";
 
+/// `cells_basis` of a motion bundle built from an STL (`case` `stl`).
+const PLAN_BASIS: &str = "the cells of one mesh of the STL at its rest angle, as kofl mesh \
+    estimates it; the plan decides how many meshes the bundle holds (flat valve chamber: 7 to 9 \
+    meshes per valve cycle) and the moved STL meshes to a few hundred cells more or fewer";
+
 /// The cell count of one build call and its basis.
 pub(crate) fn cells(
     id: &str,
@@ -85,7 +90,12 @@ pub(crate) fn cells(
             };
             duct::cell_count(&p.stl, &p.map, &p.resolved.partition)?
         }
-        "motion.build" => crate::motion::cells(input, ctx)?,
+        "motion.build" => {
+            if input["config"]["case"] == "stl" {
+                basis = PLAN_BASIS;
+            }
+            crate::motion::cells(input, ctx)?
+        }
         "motion.transfer" => crate::motion::transfer_cells(input, ctx)?,
         "journal.replay" => {
             let (n, b) = replay_cells(input, ctx)?;

@@ -1,0 +1,9 @@
+{
+  "case": "stl",
+  "geometry": "flat.stl",
+  "settings": "settings.json",
+  "rest": 0,
+  "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+              "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.006, "phase": 0}}],
+  "plan": {"step": 2}
+}

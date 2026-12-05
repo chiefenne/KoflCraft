@@ -31,8 +31,8 @@ use mesh_geometry::{StlOptions, import_closed_stl};
 use super::Body;
 use super::measure::PatchKind;
 use super::weights::AXIS_IN_WALL;
-use crate::patches::PatchMap;
 use crate::EngineError;
+use crate::patches::PatchMap;
 
 fn invalid(message: impl std::fmt::Display) -> EngineError {
     super::config_error(message)
@@ -62,7 +62,11 @@ fn kinds(
     let mut listed: BTreeMap<&str, PatchKind> = BTreeMap::new();
     let mut entries: Vec<(&str, PatchKind)> = Vec::new();
     for (b, body) in bodies.iter().enumerate() {
-        entries.extend(body.patches.iter().map(|p| (p.as_str(), PatchKind::Rigid(b))));
+        entries.extend(
+            body.patches
+                .iter()
+                .map(|p| (p.as_str(), PatchKind::Rigid(b))),
+        );
         entries.extend(
             body.sliding_patches
                 .iter()
@@ -133,7 +137,12 @@ impl StlMotion {
         let facet_kind: Vec<PatchKind> = map
             .facet_patch
             .iter()
-            .map(|&p| kinds.get(p).copied().ok_or_else(|| invalid("a facet names no patch")))
+            .map(|&p| {
+                kinds
+                    .get(p)
+                    .copied()
+                    .ok_or_else(|| invalid("a facet names no patch"))
+            })
             .collect::<Result<_, _>>()?;
         let normals: Vec<Vec3> = facets
             .iter()
@@ -158,17 +167,22 @@ impl StlMotion {
             let axis = axes[b];
             let mut hold = vec![Hold::Free; corners.len()];
             for (c, faces) in around.iter().enumerate() {
-                hold[c] = corner_hold(b, faces, &facet_kind, &normals, axis)
-                    .map_err(|e| invalid(format!("{} at ({:.6}, {:.6}, {:.6}) m: {e}", body.name, corners[c].x, corners[c].y, corners[c].z)))?;
+                hold[c] = corner_hold(b, faces, &facet_kind, &normals, axis).map_err(|e| {
+                    invalid(format!(
+                        "{} at ({:.6}, {:.6}, {:.6}) m: {e}",
+                        body.name, corners[c].x, corners[c].y, corners[c].z
+                    ))
+                })?;
             }
-            let w = stretch(&hold, &facets, &corners, axis).map_err(|e| {
-                invalid(format!("the sliding walls of {}: {e}", body.name))
-            })?;
+            let w = stretch(&hold, &facets, &corners, axis)
+                .map_err(|e| invalid(format!("the sliding walls of {}: {e}", body.name)))?;
             // a facet whose corners move apart must contain the axis
             for (f, t) in facets.iter().enumerate() {
-                let (lo, hi) = t.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &c| {
-                    (lo.min(w[c]), hi.max(w[c]))
-                });
+                let (lo, hi) = t
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &c| {
+                        (lo.min(w[c]), hi.max(w[c]))
+                    });
                 if hi > lo && normals[f].dot(axis).abs() > AXIS_IN_WALL {
                     let name = &map.patches[map.facet_patch[f]].name;
                     let at = corners[t[0]];
@@ -285,7 +299,10 @@ fn corner_hold(
     }
     Ok(match (rigid, held_sliding) {
         (Some(r), Some(h)) if r != h => {
-            return Err("the corner lies on a rigid patch and on a sliding wall that hold it apart".to_string());
+            return Err(
+                "the corner lies on a rigid patch and on a sliding wall that hold it apart"
+                    .to_string(),
+            );
         }
         (Some(r), _) => Hold::At(r),
         (None, Some(h)) => Hold::At(h),
@@ -296,7 +313,12 @@ fn corner_hold(
 
 /// The weights of the free corners: per connected piece, linear along the
 /// axis between the held corners at 0 and those at 1 around it.
-fn stretch(hold: &[Hold], facets: &[[usize; 3]], corners: &[Vec3], axis: Vec3) -> Result<Vec<f64>, String> {
+fn stretch(
+    hold: &[Hold],
+    facets: &[[usize; 3]],
+    corners: &[Vec3],
+    axis: Vec3,
+) -> Result<Vec<f64>, String> {
     let n = hold.len();
     let mut w: Vec<f64> = hold
         .iter()
@@ -350,7 +372,9 @@ fn stretch(hold: &[Hold], facets: &[[usize; 3]], corners: &[Vec3], axis: Vec3) -
         count += 1;
         let range = |v: &[f64]| {
             v.iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| (a.min(t), b.max(t)))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
+                    (a.min(t), b.max(t))
+                })
         };
         let (l0, l1) = range(&low);
         let (h0, h1) = range(&high);

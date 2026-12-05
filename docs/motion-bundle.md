@@ -597,7 +597,7 @@ mesh files (above): certificate, polyhedral hand-overs, index.
 | `rest` | 0 | the angle the STL shows; the cycle starts here |
 | `bodies`, `sliding_patches`, `fixed_patches`, `weights`, `period`, `overlap`, `certificate_step`, `limits` | as for mesh files | |
 | `plan.step` | 1 | the step of the march, degrees: an epoch ends on `rest` plus a multiple of it |
-| `plan.placement` | `start` | where a mesh sits in its epoch: `start` (at the start, it serves forward) or `both_ways` (ahead of the start, so it also serves the angles before it) |
+| `plan.placement` | `both_ways` | where a mesh sits in its epoch: `both_ways` (ahead of the start by what the last mesh lived backwards, so it serves the angles before it too; when it does not reach back to the start, it is built again nearer, then at the start) or `start` (at the start, it serves forward: the classic sequence). On the flat valve chamber `both_ways` gave 7 epochs from 12 meshes, `start` 9 epochs from 10 meshes, in the same time |
 | `plan.max_epoch` | none | the longest epoch, degrees |
 | `plan.max_meshes` | 100 | the most meshes the plan may build, also those it does not keep |
 | `plan.epochs` | none | a plan made before: `rest` and `start` of every epoch. The planner then meshes the STL at these angles and does not search. The index holds the plan of every build here, so its `generator.config` builds the same epochs again |
@@ -616,16 +616,24 @@ refused.
 
 **Where `kofl mesh` cannot mesh.** When the STL at the start of an epoch
 does not mesh, or its mesh breaks a limit within the overlap before it,
-the earlier epoch ends one step sooner and the next mesh is made there (at
-most three steps).
+the earlier epoch ends one step sooner and the next mesh is made there,
+step by step back to the start of the earlier epoch. `kofl mesh` fails at
+single angles a few steps apart, so one or two steps are usually enough;
+where it fails over a whole range of angles the build stops (`MOT001`)
+and names the first angle and the folder of its STL. Then mesh that STL
+with other settings (a smaller `size.max` helped on the engine chamber)
+and give those settings.
 
-**The work directory.** Beside the bundle, `<bundle>-plan/` holds every
+**The work directory.** Beside the bundle, `<bundle>-plan/` (or the
+directory of `work`, `kofl motion build CONFIG BUNDLE --work DIR`) holds every
 mesh the planner made: `mesh_<n>/geometry.stl` and its patch map (the STL
 moved to that angle) and `mesh_<n>/mesh/` (the output of `kofl mesh`, to
 look at in ParaView or MurmelCraft), and `plan.json`: per mesh its angle,
 its cells, the seconds of meshing and weights, the epoch it serves and the
 limit that ended it, or why it was not kept. The result of the tool holds
-the same under `plan`.
+the same under `plan`. The work directory must be new: when a build
+fails, its meshes stay there to look at; remove the directory before the
+next build or name another.
 
 ### The hand-over between two mesh files
 

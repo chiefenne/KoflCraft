@@ -66,7 +66,10 @@ fn stl_input(
     if map.source_sha256 != digest {
         return Err(Diagnostic::new(
             "invalid_patch_map",
-            format!("{from} belongs to another STL than {} (source_sha256)", case.geometry),
+            format!(
+                "{from} belongs to another STL than {} (source_sha256)",
+                case.geometry
+            ),
         )
         .with_path(&from));
     }
@@ -100,6 +103,15 @@ fn build_stl(case: &motion::StlCase, i: &BuildInput, ctx: &Context) -> Run {
             format!("{} exists: the bundle goes into a new directory", i.output),
         )
         .with_path(&i.output));
+    }
+    if ctx.resolve(&work).exists() {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "{work} exists: the moved STLs and meshes of the plan go into a new directory; remove it or name another with `work` (kofl motion build ... --work DIR)"
+            ),
+        )
+        .with_path(&work));
     }
     {
         let (dir, name) = ctx.target(&work)?;
@@ -139,12 +151,14 @@ fn build_stl(case: &motion::StlCase, i: &BuildInput, ctx: &Context) -> Run {
         "bundle": i.output,
         "plan": result["plan"].clone(),
     });
-    let mut text = serde_json::to_vec_pretty(&plan).map_err(|e| Diagnostic::new("serialization_failed", e))?;
+    let mut text =
+        serde_json::to_vec_pretty(&plan).map_err(|e| Diagnostic::new("serialization_failed", e))?;
     text.push(b'\n');
     let plan_file = format!("{work}/plan.json");
     let (dir, name) = ctx.target(&plan_file)?;
-    dir.write_new(&name, &text)
-        .map_err(|e| Diagnostic::new("io_error", format!("{plan_file}: {e}")).with_path(&plan_file))?;
+    dir.write_new(&name, &text).map_err(|e| {
+        Diagnostic::new("io_error", format!("{plan_file}: {e}")).with_path(&plan_file)
+    })?;
     result["work"] = json!(work);
     result["plan_file"] = json!(plan_file);
     Ok(result)
@@ -236,6 +250,8 @@ pub(crate) fn cells(input: Value, ctx: &Context) -> Result<usize, Diagnostic> {
 /// `kofl mesh` estimates it (the number of epochs comes from the plan).
 pub(crate) fn stl_cells(case: &motion::StlCase, ctx: &Context) -> Result<usize, Diagnostic> {
     case.check()?;
+    // the planner's own words on the patch map before those of kofl mesh
+    stl_input(case, ctx)?;
     let input: crate::build::BuildInput = decode(json!({
         "geometry": case.geometry, "output": "estimate", "patches": case.patches,
         "settings": case.settings,

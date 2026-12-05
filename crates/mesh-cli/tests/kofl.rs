@@ -1305,6 +1305,178 @@ fn motion_tools_build_and_check_a_bundle() {
     let _ = std::fs::remove_dir_all(again);
 }
 
+/// The cylinder of the engine chamber fixture, a coarse `kofl mesh`
+/// setting and a piston on a crank-slider stored at bottom dead centre:
+/// the `case` `stl` of the command-line tests, with `plan` as given.
+fn piston_plan(dir: &std::path::Path, plan: &str) {
+    std::fs::write(
+        dir.join("cylinder.stl"),
+        include_bytes!("../../../test-fixtures/engine-chamber/cylinder.stl"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("cylinder.patches.json"),
+        include_bytes!("../../../test-fixtures/engine-chamber/cylinder.patches.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("coarse.json"),
+        r#"{"size": {"max": 0.01}, "advanced": {"feature_angle": 2}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("plan.json"),
+        format!(
+            r#"{{"case": "stl", "geometry": "cylinder.stl", "settings": "coarse.json", "rest": 180,
+                "bodies": [{{"name": "piston", "patches": ["piston"], "sliding_patches": ["liner"],
+                            "axis": [-1, 0, 0],
+                            "motion": {{"kind": "crank_slider", "stroke": 0.03, "rod": 0.1}}}}],
+                "plan": {plan}}}"#
+        ),
+    )
+    .unwrap();
+}
+
+/// Keep rule (SW-18). Invariant (MOT-21, AG-15): `kofl motion build` with
+/// `case` `stl` names both directories it would write before it runs
+/// (`--check`: the bundle and `<bundle>-plan`, or the directory of
+/// `--work`), says that its estimate is the cells of one mesh, and refuses
+/// without writing an STL without its patch map, a patch map of another
+/// STL and a work directory that exists. A `--work` flag that does not
+/// reach the tool, effects without the work directory or an estimate
+/// called exact break it. The planning itself is in
+/// `mesh-engine/tests/motion_plan.rs` and in the full run below.
+#[test]
+fn motion_build_from_an_stl_names_its_work_and_refuses_bad_input() {
+    let dir = fresh("motion-stl");
+    piston_plan(&dir, r#"{"step": 10}"#);
+    let (ok, estimate) = kofl_in(&dir, &["--check", "motion", "build", "plan.json", "p"]);
+    assert!(ok, "{estimate}");
+    assert!(
+        estimate["cells_basis"]
+            .as_str()
+            .unwrap()
+            .starts_with("the cells of one mesh of the STL"),
+        "{estimate}"
+    );
+    assert_eq!(estimate["files"], serde_json::json!(["p", "p-plan"]));
+    let (ok, estimate) = kofl_in(
+        &dir,
+        &[
+            "--check",
+            "motion",
+            "build",
+            "plan.json",
+            "p",
+            "--work",
+            "w",
+        ],
+    );
+    assert!(ok, "{estimate}");
+    assert_eq!(estimate["files"], serde_json::json!(["p", "w"]));
+    assert!(!dir.join("p").exists() && !dir.join("p-plan").exists());
+
+    // a work directory that exists is not reused
+    std::fs::create_dir(dir.join("p-plan")).unwrap();
+    let plan: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("plan.json")).unwrap()).unwrap();
+    let call = |name: &str, config: &Value| {
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::json!({"config": config, "output": name}).to_string(),
+        )
+        .unwrap();
+        let input = format!("{name}.json");
+        kofl_in(&dir, &["call", "motion.build", "--input", &input])
+    };
+    let refused = |envelope: &Value, name: &str, words: &str| {
+        let diagnostic = &envelope["diagnostics"][0];
+        assert_eq!(diagnostic["name"], name, "{envelope}");
+        assert!(
+            diagnostic["message"].as_str().unwrap().contains(words),
+            "{envelope}"
+        );
+    };
+    let (ok, envelope) = call("p", &plan);
+    assert!(!ok);
+    refused(&envelope, "invalid_arguments", "p-plan exists");
+
+    // an STL without its patch map, and a patch map of another STL
+    let stl = std::fs::read_to_string(dir.join("cylinder.stl")).unwrap();
+    std::fs::write(dir.join("bare.stl"), &stl).unwrap();
+    let mut bare = plan.clone();
+    bare["geometry"] = Value::from("bare.stl");
+    let (ok, envelope) = call("q", &bare);
+    assert!(!ok);
+    refused(
+        &envelope,
+        "invalid_patch_map",
+        "no patch map beside the STL",
+    );
+    std::fs::write(
+        dir.join("other.stl"),
+        stl.replacen("solid chamber", "solid other", 1),
+    )
+    .unwrap();
+    let mut other = plan.clone();
+    other["geometry"] = Value::from("other.stl");
+    other["patches"] = Value::from("cylinder.patches.json");
+    let (ok, envelope) = call("r", &other);
+    assert!(!ok);
+    refused(&envelope, "invalid_patch_map", "belongs to another STL");
+    for name in ["p", "q", "q-plan", "r", "r-plan"] {
+        assert!(!dir.join(name).exists(), "{name} was written");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Keep rule (SW-18). Invariant (MOT-21, MOT-22): a plan given as
+/// `plan.epochs` is built through the command line: `kofl mesh` meshes the
+/// moved STL at both rest angles, the work directory holds each moved STL
+/// with its patch map and mesh and `plan.json`, and the bundle replays
+/// with `kofl motion check`. About 10 seconds in a release build, two
+/// minutes in a debug build (two meshes, two polyhedral hand-overs).
+#[test]
+fn motion_build_meshes_a_planned_stl_and_checks() {
+    let dir = fresh("motion-stl-full");
+    piston_plan(
+        &dir,
+        r#"{"epochs": [{"rest": 180, "start": 180}, {"rest": 360, "start": 300}]}"#,
+    );
+    let (ok, built) = kofl_in(&dir, &["motion", "build", "plan.json", "p", "--work", "w"]);
+    assert!(ok, "{built}");
+    assert_eq!(built["case"], "stl");
+    assert_eq!(built["plan_file"], "w/plan.json");
+    let epochs = built["plan"]["epochs"].as_array().unwrap();
+    assert_eq!(epochs.len(), 2);
+    assert_eq!(built["plan"]["meshes_built"], 2);
+    for k in 0..2 {
+        for file in [
+            "geometry.stl",
+            "geometry.patches.json",
+            "mesh/foehncraft.vtkhdf",
+        ] {
+            assert!(
+                dir.join(format!("w/mesh_00{k}/{file}")).is_file(),
+                "{k} {file}"
+            );
+        }
+    }
+    let plan: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("w/plan.json")).unwrap()).unwrap();
+    assert_eq!(plan["format"], "koflcraft.motion-plan");
+    for event in built["events"].as_array().unwrap() {
+        assert!(
+            event["closure"]["rows"].as_f64().unwrap() < 1e-12,
+            "{event}"
+        );
+    }
+    let (ok, checked) = kofl_in(&dir, &["motion", "check", "p"]);
+    assert!(ok, "{checked}");
+    assert_eq!(checked["passed"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Keep rule (SW-18). Invariant (MOT-17, AG-12, AG-15): the hand-over
 /// between two mesh files is written through the command line alone:
 /// `--check` gives the cell count of the new mesh as an exact estimate and

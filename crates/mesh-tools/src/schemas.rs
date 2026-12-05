@@ -798,5 +798,67 @@ pub(crate) fn motion_config() -> Value {
             "limits",
         ],
     );
-    json!({"oneOf": [cylinder, valve]})
+    let names = json!({"type": "array", "items": {"type": "string"}});
+    let axis = json!({"type": "array", "items": number, "minItems": 3, "maxItems": 3});
+    let body = input(
+        json!({"name": {"type": "string"}, "patches": names, "sliding_patches": names,
+               "axis": axis, "motion": law}),
+        &["sliding_patches"],
+    );
+    let bodies = json!({"type": "array", "items": body, "minItems": 1});
+    let weights = json!({"oneOf": [
+        input(json!({"method": {"const": "rbf"}, "centres": count,
+                     "support": positive}), &["centres", "support"]),
+        input(json!({"method": {"const": "harmonic"}}), &[]),
+        input(json!({"method": {"const": "graded"}, "exponent": positive}), &["exponent"]),
+        input(json!({"method": {"const": "biharmonic"}}), &[]),
+        input(json!({"method": {"const": "idw"}, "near": positive}), &["near"]),
+    ]});
+    let mesh = input(
+        json!({"case": {"const": "mesh"},
+               "meshes": {"type": "array", "minItems": 1, "items": input(
+                   json!({"mesh": {"type": "string"}, "rest": number}), &[])},
+               "bodies": bodies, "sliding_patches": names, "fixed_patches": names,
+               "weights": weights, "period": positive,
+               "overlap": {"type": "number", "minimum": 0}, "certificate_step": positive,
+               "limits": limits}),
+        &[
+            "sliding_patches",
+            "fixed_patches",
+            "weights",
+            "period",
+            "overlap",
+            "certificate_step",
+            "limits",
+        ],
+    );
+    let epoch = input(json!({"rest": number, "start": number}), &[]);
+    let plan = input(
+        json!({"step": positive, "placement": {"enum": ["both_ways", "start"]},
+               "max_epoch": positive, "max_meshes": count,
+               "epochs": {"type": "array", "minItems": 1, "items": epoch}}),
+        &["step", "placement", "max_epoch", "max_meshes", "epochs"],
+    );
+    let stl = input(
+        json!({"case": {"const": "stl"}, "geometry": {"type": "string"},
+               "patches": {"type": "string"}, "settings": {"type": "string"},
+               "rest": number, "bodies": bodies, "sliding_patches": names,
+               "fixed_patches": names, "weights": weights, "period": positive,
+               "overlap": {"type": "number", "minimum": 0}, "certificate_step": positive,
+               "limits": limits, "plan": plan}),
+        &[
+            "patches",
+            "settings",
+            "rest",
+            "sliding_patches",
+            "fixed_patches",
+            "weights",
+            "period",
+            "overlap",
+            "certificate_step",
+            "limits",
+            "plan",
+        ],
+    );
+    json!({"oneOf": [cylinder, valve, mesh, stl]})
 }

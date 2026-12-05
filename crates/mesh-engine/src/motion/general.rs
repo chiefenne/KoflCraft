@@ -300,8 +300,8 @@ pub fn build_mesh(
         });
     }
     let first = epochs.first().map(|e| e.moved.mesh());
-    let config = serde_json::to_value(super::MotionConfig::Mesh(case.resolved(first)))
-        .map_err(serial)?;
+    let config =
+        serde_json::to_value(super::MotionConfig::Mesh(case.resolved(first))).map_err(serial)?;
     let common = Common {
         period: case.period,
         overlap: case.overlap,
@@ -475,7 +475,10 @@ pub(crate) fn write_bundle(
     for (k, e) in epochs.iter().enumerate() {
         let metadata = [
             ("koflcraft_version", env!("CARGO_PKG_VERSION").to_string()),
-            ("koflcraft_algorithm", format!("motion.build {case_name} case")),
+            (
+                "koflcraft_algorithm",
+                format!("motion.build {case_name} case"),
+            ),
             (ATTRIBUTE_FORMAT, BUNDLE_FORMAT.to_string()),
             (ATTRIBUTE_VERSION, BUNDLE_FORMAT_VERSION.to_string()),
             (ATTRIBUTE_EPOCH, k.to_string()),

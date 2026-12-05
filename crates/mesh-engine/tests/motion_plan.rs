@@ -136,8 +136,14 @@ fn volume(stl: &[u8]) -> f64 {
 #[test]
 fn the_stl_moves_its_body_and_stretches_its_sliding_wall() {
     let (bytes, map) = prism(&square(), 1.0, &[0.5], 1.0);
-    let m = StlMotion::new(&bytes, &map, &bodies(0.2), &["liner".into()], &["head".into()])
-        .unwrap();
+    let m = StlMotion::new(
+        &bytes,
+        &map,
+        &bodies(0.2),
+        &["liner".into()],
+        &["head".into()],
+    )
+    .unwrap();
     let (same, same_map) = m.write(&[0.0]);
     assert_eq!(corners(&same), corners(&bytes));
     assert_eq!(same_map.facet_patch, map.facet_patch);
@@ -169,12 +175,19 @@ fn the_stl_moves_its_body_and_stretches_its_sliding_wall() {
 fn a_wall_that_would_leave_its_surface_is_refused() {
     // a frustum: the side walls lean, the axis leaves them
     let (bytes, map) = prism(&square(), 1.0, &[], 0.8);
-    let error = StlMotion::new(&bytes, &map, &bodies(0.2), &["liner".into()], &["head".into()])
-        .unwrap_err();
+    let error = StlMotion::new(
+        &bytes,
+        &map,
+        &bodies(0.2),
+        &["liner".into()],
+        &["head".into()],
+    )
+    .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidMotionConfig, "{error}");
     // the rim of the piston lies on the piston and on a wall that cannot slide
     assert!(
-        error.message.starts_with("piston at (1.000000,") && error.message.contains("hold it apart"),
+        error.message.starts_with("piston at (1.000000,")
+            && error.message.contains("hold it apart"),
         "{error}"
     );
     let (bytes, map) = prism(&square(), 1.0, &[], 1.0);
@@ -186,7 +199,10 @@ fn a_wall_that_would_leave_its_surface_is_refused() {
         &["head".into()],
     )
     .unwrap_err();
-    assert!(error.message.contains("more than one patch list"), "{error}");
+    assert!(
+        error.message.contains("more than one patch list"),
+        "{error}"
+    );
     let error = StlMotion::new(&bytes, &map, &bodies(0.2), &[], &["head".into()]).unwrap_err();
     assert!(error.message.contains("none of the patch lists"), "{error}");
 }
@@ -375,9 +391,14 @@ fn an_angle_the_mesher_fails_at_moves_the_event_back() {
     let first_end = clean["plan"]["epochs"][0]["end"].as_f64().unwrap();
     let law = |theta: f64| -0.015 * (1.0 - (theta.to_radians()).cos());
     let bad = 0.0396 + law(first_end);
-    let (report, files) = plan("fail-b", piston_case("start"), &|h| (h - bad).abs() < 1e-9).unwrap();
+    let (report, files) =
+        plan("fail-b", piston_case("start"), &|h| (h - bad).abs() < 1e-9).unwrap();
     let meshes = report["plan"]["meshes"].as_array().unwrap();
-    assert!(meshes.iter().any(|m| m.get("failed").is_some()), "{}", report["plan"]);
+    assert!(
+        meshes.iter().any(|m| m.get("failed").is_some()),
+        "{}",
+        report["plan"]
+    );
     let end = report["plan"]["epochs"][0]["end"].as_f64().unwrap();
     assert_eq!(end, first_end - 5.0);
     assert_eq!(check(&files)["passed"], true);

@@ -43,9 +43,6 @@ const MAX_MESHES: usize = 400;
 /// How often a mesh stored ahead (`both_ways`) is built again nearer
 /// before the planner stores the mesh at the start of its epoch.
 const RETRIES: usize = 2;
-/// How often an event is moved back by one step when the new mesh does
-/// not reach back over the overlap.
-const RETREATS: usize = 3;
 
 fn default_period() -> f64 {
     360.0
@@ -68,9 +65,10 @@ fn default_max_meshes() -> usize {
 #[serde(rename_all = "snake_case")]
 pub enum Placement {
     /// At the start of its epoch; it serves forward.
-    #[default]
     Start,
-    /// Ahead of the start, so that it serves both ways.
+    /// Ahead of the start, so that it serves both ways (the default:
+    /// fewer epochs, so fewer hand-overs, at about the same build time).
+    #[default]
     BothWays,
 }
 
@@ -188,7 +186,9 @@ impl StlCase {
             return Err(config_error("rest must be a number"));
         }
         if self.plan.step > self.period / 4.0 {
-            return Err(config_error("plan.step must be at most a quarter of the period"));
+            return Err(config_error(
+                "plan.step must be at most a quarter of the period",
+            ));
         }
         if !(self.overlap.is_finite() && self.overlap >= 0.0 && self.overlap < self.period / 4.0) {
             return Err(config_error(
@@ -353,7 +353,8 @@ impl Planner<'_, '_> {
             Ok(made) => made,
             Err(why) => {
                 self.seconds.mesh += clock.elapsed().as_secs_f64();
-                self.rows.push(json!({"mesh": index, "theta": theta, "failed": why}));
+                self.rows
+                    .push(json!({"mesh": index, "theta": theta, "failed": why}));
                 return Ok(Err(why));
             }
         };
@@ -376,7 +377,10 @@ impl Planner<'_, '_> {
             &self.case.weights,
         )
         .map_err(|e| {
-            EngineError::new(e.code, format!("the mesh at theta = {theta}: {}", e.message))
+            EngineError::new(
+                e.code,
+                format!("the mesh at theta = {theta}: {}", e.message),
+            )
         })?;
         let weights_seconds = clock.elapsed().as_secs_f64();
         self.seconds.mesh += mesh_seconds;
@@ -501,7 +505,11 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
                 // epoch ends a step earlier, if it can
                 let made = p.mesh_at(start)?;
                 let trouble = match made {
-                    Err(why) => Some((start, format!("kofl mesh could not mesh the STL there: {why}"), None)),
+                    Err(why) => Some((
+                        start,
+                        format!("kofl mesh could not mesh the STL there: {why}"),
+                        None,
+                    )),
                     Ok(mut c) => {
                         let back = p.march(&mut c, start, start - case.overlap);
                         match back.broken {
@@ -520,10 +528,13 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
                             case.overlap
                         )));
                     };
+                    // back through the whole previous epoch, if need be:
+                    // kofl mesh fails at single angles, a few apart
                     let earlier = last.end - step;
-                    if retreats >= RETREATS || earlier <= last.start + case.overlap {
+                    if earlier <= last.start + case.overlap {
                         return Err(config_error(format!(
-                            "no epoch can start at theta = {start} or the {retreats} steps before it: {problem} (at theta = {theta})"
+                            "no epoch can start at theta = {start} or the {retreats} steps before it, back to the start of the previous epoch at {}: {problem} (at theta = {theta})",
+                            last.start
                         )));
                     }
                     retreats += 1;
@@ -531,6 +542,14 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
                         p.note(c, json!({"kept": false, "why": format!("breaks a limit at theta = {theta}, inside the overlap: the event moves back to {earlier}")}));
                     }
                     last.end = earlier;
+                    if let Some(index) = last.candidate.row["mesh"].as_u64()
+                        && let Some(row) = p.rows.get_mut(index as usize)
+                    {
+                        row["use"]["end"] = json!(earlier);
+                        row["use"]["ended_by"] = json!(format!(
+                            "the next epoch could not start later: {problem} (at theta = {theta})"
+                        ));
+                    }
                     start = earlier;
                     continue;
                 }
@@ -538,7 +557,11 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
                     return Err(config_error("the planner lost its mesh"));
                 };
                 if case.plan.placement == Placement::BothWays {
-                    let further = p.march(&mut c, start - case.overlap, start - case.overlap - 30.0 * step);
+                    let further = p.march(
+                        &mut c,
+                        start - case.overlap,
+                        start - case.overlap - 30.0 * step,
+                    );
                     back_life = Some(start - further.reached);
                 }
                 c
@@ -546,7 +569,10 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
         };
         retreats = 0;
         let rest = c.theta;
-        let limit = case.plan.max_epoch.map_or(finish, |m| (start + m).min(finish));
+        let limit = case
+            .plan
+            .max_epoch
+            .map_or(finish, |m| (start + m).min(finish));
         let ahead = if rest >= limit - near {
             March {
                 reached: limit,
@@ -572,7 +598,10 @@ fn search(p: &mut Planner<'_, '_>) -> Result<Vec<Kept>, EngineError> {
         let why = match &ahead.broken {
             Some((theta, problem)) => format!("a limit breaks at theta = {theta}: {problem}"),
             None if end >= finish - near => "the end of the cycle".to_string(),
-            None => format!("plan.max_epoch = {} degrees", case.plan.max_epoch.unwrap_or(0.0)),
+            None => format!(
+                "plan.max_epoch = {} degrees",
+                case.plan.max_epoch.unwrap_or(0.0)
+            ),
         };
         p.note(
             &c,

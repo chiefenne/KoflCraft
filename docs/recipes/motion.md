@@ -17,6 +17,7 @@ rename the old one).
 | 136 | [Hand over between two mesh files](#motion-transfer) |
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
 | 140 | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
+| KE2b | [Let KoflCraft choose the meshes of a cycle](#motion-plan) |
 
 ---
 
@@ -251,3 +252,43 @@ kofl motion check valve-chamber
   the body moves too far for one mesh: mesh the domain again with the body
   near that angle and list both meshes, each with its own `rest`.
 
+
+---
+
+<a id="motion-plan"></a>
+## KE2b. Let KoflCraft choose the meshes of a cycle
+
+Give the STL instead of meshes. KoflCraft moves it, meshes it with
+`kofl mesh` where a mesh runs out, and writes the bundle:
+
+```
+kofl motion build valve-plan.json valve-plan
+kofl motion check valve-plan
+```
+
+```json
+{"case": "stl",
+ "geometry": "flat.stl",
+ "settings": "settings.json",
+ "rest": 0,
+ "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+             "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.006}}],
+ "plan": {"step": 2}}
+```
+
+- The STL shows every body where its law puts it at `rest`. Its patch map
+  lies beside it (`flat.patches.json`), or give it as `patches`.
+- `settings` are the `kofl mesh` settings used for every mesh.
+- `plan.step` is the step of the march in degrees; smaller steps find the
+  end of an epoch more exactly and take longer.
+- `"placement": "start"` stores each mesh at the start of its epoch (the
+  classic sequence) instead of ahead of it.
+- Every mesh made is kept in `valve-plan-plan/` with its moved STL; look at
+  `plan.json` there to see why each epoch ended. Remove that folder before
+  you build the same bundle again, or give `--work OTHER`.
+- If the build answers `MOT001` "kofl mesh could not mesh the STL there",
+  mesh the STL named in the message on its own with other settings (a
+  smaller `size.max`), then give those settings.
+- To build the same epochs again without searching, copy
+  `generator.config` from `valve-plan/motion.json`: it holds the plan as
+  `plan.epochs`.
