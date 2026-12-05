@@ -219,3 +219,21 @@ Decided: map before automatic blocking. **Order now:** B0 baseline,
 (fields + tet/prism void fill + proposal/confirm), **B5** counts from
 sizes, **B6** one topology model, then GPU, nesting and the editor.
 This order replaces the one in section 7.
+
+## 10. Flagship fixture (card 2026-12-05 16:46 UTC)
+
+The full reference picture is a 4-valve head: two siamese ports, each a
+rounded-rectangle inlet that splits (Y-junction) into two branches; a
+valve-guide boss (small O-grid collar) where each stem passes the port
+wall; stacked seat collars where each branch meets the roof; a central
+spark plug with an O-grid butterfly and 3/5-block points between the
+valves. The motion fixture `test-fixtures/engine-chamber/` (one straight
+port, flat head, deliberately faceted walls) cannot stand for it.
+
+Decided: a **new scripted 4-valve pent-roof head fixture** (siamese
+ports, stem bosses, seats, spark plug, smooth walls), made from round
+numbers, belonging to no real engine (LIC-10), built as part of B2
+(geometry attachment), and the flagship of B2 to B4 instead of the motion
+fixture. The motion fixture stays as it is for the moving-mesh line.
+Reference: `koflcraft-block-plan/ideal-engine-head-hypermesh-full.gif` in
+the project files (not in the repository).
