@@ -188,3 +188,10 @@ not confidential) joins the benchmark set as the **flagship of B2 and B3**;
 those stages are judged by how close they get to that picture. Reference
 image in the project files (`koflcraft-block-plan/ideal-in-cylinder-block-mesh.png`);
 it is not copied into the repository.
+
+The maintainer added that this mesh was made **by hand** in a commercial
+pre-processor (Altair HyperMesh, manual mode). So it marks the quality
+ceiling of expert manual blocking, not what any tool does automatically.
+Realistic bar for B2: the automatic proposal gets the topology (port
+sweeps, collars, roof singular points) right and the engineer only
+adjusts it; the remaining distance to the picture is measured, not hidden.
