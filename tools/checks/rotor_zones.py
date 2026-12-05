@@ -117,7 +117,7 @@ def zoned(directory):
         return ok, (
             f"{cells:,} cells (rotor {zones.get('rotor', 0):,}, stator {zones.get('stator', 0):,}), "
             f"{tangled} tangled, {inverted} inverted; interface {face['faces_per_side']:,} faces, "
-            f"frame flux mean {flux['mean_ratio']:.4f} max {flux['max_ratio']:.3f}"
+            f"frame flux mean {flux['mean_ratio']:.1e} max {flux['max_ratio']:.3f}"
         )
 
     return judge
@@ -141,14 +141,14 @@ def tank(baffles, settings):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--tubes", action="store_true", help="also mesh the tank with 4 tubular baffles (slow)")
+    ap.add_argument("--tubes", action="store_true", help="also mesh the tank with 4 tubular baffles (slow, needs more than 12 GB of memory)")
     ap.add_argument("--picture", action="store_true", help="also render the gallery picture (needs pyvista)")
     args = ap.parse_args()
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
     print(f"Rotor and stator zones check. Logs: {WORK.relative_to(REPO)}/. "
-          "About four minutes after the build" + (", plus about fifteen for the tubes" if args.tubes else "") + ".\n")
+          "About eleven minutes after the build" + (", plus about fifteen for the tubes" if args.tubes else "") + ".\n")
     cargo_test = ["cargo", "test", "--release", "--locked"]
     if step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
         step("revolved surface tests",

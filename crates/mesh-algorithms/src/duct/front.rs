@@ -126,7 +126,11 @@ pub(super) fn advance(
                     direction[i] = direction[i] + tangent * (residual / tangent.dot(tangent));
                     basis.push(tangent / tangent.length());
                 } else if residual.abs() > 1e-3 {
-                    return Err(format!("incompatible sharp wall normals at vertex {i}"));
+                    let x = original[i];
+                    return Err(format!(
+                        "incompatible sharp wall normals at vertex {i} ({:.6}, {:.6}, {:.6}): more wall directions meet there than layers can follow; a finer size on the curved wall there helps",
+                        x.x, x.y, x.z
+                    ));
                 }
             }
         }

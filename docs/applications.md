@@ -151,7 +151,13 @@ for that. `make_tank.py` builds the geometry with Gmsh from the paper's
 dimensions (values the paper does not give, such as the blade thickness and
 the hub, are marked ASSUMED there) and also writes the tank with 4, 8 or 12
 tubular baffles (`--baffles tubes4`); `tubes4.json` adds a size source on
-each 6.3 mm tube.
+each 6.3 mm tube (1.5 mm: 13 facets round a tube; at 2.5 mm the
+layers stop with MESH006 where the tubes meet the bottom, because the
+facets of a tube turn by more than the layers follow). The tank with
+tubes needs more than 12 GB of memory at these sizes: the 5 mm gaps between
+the tubes and to the wall are filled with small cells over the whole
+height. On a 15 GB cloud machine its volume mesh was built but the
+hand-off ran out of memory, so it has no picture or numbers here yet.
 
 ```
 cd examples/gallery/applications/stirred-tank

@@ -835,4 +835,4 @@ tests = [
   "crates/mesh-cli/tests/zones.rs::an_open_end_needs_a_patch_edge",
 ]
 commands = ["python3 tools/checks/rotor_zones.py"]
-gaps = "One rotor per mesh; the median-dual core only, no `layers.yield_on` and no opening layers; straight meridian pieces; the faceted interface gives the rotor volume to about 1 to 2 % on coarse meshes; the Gmsh viewer file keeps one volume group; not run in FoehnCraft yet; the sliding patches are not checked against FoehnCraft's `[[sliding]]` reader; the tank with tubular baffles is the slow case of the check script (--tubes)"
+gaps = "One rotor per mesh; the median-dual core only, no `layers.yield_on` and no opening layers; straight meridian pieces; the faceted interface gives the rotor volume to about 1 to 2 % on coarse meshes; the Gmsh viewer file keeps one volume group; not run in FoehnCraft yet; the sliding patches are not checked against FoehnCraft's `[[sliding]]` reader; the tank with 4 tubular baffles needs more than 12 GB of memory and has not been meshed to the end (check script --tubes)"
