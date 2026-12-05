@@ -722,7 +722,8 @@ pub(crate) fn motion_config() -> Value {
     };
     let law = json!({"oneOf": [
         input(json!({"kind": {"const": "crank_slider"}, "stroke": positive, "rod": positive,
-                     "pin_offset": number, "tdc": number}), &["pin_offset", "tdc"]),
+                     "pin_offset": number, "crank_offset": number, "tdc": number}),
+              &["pin_offset", "crank_offset", "tdc"]),
         input(json!({"kind": {"const": "harmonic"}, "amplitude": number, "phase": number}),
               &["phase"]),
         input(json!({"kind": {"const": "table"}, "theta": numbers, "s": numbers,
@@ -731,7 +732,7 @@ pub(crate) fn motion_config() -> Value {
     ]});
     let cylinder = input(
         json!({"case": {"const": "cylinder_piston"}, "bore": positive, "stroke": positive,
-               "rod": positive, "pin_offset": number,
+               "rod": positive, "pin_offset": number, "crank_offset": number,
                "compression_ratio": {"type": "number", "exclusiveMinimum": 1},
                "core_cells": count, "radial_cells": count, "core_fraction": fraction,
                "axial_cells": count, "layers": layers, "transfer": transfer,
@@ -743,6 +744,7 @@ pub(crate) fn motion_config() -> Value {
             "stroke",
             "rod",
             "pin_offset",
+            "crank_offset",
             "compression_ratio",
             "core_cells",
             "radial_cells",

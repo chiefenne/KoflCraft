@@ -91,7 +91,8 @@ cycle, flat while the valve rests:
 `s` is the displacement along the axis of the body in metres: the lift
 for the valve (it must stay above 0, a closed valve is not part of
 format 0.3), and 0 down to minus the stroke for the piston. Kinds:
-`crank_slider` (`stroke`, `rod`, `pin_offset`, `tdc`), `harmonic`
+`crank_slider` (`stroke`, `rod`, `pin_offset`, `crank_offset`, `tdc` =
+the angle of top dead centre), `harmonic`
 (`amplitude`, `phase`) and `table` with `linear`, `cubic_periodic`
 (smooth, two continuous derivatives, can overshoot next to a flat part)
 or `monotone_cubic` (never leaves the range of two neighbours). The

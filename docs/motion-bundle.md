@@ -254,9 +254,22 @@ value moves the body in the direction of `axis`. Angles are in the unit of
 
 | `kind` | Inputs | Law |
 |---|---|---|
-| `crank_slider` | `stroke`, `rod`, `pin_offset` e, `tdc` | with r = stroke/2: `s = r (cos(phi) - 1) + ( sqrt(rod² - (r sin(phi) - e)²) - sqrt(rod² - e²) )`, the pin height less its value at `tdc`. It is 0 at top dead centre and, for e = 0, −stroke at bottom dead centre, so the axis points from the piston to the head. Needs rod > r + \|e\| |
+| `crank_slider` | `stroke`, `rod`, `pin_offset` e, `tdc` | with r = stroke/2: `s = r (cos(phi) - 1) + ( sqrt(rod² - (r sin(phi) - e)²) - sqrt(rod² - e²) )`, the pin height less its value at `tdc`, where the crank is parallel to the cylinder axis. For e = 0 that is top dead centre, s is 0 there and −stroke at bottom dead centre, so the axis points from the piston to the head. For e ≠ 0 top dead centre (crank and rod in one line) is asin(e / (rod + r)) after `tdc`, s is a little above 0 there, bottom dead centre is 180° + asin(e / (rod − r)) after `tdc`, and the travel sqrt((rod + r)² − e²) − sqrt((rod − r)² − e²) is a little more than the stroke. Needs rod > r + \|e\| |
 | `harmonic` | `amplitude`, `phase` | `s = -amplitude/2 * (1 - cos(2 pi (theta - phase) / period))` |
 | `table` | `theta` (strictly rising, inside one period), `s` (same length), `interpolation` | interpolation in the table, continued periodically: the value at `theta[0] + period` is `s[0]`. A table may repeat its first point at the end (`theta[n-1] - theta[0]` = period, with the same `s`); a reader drops that point. KoflCraft writes tables without it |
+
+**A crank-slider in a configuration of `motion.build`** takes the
+offsets as an engine drawing gives them and counts the crank angle from
+top dead centre: `pin_offset` (the piston pin's distance from the cylinder
+axis) and `crank_offset` (the crankshaft's), both positive on the side
+where the crank pin is a quarter turn after top dead centre, and `tdc`,
+the angle of top dead centre itself. For the motion along the axis the
+two act as one, e = `pin_offset` − `crank_offset`. KoflCraft writes the law
+above into `motion.json`: `pin_offset` = e and `tdc` moved back by
+asin(e / (rod + r)), so a reader sees one law whatever the input. Example:
+stroke 90 mm, rod 150 mm, pin offset 4 mm, crankshaft offset −9 mm: e =
+13 mm, `tdc` in the file −3.82°, bottom dead centre 183.29° after top dead
+centre, travel 90.37 mm. Without offsets the file holds the input as it is.
 
 `interpolation` of a table:
 
@@ -503,8 +516,8 @@ unknown key is refused. Lengths in metres, angles in degrees.
 | Key | Case | Default | Meaning |
 |---|---|---|---|
 | `case` | both | – | `cylinder_piston` or `valve_in_pipe` |
-| `bore`, `stroke`, `rod`, `pin_offset` | cylinder | 0.086, 0.086, 0.148, 0 | the cylinder and its crank-slider |
-| `compression_ratio` | cylinder | 10 | (clearance + stroke) / clearance; the head is flat, so the clearance height at top dead centre is stroke / (ratio − 1) |
+| `bore`, `stroke`, `rod`, `pin_offset`, `crank_offset` | cylinder | 0.086, 0.086, 0.148, 0, 0 | the cylinder and its crank-slider (offsets as in section 5) |
+| `compression_ratio` | cylinder | 10 | (clearance + travel) / clearance; the head is flat, so the clearance height at top dead centre is travel / (ratio − 1). The travel is the stroke without offsets |
 | `axial_cells` | cylinder | 8 | cell layers between head and piston; not together with `layers` |
 | `radial_cells` | cylinder | 4 | cells from the core to the liner |
 | `stem_radius`, `port_radius`, `valve_radius`, `pipe_radius` | valve | 0.003, 0.012, 0.016, 0.025 | the four radii, rising |
@@ -524,8 +537,8 @@ unknown key is refused. Lengths in metres, angles in degrees.
 | `event_step` | both | 1 | the step of the search for events |
 | `limits` | both | section 7 | the five limits of the certificate |
 
-The default law of the cylinder is the crank-slider of `stroke`, `rod` and
-`pin_offset` with top dead centre at 0. The default law of the valve is a
+The default law of the cylinder is the crank-slider of `stroke`, `rod`,
+`pin_offset` and `crank_offset` with top dead centre at 0. The default law of the valve is a
 table of twelve points of a raised cosine, `lift_min + (lift_max −
 lift_min) (1 − cos(2 pi theta / period)) / 2` at twelve equal steps of the
 period, with `cubic_periodic`: the smallest lift at 0, the largest at half

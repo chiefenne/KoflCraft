@@ -539,6 +539,77 @@ mod tests {
         );
     }
 
+    /// Invariant (MOT-24): the crankshaft offset and the pin offset act
+    /// as one, pin less crank; the `tdc` of the input is top dead centre
+    /// itself (the piston highest, crank and rod in one line), and the
+    /// file law puts the crank parallel to the axis asin(e / (rod + r))
+    /// before it. Bottom dead centre is 180° + asin(e / (rod − r)) after
+    /// that, the travel sqrt((rod + r)² − e²) − sqrt((rod − r)² − e²), a
+    /// little more than the stroke. Without an offset the file law is the
+    /// input law to the bit. A sign error in the offset or in the shift of
+    /// `tdc`, or the two offsets added, breaks it.
+    #[test]
+    fn crank_and_pin_offset_act_as_one_from_true_top_dead_centre() {
+        let input = |pin: f64, crank: f64, tdc: f64| MotionInput::CrankSlider {
+            stroke: 0.09,
+            rod: 0.15,
+            pin_offset: pin,
+            crank_offset: crank,
+            tdc,
+        };
+        assert_eq!(
+            input(0.0, 0.0, 30.0).to_file().unwrap(),
+            MotionLaw::CrankSlider {
+                stroke: 0.09,
+                rod: 0.15,
+                pin_offset: 0.0,
+                tdc: 30.0
+            }
+        );
+        let file = input(0.004, -0.009, 0.0).to_file().unwrap();
+        assert_eq!(file, input(0.013, 0.0, 0.0).to_file().unwrap());
+        let MotionLaw::CrankSlider {
+            pin_offset, tdc, ..
+        } = file
+        else {
+            panic!("{file:?}");
+        };
+        assert_eq!(pin_offset, 0.013);
+        assert!((tdc + 3.822553729274344).abs() < 1e-12, "{tdc}");
+        let law = Law::new(&file, 360.0).unwrap();
+        // closed forms summed in another order: equal to a few rounding
+        // steps of the lengths (0.2 m: 4e-17 each), not to the bit
+        let (top, bottom) = law.dead_centres().unwrap();
+        assert!((top - 1.3057925182358154e-4).abs() < 4e-16, "{top}");
+        assert!(
+            (top - bottom - 0.09037405389119613).abs() < 4e-16,
+            "{bottom}"
+        );
+        // the law is highest at 0 and lowest at bottom dead centre
+        assert!((law.s(0.0) - top).abs() < 4e-16);
+        assert!(law.s(0.5) < top && law.s(-0.5) < top && law.s(359.5) < top);
+        let at = 183.28945875795236;
+        assert!((law.s(at) - bottom).abs() < 4e-16);
+        assert!(law.s(at + 0.5) > bottom && law.s(at - 0.5) > bottom);
+        // without an offset: exactly 0 and minus the stroke
+        let plain = Law::new(&input(0.0, 0.0, 0.0).to_file().unwrap(), 360.0).unwrap();
+        assert_eq!(plain.dead_centres(), Some((0.0, -0.09)));
+        let error = input(0.0, 0.11, 0.0).to_file().unwrap_err();
+        assert!(error.contains("pin_offset - crank_offset"), "{error}");
+        assert!(
+            MotionInput::Harmonic {
+                amplitude: 0.01,
+                phase: 5.0
+            }
+            .to_file()
+            .is_ok_and(|l| l
+                == MotionLaw::Harmonic {
+                    amplitude: 0.01,
+                    phase: 5.0
+                })
+        );
+    }
+
     /// Invariant (MOT-03): every table interpolation passes through its
     /// knots, repeats after one period and is continuous across the wrap;
     /// the periodic spline also has a continuous first and second
