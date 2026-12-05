@@ -286,7 +286,7 @@ pub fn split(
     for &z in &cell_zone {
         zone_cells[z] += 1;
     }
-    if zone_cells.iter().any(|&c| c == 0) {
+    if zone_cells.contains(&0) {
         return Err(failed(format!(
             "a zone has no cells (cells per zone {zone_cells:?}): the rotor profile does not enclose a part of the fluid"
         )));

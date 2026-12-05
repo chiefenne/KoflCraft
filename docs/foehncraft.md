@@ -140,8 +140,31 @@ BC-01, BC-04) sets the role of each patch explicitly instead; its names are
 already hand-off names, so every format carries them unchanged.
 
 The role is a suggestion recorded in the files, not a boundary condition;
-the case file decides. Cell zones are named (`fluid` today) for FoehnCraft
-regions (its D112).
+the case file decides. Cell zones are named for FoehnCraft regions (its
+D112): `fluid` for one zone, or the rotor and stator names of
+[`zones`](mesh.md#rotor-and-stator-zones).
+
+## Rotor and stator zones
+
+With `zones`, the cell array `zone` holds 0 for the stator and 1 for the
+rotor and `zone_names` names both. In `internal` mode the interface faces
+are ordinary interior faces between the zones, which is what FoehnCraft's
+moving reference frame wants:
+
+```toml
+[[mrf]]
+zone = "rotor"
+origin = [0.0, 0.0, 0.0]
+axis = [0.0, 0.0, 1.0]
+rpm = 500.0
+walls = ["impeller_wall", "shaft_wall"]
+```
+
+In `patches` mode the two sides are boundaries with role `interface`,
+`stator_to_rotor` and `rotor_to_stator`, with the same faces and area, for a
+sliding interface (`[[sliding]]`). The report's `zones.interface.frame_flux`
+is how far the faces are from a surface of revolution; FoehnCraft's MRF003
+warns about the same thing.
 
 ## What FoehnCraft must reproduce (FC-06)
 

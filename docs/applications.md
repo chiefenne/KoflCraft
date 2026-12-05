@@ -20,6 +20,7 @@ cloud machine.
 | A1 | [Shell side of a shell-and-tube heat exchanger](#heat-exchanger) | polyhedral duct, from a STEP file | 179,946, 78 s |
 | A2 | [A seven-tube furnace](#furnace-7) | polyhedral duct, FoehnCraft's gallery 259 | 223,340, 80 s |
 | A3 | [A three-element airfoil](#airfoil) | block-structured hexahedra | 3,432, < 1 s |
+| A4 | [A stirred tank with a rotor zone](#stirred-tank) | polyhedral duct with rotor and stator zones | 264,991, 220 s |
 
 ---
 
@@ -130,3 +131,41 @@ non-orthogonality from 90.0° to 60.5°, the cells above 70° from 44 to 0 and
 the folded corners from 8 to 0 (the numbers of
 [gallery 67](gallery/block.md#multi-element), measured on the layout
 before and after the optimiser).
+
+<a id="stirred-tank"></a>
+## A4. A stirred tank with a rotor zone
+
+<img src="figures/applications/app_stirred_tank.jpg" alt="Left: a stirred tank cut through its axis, the stator cells light blue, the rotor zone orange: a disc round the four-blade impeller and a thin column round the shaft up to the liquid surface; the two baffles in the cut plane dark grey. Right: the same mesh cut at the impeller plane, seen from above: the orange rotor disc with the four blades and the hub, the light blue stator with the four flat baffles at the wall." width="800" height="400">
+
+The 12 L tank of Lugo-Hinojosa et al. (2025), *Chem. Eng. Process.
+Process Intensif.* 216, 110466
+([doi:10.1016/j.cep.2025.110466](https://doi.org/10.1016/j.cep.2025.110466),
+CC BY 4.0): a flat-bottom vessel T = H = 0.25 m, four flat baffles T/10
+wide, and a four-blade 45° pitched-blade turbine of D = 83.3 mm at
+C = T/3 on a shaft to the liquid surface. The rotor zone is a disc of
+radius 0.06 m round the impeller and a column of radius 0.012 m round the
+shaft up to the surface, so the interface never crosses a wall
+([`zones`](mesh.md#rotor-and-stator-zones)); the liquid surface is split at
+the column's radius into `surface_symmetry` and `surface_rotor_symmetry`
+for that. `make_tank.py` builds the geometry with Gmsh from the paper's
+dimensions (values the paper does not give, such as the blade thickness and
+the hub, are marked ASSUMED there) and also writes the tank with 4, 8 or 12
+tubular baffles (`--baffles tubes4`); `tubes4.json` adds a size source on
+each 6.3 mm tube.
+
+```
+cd examples/gallery/applications/stirred-tank
+python3 make_tank.py --baffles flat ../../../../out/tank_flat.stl     # pip install gmsh
+kofl mesh ../../../../out/tank_flat.stl ../../../../out/tank-flat --settings flat.json
+python3 picture.py ../../../../out/tank-flat/foehncraft.vtkhdf ../../../../out/tank.png   # pip install pyvista
+```
+
+Check: 65,888 STL facets; 264,991 cells, 112,079 in the rotor and 152,912
+in the stator, three wall layers on the walls of both zones; no inverted
+face, no tangled cell; the interface 209,646 faces a side, the two sides
+equal in area to 1.9e-12, welded into interior faces. The interface faces
+are flat pieces of a curved surface: |S·(Ω×r)| / (|S| |Ω×r|) is 6.7e-5 on
+average and 0.062 at most, the size of what FoehnCraft's MRF003 warns
+about. Volume 12.160 L against 12.174 L of the STL (-0.12 %). The whole
+check, with the tests: `python3 tools/checks/rotor_zones.py`.
+

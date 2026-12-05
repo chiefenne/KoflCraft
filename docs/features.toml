@@ -819,3 +819,20 @@ commands = [
   "cargo run --release -p mesh-engine --example weights_benchmark -- CHAMBER.vtkhdf CYLINDER.vtkhdf (the five methods on the chamber and the cylinder: life of the mesh and time)",
 ]
 gaps = "Tested on Linux x86_64 only so far. The epoch planner (KE2b: which angles, moving the STL and remeshing) is not built: the angles of the meshes are given by hand. Two meshes of the engine chamber from `kofl mesh` (lift 8 and 7.6 mm) hand over to 1e-14 and replay (check script), since the mesher splits tangled cells (CORE-09); before that fix their overlaps were negative and the events were refused. The life of a mesh at a valve is set by the stored mesh: faces on top of the wall layers at convex edges have 80 to 88 degrees at rest and pass 90 after 0.5 to 2 mm of lift. Biharmonic weights do not converge; the Laplace solves take 25 to 60 s on 150,000 nodes (the multigrid hierarchy is too dense). The weights of two epochs are not made to agree. No valve closure"
+
+[[feature]]
+id = "rotor-stator-zones"
+title = "Rotor and stator cell zones with a conformal interface (zones)"
+requirements = ["MD-01", "MD-02", "MD-05", "OBJ-18"]
+grade = "partial"
+how = "The settings key `zones` gives one rotor as a meridian profile about an axis. Its interface is meshed as a surface of revolution (rings at the local size, the meridian placed at equal steps of the integral of ds/h, open ends on the wall's points along a patch edge) and goes into the tet scaffold of the median-dual core as an inner constrained surface; the scaffold is cracked there, wall layers grow on the walls of both zones, every cell is labelled by a vote of the scaffold parts, and the two sides are welded into interior faces (`internal`, for FoehnCraft's MRF) or kept as two `interface` patches (`patches`, for a sliding mesh). Splitting a failing cell keeps its pieces on the welded interface single faces, and the solver-rule check sees the interface as the hand-off joins it. Test tank (closed rotor and rotor column to the surface, both modes): rotor volume within 3 % of the exact one, sides equal in area to round-off, mean frame flux below 0.01. The 12 L stirred tank of Lugo-Hinojosa et al. 2025 with flat baffles: 264,991 cells (rotor 112,079), no inverted face, no tangled cell, sides equal to 1.9e-12, frame flux mean 6.7e-5, max 0.062"
+tests = [
+  "crates/mesh-algorithms/src/revolved_surface.rs::closed_interface_is_watertight_and_outward",
+  "crates/mesh-algorithms/src/revolved_surface.rs::open_end_uses_the_rim",
+  "crates/mesh-algorithms/src/revolved_surface.rs::bad_profiles_are_refused",
+  "crates/mesh-cli/tests/zones.rs::rotor_and_stator_zones_with_a_welded_interface",
+  "crates/mesh-cli/tests/zones.rs::sliding_interface_as_two_patches",
+  "crates/mesh-cli/tests/zones.rs::an_open_end_needs_a_patch_edge",
+]
+commands = ["python3 tools/checks/rotor_zones.py"]
+gaps = "One rotor per mesh; the median-dual core only, no `layers.yield_on` and no opening layers; straight meridian pieces; the faceted interface gives the rotor volume to about 1 to 2 % on coarse meshes; the Gmsh viewer file keeps one volume group; not run in FoehnCraft yet; the sliding patches are not checked against FoehnCraft's `[[sliding]]` reader; the tank with tubular baffles is the slow case of the check script (--tubes)"

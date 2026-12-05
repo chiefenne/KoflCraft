@@ -61,8 +61,11 @@ def main():
     p.add_mesh(side, scalars="zone", cmap=ZONE_COLOURS, show_edges=True, edge_color="#404040",
                line_width=0.3, show_scalar_bar=False, lighting=False)
     for w in walls:
-        p.add_mesh(w.clip(normal=(0, -1, 0), origin=(0, 0, 0)), color="#636363")
-    p.view_vector((0, -1, 0.15), viewup=(0, 0, 1))
+        cut = w.clip(normal=(0, -1, 0), origin=(0, 0, 0))
+        if cut.n_cells:
+            p.add_mesh(cut, color="#636363")
+    p.view_vector((0, -1, 0), viewup=(0, 0, 1))
+    p.enable_parallel_projection()
     p.camera.zoom(1.35)
     p.add_text("cut through the axis", font_size=12, color="black")
 
@@ -72,12 +75,16 @@ def main():
     p.add_mesh(below, scalars="zone", cmap=ZONE_COLOURS, show_edges=True, edge_color="#404040",
                line_width=0.3, show_scalar_bar=False, lighting=False)
     for w in walls:
-        p.add_mesh(w.clip(normal=(0, 0, 1), origin=(0, 0, a.z)), color="#636363")
+        cut = w.clip(normal=(0, 0, 1), origin=(0, 0, a.z))
+        if cut.n_cells:
+            p.add_mesh(cut, color="#636363")
     p.view_vector((0, 0, 1), viewup=(0, 1, 0))
+    p.enable_parallel_projection()
     p.camera.zoom(1.3)
     p.add_text("cut at the impeller (z = %.3f m)" % a.z, font_size=12, color="black")
-    p.add_legend([["stator", ZONE_COLOURS[0]], ["rotor", ZONE_COLOURS[1]]], bcolor="white",
-                 size=(0.16, 0.09), loc="upper right", face="rectangle")
+    # the legend as coloured words: pyvista's legend box cuts its labels at this size
+    p.add_text("stator zone", position=(700, 60), font_size=14, color="#3182bd")
+    p.add_text("rotor zone", position=(700, 25), font_size=14, color="#e6550d")
     p.set_background("white")
     p.screenshot(a.out)
     print(f"{a.out}: {cells.n_cells} cells")

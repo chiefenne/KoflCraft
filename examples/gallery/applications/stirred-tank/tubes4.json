@@ -1,0 +1,430 @@
+{
+ "size": {
+  "sources": [
+   {
+    "kind": "datum",
+    "name": "impeller",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0,
+      0,
+      0.0613
+     ],
+     "end": [
+      0,
+      0,
+      0.1053
+     ],
+     "radius": 0.06
+    },
+    "size": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "column",
+    "shape": {
+     "type": "segment",
+     "start": [
+      0,
+      0,
+      0.1053
+     ],
+     "end": [
+      0,
+      0,
+      0.25
+     ]
+    },
+    "size": 0.0012,
+    "distance": 0.013
+   },
+   {
+    "kind": "datum",
+    "name": "liquid_level",
+    "shape": {
+     "type": "plane",
+     "point": [
+      0,
+      0,
+      0.25
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ]
+    },
+    "size": 0.002,
+    "distance": 0.004
+   },
+   {
+    "kind": "datum",
+    "name": "tube_1_1",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.11685,
+      0.0,
+      0.0
+     ],
+     "end": [
+      0.11685,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_1_2",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.10555,
+      0.0,
+      0.0
+     ],
+     "end": [
+      0.10555,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_1_3",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.09425,
+      0.0,
+      0.0
+     ],
+     "end": [
+      0.09425,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_1_4",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.08295,
+      0.0,
+      0.0
+     ],
+     "end": [
+      0.08295,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_2_1",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.0,
+      0.11685,
+      0.0
+     ],
+     "end": [
+      0.0,
+      0.11685,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_2_2",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.0,
+      0.10555,
+      0.0
+     ],
+     "end": [
+      0.0,
+      0.10555,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_2_3",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.0,
+      0.09425,
+      0.0
+     ],
+     "end": [
+      0.0,
+      0.09425,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_2_4",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      0.0,
+      0.08295,
+      0.0
+     ],
+     "end": [
+      0.0,
+      0.08295,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_3_1",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.11685,
+      0.0,
+      0.0
+     ],
+     "end": [
+      -0.11685,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_3_2",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.10555,
+      0.0,
+      0.0
+     ],
+     "end": [
+      -0.10555,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_3_3",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.09425,
+      0.0,
+      0.0
+     ],
+     "end": [
+      -0.09425,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_3_4",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.08295,
+      0.0,
+      0.0
+     ],
+     "end": [
+      -0.08295,
+      0.0,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_4_1",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.0,
+      -0.11685,
+      0.0
+     ],
+     "end": [
+      -0.0,
+      -0.11685,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_4_2",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.0,
+      -0.10555,
+      0.0
+     ],
+     "end": [
+      -0.0,
+      -0.10555,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_4_3",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.0,
+      -0.09425,
+      0.0
+     ],
+     "end": [
+      -0.0,
+      -0.09425,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   },
+   {
+    "kind": "datum",
+    "name": "tube_4_4",
+    "shape": {
+     "type": "cylinder",
+     "start": [
+      -0.0,
+      -0.08295,
+      0.0
+     ],
+     "end": [
+      -0.0,
+      -0.08295,
+      0.25
+     ],
+     "radius": 0.00315
+    },
+    "size": 0.0009,
+    "distance": 0.002
+   }
+  ]
+ },
+ "zones": {
+  "rotors": [
+   {
+    "name": "rotor",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "profile": [
+     [
+      0,
+      0.061333
+     ],
+     [
+      0.06,
+      0.061333
+     ],
+     [
+      0.06,
+      0.105333
+     ],
+     [
+      0.012,
+      0.105333
+     ],
+     [
+      0.012,
+      0.25
+     ]
+    ]
+   }
+  ]
+ },
+ "advanced": {
+  "max_relative_geometry_error": 0.01
+ },
+ "layers": {
+  "count": 3,
+  "first_height": 0.0002,
+  "growth": 1.2
+ }
+}
