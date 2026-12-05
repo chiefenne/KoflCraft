@@ -784,10 +784,14 @@ pub struct Options {
     /// Threads; 0 takes what the machine offers.
     pub threads: usize,
     /// A pair is left out when its overlap is at most this fraction of the
-    /// smaller of its two cells: what cells that only touch leave in
-    /// rounding. What is left out is missing in the closure, so this stays
-    /// at the size of the rounding itself; the slivers between two meshes
-    /// whose wall points differ in the last bits are larger and are kept.
+    /// smaller of its two cells in size: what cells that only touch leave
+    /// in rounding. What is left out is missing in the closure, so this
+    /// stays at the size of the rounding itself; the slivers between two
+    /// meshes whose wall points differ in the last bits are larger and are
+    /// kept. A larger negative overlap is kept too: a tangled cell (two
+    /// triangles of its shell pass through each other, as in a mesh that
+    /// moved) counts a sliver of space negatively where a neighbour counts
+    /// it twice, and only the signed pairs hand that over exactly.
     pub drop: f64,
 }
 
@@ -1087,7 +1091,10 @@ impl<'a> Worker<'a> {
                 }
             }
             let smaller = new.volumes[j].min(old.volumes[i]);
-            if volume > drop * smaller {
+            // a negative pair is no rounding when it is larger: a cell
+            // whose shell passes through itself counts a sliver of space
+            // negatively, and its neighbour counts it twice
+            if volume != 0.0 && volume.abs() > drop * smaller {
                 // the centroid of an overlap lies in the boxes of both
                 // cells; the rounding of a sliver can put it outside
                 let c = origin + moment * (1.0 / volume);
@@ -1628,5 +1635,135 @@ mod tests {
             let worst = closure(&new, &old, &rows);
             assert!(worst.iter().all(|w| *w < 1e-13), "{worst:?}");
         }
+    }
+
+    /// Keep rule (SW-18). Invariant (MOT-15): a tangled cell is handed
+    /// over exactly, with signed pairs. Three prisms over the square
+    /// [−1, 1]²: an L (A), the square of its notch (N) and the L around
+    /// both (C). The two sides A shares with C are one bent face, as the
+    /// hand-off makes it when two sides lead to the same cell; its fan
+    /// centre (1/3, 1/3) lies in the notch, so the fan passes through the
+    /// sides A shares with N (the defect of `tangle`). There A counts
+    /// space negatively, C and N each once: together once, so the cubes
+    /// of a lattice still close, but only with the negative pairs of A.
+    /// Dropping them as rounding, as before format 0.3, opens the rows by
+    /// 0.11 and the columns by 0.016 (a moved valve mesh failed so at
+    /// 8e-7).
+    #[test]
+    fn a_tangled_cell_hands_over_with_negative_pairs() {
+        let e = 0.25;
+        let section = [
+            (0., 0.),
+            (1., 0.),
+            (1., e),
+            (e, e),
+            (e, 1.),
+            (0., 1.),
+            (1., 1.),
+            (-1., -1.),
+            (1., -1.),
+            (-1., 1.),
+        ];
+        let m = section.len();
+        let mut old = Cells::default();
+        for z in [0.0, 1.0] {
+            old.points.extend(section.iter().map(|&(x, y)| v(x, y, z)));
+        }
+        // a face is found again by its points, wound the other way
+        let face = |ring: Vec<usize>, rings: &mut Vec<Vec<usize>>| {
+            let mut key = ring.clone();
+            key.sort_unstable();
+            match rings.iter().position(|r| {
+                let mut k = r.clone();
+                k.sort_unstable();
+                k == key
+            }) {
+                Some(f) => (f, false),
+                None => {
+                    rings.push(ring);
+                    (rings.len() - 1, true)
+                }
+            }
+        };
+        let bent = vec![5, 0, 1, 1 + m, m, 5 + m];
+        for (outline, merged) in [
+            (vec![0, 1, 2, 3, 4, 5], true),
+            (vec![3, 2, 6, 4], false),
+            (vec![7, 8, 1, 0, 5, 9], true),
+        ] {
+            let n = outline.len();
+            let mut faces = Vec::new();
+            faces.push(face(
+                outline.iter().rev().copied().collect(),
+                &mut old.rings,
+            ));
+            faces.push(face(
+                outline.iter().map(|i| i + m).collect(),
+                &mut old.rings,
+            ));
+            for k in 0..n {
+                let (i, j) = (outline[k], outline[(k + 1) % n]);
+                let side = vec![i, j, j + m, i + m];
+                if merged && side.iter().all(|p| bent.contains(p)) {
+                    continue;
+                }
+                faces.push(face(side, &mut old.rings));
+            }
+            if merged {
+                faces.push(face(bent.clone(), &mut old.rings));
+            }
+            old.cells.push(faces);
+        }
+        // the cell A is tangled, and its volume is the L less 2/9
+        let mut shell = crate::tangle::Shell::default();
+        let rings: Vec<Vec<usize>> = old.cells[0]
+            .iter()
+            .map(|&(f, out)| {
+                let mut r = old.rings[f].clone();
+                if !out {
+                    r.reverse();
+                }
+                r
+            })
+            .collect();
+        let old = old.soup();
+        assert!((old.volume(0) - (0.4375 - 2.0 / 9.0)).abs() < 1e-15);
+        assert!(crate::tangle::tangled(
+            &mut shell,
+            &old.points[..2 * m],
+            rings.iter().map(Vec::as_slice),
+            old.centroid(0),
+        ));
+        let total = old.volume(0) + old.volume(1) + old.volume(2);
+        assert!((total - 4.0).abs() < 1e-14, "{total}");
+
+        let mut new = Cells::default();
+        let h = 0.25;
+        for k in 0..4 {
+            for j in 0..8 {
+                for i in 0..8 {
+                    let (x, y) = (-1.0 + i as f64 * h, -1.0 + j as f64 * h);
+                    let square = [(x, y), (x + h, y), (x + h, y + h), (x, y + h)];
+                    new.prism(&square, k as f64 * h, (k + 1) as f64 * h);
+                }
+            }
+        }
+        let new = new.soup();
+        let (rows, stats) = all_rows(&new, &old, true);
+        assert_eq!(stats.inconsistent, 0);
+        let negative: Vec<&Pair> = rows.iter().flatten().filter(|p| p.volume < 0.0).collect();
+        assert!(negative.len() == 2 && negative.iter().all(|p| p.cell == 0));
+        // the part of the fan's pyramid beyond the inner sides: 1/288
+        let lost: f64 = negative.iter().map(|p| -p.volume).sum();
+        assert!((lost - 1.0 / 288.0).abs() < 1e-15, "{lost}");
+        let worst = closure(&new, &old, &rows);
+        assert!(worst.iter().all(|w| *w < 1e-13), "{worst:?}");
+        // the old rule, which drops every pair below 1e-15 of a cell
+        let kept: Vec<Vec<Pair>> = rows
+            .iter()
+            .map(|row| row.iter().filter(|p| p.volume > 0.0).copied().collect())
+            .collect();
+        let open = closure(&new, &old, &kept);
+        assert!(open[0] > 0.1 && open[1] > 0.016, "{open:?}");
     }
 }

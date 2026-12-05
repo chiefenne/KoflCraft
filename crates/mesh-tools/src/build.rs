@@ -257,7 +257,11 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
 }
 
 /// The patch map beside the geometry that belongs to it, if any.
-fn sibling_map(ctx: &Context, geometry: &str, digest: &str) -> Option<(String, PatchMap)> {
+pub(crate) fn sibling_map(
+    ctx: &Context,
+    geometry: &str,
+    digest: &str,
+) -> Option<(String, PatchMap)> {
     let path = Path::new(geometry);
     let stem = path.file_stem()?.to_string_lossy().into_owned();
     for name in [format!("{stem}.patches.json"), "patches.json".to_string()] {
