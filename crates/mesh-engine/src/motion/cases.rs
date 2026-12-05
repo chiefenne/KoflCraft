@@ -561,7 +561,7 @@ impl MotionConfig {
                 }
                 if !(v.lift_min > 0.0 && v.lift_max >= v.lift_min && v.lift_max.is_finite()) {
                     return Err(config_error(
-                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.2",
+                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.3",
                     ));
                 }
                 if !(v.pipe_length.is_finite() && v.pipe_length > v.port_length + v.head_thickness)

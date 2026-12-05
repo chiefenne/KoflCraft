@@ -18,7 +18,9 @@ use crate::hdf5::{Element, H5File};
 use crate::hdf5_read::{H5, H5Error};
 
 pub const TRANSFER_FORMAT: &str = "koflcraft.motion-transfer";
-pub const TRANSFER_FORMAT_VERSION: &str = "0.2";
+/// 0.3: a pair volume can be negative (a tangled moved cell); 0.2 files,
+/// whose volumes are all positive, are still read.
+pub const TRANSFER_FORMAT_VERSION: &str = "0.3";
 
 /// Why a file of a bundle cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,11 +124,11 @@ impl Transfer {
             return Some(format!("a pair names the unknown old cell {i}"));
         }
         if !self.theta.is_finite()
-            || self.volumes.iter().any(|v| !(v.is_finite() && *v > 0.0))
+            || self.volumes.iter().any(|v| !(v.is_finite() && *v != 0.0))
             || self.centroids.iter().any(|c| !c.is_finite())
         {
             return Some(
-                "theta, a centroid or an overlap volume is not finite, or a volume is not positive"
+                "theta, a centroid or an overlap volume is not finite, or a volume is zero"
                     .to_string(),
             );
         }
@@ -146,13 +148,19 @@ fn as_i64(n: usize) -> io::Result<i64> {
 /// `docs/motion-bundle.md`). An operator with a [`Transfer::problem`] is
 /// refused.
 pub fn write_transfer(t: &Transfer, out: &mut dyn Write) -> io::Result<()> {
+    write_transfer_as(t, TRANSFER_FORMAT_VERSION, out)
+}
+
+/// [`write_transfer`] with another version in the file, for the tests of
+/// the reader.
+fn write_transfer_as(t: &Transfer, version: &str, out: &mut dyn Write) -> io::Result<()> {
     if let Some(problem) = t.problem() {
         return Err(io::Error::other(format!("transfer operator: {problem}")));
     }
     let mut file = H5File::new();
     let root = file.root();
     file.attr_str(root, "format", TRANSFER_FORMAT);
-    file.attr_str(root, "format_version", TRANSFER_FORMAT_VERSION);
+    file.attr_str(root, "format_version", version);
     file.attr_i64(root, "from_epoch", as_i64(t.from_epoch)?);
     file.attr_i64(root, "to_epoch", as_i64(t.to_epoch)?);
     file.attr_i64(root, "from_cells", as_i64(t.from_cells)?);
@@ -261,9 +269,10 @@ pub fn read_transfer(data: &[u8]) -> Result<Transfer, MotionFileError> {
         ));
     }
     let version = text_attribute(&h, &root, "format_version")?;
-    if version.as_deref() != Some(TRANSFER_FORMAT_VERSION) {
+    let older = version.as_deref() == Some("0.2");
+    if !older && version.as_deref() != Some(TRANSFER_FORMAT_VERSION) {
         return fail(format!(
-            "{TRANSFER_FORMAT} version {version:?} is not supported (expected {TRANSFER_FORMAT_VERSION})"
+            "{TRANSFER_FORMAT} version {version:?} is not supported (expected 0.2 or {TRANSFER_FORMAT_VERSION})"
         ));
     }
     let to_cells = count_attribute(&h, &root, "to_cells")?;
@@ -299,6 +308,9 @@ pub fn read_transfer(data: &[u8]) -> Result<Transfer, MotionFileError> {
         volumes: h.floats(&h.dataset("/cells/volumes")?)?,
         centroids: triples(&h, "/cells/centroids")?,
     };
+    if older && transfer.volumes.iter().any(|v| *v < 0.0) {
+        return fail("a pair volume is negative, which version 0.2 does not allow");
+    }
     match transfer.problem() {
         Some(problem) => fail(problem),
         None => Ok(transfer),
@@ -751,6 +763,33 @@ mod tests {
         assert_eq!(read_transfer(&bytes).unwrap(), t);
     }
 
+    /// Invariant (MOT-15, format 0.3): a pair volume can be negative (a
+    /// tangled moved cell) and is read back as written; a file of version
+    /// 0.2 is still read, but not with a negative volume, which 0.2 did not
+    /// allow. Breaks if the reader refuses 0.2 files or the sign is lost.
+    #[test]
+    fn a_negative_pair_volume_is_read_from_version_0_3_only() {
+        // the old cell 0 counts a sliver of new cell 1 negatively, old
+        // cell 1 counts it twice: the rows still fill the new cells
+        let mut t = transfer();
+        t.volumes = vec![2.0 / 3.0, -0.125, 2.0 / 3.0 + 0.125, 2.0 / 3.0];
+        let mut bytes = Vec::new();
+        write_transfer(&t, &mut bytes).unwrap();
+        assert_eq!(read_transfer(&bytes).unwrap(), t);
+        // the same file as version 0.2, and one of 0.2 as 0.2 wrote them
+        let mut bytes = Vec::new();
+        write_transfer_as(&t, "0.2", &mut bytes).unwrap();
+        let refused = read_transfer(&bytes).unwrap_err();
+        assert!(refused.0.contains("version 0.2"), "{refused:?}");
+        let good = transfer();
+        let mut bytes = Vec::new();
+        write_transfer_as(&good, "0.2", &mut bytes).unwrap();
+        assert_eq!(read_transfer(&bytes).unwrap(), good);
+        let mut bytes = Vec::new();
+        write_transfer_as(&good, "0.1", &mut bytes).unwrap();
+        assert!(read_transfer(&bytes).is_err());
+    }
+
     /// Invariant (MOT-06, AG-08): an operator that is not one is refused
     /// by the writer and by the reader. Dropping a branch of
     /// `Transfer::problem` breaks it.
@@ -765,7 +804,7 @@ mod tests {
             ("unknown identity", |t| t.identity[3] = Some(7)),
             ("rows not rising", |t| t.rows.swap(0, 1)),
             ("empty row", |t| t.offsets[1] = 0),
-            ("negative volume", |t| t.volumes[2] = -1.0),
+            ("zero volume", |t| t.volumes[2] = 0.0),
             ("lengths", |t| t.volumes.truncate(3)),
             ("nan centroid", |t| t.centroids[0].x = f64::NAN),
         ];

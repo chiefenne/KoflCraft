@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use super::law::Law;
 use super::measure::{Replay, Row, classify, closure, row_problem, weight_problems};
 use super::{
-    ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION,
-    BundleIndex, EVENT_LAYERS, EVENT_POLYHEDRAL, INDEX_FILE, bundle_error,
+    ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BundleIndex, EVENT_LAYERS,
+    EVENT_POLYHEDRAL, INDEX_FILE, READ_FORMAT_VERSIONS, bundle_error,
 };
 use crate::EngineError;
 
@@ -76,26 +76,34 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             raw["format"]
         )));
     }
-    if raw["format_version"] != BUNDLE_FORMAT_VERSION {
+    let Some(version) = raw["format_version"]
+        .as_str()
+        .filter(|v| READ_FORMAT_VERSIONS.contains(v))
+    else {
         return Err(bundle_error(format!(
-            "this build reads format_version {BUNDLE_FORMAT_VERSION} of {BUNDLE_FORMAT}, the bundle has {}; build the bundle again with this version of KoflCraft",
+            "this build reads format_version {} of {BUNDLE_FORMAT}, the bundle has {}; build the bundle again with this version of KoflCraft",
+            READ_FORMAT_VERSIONS.join(" and "),
             raw["format_version"]
         )));
-    }
+    };
+    let version = version.to_string();
     let has_knots = raw.get("knots").is_some()
         || raw["epochs"]
             .as_array()
             .is_some_and(|e| e.iter().any(|e| e.get("knots").is_some()));
     if has_knots {
         return Err(bundle_error(
-            "the bundle uses `knots`, which format 0.2 reserves and no reader may ignore",
+            "the bundle uses `knots`, which format 0.3 reserves and no reader may ignore",
         ));
     }
-    let index: BundleIndex = serde_json::from_value(raw)
-        .map_err(|e| bundle_error(format!("{INDEX_FILE} does not follow format 0.2: {e}")))?;
+    let index: BundleIndex = serde_json::from_value(raw).map_err(|e| {
+        bundle_error(format!(
+            "{INDEX_FILE} does not follow format {version}: {e}"
+        ))
+    })?;
     if index.parameter.unit != "deg" {
         return Err(bundle_error(format!(
-            "the unit of the cycle parameter is {}; format 0.2 knows deg",
+            "the unit of the cycle parameter is {}; format {version} knows deg",
             index.parameter.unit
         )));
     }
@@ -113,13 +121,13 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             && event.regions_split.is_empty())
         {
             return Err(bundle_error(format!(
-                "event {} opens or closes seals or regions, which format 0.2 reserves",
+                "event {} opens or closes seals or regions, which format 0.3 reserves",
                 event.index
             )));
         }
         if event.kind != EVENT_LAYERS && event.kind != EVENT_POLYHEDRAL {
             return Err(bundle_error(format!(
-                "event {} has the kind {:?}; format 0.2 has {EVENT_LAYERS:?} and {EVENT_POLYHEDRAL:?}",
+                "event {} has the kind {:?}; format 0.3 has {EVENT_LAYERS:?} and {EVENT_POLYHEDRAL:?}",
                 event.index, event.kind
             )));
         }
@@ -258,7 +266,7 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             read_epoch(file(&e.mesh)?).map_err(|err| bundle_error(format!("{}: {err}", e.mesh)))?;
         for (name, want) in [
             (ATTRIBUTE_FORMAT, BUNDLE_FORMAT.to_string()),
-            (ATTRIBUTE_VERSION, BUNDLE_FORMAT_VERSION.to_string()),
+            (ATTRIBUTE_VERSION, version.clone()),
             (ATTRIBUTE_EPOCH, k.to_string()),
         ] {
             if epoch.attributes.get(name) != Some(&want) {
@@ -652,7 +660,7 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
     let passed = failures.is_empty();
     Ok(json!({
         "bundle_format": BUNDLE_FORMAT,
-        "bundle_format_version": BUNDLE_FORMAT_VERSION,
+        "bundle_format_version": version,
         "case": index.generator.case,
         "passed": passed,
         "failures": failures,
