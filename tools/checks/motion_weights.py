@@ -5,9 +5,9 @@ node weights, limits raised to the stored mesh) on this machine.
     python3 tools/checks/motion_weights.py
 
 It builds kofl, runs the tests of the feature, meshes the engine chamber of
-test-fixtures/engine-chamber, builds a motion bundle of its valve from that
-mesh file and replays it, and counts the cells of the mesh that fold
-(a known defect of the mesher, see the last step). It prints one line per
+test-fixtures/engine-chamber twice (valve lift 8 and 7.6 mm), builds a
+motion bundle of the valve from one mesh file and one from both (two
+hand-overs between meshes of kofl mesh), and replays them. It prints one line per
 step: PASS or FAIL and the numbers that matter. The whole output of a step
 is kept in target/motion-weights-check/NN-step.log. The last line says
 whether every step passed; the exit status is 0 only then. Needs Python 3
@@ -76,12 +76,15 @@ def tests(least):
     return judge
 
 
-def meshed(status, out, err):
-    if status != 0:
-        return False, first_line(err)
-    report = json.loads(out)["report"]
-    cells = report.get("polyhedra")
-    return True, f"{cells:,} cells" if isinstance(cells, int) else "mesh written"
+def meshed(folder):
+    def judge(status, out, err):
+        if status != 0:
+            return False, first_line(err)
+        cells = json.loads(out)["report"]["polyhedra"]
+        tangled = json.loads((folder / "mesh-evidence.json").read_text())["summary"]["tangled_cells"]
+        return tangled == 0, f"{cells:,} cells, {tangled} tangled"
+
+    return judge
 
 
 def bundle(status, out, err):
@@ -113,24 +116,33 @@ def replay(status, out, err):
     return result["passed"] is True, f"passed: {str(result['passed']).lower()}, {len(result['failures'])} failures"
 
 
-def folded(status, out, err):
+def handed_over(status, out, err):
     if status != 0:
         return False, first_line(err)
-    found = re.search(r"(\d+) of (\d+) rows do not add up", out)
-    if not found:
-        return False, "no count in the output"
-    bad, cells = int(found.group(1)), int(found.group(2))
-    note = "none" if bad == 0 else "known mesher defect, fixed separately; not a failure of this stage"
-    return True, f"{bad} of {cells:,} cells fold: {note}"
+    result = json.loads(out)
+    events = result["events"]
+    worst = max(max(float(v) for v in e["closure"].values()) for e in events)
+    pairs = sum(e["cells"]["pairs"] for e in events)
+    ok = len(result["epochs"]) == 2 and len(events) == 2 and worst < 1e-10
+    return ok, f"{len(events)} events, {pairs:,} overlaps, worst closure {worst:.1e} (limit 1e-10)"
 
 
 def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Motion bundles from mesh files check (KE2a). Logs: {WORK.relative_to(REPO)}/. About two minutes after the build.\n")
+    print(f"Motion bundles from mesh files check (KE2a). Logs: {WORK.relative_to(REPO)}/. About five minutes after the build.\n")
     cargo_test = ["cargo", "test", "--release", "--locked"]
     chamber = str(WORK / "chamber" / "foehncraft.vtkhdf")
+    closer = str(WORK / "chamber-76" / "foehncraft.vtkhdf")
+    two = WORK / "valve-two.json"
+    two.write_text(json.dumps({
+        "case": "mesh",
+        "meshes": [{"mesh": chamber, "rest": 0}, {"mesh": closer, "rest": 180}],
+        "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+                    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.0004}}],
+        "sliding_patches": ["liner"],
+    }, indent=2))
     config = WORK / "valve.json"
     config.write_text(json.dumps({
         "case": "mesh",
@@ -148,14 +160,20 @@ def main():
         step("motion unit tests", cargo_test + ["-p", "mesh-engine", "--lib", "--", "motion"], tests(6))
         step("tool registry tests", cargo_test + ["-p", "mesh-tools"], tests(7))
         step("command line tests", cargo_test + ["-p", "mesh-cli", "--test", "kofl", "--", "motion", "tools_md"], tests(3))
-        step("engine chamber mesh",
+        step("engine chamber mesh, lift 8 mm",
              [KOFL, "mesh", f"{FIXTURE}/chamber.stl", str(WORK / "chamber"), "--settings", f"{FIXTURE}/settings.json"],
-             meshed)
+             meshed(WORK / "chamber"))
         step("valve bundle from the mesh file", [KOFL, "motion", "build", str(config), str(WORK / "valve")], bundle)
         step("replay of that bundle", [KOFL, "motion", "check", str(WORK / "valve")], replay)
-        if step("build the diagnostic",
-                ["cargo", "build", "--release", "--locked", "-p", "mesh-engine", "--example", "overlap_self"], built):
-            step("cells that fold", [str(REPO / "target" / "release" / "examples" / "overlap_self"), chamber], folded)
+        step("chamber surface, lift 7.6 mm",
+             [sys.executable, f"{FIXTURE}/make_chamber.py", str(WORK / "chamber-76.stl"), "--lift", "0.0076"],
+             lambda status, out, err: (status == 0, "written" if status == 0 else first_line(err)))
+        step("engine chamber mesh, lift 7.6 mm",
+             [KOFL, "mesh", str(WORK / "chamber-76.stl"), str(WORK / "chamber-76"), "--settings",
+              f"{FIXTURE}/settings.json"], meshed(WORK / "chamber-76"))
+        step("valve bundle from two mesh files", [KOFL, "motion", "build", str(two), str(WORK / "valve-two")],
+             handed_over)
+        step("replay of the two-mesh bundle", [KOFL, "motion", "check", str(WORK / "valve-two")], replay)
     failed = [name for name, passed, _ in results if not passed]
     print()
     if failed:

@@ -37,13 +37,13 @@ pub struct EstimateInput {
 const EXACT: &str = "exact";
 /// `cells_basis` of a polyhedral mesh.
 const SPLIT_BASIS: &str = "exact before cells are split at reentrant wall edges or where they \
-    break the solver rules, which needs the built layers (median dual: 26 on the elbow at the \
+    break the solver rules, which needs the built layers (median dual: 38 on the elbow at the \
     default level)";
 
 /// `cells_basis` of `kofl mesh --mesher auto`.
 const AUTO_BASIS: &str = "the polyhedral mesh of the whole domain, which auto builds when no sweep \
     fits; where the pipes are swept the count differs either way (coarse: elbow 5,281 polyhedral, \
-    19,200 swept; Manifold 59,012 polyhedral, 37,094 swept and polyhedral)";
+    19,200 swept; Manifold 59,580 polyhedral, 37,094 swept and polyhedral)";
 
 /// `cells_basis` of a Voronoi core with wall columns.
 const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built Voronoi core, \

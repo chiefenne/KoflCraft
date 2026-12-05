@@ -28,8 +28,11 @@ pub struct Measurements {
 /// the cell (owner-to-neighbour vector, or centre-to-face vector at the
 /// boundary, at less than 90° to the face normal). Faces need not be flat:
 /// a face's area vector, centre and pyramids come from the triangle fan on
-/// its vertex mean, as in those codes. Report only; the strict checks
-/// below still decide.
+/// its vertex mean, as in those codes. The shell of those fans must not
+/// pass through itself either (a tangled cell, [`crate::tangle`]): none of
+/// those codes tests it, a hand-over between two meshes needs it
+/// (research/tangled-cells.md). Report only; the strict checks below still
+/// decide.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SolverRules {
     pub cells: usize,
@@ -45,6 +48,9 @@ pub struct SolverRules {
     pub negative_pyramids: usize,
     /// Cells with a face at 90° or more (non-orthogonality).
     pub faces_turned_away: usize,
+    /// Tangled cells: two triangles of the shell pass through each other
+    /// ([`crate::tangle`]).
+    pub tangled_cells: usize,
     /// Largest non-orthogonality over all faces, degrees.
     pub maximum_non_orthogonality: f64,
     /// Largest face warping, degrees: the angle between a triangle of a
@@ -108,13 +114,16 @@ pub(super) struct Shell {
     pub volume: f64,
     pub centre: Vec3,
     pub pyramids_ok: bool,
+    /// Two triangles of the shell pass through each other
+    /// ([`crate::tangle`]).
+    pub tangled: bool,
 }
 
 impl Shell {
-    /// Closed, positive volume and every face pyramid on the centre positive
-    /// (the solver rules that need no neighbour).
+    /// Closed, positive volume, every face pyramid on the centre positive
+    /// and not tangled (the solver rules that need no neighbour).
     pub fn valid(&self) -> bool {
-        !self.open && self.volume > 0.0 && self.pyramids_ok
+        !self.open && self.volume > 0.0 && self.pyramids_ok && !self.tangled
     }
 }
 
@@ -171,7 +180,13 @@ pub(super) fn cell_shell(p: &[Vec3], rings: &[Vec<usize>]) -> Shell {
     let mut flat = Rings::default();
     rings.iter().for_each(|r| flat.push(r));
     let geometry: Vec<(Vec3, Vec3)> = flat.iter().map(|r| fv_face(p, r)).collect();
-    shell(p, &flat, &geometry, &mut Vec::new())
+    shell(
+        p,
+        &flat,
+        &geometry,
+        &mut Vec::new(),
+        &mut crate::tangle::Shell::default(),
+    )
 }
 
 fn shell(
@@ -179,6 +194,7 @@ fn shell(
     rings: &Rings,
     geometry: &[(Vec3, Vec3)],
     edges: &mut Vec<(usize, usize)>,
+    fans: &mut crate::tangle::Shell,
 ) -> Shell {
     // closed shell: every edge twice, area vectors summing to zero
     edges.clear();
@@ -197,11 +213,14 @@ fn shell(
         || !total.is_finite();
     let (volume, centre) = fan_volume_centre(p, rings);
     let pyramids_ok = geometry.iter().all(|(area, c)| area.dot(*c - centre) > 0.0);
+    // a shell that is open or turned inside out has no inside to cross
+    let tangled = !open && volume > 0.0 && crate::tangle::tangled(fans, p, rings.iter(), centre);
     Shell {
         open,
         volume,
         centre,
         pyramids_ok,
+        tangled,
     }
 }
 
@@ -575,6 +594,7 @@ struct Exported {
     /// Per merged face: area vector and centre.
     geometry: Vec<(Vec3, Vec3)>,
     edges: Vec<(usize, usize)>,
+    fans: crate::tangle::Shell,
 }
 
 /// The rules of one cell that need no neighbour, and its largest warping.
@@ -583,6 +603,7 @@ struct Verdict {
     volume: f64,
     centre: Vec3,
     pyramids_ok: bool,
+    tangled: bool,
     warping: f64,
 }
 
@@ -591,7 +612,7 @@ impl Verdict {
         self.volume.is_nan() || self.volume <= 0.0
     }
     fn bad(&self) -> bool {
-        self.open || self.nonpositive() || !self.pyramids_ok
+        self.open || self.nonpositive() || !self.pyramids_ok || self.tangled
     }
 }
 
@@ -647,12 +668,20 @@ impl Exported {
             volume,
             centre,
             pyramids_ok,
-        } = shell(p, &self.merged, &self.geometry, &mut self.edges);
+            tangled,
+        } = shell(
+            p,
+            &self.merged,
+            &self.geometry,
+            &mut self.edges,
+            &mut self.fans,
+        );
         Verdict {
             open: open || unmergeable,
             volume,
             centre,
             pyramids_ok,
+            tangled,
             warping: worst,
         }
     }
@@ -709,7 +738,7 @@ fn solver_rules_on(
         bad: Vec<bool>,
         volumes: Vec<f64>,
         centres: Vec<Vec3>,
-        counts: [usize; 3],
+        counts: [usize; 4],
         warping: f64,
         // (owner, neighbour, owner's area vector) once per pair
         shared: Vec<(usize, usize, Vec3)>,
@@ -720,7 +749,7 @@ fn solver_rules_on(
             bad: Vec::with_capacity(range.len()),
             volumes: Vec::with_capacity(range.len()),
             centres: Vec::with_capacity(range.len()),
-            counts: [0; 3],
+            counts: [0; 4],
             warping: 0.0,
             shared: Vec::new(),
             boundary: Vec::new(),
@@ -732,6 +761,7 @@ fn solver_rules_on(
             part.counts[0] += usize::from(verdict.open);
             part.counts[1] += usize::from(verdict.nonpositive());
             part.counts[2] += usize::from(!verdict.pyramids_ok);
+            part.counts[3] += usize::from(verdict.tangled);
             part.bad.push(verdict.bad());
             part.volumes.push(verdict.volume);
             part.centres.push(verdict.centre);
@@ -757,6 +787,7 @@ fn solver_rules_on(
         out.open_cells += part.counts[0];
         out.nonpositive_volume += part.counts[1];
         out.negative_pyramids += part.counts[2];
+        out.tangled_cells += part.counts[3];
         bad.extend_from_slice(&part.bad);
         volumes.extend_from_slice(&part.volumes);
         centres.extend_from_slice(&part.centres);
@@ -825,14 +856,15 @@ impl ExportedCheck {
         let (rules, _, failing) = solver_rules_on(p, cells, &table)?;
         if crate::trace_enabled() && rules.failing_cells > 0 {
             eprintln!(
-                "kofl trace: first check: {} of {} cells fail ({} in layers; open {}, volume {}, pyramids {}, turned away {})",
+                "kofl trace: first check: {} of {} cells fail ({} in layers; open {}, volume {}, pyramids {}, turned away {}, tangled {})",
                 rules.failing_cells,
                 rules.cells,
                 rules.failing_layer_cells,
                 rules.open_cells,
                 rules.nonpositive_volume,
                 rules.negative_pyramids,
-                rules.faces_turned_away
+                rules.faces_turned_away,
+                rules.tangled_cells
             );
         }
         Ok(Self {
@@ -1219,7 +1251,7 @@ pub(super) fn check_with_interface_count(
     let (solver_rules, solver_volumes, _) = solver_rules_and_volumes(p, cells)?;
     if crate::trace_enabled() {
         eprintln!(
-            "kofl trace: solver rules ({:.2} s): {} of {} cells fail ({} in layers; open {}, volume {}, pyramids {}, turned away {}), max non-orthogonality {:.2}°",
+            "kofl trace: solver rules ({:.2} s): {} of {} cells fail ({} in layers; open {}, volume {}, pyramids {}, turned away {}, tangled {}), max non-orthogonality {:.2}°",
             started.elapsed().as_secs_f64(),
             solver_rules.failing_cells,
             solver_rules.cells,
@@ -1228,6 +1260,7 @@ pub(super) fn check_with_interface_count(
             solver_rules.nonpositive_volume,
             solver_rules.negative_pyramids,
             solver_rules.faces_turned_away,
+            solver_rules.tangled_cells,
             solver_rules.maximum_non_orthogonality
         );
     }
@@ -1239,14 +1272,15 @@ pub(super) fn check_with_interface_count(
             ""
         };
         return Err(format!(
-            "{} of {} cells fail the solver rules ({} in layers; open {}, volume {}, pyramids {}, turned away {}){hint}",
+            "{} of {} cells fail the solver rules ({} in layers; open {}, volume {}, pyramids {}, turned away {}, tangled {}){hint}",
             solver_rules.failing_cells,
             solver_rules.cells,
             solver_rules.failing_layer_cells,
             solver_rules.open_cells,
             solver_rules.nonpositive_volume,
             solver_rules.negative_pyramids,
-            solver_rules.faces_turned_away
+            solver_rules.faces_turned_away,
+            solver_rules.tangled_cells
         ));
     }
     let ruled = std::time::Instant::now();
@@ -1468,13 +1502,14 @@ pub(super) fn check_edited(
     let (solver_rules, volumes, _) = solver_rules_and_volumes(p, cells)?;
     if solver_rules.failing_cells > 0 {
         return Err(format!(
-            "{} of {} cells fail the solver rules after the edit (open {}, volume {}, pyramids {}, turned away {})",
+            "{} of {} cells fail the solver rules after the edit (open {}, volume {}, pyramids {}, turned away {}, tangled {})",
             solver_rules.failing_cells,
             solver_rules.cells,
             solver_rules.open_cells,
             solver_rules.nonpositive_volume,
             solver_rules.negative_pyramids,
-            solver_rules.faces_turned_away
+            solver_rules.faces_turned_away,
+            solver_rules.tangled_cells
         ));
     }
     let mut areas = vec![0.0; patch_count];
@@ -1545,6 +1580,15 @@ mod tests {
         }
     }
 
+    fn polyhedron(faces: Vec<Vec<usize>>) -> Cell {
+        cell(Element::Polyhedron(Box::new(Polyhedron::new(
+            faces,
+            Vec3::ZERO,
+            None,
+            0.0,
+        ))))
+    }
+
     #[test]
     fn warped_faces_pass_the_solver_rules() {
         // a wedge whose top corner is lifted: its three side quads are not
@@ -1561,6 +1605,188 @@ mod tests {
         let r = solver_rules(&p, &[cell(Element::Wedge([0, 1, 2, 3, 4, 5]))]);
         assert_eq!(r.failing_cells, 0, "{r:?}");
         assert!(r.maximum_non_orthogonality < 90.0);
+    }
+
+    /// Keep rule (SW-18). Invariant: the solver rules judge a cell as it
+    /// is exported, after the merge of the faces it shares with one
+    /// neighbour, and count a cell that the merge tangles (CORE-09). A bar
+    /// with an arrowhead section (0,0), (1,0), (d,d), (0,1) touches the
+    /// cell around its outer corner with two flat faces; the hand-off
+    /// makes them one bent face, fanned from (1/3, 1/2, 1/3), beyond the
+    /// notch at d = 0.3: the fan passes through the two notch faces. On
+    /// its own faces the bar is clean. Breaks if the tangle is tested on
+    /// the faces before the merge.
+    #[test]
+    fn the_merge_of_two_faces_can_tangle_a_cell() {
+        // sections in x and z: the bar at 0..4 (y = 0) and 4..8 (y = 1),
+        // the cell around its outer corner at 8..11 and 11..14
+        let bar = [(0., 0.), (1., 0.), (0.3, 0.3), (0., 1.)];
+        let around = [(-0.5, -0.5), (1., -0.5), (-0.5, 1.)];
+        let mut p: Vec<Vec3> = Vec::new();
+        for y in [0., 1.] {
+            p.extend(bar.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        for y in [0., 1.] {
+            p.extend(around.iter().map(|&(x, z)| Vec3::new(x, y, z)));
+        }
+        let inner = || {
+            polyhedron(vec![
+                vec![0, 1, 2, 3],
+                vec![7, 6, 5, 4],
+                vec![1, 5, 6, 2],
+                vec![2, 6, 7, 3],
+                vec![0, 4, 5, 1],
+                vec![3, 7, 4, 0],
+            ])
+        };
+        let outer = polyhedron(vec![
+            vec![8, 9, 1, 0, 3, 10],
+            vec![13, 7, 4, 5, 12, 11],
+            vec![8, 11, 12, 9],
+            vec![9, 12, 5, 1],
+            vec![10, 3, 7, 13],
+            vec![8, 10, 13, 11],
+            vec![1, 5, 4, 0],
+            vec![0, 4, 7, 3],
+        ]);
+        let alone = solver_rules(&p, &[inner()]);
+        assert_eq!(
+            (alone.tangled_cells, alone.failing_cells),
+            (0, 0),
+            "{alone:?}"
+        );
+        let r = solver_rules(&p, &[inner(), outer]);
+        assert_eq!((r.open_cells, r.nonpositive_volume), (0, 0), "{r:?}");
+        assert_eq!(r.tangled_cells, 1, "{r:?}");
+    }
+
+    /// Keep rule (SW-18). Invariant: a tangled cell fails the solver rules
+    /// on the tangle alone (CORE-09), so the mesher splits it. The cell is
+    /// one of the 79 tangled cells of the engine chamber mesh of
+    /// 2026-12-04 as it was exported (16 points, 8 faces, the smallest of
+    /// them): closed, positive volume, every face pyramid positive, every
+    /// face pointing away, and its two eight-cornered faces pass through
+    /// the six-cornered one. KE1's overlap of the cell with itself was
+    /// 1.2 % more than its volume. Breaks if the tangle is left out of the
+    /// failing cells; no other rule sees this cell.
+    #[test]
+    fn a_tangled_cell_fails_the_solver_rules_on_the_tangle_alone() {
+        let p: Vec<Vec3> = [
+            [
+                0.010244786349845322,
+                0.017461836083098724,
+                0.01740382525582846,
+            ],
+            [
+                0.008968142871334519,
+                0.017461836083098724,
+                0.01740382525582846,
+            ],
+            [
+                0.009497393174922661,
+                0.018294035999060043,
+                0.017151380171223286,
+            ],
+            [
+                0.008895428580889679,
+                0.018016636027072937,
+                0.017235528532758344,
+            ],
+            [
+                0.010720472789551332,
+                0.017370231376210413,
+                0.018516705532466565,
+            ],
+            [
+                0.010599652499205836,
+                0.0182577701601309,
+                0.018653795781320537,
+            ],
+            [
+                0.010301399134180083,
+                0.0187473419055353,
+                0.018165900767428474,
+            ],
+            [
+                0.009470054848808683,
+                0.01705426350685062,
+                0.018835389917159596,
+            ],
+            [
+                0.008894686721992465,
+                0.016979475786026793,
+                0.018570657953177905,
+            ],
+            [
+                0.009710814990642126,
+                0.017400766278506518,
+                0.018145745440253862,
+            ],
+            [
+                0.00949628038657684,
+                0.016738295637490828,
+                0.01915407430185263,
+            ],
+            [
+                0.01006290666747034,
+                0.016918405981434587,
+                0.019312578137603308,
+            ],
+            [
+                0.009784266089453389,
+                0.01887363990869732,
+                0.01774357887382502,
+            ],
+            [
+                0.00926107441529597,
+                0.01852068895229767,
+                0.01765864046932588,
+            ],
+            [
+                0.009431432553727961,
+                0.018318839964723107,
+                0.017911875596895135,
+            ],
+            [
+                0.009872614222610307,
+                0.018058786640872855,
+                0.01834130314994752,
+            ],
+        ]
+        .map(|[x, y, z]| Vec3::new(x, y, z))
+        .to_vec();
+        let faces: Vec<Vec<usize>> = vec![
+            vec![4, 5, 15, 9, 7, 11],
+            vec![2, 3, 13, 12],
+            vec![0, 1, 3, 2],
+            vec![0, 6, 5, 4, 11, 10, 8, 1],
+            vec![0, 2, 12, 6],
+            vec![8, 7, 9, 15, 14, 13, 3, 1],
+            vec![11, 7, 8, 10],
+            vec![6, 12, 13, 14, 15, 5],
+        ];
+        let r = solver_rules(&p, &[polyhedron(faces.clone())]);
+        assert_eq!(
+            (
+                r.open_cells,
+                r.nonpositive_volume,
+                r.negative_pyramids,
+                r.faces_turned_away
+            ),
+            (0, 0, 0, 0),
+            "{r:?}"
+        );
+        assert_eq!((r.tangled_cells, r.failing_cells), (1, 1), "{r:?}");
+        assert_eq!(failing_cells(&p, &[polyhedron(faces.clone())]), Ok(vec![0]));
+        let shell = cell_shell(&p, &faces);
+        assert!(shell.tangled && !shell.valid());
+        // the faces that cross: 0 with 3, and 3 with 5
+        let mut fans = crate::tangle::Shell::default();
+        fans.load(&p, faces.iter().map(Vec::as_slice));
+        let mut pairs: Vec<[usize; 2]> = fans.crossings().iter().map(|c| c.faces).collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        assert_eq!(pairs, [[0, 3], [3, 5]]);
     }
 
     #[test]

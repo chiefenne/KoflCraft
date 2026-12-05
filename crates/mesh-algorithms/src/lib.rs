@@ -14,6 +14,7 @@ pub mod remesh;
 pub mod scaffold;
 pub mod shell_surface;
 pub mod sizing;
+pub mod tangle;
 pub mod voronoi;
 
 /// Progress lines on standard error when the environment variable

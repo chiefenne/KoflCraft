@@ -145,6 +145,8 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/executables.yml
+    # the signing secrets of the Mac programs
+    secrets: inherit
     with:
       tag: ${{ needs.release.outputs.tag }}
       upload: true

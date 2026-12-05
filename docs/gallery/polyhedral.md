@@ -29,18 +29,21 @@ went with the one meshing command (2026-11-30).
 | # | Example | Command or tool | Cells, time |
 | --- | --- | --- | --- |
 | M1 | [Four Voronoi cells in a box](#box) | `generate` | 4, < 0.1 s |
-| M2 | [A box STL with local sizes](#box-sizes) | `size.sources` | 13,831, 6 s |
-| M3 | [The elbow, polyhedral and auto](#elbow) | `--mesher auto` | 14,771 and 19,200, 3 s each |
-| 26 | [The Manifold duct](#manifold) | settings from a file | 137,682, 41 s |
-| 30 | [From a bare STL](#bare-stl) | `patch.detect_ports` | 59,012, 21 s |
-| 57 | [A furnace with flush openings](#furnace) | named patches, `layers.none_on` | 16,458, 4 s |
-| 57b | [The seven-tube furnace](#furnace-7) | FoehnCraft gallery 259 | 222,715, 67 s |
-| 60 | [Yielding layers and a hex core](#furnace-variants) | `layers.yield_on`, `mesher.core` | 38,276 and 17,753, 4 s each |
-| 70 | [Baffle, plate and probe in a pipe](#pipe-shells) | `patch.propose`, `bc.skeleton`, `shell.add`, `grading.add` | 34,368, 17 s |
+| M2 | [A box STL with local sizes](#box-sizes) | `size.sources` | 13,911, 6 s |
+| M3 | [The elbow, polyhedral and auto](#elbow) | `--mesher auto` | 14,797 and 19,200, 3 s each |
+| 26 | [The Manifold duct](#manifold) | settings from a file | 138,115, 41 s |
+| 30 | [From a bare STL](#bare-stl) | `patch.detect_ports` | 59,580, 21 s |
+| 57 | [A furnace with flush openings](#furnace) | named patches, `layers.none_on` | 16,917, 4 s |
+| 57b | [The seven-tube furnace](#furnace-7) | FoehnCraft gallery 259 | 223,340, 67 s |
+| 60 | [Yielding layers and a hex core](#furnace-variants) | `layers.yield_on`, `mesher.core` | 38,441 and 18,930, 4 and 7 s |
+| 70 | [Baffle, plate and probe in a pipe](#pipe-shells) | `patch.propose`, `bc.skeleton`, `shell.add`, `grading.add` | 36,311, 21 s |
 
-Every mesh below has no inverted face and passes the solver rules
-KoflCraft checks before it writes the hand-off (`mesh-evidence.json`,
-`summary.inverted_faces` 0).
+Every mesh below has no inverted face and no tangled cell and passes the
+solver rules KoflCraft checks before it writes the hand-off
+(`mesh-evidence.json`, `summary.inverted_faces` and
+`summary.tangled_cells` 0). The cell counts are those since 2026-12-04,
+when cells that would be tangled came to be split (CORE-09): 0.2 to 6.6 %
+more than before.
 
 ---
 
@@ -76,7 +79,7 @@ B=examples/gallery/polyhedral/box-sizes
 kofl mesh test-fixtures/unit-box.stl out/box-sizes --patches $B/patches.json --settings $B/settings.json --handoff vtu
 ```
 
-Check: 13,831 cells, 6 s; median cell size (cube root of the volume)
+Check: 13,911 cells, 6 s; median cell size (cube root of the volume)
 0.021 at the probe, 0.031 in the band and 0.041 elsewhere (the walls and
 the gradation keep the rest of this small box well under 0.25). The
 build report's `grading` gives the achieved sizes of each source; the
@@ -99,7 +102,7 @@ kofl mesh $E/elbow.stl out/elbow --level fine --handoff vtu
 kofl mesh $E/elbow.stl out/elbow-auto --mesher auto --handoff vtu
 ```
 
-Check: polyhedral 14,771 cells (9,204 in the wall layers), 2.7 s;
+Check: polyhedral 14,797 cells (9,204 in the wall layers), 3.0 s;
 auto one sweep of 19,200 hexahedra, minimum scaled Jacobian 0.50, 2.9 s.
 `--plan` shows the regions auto would choose without building. Both
 take the patch map `patches.json` beside the STL.
@@ -120,7 +123,7 @@ M=test-fixtures/manifold
 kofl mesh $M/manifold.stl out/manifold --patches $M/patches.json --settings $M/settings.json --handoff vtu
 ```
 
-Check: 137,682 cells (88,428 in the wall layers), wall within 0.050 of
+Check: 138,115 cells (88,464 in the wall layers), wall within 0.050 of
 the STL both ways (`scaffold.wall_deviation`), volume 0.029 % below the
 STL.
 
@@ -141,7 +144,7 @@ kofl call patch.detect_ports --input detect.json
 kofl mesh manifold.stl mesh --patches ports.json --handoff vtu
 ```
 
-Check: 59,012 cells, wall within 0.10 of the STL, volume 0.065 % below
+Check: 59,580 cells, wall within 0.10 of the STL, volume 0.065 % below
 the STL. Which cap is the inlet is a guess: check the centres in the
 result and pass `inlet` and `outlet` to swap them
 ([nonconvex-duct.md](../nonconvex-duct.md#from-a-bare-stl)).
@@ -162,7 +165,7 @@ F=test-fixtures/furnace
 kofl mesh $F/furnace.stl out/furnace --patches $F/furnace.patches.json --settings $F/settings.json --handoff vtu
 ```
 
-Check: 16,458 cells, every patch keeps its name and role in the hand-off
+Check: 16,917 cells, every patch keeps its name and role in the hand-off
 (the burner is a `velocity-inlet`, the outlet a `static-pressure-outlet`).
 
 <a id="furnace-7"></a>
@@ -184,7 +187,7 @@ kofl mesh furnace-7.stl ../furnace-7 --patches furnace-7.patches.json \
   --settings ../../examples/gallery/polyhedral/furnace-7/settings-7.json --handoff vtu
 ```
 
-Check: 170,542 STL facets, 222,715 cells (156,355 in the layers), wall
+Check: 170,542 STL facets, 223,340 cells (156,405 in the layers), wall
 within 0.00075 m of the STL, built in 67 s.
 
 <a id="furnace-variants"></a>
@@ -204,8 +207,8 @@ kofl mesh $F/furnace.stl out/furnace-yield --patches $F/furnace.patches.json --s
 kofl mesh $F/furnace.stl out/furnace-hex-core --patches $F/furnace.patches.json --settings $V/settings-hex-core.json --handoff vtu
 ```
 
-Check: yield 38,276 cells (the side walls now have 7,500 faces instead
-of 1,157); hex core 17,753 cells with 380 cubes (258 of 0.25 m, 80 of
+Check: yield 38,441 cells (the side walls now have 7,500 faces instead
+of 1,190); hex core 18,930 cells with 380 cubes (258 of 0.25 m, 80 of
 0.125 m, 42 of 0.0625 m, `scaffold.build.hex_core`). Both settings are
 the fixture's with one line changed.
 
@@ -236,10 +239,10 @@ kofl call grading.add --input probe.json          # -> settings.json
 kofl mesh pipe.stl mesh --patches patches.json --settings settings.json --level fine --handoff vtu
 ```
 
-Check: 34,368 cells; the shells are the patches `baffle`/`baffle_back`
-(336 faces each side, equal areas) and `plate`/`plate_back` (area equal
+Check: 36,311 cells; the shells are the patches `baffle`/`baffle_back`
+(337 and 338 faces, equal areas) and `plate`/`plate_back` (area equal
 to the polygon, 12.24); the probe's 1,598 core cells have a median size
-of 0.27 against 0.40 elsewhere (`report.json`, `grading`). `case.toml`
+of 0.27 against 0.38 elsewhere (`report.json`, `grading`). `case.toml`
 has `[boundary.inlet]` (`velocity-inlet`), `[boundary.outlet]`
 (`static-pressure-outlet`) and `[boundary.walls]` (`wall`), each value a
 TODO for FoehnCraft.

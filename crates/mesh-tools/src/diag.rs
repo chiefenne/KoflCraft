@@ -179,7 +179,7 @@ pub const CODES: &[Code] = &[
         "MESH006",
         "validation_failed",
         Error,
-        "The mesh failed validation (closure, orientation, volume or area conservation, layer collision).",
+        "The mesh failed validation (closure, orientation, volume or area conservation, layer collision, tangled cells).",
         None,
     ),
     code(

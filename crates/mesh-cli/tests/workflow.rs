@@ -659,7 +659,7 @@ fn fixture_work(dir: &str, files: &[&str]) -> WorkDirectory {
 
 /// Invariant: a bundle hands over the blocked binary `foehncraft.vtkhdf`
 /// by default and `foehncraft.vtu` with `--handoff vtu`, never both, each
-/// listed in `mesh-evidence.json` (format 1.1, `file_hash` blake3) with
+/// listed in `mesh-evidence.json` (format 1.2, `file_hash` blake3) with
 /// its BLAKE3 hash and the same summary;
 /// `export … foehncraft-vtkhdf` writes it with the artifact's digests.
 /// Breaks if: the default or the option is lost between the command line
@@ -684,7 +684,7 @@ fn vtkhdf_handoff_is_the_default_and_vtu_an_option() {
     };
     let (ascii, binary) = (evidence("ascii"), evidence("binary"));
     for e in [&ascii, &binary] {
-        assert_eq!(e["format_version"], "1.1");
+        assert_eq!(e["format_version"], "1.2");
         assert_eq!(e["file_hash"], "blake3");
     }
     assert_eq!(ascii["summary"], binary["summary"]);
@@ -771,9 +771,12 @@ fn columns_wall_join_is_valid_on_the_manifold() {
 /// Keep rule (SW-18). Invariant: the median dual (the default core) on the
 /// elbow at the default level, pinned on a mesh small enough for the fast
 /// run: its wall layers are polygon prisms, one per sector of a wall vertex
-/// and layer (1,173 per layer on 2026-11-30, three layers), and 1,788 core
-/// cells. Dropping the merge of the sub-wedges into prisms, splitting more
-/// cells than fail the solver rules, or a changed default changes the count.
+/// and layer (1,173 per layer on 2026-11-30, three layers), and 1,800 core
+/// cells (1,788 until 2026-12-04, when a tangled cell came to break the
+/// solver rules, CORE-09: four core cells were tangled, and splitting them
+/// until no part is gives 12 more). Dropping the merge of the sub-wedges
+/// into prisms, splitting more cells than fail the solver rules, or a
+/// changed default changes the count.
 #[test]
 fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let work = fixture_work("elbow", &["elbow.stl", "patches.json"]);
@@ -782,9 +785,10 @@ fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let layer = report["layer_polyhedra"].as_i64().unwrap();
     assert_eq!(layer, 3 * 1_173);
     assert_eq!(report["prisms"], 0);
-    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_788);
+    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_800);
     let evidence = read_json(&work.path().join("median/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
+    assert_eq!(evidence["summary"]["tangled_cells"], 0);
 }
 
 /// Keep rule (SW-18). Invariant: the automatic path (detect ports, then
@@ -947,7 +951,10 @@ fn nonconvex_duct_preserves_volume_and_exposes_each_port_layer(only: &str) {
         // at a reflex corner of the cell, as kernel point, so the fan had
         // tetrahedra of zero volume and FoehnCraft refused the file
         // (acceptance, 2026-11-27). The KoflCraft checks use the
-        // polyhedra, not the fan.
+        // polyhedra, not the fan. 2026-12-04: a part of a split elbow
+        // cell that its node mean does not see whole (splits of tangled
+        // cells, CORE-09) is fanned from the site itself, its corner,
+        // instead of a new point at the same place.
         let msh = fs::read_to_string(work.path().join(&name).join("mesh.msh")).unwrap();
         assert_eq!(coincident_gmsh_nodes(&msh), 0);
         let offsets = vtu_array(&vtu, "faceoffsets");

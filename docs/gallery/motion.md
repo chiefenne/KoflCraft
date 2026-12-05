@@ -30,8 +30,8 @@ bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`).
 | 134 | [A cylinder with a piston](#cylinder-piston) | piston, crank-slider | 1 mesh, 1,560; with layers 10 meshes, 312 to 2,808 |
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
-| 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,307 and 8,903 polyhedra |
-| KE2a | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 33,652 polyhedra |
+| 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
+| KE2a | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -151,7 +151,7 @@ overlaps again by cutting (volumes to 6e-15 of a cell, 7.5 s).
 <a id="elbow-handover"></a>
 ## 136b. A hand-over between two meshes of an elbow
 
-<img src="../figures/gallery/motion-transfer-elbow.png" alt="Top: two cuts through the middle of an L-shaped duct, meshed with 5,307 and with 8,903 polyhedral cells, thin layers along the walls. Both carry the same smooth field, a yellow bump in the corner of the duct on a dark blue ground. A third panel shows both meshes inside a dashed frame at the inner corner: wide blue lines of the old cells and thin orange lines of the new cells cross each other without a common line except at the walls. Bottom: a bar chart of the old cells a new cell takes from, 1 to 19 with the most at 6; the closure measures there and back, rows and columns near 3e-15 and moments near 4e-13, below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
+<img src="../figures/gallery/motion-transfer-elbow.png" alt="Top: two cuts through the middle of an L-shaped duct, meshed with 5,319 and with 8,959 polyhedral cells, thin layers along the walls. Both carry the same smooth field, a yellow bump in the corner of the duct on a dark blue ground. A third panel shows both meshes inside a dashed frame at the inner corner: wide blue lines of the old cells and thin orange lines of the new cells cross each other without a common line except at the walls. Bottom: a bar chart of the old cells a new cell takes from, 1 to 19 with the most at 6; the closure measures there and back, rows and columns near 3e-15 and moments near 4e-13, below the dashed limit at 1e-10; and the values after the hand-over against the field itself, a narrow band on the diagonal." width="100%">
 
 `kofl motion transfer` writes the hand-over between any two mesh files of
 the same domain, without a bundle. Here: the elbow fixture, meshed twice
@@ -166,15 +166,15 @@ kofl --check motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium
 kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover --back
 ```
 
-The `--check` line prints the estimate (8,903 rows) and writes nothing.
+The `--check` line prints the estimate (8,959 rows) and writes nothing.
 `out/elbow-handover/` holds `transfer.h5` (old to new), `transfer_back.h5`
 (new to old, the same overlaps bit for bit) and the report
-`transfer.json`. 54,638 overlaps, 6.1 old cells per new cell on average
+`transfer.json`. 54,884 overlaps, 6.1 old cells per new cell on average
 and at most 19; no cell is the same in both meshes. Closure: rows
 3.7e-15, columns 2.9e-15, moments 2.8e-13 (back 5.2e-13), and the two
-meshes have the same volume to 6.4e-15. Some cells of these meshes are
-not convex; they are handled exactly (768 and 1,497 of the tetrahedra the
-cells are made of count negative). 6.4 s on four threads.
+meshes have the same volume to 5.5e-15. Some cells of these meshes are
+not convex; they are handled exactly (765 and 1,480 of the tetrahedra the
+cells are made of count negative). 5.7 s on four threads.
 
 The field of the picture: integral kept to 1e-16, values within 3.3 % of
 the range of the field at the new centroids (the cells are coarse against
@@ -223,19 +223,20 @@ as the file has it (`rest` 0, lift 8 mm), and the valve by its patches:
 law is harmonic with `amplitude` 1.5 mm, so the valve closes by 1.5 mm at
 180 degrees and comes back.
 
-Every node gets a weight by radial basis functions (the default, 5.7 s for
-285,147 points): 1 on the valve, 0 on the fixed walls, blending in
-between. The mesh has faces of 88.1 degrees at rest, on top of the wall
+Every node gets a weight by radial basis functions (the default, 5.8 s for
+285,571 points): 1 on the valve, 0 on the fixed walls, blending in
+between. The mesh has faces of 88.0 degrees at rest, on top of the wall
 layers at the valve rim, so the limit of 75 degrees is raised to the stored
 mesh: its worst value plus 2 degrees, capped at 89.9. Moved, the worst face
 reaches 88.5 degrees at 180 degrees. The report names that face and its
 position; `motion check` replays the bundle with every check passed.
 
-The valve closes only 1.75 mm before a face passes the limit (it opens 8 mm,
-[research/motion-node-weights.md](../../research/motion-node-weights.md)):
+One mesh lets the valve close by about 1.75 mm before a face passes the
+limit (it opens 8 mm, [research/motion-node-weights.md](../../research/motion-node-weights.md)):
 a whole valve lift needs several meshes, each stored at its own angle, and
-the hand-over between them. Two meshes of `kofl mesh` of this chamber do
-not hand over yet, because the mesher leaves about 80 cells per mesh whose
-faces fold ([pitfalls](../pitfalls.md#a-valid-mesh-can-hold-tangled-cells));
-that is being fixed in the mesher.
+the hand-over between them. Two meshes of this chamber from `kofl mesh`
+(lift 8 and 7.6 mm, stored at 0 and 180 degrees) hand over at both events
+to 1e-14 (336,460 overlaps each), and the bundle replays; that is a step
+of `python3 tools/checks/motion_weights.py`. Choosing those angles is the
+epoch planner of the next stage.
 
