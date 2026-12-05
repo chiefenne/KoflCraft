@@ -173,3 +173,5 @@ Recorded as the goal of the general path:
 
 Known limit: split tets are valid but skewed, so the B1 smoother is the
 precondition for judging this path.
+
+**Order (card 2026-12-05 16:01 UTC):** automatic rough blocking (fields + tet/prism void fill, items 1-4 above) is the stage right after B1, ahead of geometry association. New order: B0, B1 smoother, **B2 rough blocking**, B3 geometry association, B4 counts from sizes, B5 one topology model, B6 GPU, B7 nesting and editor. Proposal + confirm (old B5) is part of the new B2.
