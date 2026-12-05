@@ -34,6 +34,9 @@ use super::{Fem, Role, TetMesh, submesh};
 use mesh_core::geometry::Vec3;
 use std::collections::HashMap;
 
+/// Level sets per slab of the loop test of a sweep or obstacle region.
+const LEVELS_PER_SLAB: usize = 4;
+
 /// The settings of a classification.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClassifyOptions {
@@ -607,7 +610,10 @@ pub fn classify(
     // loop is one duct (a sweep), also when it lies on a loop of the piece
     // graph (parallel tubes between two headers); one with a second
     // closed loop has a body inside it (an obstacle: a tube row in a
-    // chamber). Runs with neither keep the graph's answer.
+    // chamber). Runs with neither keep the graph's answer. Each slab is cut
+    // at several levels: with one level at its middle the furnace tube
+    // (narrower than a slab) was found or missed as the scaffold changed by
+    // two points.
     let roles: HashMap<[usize; 3], Role> = mesh
         .faces
         .iter()
@@ -637,13 +643,15 @@ pub fn classify(
         levels.dedup();
         let (mut one, mut more) = (false, false);
         for s in levels {
-            let level = lo + (s as f64 + 0.5) * step;
-            let closed = super::sweep::level_loops(&mesh.points, &walls[r], p, level)
-                .iter()
-                .filter(|l| l.closed && l.points.len() >= 3)
-                .count();
-            one |= closed == 1;
-            more |= closed >= 2;
+            for i in 0..LEVELS_PER_SLAB {
+                let level = lo + (s as f64 + (i as f64 + 0.5) / LEVELS_PER_SLAB as f64) * step;
+                let closed = super::sweep::level_loops(&mesh.points, &walls[r], p, level)
+                    .iter()
+                    .filter(|l| l.closed && l.points.len() >= 3)
+                    .count();
+                one |= closed == 1;
+                more |= closed >= 2;
+            }
         }
         if more {
             region.kind = Kind::Obstacle;

@@ -8,11 +8,23 @@
 //!    surface triangle is a face of the tetrahedralization (the conforming
 //!    approach of Murphy, Mount & Gable 2001 and Cohen-Steiner, Colin de
 //!    Verdière & Yvinec 2002, restricted to midpoints). The split points lie
-//!    on the surface triangles, so the wall shape does not change.
+//!    on the surface triangles, so the wall shape does not change. Before
+//!    each round of splits, a missing edge between two triangles of one
+//!    plane and one patch is flipped instead when its four corners lie on
+//!    one circle and the other diagonal is a Delaunay edge (a tie of the
+//!    Delaunay criterion, Lawson 1977; in a plane the intrinsic flip of
+//!    Fisher, Springborn, Schröder & Bobenko 2007 and Sharp, Soliman & Crane
+//!    2019 is this ordinary flip): every facet of a CAD surface of
+//!    revolution is such a quadrilateral, and splitting alone made ever
+//!    thinner triangles on the long planar strips of a valve stem without
+//!    end (research/flat-wall-recovery.md).
 //! 3. Tetrahedra reachable from the bounding box without crossing a wall
 //!    triangle are outside and dropped. Zero-thickness shell triangles
 //!    (SHL-01) are recovered like the wall but do not stop this flood: the
-//!    fluid lies on both sides of them.
+//!    fluid lies on both sides of them. A tetrahedron of no volume on two
+//!    wall triangles of one plane (the other diagonal of a planar wall
+//!    quadrilateral whose corners lie on one circle) is outside too, and
+//!    the wall takes its other two faces.
 //! 4. Delaunay refinement of the interior (Shewchuk 1998, *Tetrahedral Mesh
 //!    Generation by Delaunay Refinement*): the circumcentre of an interior
 //!    tetrahedron that is larger than the size field, or whose
@@ -74,6 +86,11 @@ impl Default for ScaffoldOptions {
 pub struct ScaffoldStats {
     pub surface_points: usize,
     pub recovery_points: usize,
+    /// Wall edges the recovery flipped in their plane instead of splitting.
+    pub recovery_flips: usize,
+    /// Flat tetrahedra on two wall triangles of one plane that the flood
+    /// had put inside, left out with the wall moved to their other faces.
+    pub flat_wall_tetrahedra: usize,
     pub interior_points: usize,
     pub tetrahedra: usize,
     pub refused: usize,
@@ -135,6 +152,201 @@ fn shell_point(points: &[Vec3], input: &HashSet<usize>, a: usize, b: usize) -> V
         d = half;
     }
     from + (to - from) * (d / length)
+}
+
+/// Tetrahedra below this mean ratio have next to no volume: their cells'
+/// volumes and face pyramids are rounding noise.
+const FLAT_QUALITY: f64 = 1e-6;
+/// Sine of the largest angle between the normals of two triangles that
+/// count as one plane for [`flip_in_planes`]: the split points of the
+/// recovery are midpoints and leave a plane by rounding only.
+const PLANE_SINE: f64 = 1e-9;
+/// Most rounds of flips per recovery pass (each round flips every pair it
+/// can that shares no triangle with an earlier flip of the round).
+const FLIP_ROUNDS: usize = 64;
+
+/// Flip the surface edges that are not edges of the tetrahedralization
+/// (`edges`) where the other diagonal is one and the choice was a tie: the
+/// edge is shared by exactly two triangles of the same tag (no shell line,
+/// no hex core shell), the two lie in one plane, form a strictly convex
+/// quadrilateral whose corners lie on one circle (the angles opposite the
+/// edge sum to π), and the other diagonal is a Delaunay edge. Both
+/// diagonals are then Delaunay in the plane (Lawson 1977) and the
+/// tetrahedralization picked the other one by rounding; taking its pick
+/// recovers the edge without a Steiner point, and the wall keeps its shape.
+/// Returns the number of flips.
+///
+/// Only ties are flipped: flipping every pair that is not Delaunay in its
+/// plane moved the triangles of the furnace tube next to the side walls,
+/// and its third wall layer then collided (research/flat-wall-recovery.md).
+/// A flip only makes Delaunay edges, which are not flipped back while
+/// `edges` is fixed, so the rounds end; [`FLIP_ROUNDS`] bounds them anyway.
+fn flip_in_planes(
+    points: &[Vec3],
+    surface: &mut [([usize; 3], usize, bool)],
+    edges: &HashSet<(usize, usize)>,
+) -> usize {
+    let mut flips = 0;
+    for _ in 0..FLIP_ROUNDS {
+        let mut sides: HashMap<(usize, usize), Vec<usize>> = HashMap::default();
+        for (i, (t, _, _)) in surface.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                sides.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        let mut missing: Vec<(usize, usize)> = sides
+            .iter()
+            .filter(|(e, ts)| ts.len() == 2 && !edges.contains(e))
+            .map(|(e, _)| *e)
+            .collect();
+        missing.sort_unstable();
+        let mut touched = vec![false; surface.len()];
+        let mut round = 0;
+        for e in missing {
+            let (i, j) = (sides[&e][0], sides[&e][1]);
+            let ((t, tag, shell), (u, tag_u, shell_u)) = (surface[i], surface[j]);
+            if touched[i]
+                || touched[j]
+                || tag != tag_u
+                || shell != shell_u
+                || (!shell && crate::duct::is_hex(tag))
+            {
+                continue;
+            }
+            // t = (a, b, c) runs a -> b; u holds b -> a and d
+            let Some(k) = (0..3).find(|&k| {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                (a.min(b), a.max(b)) == e
+            }) else {
+                continue;
+            };
+            let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let Some(d) = u.iter().copied().find(|&v| v != a && v != b) else {
+                continue;
+            };
+            let other = (c.min(d), c.max(d));
+            if c == d || sides.contains_key(&other) {
+                continue;
+            }
+            let [pa, pb, pc, pd] = [a, b, c, d].map(|v| points[v]);
+            let (n1, n2) = ((pb - pa).cross(pc - pa), (pa - pb).cross(pd - pb));
+            let (l1, l2) = (n1.length(), n2.length());
+            if l1 == 0.0 || l2 == 0.0 {
+                continue;
+            }
+            let (n1, n2) = (n1 / l1, n2 / l2);
+            if n1.dot(n2) <= 0.0 || n1.cross(n2).length() > PLANE_SINE {
+                continue;
+            }
+            // the new triangles (c, a, d) and (d, b, c) face the same way
+            let n = n1 + n2;
+            let convex = |o: Vec3, x: Vec3, y: Vec3| {
+                (x - o).cross(y - o).dot(n) > PLANE_SINE * (x - o).length() * (y - o).length()
+            };
+            if !convex(pc, pa, pd) || !convex(pd, pb, pc) {
+                continue;
+            }
+            // a tie: the four corners lie on one circle, so both diagonals
+            // are Delaunay in the plane and the tetrahedralization chose
+            // the other one
+            let angle = |o: Vec3, x: Vec3, y: Vec3| {
+                let (x, y) = (x - o, y - o);
+                x.cross(y).length().atan2(x.dot(y))
+            };
+            let excess = angle(pc, pa, pb) + angle(pd, pa, pb) - std::f64::consts::PI;
+            if edges.contains(&other) && excess.abs() <= PLANE_SINE {
+                surface[i] = ([c, a, d], tag, shell);
+                surface[j] = ([d, b, c], tag, shell);
+                touched[i] = true;
+                touched[j] = true;
+                round += 1;
+            }
+        }
+        flips += round;
+        if round == 0 {
+            break;
+        }
+    }
+    flips
+}
+
+/// Leave out the inside tetrahedra that are flat on the wall: two of their
+/// faces are wall triangles of one tag that lie in one plane (the four
+/// corners of a planar wall quadrilateral that lie on one circle, as every
+/// facet of a CAD surface of revolution does, make both diagonals
+/// Delaunay edges and a tetrahedron of no volume between them). When the
+/// flood reached it from the inside it would give a cell of no volume that
+/// no split can mend; instead the wall takes its other two faces (the
+/// other diagonal of the same quadrilateral, the same plane and the same
+/// outward side), which become the constrained faces, and the tetrahedron
+/// is outside. Returns how many were left out.
+fn drop_flat_wall_tetrahedra(
+    dt: &mut Delaunay,
+    inside: &mut [bool],
+    surface: &mut [([usize; 3], usize, bool)],
+) -> usize {
+    let mut wall: HashMap<[usize; 3], usize> = surface
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, shell))| !shell)
+        .map(|(i, (t, _, _))| (sorted(*t), i))
+        .collect();
+    let normal = |t: [usize; 3]| {
+        let [a, b, c] = t.map(|v| dt.points[v]);
+        (b - a).cross(c - a)
+    };
+    let mut dropped = 0;
+    for t in 0..dt.tets.len() {
+        if !dt.alive[t] || !inside[t] {
+            continue;
+        }
+        let faces = FACES.map(|f| f.map(|k| dt.tets[t][k]));
+        let on: Vec<(usize, usize)> = (0..4)
+            .filter_map(|i| wall.get(&sorted(faces[i])).map(|&s| (i, s)))
+            .collect();
+        let [(i, s), (j, u)] = on[..] else {
+            continue;
+        };
+        if surface[s].1 != surface[u].1 {
+            continue;
+        }
+        let (n1, n2) = (normal(surface[s].0), normal(surface[u].0));
+        let (l1, l2) = (n1.length(), n2.length());
+        if l1 == 0.0 || l2 == 0.0 {
+            continue;
+        }
+        let (n1, n2) = (n1 / l1, n2 / l2);
+        if n1.dot(n2) <= 0.0 || n1.cross(n2).length() > PLANE_SINE {
+            continue;
+        }
+        let others: Vec<[usize; 3]> = (0..4)
+            .filter(|&k| k != i && k != j)
+            .map(|k| {
+                let f = faces[k];
+                if normal(f).dot(n1) < 0.0 {
+                    [f[0], f[2], f[1]]
+                } else {
+                    f
+                }
+            })
+            .collect();
+        let [g, h] = others[..] else {
+            continue;
+        };
+        for f in [surface[s].0, surface[u].0] {
+            dt.constrained.remove(&sorted(f));
+            wall.remove(&sorted(f));
+        }
+        for (f, k) in [(g, s), (h, u)] {
+            dt.constrained.insert(sorted(f));
+            wall.insert(sorted(f), k);
+            surface[k].0 = f;
+        }
+        inside[t] = false;
+        dropped += 1;
+    }
+    dropped
 }
 
 /// Tetrahedralize the closed surface `triangles` (outward, `tags` per
@@ -242,6 +454,7 @@ pub fn build_with_shells(
     for pass in 0..64 {
         let edges = dt.edge_set();
         let faces = dt.face_set();
+        stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges);
         let mut split: HashSet<(usize, usize)> = HashSet::default();
         for (t, _, _) in &surface {
             let mut missing_edge = false;
@@ -351,6 +564,7 @@ pub fn build_with_shells(
         .map(|(t, _, _)| sorted(*t))
         .collect();
     let mut inside = classify(&dt, &barrier);
+    stats.flat_wall_tetrahedra = drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface);
     if let Some(hole) = hole {
         for t in 0..dt.tets.len() {
             if inside[t] {
@@ -449,9 +663,9 @@ pub fn build_with_shells(
             Err(_) => stats.refused += 1,
         }
     }
-    // 5. slivers: a flat tetrahedron on the wall (all corners on it, usually
-    // two wall facets and the other diagonal) is removed by a point just
-    // inside the wall behind it; an interior one by its circumcentre or a
+    // 5. slivers: one with all corners on the wall is left to edge removal,
+    // unless it has next to no volume (then a point at its centroid, clear
+    // of the wall, removes it); an interior one by its circumcentre or a
     // random point near it (the perturbation of Li & Teng 2001).
     let on_wall: HashSet<usize> = surface.iter().flat_map(|(t, _, _)| *t).collect();
     let surface_edges: HashSet<(usize, usize)> = surface
@@ -499,7 +713,26 @@ pub fn build_with_shells(
             let target = h(centroid);
             let mut candidates = Vec::new();
             if tet.iter().all(|v| on_wall.contains(v)) {
-                // left to edge removal below
+                // Left to edge removal below, unless it has next to no
+                // volume: four wall points on one circle across a gap
+                // (the facets of two parallel surfaces of revolution, as a
+                // valve and its seat) give a tetrahedron flat across the
+                // gap, whose cells no split can mend. A point at its
+                // centroid lies inside every sphere through the circle,
+                // so it removes the tetrahedron when it is clear of the
+                // wall.
+                if quality(p) < FLAT_QUALITY {
+                    let shortest = (0..4)
+                        .flat_map(|i| (i + 1..4).map(move |j| (i, j)))
+                        .map(|(i, j)| (p[i] - p[j]).length())
+                        .fold(f64::INFINITY, f64::min);
+                    candidates.push(centroid);
+                    for _ in 0..8 {
+                        candidates.push(
+                            centroid + Vec3::new(random(), random(), random()) * (0.2 * shortest),
+                        );
+                    }
+                }
             } else if let Some((c, r)) = circumsphere(p) {
                 candidates.push(c);
                 for _ in 0..8 {
@@ -815,6 +1048,9 @@ mod tests {
     // splitting without bound until the process is killed for memory.
     // The same L box needs recovery points; with a budget of one it must
     // refuse, and with the automatic budget it must still succeed (above).
+    // Each triangle is its own patch: the rectangles of the box are ties
+    // that the recovery flips without a point when the two triangles of a
+    // side share a patch (`planar_strips_of_a_valve_stem_...` below).
     #[test]
     fn recovery_stops_at_its_budget_with_a_place() {
         let (mut v, t) = shapes::cuboid(Vec3::new(2.0, 1.0, 1.0));
@@ -823,7 +1059,7 @@ mod tests {
                 p.z = 0.3;
             }
         }
-        let tags = vec![1; t.len()];
+        let tags: Vec<usize> = (0..t.len()).map(|i| 3 + i).collect();
         let opts = ScaffoldOptions {
             max_size: 0.3,
             ..Default::default()
@@ -839,5 +1075,177 @@ mod tests {
             e.contains("could not be recovered") && e.contains("near ("),
             "{e}"
         );
+    }
+
+    /// A port and a valve stem: the space between two prisms of `n` planar
+    /// strips along x from 0 to 30, a pipe of radius 14 and a rod of radius
+    /// 4 in it, closed at both ends by rings of trapezoids. The rod is in
+    /// `rings` rings, its strips 30 / `rings` long and 0.79 wide, each strip
+    /// segment two triangles: the long, thin facets of a CAD valve stem.
+    /// Every quadrilateral has its corners on one circle. Tags: pipe and
+    /// ends 3, rod 4.
+    fn port_and_stem(n: usize, rings: usize) -> (Vec<Vec3>, Vec<[usize; 3]>, Vec<usize>) {
+        let (length, outer_r, rod_r) = (30.0, 14.0, 4.0);
+        let angle = |j: usize| 2.0 * std::f64::consts::PI * (j % n) as f64 / n as f64;
+        let mut v = Vec::new();
+        for x in [0.0, length] {
+            for j in 0..n {
+                v.push(Vec3::new(
+                    x,
+                    outer_r * angle(j).cos(),
+                    outer_r * angle(j).sin(),
+                ));
+            }
+        }
+        for k in 0..=rings {
+            for j in 0..n {
+                let x = length * k as f64 / rings as f64;
+                v.push(Vec3::new(x, rod_r * angle(j).cos(), rod_r * angle(j).sin()));
+            }
+        }
+        let outer = |end: usize, j: usize| end * n + j % n;
+        let rod = |k: usize, j: usize| 2 * n + k * n + j % n;
+        let mut t = Vec::new();
+        let mut tags = Vec::new();
+        let mut quad = |q: [usize; 4], tag: usize| {
+            t.push([q[0], q[1], q[2]]);
+            t.push([q[0], q[2], q[3]]);
+            tags.extend([tag, tag]);
+        };
+        for j in 0..n {
+            quad([outer(0, j), rod(0, j), rod(0, j + 1), outer(0, j + 1)], 3);
+            quad(
+                [
+                    outer(1, j),
+                    outer(1, j + 1),
+                    rod(rings, j + 1),
+                    rod(rings, j),
+                ],
+                3,
+            );
+            quad(
+                [outer(0, j), outer(0, j + 1), outer(1, j + 1), outer(1, j)],
+                3,
+            );
+            for k in 0..rings {
+                // the fluid is outside the rod: the wall faces its axis
+                quad(
+                    [rod(k, j), rod(k + 1, j), rod(k + 1, j + 1), rod(k, j + 1)],
+                    4,
+                );
+            }
+        }
+        (v, t, tags)
+    }
+
+    // Keep rule (SW-18). Invariant: a wall of long planar strips whose
+    // rectangles have their four corners on one circle (every facet of a CAD
+    // surface of revolution) is recovered without a Steiner point, by
+    // flipping a missing diagonal to the one the tetrahedralization chose.
+    // Until 2026-12-05 the recovery only split: the midpoints made ever
+    // thinner triangles on the strips, the edges to split shrank by half
+    // each pass, and this port gave up at its budget (36,118 points after
+    // 14 passes on main); the valve stem of the engine chamber failed the
+    // same way. A change that drops the flip, or flips across
+    // patches or bent edges, breaks the count or the face check of `check`.
+    #[test]
+    fn planar_strips_of_a_valve_stem_are_recovered_by_flips() {
+        let (v, t, tags) = port_and_stem(32, 6);
+        let (s, st) = check(
+            &v,
+            &t,
+            &tags,
+            ScaffoldOptions {
+                max_size: 6.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(st.recovery_points, 0, "{st:?}");
+        assert!(st.recovery_flips >= 100, "{st:?}");
+        // the rod keeps its triangles, two per strip segment: no flip
+        // across a tag, and no split
+        let rod = s.boundary.iter().filter(|(_, g)| *g == 4).count();
+        assert_eq!(rod, 2 * 32 * 6);
+    }
+
+    // Keep rule (SW-18). Invariant: a tetrahedron of no volume on two
+    // wall triangles of one plane is not inside: the flood found the one
+    // below (inside the pyramid) and the wall moves to its other two faces,
+    // keeping the plane, the tag and the outward side. Until 2026-12-05 it
+    // stayed inside and gave a cell of no volume that no split mends (the
+    // engine chamber at lift 3.9 mm). The base is a square whose corners
+    // lie on the unit circle, one of them lowered by 1e-13 so that the
+    // flat tetrahedron is positive and below the wall triangles; nothing
+    // else tests a flat tetrahedron on the wall.
+    #[test]
+    fn a_flat_tetrahedron_on_a_planar_wall_quad_is_left_outside() {
+        let points = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, -1e-13),
+            Vec3::new(0.0, 0.0, -1.5),
+        ];
+        let mut dt = Delaunay::new(Vec3::new(-1.0, -1.0, -1.5), Vec3::new(1.0, 1.0, 0.0));
+        let id: Vec<usize> = points.iter().map(|&p| dt.insert(p).unwrap()).collect();
+        let [a, b, c, d, e] = [id[0], id[1], id[2], id[3], id[4]];
+        // the base with the diagonal a-c, facing up (out of the pyramid)
+        let mut surface = vec![
+            ([a, b, c], 3, false),
+            ([a, c, d], 3, false),
+            ([a, e, b], 3, false),
+            ([b, e, c], 3, false),
+            ([c, e, d], 3, false),
+            ([d, e, a], 3, false),
+        ];
+        let inside_volume = |dt: &Delaunay, inside: &[bool]| -> (f64, f64) {
+            let mut volume = 0.0;
+            let mut worst = 1.0_f64;
+            for t in 0..dt.tets.len() {
+                if dt.alive[t] && inside[t] {
+                    let q = dt.tets[t].map(|v| dt.points[v]);
+                    volume += (q[1] - q[0]).dot((q[2] - q[0]).cross(q[3] - q[0])) / 6.0;
+                    worst = worst.min(quality(q));
+                }
+            }
+            (volume, worst)
+        };
+        dt.constrained = surface.iter().map(|(t, _, _)| sorted(*t)).collect();
+        let barrier = dt.constrained.clone();
+        let mut inside = classify(&dt, &barrier);
+        let (_, worst) = inside_volume(&dt, &inside);
+        assert!(
+            worst < FLAT_QUALITY,
+            "no flat tetrahedron inside to begin with"
+        );
+        assert_eq!(
+            drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface),
+            1
+        );
+        let (volume, worst) = inside_volume(&dt, &inside);
+        assert!(worst > 0.1, "{worst}");
+        // the pyramid: base 2, height 1.5
+        assert!((volume - 1.0).abs() < 1e-12, "{volume}");
+        // the base is now the diagonal b-d, still facing up, and every wall
+        // triangle is a face of exactly one inside tetrahedron
+        let base: Vec<[usize; 3]> = surface[..2].iter().map(|(t, _, _)| *t).collect();
+        for t in &base {
+            assert!(t.contains(&b) && t.contains(&d), "{base:?}");
+            let [p, q, r] = t.map(|v| dt.points[v]);
+            assert!((q - p).cross(r - p).z > 0.0);
+        }
+        for (t, _, _) in &surface {
+            let key = sorted(*t);
+            assert!(dt.constrained.contains(&key));
+            let owners = (0..dt.tets.len())
+                .filter(|&k| dt.alive[k] && inside[k])
+                .filter(|&k| {
+                    FACES
+                        .iter()
+                        .any(|f| sorted(f.map(|i| dt.tets[k][i])) == key)
+                })
+                .count();
+            assert_eq!(owners, 1, "{t:?}");
+        }
     }
 }
