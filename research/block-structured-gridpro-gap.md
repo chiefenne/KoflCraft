@@ -141,3 +141,5 @@ reaches GridPro quality. It is also the part that runs on the GPU.
    a GPU prototype at once.
 
 Answers are recorded here.
+
+- Card 1 (2026-12-05 15:56 UTC): **full blocks, polyhedral as fallback.** The goal is GridPro-class all-hex blocking; the polyhedral remainder is used only where blocking fails, and the report says so. This replaces the block-dominant direction of 2026-11-27 as the general path.
