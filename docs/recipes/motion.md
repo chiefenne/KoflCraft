@@ -16,7 +16,7 @@ rename the old one).
 | 134d | [Read what the check says](#motion-check) |
 | 136 | [Hand over between two mesh files](#motion-transfer) |
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
-| KE2a | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
+| 140 | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
 
 ---
 
@@ -222,7 +222,7 @@ hand-over on meshes that share nothing but their walls; a piston or valve
 case that only needs fresh layers is better off without them.
 
 <a id="motion-mesh-file"></a>
-## KE2a. Move a body in a mesh file of any geometry
+## 140. Move a body in a mesh file of any geometry
 
 Mesh the domain with the body in one position, then tell `motion.build`
 which patches move and how:

@@ -31,7 +31,7 @@ bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`).
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
-| KE2a | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
+| 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -200,7 +200,7 @@ engine geometry, and no flow has been computed on them yet.
 ---
 
 <a id="engine-chamber-valve"></a>
-## KE2a. A valve that moves in a mesh of kofl mesh
+## 140. A valve that moves in a mesh of kofl mesh
 
 <img src="../figures/gallery/motion-engine-chamber-weights.png" alt="Top left: a cut through an engine chamber with a port, a valve stem and a valve head with a 45 degree seat, coloured by node weight: yellow at the valve, blending through green into dark blue at the head, the liner and the piston. Top right: a line chart over the crank angle; the worst face of the moved mesh stays near 88 degrees, below the dashed limit at 89.9 degrees that was raised to the stored mesh and far above the dotted asked limit of 75 degrees; a grey curve shows the valve travel down to 1.5 mm. Bottom: the polyhedral mesh with three thin wall layers around the valve, stored at 8 mm lift and moved 1.5 mm towards the seat; the layers keep their shape and the cells below the valve are squeezed." width="100%">
 
