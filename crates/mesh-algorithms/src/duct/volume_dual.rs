@@ -971,7 +971,82 @@ fn offset_interior(
             break;
         }
     }
+    hold_back_interior(scaffold, &stencils, &mut displacement);
     Ok(displacement)
+}
+
+/// Passes of [`hold_back_interior`].
+const HOLD_BACK_PASSES: usize = 8;
+
+/// Shorten the offset of interior scaffold nodes that turn a tetrahedron
+/// over. The interior offset blends the wall offsets around a node, so a
+/// node near a wall where the layers have yielded (a box edge next to a
+/// cap) can still move with the full layers a few tetrahedra away and turn
+/// a sliver over that squeezing the wall next to it never repairs; the
+/// outcome then hangs on the last bits of the scaffold (it failed on macOS
+/// only). Each interior corner of a tetrahedron that keeps less than
+/// `OFFSET_KEEP` of its volume takes the longest share of its offset in
+/// 1/2, 1/4, ..., 1/256, 0 that keeps every tetrahedron around it valid, if
+/// there is one; the rest is left to the wall squeeze in `prepare_within`.
+/// Deterministic, so `map_scaffold` repeats it exactly.
+fn hold_back_interior(
+    scaffold: &Scaffold,
+    stencils: &[(usize, Vec<(usize, f64)>)],
+    displacement: &mut [Vec3],
+) {
+    let interior: HashSet<usize> = stencils.iter().map(|(i, _)| *i).collect();
+    let mut incident = vec![Vec::new(); scaffold.points.len()];
+    for (index, t) in scaffold.tetrahedra.iter().enumerate() {
+        for &n in t {
+            if interior.contains(&n) {
+                incident[n].push(index);
+            }
+        }
+    }
+    let valid = |index: usize, displacement: &[Vec3]| {
+        let t = scaffold.tetrahedra[index];
+        let [a, b, c, d] = t.map(|n| scaffold.points[n]);
+        let [e, f, g, h] = t.map(|n| scaffold.points[n] + displacement[n]);
+        let before = (b - a).cross(c - a).dot(d - a);
+        let after = (f - e).cross(g - e).dot(h - e);
+        after.is_finite() && after > OFFSET_KEEP * before
+    };
+    for _ in 0..HOLD_BACK_PASSES {
+        let mut changed = false;
+        for (index, t) in scaffold.tetrahedra.iter().enumerate() {
+            if valid(index, displacement) {
+                continue;
+            }
+            for &n in t {
+                if !interior.contains(&n) || valid(index, displacement) {
+                    continue;
+                }
+                let full = displacement[n];
+                let mut share = 1.0;
+                let mut found = false;
+                for _ in 0..8 {
+                    share *= 0.5;
+                    displacement[n] = full * share;
+                    if incident[n].iter().all(|&i| valid(i, displacement)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    displacement[n] = Vec3::ZERO;
+                    found = incident[n].iter().all(|&i| valid(i, displacement));
+                }
+                if found {
+                    changed = true;
+                } else {
+                    displacement[n] = full;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 // Interior scaffold vertices locate the dual cells, but only their surrounding
