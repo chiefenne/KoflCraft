@@ -249,7 +249,7 @@ pub(super) fn advance(
                 points[v] = original[v] + direction[v] * total;
             }
             let moved = |v: usize| original[v] + direction[v] * total;
-            let folded = piece
+            let folds: Vec<&[usize; 3]> = piece
                 .faces
                 .iter()
                 .filter(|t| {
@@ -257,10 +257,15 @@ pub(super) fn advance(
                     let [p, q, r] = t.map(|v| original[v]);
                     (b - a).cross(c - a).dot((q - p).cross(r - p)) <= 0.0
                 })
-                .count();
-            if folded > 0 {
+                .collect();
+            if let Some(t) = folds.first() {
+                let at = original[t[0]];
                 return Err(format!(
-                    "{folded} facets of a patch without layers fold where the layers meet it"
+                    "{} facets of a patch without layers fold where the layers meet it (one at {:.6}, {:.6}, {:.6}); a finer size there or thinner layers help",
+                    folds.len(),
+                    at.x,
+                    at.y,
+                    at.z
                 ));
             }
         }

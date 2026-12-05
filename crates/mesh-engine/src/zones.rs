@@ -336,6 +336,7 @@ pub fn split(
         )));
     }
     let mut merged_points = 0usize;
+    let mut frame_flux: Option<Value> = None;
     if cfg.interface == InterfaceMode::Internal {
         // weld the rotor side's points onto the stator side's (the crack
         // made one copy per side of the same scaffold point, and the dual
@@ -385,6 +386,64 @@ pub fn split(
                 }
             }
         }
+        // the frame flux of each welded face, as a moving reference frame
+        // takes it (S . (Omega x r) at the face centroid): zero on an exact
+        // surface of revolution; the pieces of one cell pair form one face
+        let mut twin: HashMap<Vec<usize>, usize> = HashMap::new();
+        for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 0)) {
+            let mut k: Vec<usize> = f.nodes.iter().map(|&v| map[v]).collect();
+            k.sort_unstable();
+            twin.insert(k, f.owner);
+        }
+        let mut faces: HashMap<(usize, usize), (Vec3, Vec3, f64)> = HashMap::new();
+        for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 1)) {
+            let mut k: Vec<usize> = f.nodes.iter().map(|&v| map[v]).collect();
+            k.sort_unstable();
+            let Some(&other) = twin.get(&k) else {
+                return Err(failed(
+                    "an interface face of the rotor side has no twin".into(),
+                ));
+            };
+            let o = mesh.points[f.nodes[0]];
+            let mut s = Vec3::ZERO;
+            let mut c = Vec3::ZERO;
+            let mut area = 0.0;
+            for i in 1..f.nodes.len() - 1 {
+                let (p, q) = (mesh.points[f.nodes[i]], mesh.points[f.nodes[i + 1]]);
+                let t = (p - o).cross(q - o) * 0.5;
+                let a = t.length();
+                s = s + t;
+                c = c + (o + p + q) * (a / 3.0);
+                area += a;
+            }
+            let e = faces
+                .entry((f.owner, other))
+                .or_insert((Vec3::ZERO, Vec3::ZERO, 0.0));
+            e.0 = e.0 + s;
+            e.1 = e.1 + c;
+            e.2 += area;
+        }
+        let mut worst = 0.0f64;
+        let mut weighted = 0.0;
+        let mut total = 0.0;
+        for &(s, c, area) in faces.values() {
+            let x = c * (1.0 / area.max(1e-300));
+            let region = &regions[0];
+            let v = region.frame.axis.cross(x - region.frame.origin);
+            let denom = s.length() * v.length();
+            if denom > 0.0 {
+                let ratio = s.dot(v).abs() / denom;
+                worst = worst.max(ratio);
+                weighted += ratio * area;
+                total += area;
+            }
+        }
+        frame_flux = Some(json!({
+            "faces": faces.len(),
+            "max_ratio": worst,
+            "mean_ratio": weighted / total.max(1e-300),
+            "what": "|S . (Omega x r)| / (|S| |Omega x r|) of each interface face; 0 on an exact surface of revolution",
+        }));
         // compact the points
         let mut used = vec![false; mesh.points.len()];
         for c in &mesh.cells {
@@ -430,6 +489,7 @@ pub fn split(
             "area": side_area[0],
             "relative_area_difference": area_mismatch,
             "welded_points": merged_points,
+            "frame_flux": frame_flux,
             "patches": (cfg.interface == InterfaceMode::Patches).then(|| (0..sides.len()).map(|k| {
                 let (a, b) = cfg.side_names(k);
                 json!([a, b])

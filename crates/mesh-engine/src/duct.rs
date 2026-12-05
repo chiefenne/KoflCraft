@@ -865,10 +865,16 @@ pub fn generate_with(
         let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
         // the interface sides are welded after the build: each split part
         // keeps its faces on them as one disk
-        input.weld_sides = sides[shell_surfaces.len()..]
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .collect();
+        if plan
+            .zones
+            .as_ref()
+            .is_some_and(|z| z.interface == crate::zones::InterfaceMode::Internal)
+        {
+            input.weld_sides = sides[shell_surfaces.len()..]
+                .iter()
+                .flat_map(|&(a, b)| [a, b])
+                .collect();
+        }
         shell_report = shell_surfaces
             .iter()
             .enumerate()

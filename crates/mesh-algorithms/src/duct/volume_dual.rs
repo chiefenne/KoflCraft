@@ -1700,7 +1700,10 @@ fn build_dual_once(
     // the cubes of a hex core sit between the first dual cells and those
     // added by the splits below
     origin.resize(front.cells.len(), Origin::Cube);
-    let mut exported = verify::ExportedCheck::new(p, &front.cells)?;
+    // the two sides of a welded interface as the hand-off joins them: each
+    // node of a second side keyed by its twin of the first side
+    let canon = weld_twins(p, &front.boundary, &scaffold.weld_sides)?;
+    let mut exported = verify::ExportedCheck::new(p, &front.cells, canon)?;
     lap("first check");
     loop {
         let failing = exported.failing();
@@ -1884,6 +1887,64 @@ fn build_dual_once(
         },
         surface,
     ))))
+}
+
+/// The twin of every node on the second side of each welded pair of sides
+/// (`weld` lists the sides in pairs): the node of the first side at the same
+/// place. `None` when there is nothing to weld.
+fn weld_twins(
+    p: &[Vec3],
+    boundary: &[BoundaryFace],
+    weld: &[usize],
+) -> Result<Option<Vec<usize>>, String> {
+    if weld.is_empty() {
+        return Ok(None);
+    }
+    let extent = p
+        .iter()
+        .fold(0.0f64, |m, x| m.max(x.max_abs_component()))
+        .max(1e-300);
+    let h = 1e-9 * extent;
+    let key = |x: Vec3| {
+        (
+            (x.x / h).round() as i64,
+            (x.y / h).round() as i64,
+            (x.z / h).round() as i64,
+        )
+    };
+    let mut canon: Vec<usize> = (0..p.len()).collect();
+    for pair in weld.chunks(2) {
+        let [first, second] = pair else {
+            return Err("welded sides come in pairs".into());
+        };
+        let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        for f in boundary.iter().filter(|f| f.patch == *first) {
+            for &v in &f.nodes {
+                at.insert(key(p[v]), v);
+            }
+        }
+        for f in boundary.iter().filter(|f| f.patch == *second) {
+            for &v in &f.nodes {
+                let k = key(p[v]);
+                let mut twin = None;
+                'search: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if let Some(&w) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz))
+                                && (p[w] - p[v]).length() <= 2.0 * h
+                            {
+                                twin = Some(w);
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+                canon[v] = twin
+                    .ok_or_else(|| format!("a node of a welded side has no twin at {:?}", p[v]))?;
+            }
+        }
+    }
+    Ok(Some(canon))
 }
 
 #[cfg(test)]
