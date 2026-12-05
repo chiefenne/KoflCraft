@@ -236,6 +236,8 @@ pub struct ValveInPipe {
 pub enum MotionConfig {
     CylinderPiston(CylinderPiston),
     ValveInPipe(ValveInPipe),
+    /// Any geometry: mesh files and bodies (stage KE2).
+    Mesh(super::general::MeshCase),
 }
 
 /// A case resolved: the stack, how its stations follow the body, and the
@@ -372,6 +374,11 @@ fn common(c: Common<'_>) -> Result<(), EngineError> {
     if fixed_cells == Some(0) {
         return Err(config_error(format!("{cells_name} must be at least 1")));
     }
+    check_limits(limits)
+}
+
+/// The limits of a configuration are numbers a mesh can meet.
+pub(crate) fn check_limits(limits: &Limits) -> Result<(), EngineError> {
     let ok = limits.min_volume_ratio > 0.0
         && limits.min_volume_ratio <= 1.0
         && limits.max_non_orthogonality_deg > 0.0
@@ -431,6 +438,7 @@ impl MotionConfig {
                     });
                 }
             }
+            Self::Mesh(_) => {}
         }
         config
     }
@@ -438,6 +446,9 @@ impl MotionConfig {
     /// Check the configuration and resolve it into its stack.
     pub(crate) fn case(&self) -> Result<Case, EngineError> {
         match self.resolved() {
+            Self::Mesh(_) => Err(config_error(
+                "the mesh case reads mesh files: it is built by motion::build_mesh",
+            )),
             Self::CylinderPiston(c) => {
                 common(Common {
                     alternate: c

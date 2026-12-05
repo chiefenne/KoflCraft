@@ -718,3 +718,157 @@ fn an_unknown_event_kind_is_refused() {
     assert_eq!(error.code, ErrorCode::InvalidMotionBundle);
     assert!(error.message.contains("kind"), "{error}");
 }
+
+/// The first mesh of a KE0 cylinder (head at x = 0, piston at the
+/// clearance of `ratio`), as a mesh file for the mesh case.
+fn cylinder_file(tag: &str, radial: usize, ratio: f64) -> Vec<u8> {
+    let (_, files) = build(
+        tag,
+        json!({"case": "cylinder_piston", "core_cells": 2, "radial_cells": radial,
+               "axial_cells": 4, "compression_ratio": ratio}),
+    );
+    files["epoch_000.vtkhdf"].clone()
+}
+
+/// Build a mesh case from mesh files and return the report and every file.
+fn build_mesh(
+    tag: &str,
+    config: Value,
+    meshes: &[Vec<u8>],
+) -> Result<(Value, Files), mesh_engine::EngineError> {
+    let MotionConfig::Mesh(case) = serde_json::from_value(config).unwrap() else {
+        panic!("not a mesh case");
+    };
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    let result = motion::build_mesh(&case, meshes, &d, OsStr::new("b"));
+    let mut files = Files::new();
+    if let Ok(entries) = std::fs::read_dir(dir.join("b")) {
+        for entry in entries {
+            let entry = entry.unwrap();
+            files.insert(
+                entry.file_name().into_string().unwrap(),
+                std::fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    result.map(|report| (report, files))
+}
+
+fn piston(axis: f64, amplitude: f64) -> Value {
+    json!({"name": "piston", "patches": ["piston"], "axis": [axis, 0, 0],
+           "motion": {"kind": "harmonic", "amplitude": amplitude}})
+}
+
+/// Keep rule (SW-18). Invariant (MOT-18, MOT-19, MOT-20): `motion.build`
+/// with `"case": "mesh"` gives the nodes of a mesh file the weights of the
+/// default method, writes a bundle that replays from its files with every
+/// check passed (the weights exact on every held patch, the certificate
+/// computed again), and fills in the fixed patches (every patch no list
+/// names). A weight that is not exact on a held patch, a certificate on
+/// other nodes than the file holds, or a missing default breaks it. The
+/// KE0 bundle tests do not build from a mesh file.
+#[test]
+fn a_mesh_file_moves_by_its_weights_and_replays() {
+    let mesh = cylinder_file("mesh-one", 2, 10.0);
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "c.vtkhdf", "rest": 0}],
+                        "bodies": [piston(-1.0, 0.004)], "sliding_patches": ["liner"]});
+    let (report, files) = build_mesh("mesh-one-b", config, &[mesh]).unwrap();
+    assert_eq!(report["case"], "mesh");
+    assert_eq!(report["weights"]["method"], "rbf");
+    assert_eq!(report["events"].as_array().unwrap().len(), 0);
+    let replay = check(&files).unwrap();
+    assert_eq!(replay["passed"], true, "{replay}");
+    let index = index(&files);
+    assert_eq!(index["fixed_patches"], json!(["head"]));
+    assert_eq!(index["generator"]["case"], "mesh");
+    assert_eq!(index["epochs"][0]["weights"]["piston"], "weight_piston");
+    // the piston leaves the head: the domain grows by the bore area times the stroke
+    let volumes = index["expected"]["domain_volume"]["value"]
+        .as_array()
+        .unwrap();
+    let (first, largest) = (
+        volumes[0].as_f64().unwrap(),
+        volumes.iter().filter_map(Value::as_f64).fold(0.0, f64::max),
+    );
+    assert!(largest > first, "{volumes:?}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-18): two mesh files of a mesh case,
+/// stored at two angles where the bodies stand where the files have them,
+/// hand over at both events of the cycle by polyhedral overlaps that close
+/// to round-off, and the bundle replays. Taking the wrong rest angle for
+/// the second mesh (so the two meshes do not fill one domain at the
+/// event), or the transfer of the wrong pair of meshes, breaks it. The
+/// one-mesh test has no event.
+#[test]
+fn two_mesh_files_at_two_angles_hand_over() {
+    let near = cylinder_file("mesh-near", 2, 10.0);
+    let far = cylinder_file("mesh-far", 3, 8.0);
+    // the clearance grows from stroke / 9 to stroke / 7: the piston at 180 degrees
+    let amplitude = 0.086 / 7.0 - 0.086 / 9.0;
+    let config = json!({"case": "mesh",
+        "meshes": [{"mesh": "near.vtkhdf", "rest": 0}, {"mesh": "far.vtkhdf", "rest": 180}],
+        "bodies": [piston(-1.0, amplitude)], "sliding_patches": ["liner"]});
+    let (report, files) =
+        build_mesh("mesh-two-b", config.clone(), &[near.clone(), far.clone()]).unwrap();
+    let events = report["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    for e in events {
+        assert!(worst_closure(&e["closure"]) < 1e-11, "{e}");
+    }
+    let replay = check(&files).unwrap();
+    assert_eq!(replay["passed"], true, "{replay}");
+
+    let mut wrong = config;
+    wrong["meshes"][1]["rest"] = json!(90.0);
+    let error = build_mesh("mesh-two-c", wrong, &[near, far]).unwrap_err();
+    assert!(error.message.contains("does not close"), "{error}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-20): a motion that takes a mesh past
+/// its limits is refused with the epoch, the mesh and the angle named, and
+/// writes nothing. Certifying only the stored mesh breaks it.
+#[test]
+fn a_mesh_moved_too_far_is_refused() {
+    let mesh = cylinder_file("mesh-far-out", 2, 10.0);
+    // the piston moves towards the head by more than the clearance
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "c.vtkhdf", "rest": 0}],
+                        "bodies": [piston(1.0, 0.012)], "sliding_patches": ["liner"]});
+    let error = build_mesh("mesh-out-b", config, &[mesh]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidMotionConfig, "{error}");
+    assert!(
+        error.message.contains("epoch 0 (c.vtkhdf") && error.message.contains("theta ="),
+        "{error}"
+    );
+}
+
+/// Keep rule (SW-18). Invariant (MOT-20): limits stricter than the stored
+/// mesh are raised to it (non-orthogonality to its worst value at rest
+/// plus 2 degrees, aspect ratio times 1.25), the report keeps the asked
+/// ones apart, and the mesh is certified against the raised ones. Holding
+/// a mesh to limits its own stored state breaks, or losing the asked
+/// limits from the report, breaks it.
+#[test]
+fn limits_below_the_stored_mesh_are_raised_to_it() {
+    let mesh = cylinder_file("mesh-raise", 2, 10.0);
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "c.vtkhdf", "rest": 0}],
+                        "bodies": [piston(-1.0, 0.0005)], "sliding_patches": ["liner"],
+                        "limits": {"max_non_orthogonality_deg": 0.5, "max_aspect_ratio": 1.0}});
+    let (report, _) = build_mesh("mesh-raise-b", config, &[mesh]).unwrap();
+    let certificate = &report["certificate"];
+    assert_eq!(certificate["asked"]["max_non_orthogonality_deg"], 0.5);
+    let raised = certificate["limits"]["max_non_orthogonality_deg"]
+        .as_f64()
+        .unwrap();
+    let aspect = certificate["limits"]["max_aspect_ratio"].as_f64().unwrap();
+    assert!(raised > 2.5 && raised < 90.0, "{certificate}");
+    assert!(aspect > 1.25, "{certificate}");
+    let worst = certificate["worst_faces"][0]["max_non_orthogonality_deg"]
+        .as_f64()
+        .unwrap();
+    assert!(worst <= raised, "{certificate}");
+}

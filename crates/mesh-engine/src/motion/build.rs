@@ -279,7 +279,12 @@ fn epoch(
 
 /// The angles an epoch is certified at: the ends of its valid range, its
 /// start, and every multiple of `step` between the ends.
-fn certificate_angles(valid_from: f64, start: f64, valid_to: f64, step: f64) -> Vec<f64> {
+pub(crate) fn certificate_angles(
+    valid_from: f64,
+    start: f64,
+    valid_to: f64,
+    step: f64,
+) -> Vec<f64> {
     let mut angles = vec![valid_from, start, valid_to];
     let first = (valid_from / step).ceil() as i64;
     let last = (valid_to / step).floor() as i64;

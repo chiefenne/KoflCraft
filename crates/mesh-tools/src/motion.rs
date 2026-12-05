@@ -87,19 +87,36 @@ pub(crate) fn transfer(input: Value, ctx: &Context) -> Run {
     Ok(result)
 }
 
+/// The mesh files of a mesh case, read in order.
+fn mesh_files(case: &motion::MeshCase, ctx: &Context) -> Result<Vec<Vec<u8>>, Diagnostic> {
+    case.meshes.iter().map(|m| ctx.read(&m.mesh)).collect()
+}
+
 /// The cells of every epoch `motion.build` would write, for the estimate.
-pub(crate) fn cells(input: Value) -> Result<usize, Diagnostic> {
+pub(crate) fn cells(input: Value, ctx: &Context) -> Result<usize, Diagnostic> {
     let i: BuildInput = decode(input)?;
+    if let MotionConfig::Mesh(case) = &i.config {
+        return Ok(motion::mesh_cell_count(case, &mesh_files(case, ctx)?)?);
+    }
     Ok(motion::cell_count(&i.config)?)
 }
 
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
-    let cells = motion::cell_count(&i.config)?;
-    ctx.limit("cells", cells, |l| l.max_build_cells)?;
-    let (dir, name) = ctx.target(&i.output)?;
-    let mut result = motion::build(&i.config, &dir, &name)
-        .map_err(|e| Diagnostic::from(e).with_path(&i.output))?;
+    let mut result = if let MotionConfig::Mesh(case) = &i.config {
+        let files = mesh_files(case, ctx)?;
+        let cells = motion::mesh_cell_count(case, &files)?;
+        ctx.limit("cells", cells, |l| l.max_build_cells)?;
+        let (dir, name) = ctx.target(&i.output)?;
+        motion::build_mesh(case, &files, &dir, &name)
+            .map_err(|e| Diagnostic::from(e).with_path(&i.output))?
+    } else {
+        let cells = motion::cell_count(&i.config)?;
+        ctx.limit("cells", cells, |l| l.max_build_cells)?;
+        let (dir, name) = ctx.target(&i.output)?;
+        motion::build(&i.config, &dir, &name)
+            .map_err(|e| Diagnostic::from(e).with_path(&i.output))?
+    };
     let out = i.output.trim_end_matches('/');
     if let Some(files) = result["files"].as_array_mut() {
         for file in files {

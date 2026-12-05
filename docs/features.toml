@@ -780,3 +780,24 @@ commands = [
   "python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery cylinder-alternate elbow-handover (builds both gallery cases and carries a field across with the transfer files alone)",
 ]
 gaps = "The check command above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds, all 16 steps; the same numbers but the worst closure of the cylinder events, 2.1e-14 there against 1.9e-14). No solver has applied a polyhedral transfer yet: FoehnCraft's stage EN1 and its validation V2 (a smooth field and a vortex sent from mesh A to B and back many times) are the test of this operator in use. Speed: about 1,400 to 5,000 new cells per second on four threads, so a mesh of a million cells takes minutes to a quarter of an hour; both meshes, their tetrahedra and the operator are held in memory. The two meshes must bound the same polyhedral domain: two triangulations of a curved wall, or a swept mesh that cuts a sharp corner edge of the wall against a mesh that keeps it, are refused, not repaired. No transfer of boundary faces (`/faces` is reserved and needs format 0.3). The `moments` measure grows with the distance of the mesh from the origin against the cell size (2.8e-13 on the elbow). The generated cases keep their walls polygon for polygon; no engine geometry"
+
+[[feature]]
+id = "motion-weights"
+title = "Motion bundles from mesh files of any geometry: node weights and limits raised to the stored mesh (KE2a)"
+requirements = ["MOT-18", "MOT-19", "MOT-20"]
+grade = "partial"
+how = "`motion.build` with `case` = `mesh` reads mesh files with their rest angles and bodies by patches, gives every node a weight per body by one of five methods (research/motion-node-weights.md: RBF by default; harmonic on the polygon Laplacian of Bunge et al. 2020; graded 1/d^n after Jasak and Tukovic 2006; biharmonic; IDW after Luke et al. 2012), certifies each mesh against limits raised to its own worst value at rest, and finds the overlaps of every event by the KE1 operator. On generated cylinders built as mesh files: one mesh replays with every weight exact on its held patches; two meshes at 0 and 180 degrees hand over at both events to below 1e-11 and the bundle replays; a wrong rest angle is refused (does not close), a motion past the limits is refused with the epoch and the angle; limits stricter than the stored mesh are raised to it. Benchmark of 2026-12-04 on the engine chamber of `test-fixtures/engine-chamber` (20,730 cells, 167,088 nodes, Linux x86_64, 4 threads): valve life 1.75 / 7.75 mm with RBF (3.9 s) against 0.75 to 1.25 / 1.0 to 3.5 mm with the others; piston and plain cylinder up to the end of travel"
+tests = [
+  "crates/mesh-algorithms/src/node_weights.rs::harmonic_weights_between_two_plates_are_linear",
+  "crates/mesh-algorithms/src/node_weights.rs::every_method_keeps_the_held_values_and_the_range",
+  "crates/mesh-algorithms/src/node_weights.rs::biharmonic_and_graded_weights_are_flat_at_the_plates",
+  "crates/mesh-engine/tests/motion.rs::a_mesh_file_moves_by_its_weights_and_replays",
+  "crates/mesh-engine/tests/motion.rs::two_mesh_files_at_two_angles_hand_over",
+  "crates/mesh-engine/tests/motion.rs::a_mesh_moved_too_far_is_refused",
+  "crates/mesh-engine/tests/motion.rs::limits_below_the_stored_mesh_are_raised_to_it",
+]
+commands = [
+  "python3 tools/checks/motion_weights.py (one command for a machine check: builds kofl, runs the tests of the feature, meshes the engine chamber at two valve lifts, builds and replays a one-mesh and a two-mesh valve bundle, one PASS or FAIL line per step)",
+  "cargo run --release -p mesh-engine --example weights_benchmark -- CHAMBER.vtkhdf CYLINDER.vtkhdf (the five methods on the chamber and the cylinder: life of the mesh and time)",
+]
+gaps = "Tested on Linux x86_64 only so far. The epoch planner (KE2b: which angles, moving the STL and remeshing) is not built: the angles of the meshes are given by hand. Two meshes of the engine chamber from `kofl mesh` (lift 8 and 7.6 mm) hand over to 1e-14 and replay (check script), since the mesher splits tangled cells (CORE-09); before that fix their overlaps were negative and the events were refused. The life of a mesh at a valve is set by the stored mesh: faces on top of the wall layers at convex edges have 80 to 88 degrees at rest and pass 90 after 0.5 to 2 mm of lift. Biharmonic weights do not converge; the Laplace solves take 25 to 60 s on 150,000 nodes (the multigrid hierarchy is too dense). The weights of two epochs are not made to agree. No valve closure"

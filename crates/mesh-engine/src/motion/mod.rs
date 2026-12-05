@@ -10,9 +10,11 @@
 mod build;
 mod cases;
 mod check;
+mod general;
 pub mod law;
 mod measure;
 mod transfer;
+mod weights;
 
 use std::collections::BTreeMap;
 
@@ -22,10 +24,15 @@ use serde_json::Value;
 pub use build::{build, cell_count};
 pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
 pub use check::check;
+pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
 pub use law::{Interpolation, MotionLaw};
 pub use transfer::{
     TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,
     TRANSFER_REPORT_VERSION, TransferOptions, transfer, transfer_cells,
+};
+pub use weights::{
+    ASPECT_ALLOWANCE, AXIS_IN_WALL, FACE_ALLOWANCE_DEG, FACE_CAP_DEG, MovedMesh, Quality,
+    WeightMethod, WorstFace,
 };
 
 use crate::{EngineError, ErrorCode};

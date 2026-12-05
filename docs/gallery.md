@@ -49,3 +49,4 @@ number.
 | 134b | [A valve in a pipe](gallery/motion.md#valve-in-pipe) | [Meshes that move](gallery/motion.md) |
 | 136 | [A hand-over between two different meshes](gallery/motion.md#cylinder-alternate) | [Meshes that move](gallery/motion.md) |
 | 136b | [A hand-over between two meshes of an elbow](gallery/motion.md#elbow-handover) | [Meshes that move](gallery/motion.md) |
+| 140 | [A valve that moves in a mesh of kofl mesh](gallery/motion.md#engine-chamber-valve) | [Meshes that move](gallery/motion.md) |

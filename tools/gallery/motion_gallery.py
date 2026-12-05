@@ -79,6 +79,15 @@ ENTRIES = {
                      "transfer": "elbow-handover"},
         "figure": "motion-transfer-elbow.png",
         "title": "Hand-over between two polyhedral meshes of an elbow (kofl motion transfer)",
+    },    "engine-chamber-valve": {
+        "commands": [
+            ["mesh", "{repo}/test-fixtures/engine-chamber/chamber.stl", "chamber",
+             "--settings", "{repo}/test-fixtures/engine-chamber/settings.json"],
+        ],
+        "builds": [("valve-chamber.json", "valve-chamber")],
+        "weights": {"bundle": "valve-chamber", "body": "valve", "theta": 180.0},
+        "figure": "motion-engine-chamber-weights.png",
+        "title": "A valve moves in a mesh of kofl mesh: node weights (RBF) and the certificate",
     },
 }
 
@@ -400,10 +409,11 @@ def read_cells(path, arrays=()):
 def slice_cells(points, faces, cells, axis, value):
     """The cut of every cell with the plane x[axis] = value: cell number ->
     closed polygons in the two other coordinates. A point of the cut lies
-    on a mesh edge, so the pieces of a cell are joined by the edges."""
+    on a mesh edge, so the pieces of a cell are joined by the edges. Columns
+    of `points` after the three coordinates (a weight) are carried along."""
     d = points[:, axis] - value
     above = d > 0
-    keep = [k for k in range(3) if k != axis]
+    keep = [k for k in range(points.shape[1]) if k != axis]
     out = {}
     for cell, own in cells.items():
         links = {}
@@ -420,7 +430,7 @@ def slice_cells(points, faces, cells, axis, value):
                     t = d[a] / (d[a] - d[b])
                     cross.append(((min(a, b), max(a, b)), points[a] + t * (points[b] - points[a])))
             if len(cross) > 2:  # a face that is not convex: pair the crossings along the cut line
-                spread = np.ptp(np.array([x for _, x in cross]), axis=0)
+                spread = np.ptp(np.array([x[:3] for _, x in cross]), axis=0)
                 cross.sort(key=lambda c: c[1][int(np.argmax(spread))])
             for k in range(0, len(cross) - 1, 2):
                 (p, xp), (q, xq) = cross[k], cross[k + 1]
@@ -678,6 +688,86 @@ def draw_handover(entry, spec, folder):
     return out
 
 
+def draw_weights(entry, spec, folder):
+    """The node weights of a bundle built from a mesh file: a cut through
+    the valve axis coloured by weight, the valve stored and moved, and the
+    worst face of the certificate against the limits."""
+    w = spec["weights"]
+    bundle = folder / w["bundle"]
+    index = json.loads((bundle / "motion.json").read_text())
+    body = next(b for b in index["bodies"] if b["name"] == w["body"])
+    law = Law(body["motion"], index["parameter"]["period"])
+    travel = law(w["theta"]) - law(0.0)
+    axis = np.array(body["axis"])
+    points, faces, cells, (weight,) = read_cells(bundle / "epoch_000.vtkhdf", [f"weight_{w['body']}"])
+    plane = 1.3e-5  # just off z = 0, so no node of the mesh lies in the cut
+
+    def cut(moved):
+        cut = slice_cells(np.column_stack([moved, weight]), faces, cells, 2, plane)
+        polys, values = [], []
+        for loops in cut.values():
+            for loop in loops:
+                polys.append(np.column_stack([loop[:, 1], loop[:, 0]]) * 1e3)  # y right, x down
+                values.append(loop[:, 2].mean())
+        return polys, np.array(values)
+
+    def frame(ax, window, title):
+        ax.set_xlim(window[0], window[1])
+        ax.set_ylim(window[3], window[2])
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=10, color=INK, loc="left")
+        ax.tick_params(labelsize=7, colors=MUTED)
+        ax.set_xlabel("y, mm", fontsize=8, color=MUTED)
+        ax.set_ylabel("x along the cylinder axis, mm", fontsize=8, color=MUTED)
+        for s in ax.spines.values():
+            s.set_color(GRID)
+
+    stored, values = cut(points)
+    moved, _ = cut(points + np.outer(weight * travel, axis))
+    fig = plt.figure(figsize=(13.0, 9.4), constrained_layout=True)
+    grid = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.82])
+    fig.suptitle(spec["title"], fontsize=12, color=INK, x=0.01, ha="left")
+    ax = fig.add_subplot(grid[0, 0])
+    shown = PolyCollection(stored, array=values, cmap="viridis", clim=(0, 1), edgecolors="white", linewidths=0.2)
+    ax.add_collection(shown)
+    frame(ax, (-45, 45, -32, 42), "node weight on the stored mesh (cut through the valve axis)")
+    bar = fig.colorbar(shown, ax=ax, shrink=0.8, pad=0.01)
+    bar.set_label("1 moves with the valve, 0 stays", fontsize=8)
+    ax = fig.add_subplot(grid[0, 1])
+    rows = index["certificate"]["epochs"][0]
+    limit = index["certificate"]["limits"]["max_non_orthogonality_deg"]
+    asked = json.loads((folder / "valve-chamber.json").read_text()).get("limits", {}).get(
+        "max_non_orthogonality_deg", 75.0)
+    ax.plot(rows["theta"], rows["max_non_orthogonality_deg"], color=LINE, lw=1.6, label="worst face of the moved mesh")
+    ax.axhline(limit, color=NEW, lw=1.2, ls="--", label=f"limit raised to the stored mesh, {limit:g}°")
+    ax.axhline(asked, color=EVENT, lw=1.0, ls=":", label=f"limit asked, {asked:g}°")
+    lift = ax.twinx()
+    angles = np.linspace(rows["theta"][0], rows["theta"][-1], 200)
+    lift.plot(angles, [(law(a) - law(0.0)) * 1e3 for a in angles], color=MUTED, lw=1.0)
+    lift.set_ylabel("valve travel from the stored mesh, mm (grey)", fontsize=8, color=MUTED)
+    lift.tick_params(labelsize=7, colors=MUTED)
+    for name, side in lift.spines.items():
+        side.set_visible(False)
+    ax.set_ylim(70, 92)
+    ax.set_xlabel("crank angle theta, degrees", fontsize=8, color=MUTED)
+    ax.set_ylabel("largest non-orthogonality, degrees", fontsize=8, color=MUTED)
+    ax.set_title("certificate of the one mesh of the bundle", fontsize=10, color=INK, loc="left")
+    ax.legend(fontsize=7, loc="lower left", frameon=False)
+    style(ax)
+    zoom = (-8, 36, -6, 20)
+    for k, (polys, title) in enumerate([
+        (stored, "stored mesh at the valve, lift 8 mm"),
+        (moved, f"moved by its weights at theta = {w['theta']:g}°: valve closed by {-travel * 1e3:.1f} mm"),
+    ]):
+        ax = fig.add_subplot(grid[1, k])
+        ax.add_collection(PolyCollection(polys, facecolors="#eef2f7", edgecolors=INK, linewidths=0.3))
+        frame(ax, zoom, title)
+    figure = FIGURES / spec["figure"]
+    fig.savefig(figure, dpi=150)
+    plt.close(fig)
+    return figure
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
@@ -705,7 +795,9 @@ def main():
                 raise SystemExit(f"kofl {' '.join(command)} failed in {folder}:\n{run.stderr}")
             results[" ".join(command).replace(str(REPO) + "/", "")] = json.loads(run.stdout)
         (folder / "results.json").write_text(json.dumps(results, indent=1) + "\n")
-        if "handover" in spec:
+        if "weights" in spec:
+            figure = draw_weights(name, spec, folder)
+        elif "handover" in spec:
             figure = draw_handover(name, spec, folder)
         else:
             figure = draw(name, spec, folder / spec["draw"])
