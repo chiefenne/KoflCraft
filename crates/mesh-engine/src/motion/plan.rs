@@ -650,7 +650,9 @@ fn follow(p: &mut Planner<'_, '_>, plan: &[PlannedEpoch]) -> Result<Vec<Kept>, E
 /// Plan the epochs of an STL case, mesh them with `mesher` and write the
 /// bundle into the new directory `name`. `stl` and `map` are the bytes of
 /// the STL and its patch map. Returns the report of the build with the
-/// plan.
+/// plan. `plan_so_far` gets the plan as soon as it is known, and what it
+/// found when the build stops, for the work directory.
+#[allow(clippy::too_many_arguments)]
 pub fn build_stl(
     case: &StlCase,
     stl: &[u8],
@@ -658,6 +660,7 @@ pub fn build_stl(
     mesher: &mut Mesher<'_>,
     dir: &MeshDirectory,
     name: &std::ffi::OsStr,
+    plan_so_far: &mut Value,
 ) -> Result<Value, EngineError> {
     case.check()?;
     let clock = Instant::now();
@@ -675,8 +678,22 @@ pub fn build_stl(
         seconds: Seconds::default(),
     };
     let kept = match &case.plan.epochs {
-        Some(plan) => follow(&mut planner, plan)?,
-        None => search(&mut planner)?,
+        Some(plan) => follow(&mut planner, plan),
+        None => search(&mut planner),
+    };
+    let kept = match kept {
+        Ok(kept) => kept,
+        Err(e) => {
+            // what the plan found before it stopped, for plan.json
+            *plan_so_far = json!({
+                "placement": case.plan.placement,
+                "step": case.plan.step,
+                "stopped": e.message,
+                "meshes_built": planner.rows.len(),
+                "meshes": planner.rows,
+            });
+            return Err(e);
+        }
     };
     let rows = std::mem::take(&mut planner.rows);
     let seconds = std::mem::take(&mut planner.seconds);
@@ -722,17 +739,31 @@ pub fn build_stl(
         fixed,
         weights: case.weights,
     };
-    let clock = Instant::now();
-    let mut result = write_bundle(&common, bodies, &laws, epochs, config, "stl", dir, name)?;
-    let bundle_seconds = clock.elapsed().as_secs_f64();
-    result["plan"] = json!({
+    *plan_so_far = json!({
         "placement": case.plan.placement,
         "step": case.plan.step,
         "epochs": summary,
         "meshes_built": rows.len(),
         "meshes": rows,
-        "seconds": {"plan": plan_seconds, "mesh": seconds.mesh, "weights": seconds.weights,
-                    "march": seconds.march, "bundle": bundle_seconds},
+        "config": config,
     });
+    let clock = Instant::now();
+    let built = write_bundle(&common, bodies, &laws, epochs, config, "stl", dir, name);
+    let bundle_seconds = clock.elapsed().as_secs_f64();
+    let seconds = json!({"plan": plan_seconds, "mesh": seconds.mesh, "weights": seconds.weights,
+                         "march": seconds.march, "bundle": bundle_seconds});
+    let mut result = match built {
+        Ok(result) => result,
+        Err(e) => {
+            plan_so_far["stopped"] = json!(e.message);
+            plan_so_far["seconds"] = seconds;
+            return Err(e);
+        }
+    };
+    if let Some(plan) = plan_so_far.as_object_mut() {
+        plan.remove("config");
+    }
+    plan_so_far["seconds"] = seconds;
+    result["plan"] = plan_so_far.clone();
     Ok(result)
 }

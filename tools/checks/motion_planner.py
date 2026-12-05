@@ -143,7 +143,8 @@ def main():
         "geometry": str(FIXTURE / "cylinder.stl"),
         "settings": str(coarse),
         "rest": 180,
-        "bodies": [{"name": "piston", "patches": ["piston"], "sliding_patches": ["liner"],
+        "sliding_patches": ["liner"],
+        "bodies": [{"name": "piston", "patches": ["piston"],
                     "axis": [-1, 0, 0], "motion": {"kind": "crank_slider", "stroke": 0.03, "rod": 0.1}}],
         "limits": {"min_volume_ratio": 0.5},
         "plan": {"step": 10},
@@ -161,8 +162,8 @@ def main():
     first = {}
     if step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
         step("planner tests", cargo_test + ["-p", "mesh-engine", "--test", "motion_plan"], tests(5))
-        step("all bundle tests", cargo_test + ["-p", "mesh-engine", "--test", "motion"], tests(14))
-        step("motion unit tests", cargo_test + ["-p", "mesh-engine", "--lib", "--", "motion"], tests(6))
+        step("all bundle tests", cargo_test + ["-p", "mesh-engine", "--test", "motion"], tests(15))
+        step("motion unit tests", cargo_test + ["-p", "mesh-engine", "--lib", "--", "motion"], tests(7))
         step("tool registry tests", cargo_test + ["-p", "mesh-tools"], tests(7))
         step("command line tests", cargo_test + ["-p", "mesh-cli", "--test", "kofl", "--", "motion", "tools_md"],
              tests(5))

@@ -113,3 +113,7 @@ The second trap of the same work: exact side decisions call a face tangled that 
 ## Point arrays of a mesh file are in GlobalPointIds order
 
 The points of a mesh file that `kofl mesh` writes are not in the order of the nodes inside the engine: a point value exported per node lands on the wrong point unless it is mapped through `PointData/GlobalPointIds`. A weights picture that looks like noise is this, not a bad solve.
+
+## A node can slide off its wall without any limit noticing
+
+A node of a sliding wall moves in the plane of the wall, so the boundary deviation stays zero, and the cells around it can keep positive volumes. In the engine cycle of KE2b the valve's weights reached the liner (a sliding wall it does not touch): liner nodes next to the head slid with the closing valve along the liner and out past the head. Every limit of the certificate held; the hand-over at the next event did not close (columns 1e-2), because the folded liner faces made the overlaps of the cells there negative, and a negative overlap is left out as rounding. Two rules came of it (KE2b): a sliding wall stays for a body that does not reach it (weight 0; a valve does not slide the liner, a piston not the stem), and a moved mesh where a fan triangle of a sliding face turns over breaks the limits. Also: a liner is a wall at rest (`sliding_patches`), not a sliding patch of the piston (`bodies[].sliding_patches` moves with the body: the solver would give the liner the piston's velocity).

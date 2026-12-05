@@ -269,7 +269,16 @@ fn plan(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let d = MeshDirectory::open(&dir).unwrap();
-    let result = motion::build_stl(&case, &bytes, &map, &mut mesher, &d, OsStr::new("b"));
+    let mut so_far = Value::Null;
+    let result = motion::build_stl(
+        &case,
+        &bytes,
+        &map,
+        &mut mesher,
+        &d,
+        OsStr::new("b"),
+        &mut so_far,
+    );
     let mut files = Files::new();
     if let Ok(entries) = std::fs::read_dir(dir.join("b")) {
         for entry in entries {

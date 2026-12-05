@@ -411,6 +411,16 @@ average, edge) of its faces.
 `closure` in the limits is the bound for the four transfer measures of
 section 6, and for the change of the domain volume across an event.
 
+A build from mesh files or from an STL (section 8) also refuses a moved
+mesh where a face of a sliding wall folds over: a triangle of its fan
+(from the node average) that faced the way of the face at rest and no
+longer does. A node that slides in the plane of its wall past its
+neighbours, or over the edge of the wall, keeps the volumes positive and
+the boundary deviation at zero, but the solver sees a folded face and
+the overlaps of the next event do not add up. This is not a number of
+the certificate (format 0.2 is unchanged), so `motion.check` does not
+compute it again.
+
 `motion.check` computes every number again with the same code, so on the
 machine that wrote the bundle the numbers are equal. Between machines and
 compilers they may differ in the last digits, so a number counts as
@@ -537,7 +547,7 @@ section 6 (`polyhedral`).
 |---|---|---|
 | `meshes` | – | 1 to 400 entries `{"mesh": FILE, "rest": ANGLE}`, in rising `rest` within one `period`. A relative path is read from the working directory of the command. Mesh k serves from its `rest` to the `rest` of the next one (the last up to the first plus `period`); an event at that angle hands over to the next mesh |
 | `bodies` | – | `name`, `patches` (they move with the body), `sliding_patches` (they slide along the body, as a valve stem in its guide), `axis` (a unit vector), `motion` (a law of section 5). The body moves by `s(theta) − s(rest)` from the stored mesh |
-| `sliding_patches` | none | walls the bodies slide along (a liner): their nodes keep the weight their solve gives along the axis |
+| `sliding_patches` | none | walls the bodies slide along (a liner): their nodes keep the weight their solve gives along the axis, for each body that reaches the wall (the wall touches a patch of the body, or a sliding wall that does). For any other body they stay (weight 0): a valve does not slide the liner, a piston not the valve stem, so no node slides out over the edge of a wall at rest |
 | `fixed_patches` | every patch no list names | walls that never move |
 | `weights` | `{"method": "rbf"}` | how the weights reach the inside, below |
 | `period`, `overlap`, `certificate_step`, `limits` | 360, 2, 5, section 7 | as for the generated cases |

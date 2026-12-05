@@ -1328,7 +1328,8 @@ fn piston_plan(dir: &std::path::Path, plan: &str) {
         dir.join("plan.json"),
         format!(
             r#"{{"case": "stl", "geometry": "cylinder.stl", "settings": "coarse.json", "rest": 180,
-                "bodies": [{{"name": "piston", "patches": ["piston"], "sliding_patches": ["liner"],
+                "sliding_patches": ["liner"],
+                "bodies": [{{"name": "piston", "patches": ["piston"],
                             "axis": [-1, 0, 0],
                             "motion": {{"kind": "crank_slider", "stroke": 0.03, "rod": 0.1}}}}],
                 "plan": {plan}}}"#

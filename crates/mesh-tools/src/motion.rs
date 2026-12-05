@@ -143,22 +143,49 @@ fn build_stl(case: &motion::StlCase, i: &BuildInput, ctx: &Context) -> Run {
                    "seconds": built["report"]["generation_seconds"]}),
         ))
     };
-    let mut result = motion::build_stl(case, &stl, &map, &mut mesher, &out_dir, &out_name)
-        .map_err(|e| Diagnostic::from(e).with_path(&i.output))?;
-    let plan = json!({
-        "format": "koflcraft.motion-plan",
-        "format_version": "0.1",
-        "bundle": i.output,
-        "plan": result["plan"].clone(),
-    });
-    let mut text =
-        serde_json::to_vec_pretty(&plan).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    text.push(b'\n');
+    let mut so_far = Value::Null;
+    let built = motion::build_stl(
+        case,
+        &stl,
+        &map,
+        &mut mesher,
+        &out_dir,
+        &out_name,
+        &mut so_far,
+    );
     let plan_file = format!("{work}/plan.json");
-    let (dir, name) = ctx.target(&plan_file)?;
-    dir.write_new(&name, &text).map_err(|e| {
-        Diagnostic::new("io_error", format!("{plan_file}: {e}")).with_path(&plan_file)
-    })?;
+    // plan.json also when the build stops, with what the plan found
+    let written = if so_far.is_null() {
+        Ok(())
+    } else {
+        let plan = json!({
+            "format": "koflcraft.motion-plan",
+            "format_version": "0.1",
+            "bundle": i.output,
+            "plan": so_far,
+        });
+        let mut text = serde_json::to_vec_pretty(&plan)
+            .map_err(|e| Diagnostic::new("serialization_failed", e))?;
+        text.push(b'\n');
+        let (dir, name) = ctx.target(&plan_file)?;
+        dir.write_new(&name, &text).map_err(|e| {
+            Diagnostic::new("io_error", format!("{plan_file}: {e}")).with_path(&plan_file)
+        })
+    };
+    let mut result = match built {
+        Ok(result) => result,
+        Err(e) => {
+            let mut d = Diagnostic::from(e).with_path(&i.output);
+            if written.is_ok() && !so_far.is_null() {
+                d.message = format!(
+                    "{} (the meshes made so far and what the plan found are in {work}: {plan_file})",
+                    d.message
+                );
+            }
+            return Err(d);
+        }
+    };
+    written?;
     result["work"] = json!(work);
     result["plan_file"] = json!(plan_file);
     Ok(result)
