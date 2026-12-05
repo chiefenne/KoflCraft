@@ -175,3 +175,16 @@ Known limit: split tets are valid but skewed, so the B1 smoother is the
 precondition for judging this path.
 
 **Order (card 2026-12-05 16:01 UTC):** automatic rough blocking (fields + tet/prism void fill, items 1-4 above) is the stage right after B1, ahead of geometry association. New order: B0, B1 smoother, **B2 rough blocking**, B3 geometry association, B4 counts from sizes, B5 one topology model, B6 GPU, B7 nesting and editor. Proposal + confirm (old B5) is part of the new B2.
+
+## 8. Flagship target (card 2026-12-05 16:37 UTC)
+
+The maintainer showed an ideal block-structured in-cylinder mesh (engine
+head seen from outside): each port one swept O-grid with continuous wall
+clustering, an O-grid collar where every port meets the roof so the wall
+layers turn the corner unbroken, 3- and 5-block points on the roof (spark
+plug, between the valves), smooth near-orthogonal cells on doubly curved
+walls. Decided: the **engine chamber fixture** (`test-fixtures/engine-chamber/`,
+not confidential) joins the benchmark set as the **flagship of B2 and B3**;
+those stages are judged by how close they get to that picture. Reference
+image in the project files (`koflcraft-block-plan/ideal-in-cylinder-block-mesh.png`);
+it is not copied into the repository.
