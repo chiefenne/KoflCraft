@@ -100,6 +100,17 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
 - `"wall_sliding": true` lets wall nodes slide along curved walls
   (section contours, cylinders, the torus) toward orthogonal grid lines;
   corners sharper than 30° stay fixed.
+- `{"kind": "variational"}`: TFI, then the fold-free variational smoother
+  (B1): every node off the boundary, block corners and edges included,
+  moves to minimise one energy that wants orthogonal cells with the TFI
+  spacing and no folded cell (Garanzha et al. 2021), with orthogonality and
+  first-spacing terms at wall patches. Nodes on flat boundary pieces
+  (symmetry planes, flat walls, inlets, outlets) slide in their plane;
+  curved walls stay. Optional keys: `wall_orthogonality` (default true
+  when there is a wall patch), `volume_weight` (1), `wall_weight` (10),
+  `max_iterations` (20,000). It runs on all CPU threads. On the ten-case
+  benchmark it has the lowest worst-cell non-orthogonality of all grid
+  algorithms ([research/block-smoother-benchmark.md](../research/block-smoother-benchmark.md)).
 
 The acceptance run (`cargo m1 --require-foehn`) builds the pipe, the elbow
 and the airfoil with all three and fails if smoothing raises FoehnCraft's

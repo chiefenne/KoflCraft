@@ -519,6 +519,24 @@ commands = ["cargo m1 --require-gmsh --require-foehn"]
 gaps = "Interior skew from TFI away from walls stays (pipe 23.3° where the MB1b smoother reached 19.3°; airfoil worst cell 55.9° below the leading edge); the airfoil C-grid needs about 2,500 sweeps (35 s for 11,520 cells); Thomas–Middlecoff controls were measured and not kept; non-planar symmetry patches stay fixed"
 
 [[feature]]
+id = "block-b1-variational"
+title = "Block-structured B1: fold-free variational smoother with floating block corners and edges (`mesher.block` kind variational)"
+requirements = ["BS-08", "BS-09", "BS-12", "ALG-16"]
+grade = "partial"
+how = "Every hexahedron corner minimises the regularised quasi-isometric energy of Garanzha et al. 2021 against an orthogonal target corner with the TFI spacing, plus wall orthogonality and first-spacing terms; block corners and inner edge and face nodes are free, nodes on planar boundary pieces slide in the plane or along the line where two meet, curved boundaries and T-junction faces stay; L-BFGS on all CPU threads with the ε continuation of the paper for folded starts. On the ten-case benchmark (cargo run --release -p mesh-engine --example block_smoother_benchmark, research/block-smoother-benchmark.md) it has the lowest largest non-orthogonality of TFI, elliptic and elliptic with sliding in every case (pipe 30.4° → 13.7°, elbow 28.3° → 13.6°, NACA 2412 C-grid 60.6° → 32.9°, cylinder in a duct 41.8° → 22.2°, round T-junction 66.7° → 54.2°, wedge 64.0° → 40.0°), no folded corner, and a smallest scaled Jacobian at most 0.011 below TFI's; the gradient matches central differences, an orthogonal channel is a fixed point, a folded grid is untangled, an extruded C-grid stays 2D, and the grid validates for FoehnCraft"
+tests = [
+  "crates/mesh-algorithms/src/block/variational.rs::gradient_matches_differences",
+  "crates/mesh-algorithms/src/block/tests.rs::variational_keeps_a_stretched_channel",
+  "crates/mesh-algorithms/src/block/tests.rs::pipe_core_corners_float",
+  "crates/mesh-algorithms/src/block/tests.rs::folded_grid_is_untangled",
+  "crates/mesh-algorithms/src/block/tests.rs::airfoil_stays_in_its_planes",
+  "crates/mesh-algorithms/src/block/tests.rs::variational_keeps_t_junction_faces",
+  "crates/mesh-engine/src/block.rs::variational_validates_and_honours_walls",
+]
+commands = ["cargo run --release -p mesh-engine --example block_smoother_benchmark"]
+gaps = "Not the default of kofl mesh (maintainer card pending); wall nodes on curved walls do not slide yet (B2), so the tee's worst cell at the intersection curve stays at 54°; growth gets worse on the three-element airfoil (27.9 → 33.6) and the prism split (1.65 → 2.11); 0.02 to 30 s on 4 threads, about twice the elliptic smoother on 3D cases; no coarse-to-fine schedule; non-orthogonality measured with KoflCraft's own function, the FoehnCraft read-back of these grids belongs to the full acceptance run, which was not run; no GPU kernel yet (B6)"
+
+[[feature]]
 id = "block-mb1e-edit-tools"
 title = "Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)"
 requirements = ["BS-04", "BS-05"]
