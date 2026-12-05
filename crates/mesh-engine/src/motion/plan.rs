@@ -257,7 +257,11 @@ impl StlCase {
         let mut bodies = Vec::new();
         let mut laws = Vec::new();
         for b in &self.bodies {
-            let law = Law::new(&b.motion, self.period)
+            let motion = b
+                .motion
+                .to_file()
+                .map_err(|e| config_error(format!("the motion of {}: {e}", b.name)))?;
+            let law = Law::new(&motion, self.period)
                 .map_err(|e| config_error(format!("the motion of {}: {e}", b.name)))?;
             let (theta, s) = law.check_values();
             bodies.push(Body {
@@ -265,7 +269,7 @@ impl StlCase {
                 patches: b.patches.clone(),
                 sliding_patches: b.sliding_patches.clone(),
                 axis: b.axis,
-                motion: b.motion.clone(),
+                motion,
                 check: LawCheck { theta, s },
             });
             laws.push(law);

@@ -27,7 +27,7 @@ pub use build::{build, cell_count};
 pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
 pub use check::check;
 pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
-pub use law::{Interpolation, MotionLaw};
+pub use law::{Interpolation, MotionInput, MotionLaw};
 pub use plan::{EpochMesh, Placement, PlanOptions, StlCase, build_stl};
 pub use stl::StlMotion;
 pub use transfer::{
