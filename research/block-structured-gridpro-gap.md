@@ -146,3 +146,30 @@ Answers are recorded here.
 - Card 2 (2026-12-05 15:56 UTC): **B1 variational smoother first.**
 - Card 3 (2026-12-05 15:56 UTC): **variational and elliptic side by side** on the benchmark set; the better one is kept (ALG-16).
 - Card 4 (2026-12-05 15:56 UTC): **CPU threads now, GPU after B1**; the GPU kernel follows the chosen energy, adopted only at 2x end to end (GPU-05/09).
+
+## 7. Goal set by the maintainer (2026-12-05 15:59 UTC)
+
+"We can do at least a rough blocking with computer graphics algorithms,
+also those whose main direction was not blocking (e.g. a 3D heat map).
+Since we allow template elements such as the tet split into four
+structured blocks, we get far more freedom to fill remaining voids before
+stepping back to polyhedra. This should be our goal."
+
+Recorded as the goal of the general path:
+
+1. **Fields propose the large blocks.** Heat-method distance, flow
+   potential and their skeleton (`regions.propose`): unbranched skeleton
+   to a sweep, loop around an obstacle to an O-grid, distance level sets
+   to wall shells. Leads: heat method (Crane, Weischedel, Wardetzky 2013),
+   frame fields (Sokolov, Ray, Untereiner, Lévy 2016), field-guided
+   hex-dominant meshing (Gao, Jakob, Tarini, Panozzo 2017).
+2. **Template pieces fill the voids.** A void with no block is meshed by a
+   coarse tet/prism mesh; each tet becomes 4 hexahedra and each prism 3
+   (tri-center split, BS-20). Midpoint subdivision keeps the pieces
+   conformal with each other, so the result stays all-hex.
+3. **Polyhedra last.** Only where a piece cannot reach a scaled Jacobian
+   of 0.4 after B1 smoothing; joined through the overlay (BS-16).
+4. **The engineer confirms** the proposed blocking (R5).
+
+Known limit: split tets are valid but skewed, so the B1 smoother is the
+precondition for judging this path.
