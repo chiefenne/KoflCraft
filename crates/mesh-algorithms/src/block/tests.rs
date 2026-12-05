@@ -949,6 +949,37 @@ mod junctions {
         assert_eq!(g.junction_faces[0].iter().filter(|&&f| f).count(), 1);
     }
 
+    /// Invariant (BS-21): the variational smoother keeps the nodes of the
+    /// faces at a T-junction, so the fine side stays on the coarse face and
+    /// the volume stays exact. Letting those nodes float opens a gap that
+    /// the conformity check cannot see (the faces are not shared).
+    #[test]
+    fn variational_keeps_t_junction_faces() {
+        use crate::block::variational::{VariationalOptions, smooth_variational};
+        let t = t_box(4, 1, 3);
+        let mut g = build(&t).unwrap();
+        let tfi = g.points.clone();
+        let r = smooth_variational(&mut g, &VariationalOptions::default()).unwrap();
+        assert!(r.min_det_after > 0.0, "{r:?}");
+        let cells = g.blocks[0].cells;
+        for (f, &(axis, side, u, w)) in BLOCK_FACES.iter().enumerate() {
+            if !g.junction_faces[0][f] {
+                continue;
+            }
+            for a in 0..=cells[u] {
+                for c in 0..=cells[w] {
+                    let mut ijk = [0; 3];
+                    ijk[axis] = side * cells[axis];
+                    ijk[u] = a;
+                    ijk[w] = c;
+                    let v = g.block_corner(0, ijk[0], ijk[1], ijk[2]);
+                    assert_eq!(g.points[v], tfi[v]);
+                }
+            }
+        }
+        assert!((total(&g) - 4.0).abs() < 1e-12);
+    }
+
     /// Invariant: the count of an edge with T-junctions is the sum of its
     /// pieces; a mismatch is named, not gridded with a gap.
     #[test]
@@ -1004,5 +1035,160 @@ mod junctions {
         let g = build(&t).unwrap();
         assert_conforming(&g);
         assert!((total(&g) - 4.0).abs() < 1e-12);
+    }
+}
+
+mod variational {
+    use super::super::quality3d::measure;
+    use super::super::smooth::{SmoothOptions, smooth};
+    use super::super::variational::{VariationalOptions, smooth_variational, wall_angles};
+    use super::*;
+
+    fn patches(t: &mesh_core::block::BlockTopology, name: &str) -> Vec<usize> {
+        t.patches
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name.contains(name))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn options(t: &mesh_core::block::BlockTopology) -> VariationalOptions {
+        VariationalOptions {
+            wall_patches: patches(t, "wall"),
+            sliding_patches: patches(t, "symmetry"),
+            threads: 2,
+            ..VariationalOptions::default()
+        }
+    }
+
+    /// Invariant: a channel of straight, orthogonal, stretched lines is the
+    /// minimiser of the energy (every corner is its own orthogonal target),
+    /// so smoothing leaves it in place. A sign error in the corner gradient
+    /// or a wrong target length moves it.
+    #[test]
+    fn variational_keeps_a_stretched_channel() {
+        let t = channel([1.0, 0.2, 0.1], [6, 12, 8], Some(0.002)).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let tfi = g.points.clone();
+        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        assert!(r.converged && r.min_det_after > 0.99, "{r:?}");
+        for (a, b) in g.points.iter().zip(&tfi) {
+            assert!((*a - *b).length() < 1e-7, "{a:?} {b:?}");
+        }
+    }
+
+    /// Invariant: on the pipe O-grid the floating block edges and corners
+    /// of the core move so the worst non-orthogonality drops well below
+    /// TFI and the elliptic smoother (30.4° on the benchmark pipe for
+    /// both), the wall nodes stay bit-identical, the inlet nodes stay in
+    /// their plane x = 0, cells stay valid and conforming, and the
+    /// volume is unchanged. A fixed block edge or a sliding node that
+    /// leaves its plane breaks it; no elliptic test covers the new path.
+    #[test]
+    fn pipe_core_corners_float() {
+        let t = pipe_ogrid(0.05, 0.2, 0.55, [8, 10, 6], Some(0.0005)).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let tfi = g.points.clone();
+        let volume = g.boundary_volume();
+        let (q_tfi, _) = measure(&g);
+        let mut e = g.clone();
+        let el = SmoothOptions {
+            wall_patches: patches(&t.topology, "walls"),
+            ..SmoothOptions::default()
+        };
+        smooth(&mut e, &el).unwrap();
+        let (q_el, _) = measure(&e);
+        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        let (q, _) = measure(&g);
+        assert!(r.converged && r.plane_nodes > 0, "{r:?}");
+        assert!(
+            q.max_deg < 0.6 * q_tfi.max_deg && q.max_deg < 0.6 * q_el.max_deg,
+            "{q:?} {q_tfi:?} {q_el:?}"
+        );
+        assert_eq!(q.folded_corners, 0);
+        assert!(q.min_scaled_jacobian > q_tfi.min_scaled_jacobian);
+        let walls = patches(&t.topology, "walls");
+        let inlet = patches(&t.topology, "inlet")[0];
+        for &(quad, p, _) in &g.boundary {
+            for v in quad {
+                if walls.contains(&p) {
+                    assert_eq!(g.points[v], tfi[v]);
+                }
+                if p == inlet {
+                    assert!((g.points[v].x - tfi[v].x).abs() < 1e-12);
+                }
+            }
+        }
+        assert_conforming(&g);
+        assert!((g.boundary_volume() / volume - 1.0).abs() < 1e-12);
+        assert!((total(&g) / volume - 1.0).abs() < 1e-10);
+        let (max_wall, _) = wall_angles(&g, &walls, &[]);
+        let (max_wall_tfi, _) = wall_angles(&build(&t.topology).unwrap(), &walls, &[]);
+        assert!(
+            max_wall < 0.5 && max_wall_tfi > 2.0,
+            "{max_wall} {max_wall_tfi}"
+        );
+    }
+
+    /// Invariant: a folded start is untangled (the ε continuation of
+    /// Garanzha et al. 2021): one interior node pushed through its
+    /// neighbours folds corners, and the smoother returns a grid without a
+    /// folded corner with the node back near its place. Dropping the regularisation (ε = 0 from the
+    /// start) or the fold branch of the ε update breaks it.
+    #[test]
+    fn folded_grid_is_untangled() {
+        let t = channel([1.0, 1.0, 1.0], [6, 6, 6], None).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let v = g.block_corner(0, 3, 3, 3);
+        g.points[v] = g.points[v] + Vec3::new(0.4, 0.35, 0.3);
+        assert!(measure(&g).0.folded_corners > 0);
+        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        assert!(r.min_det_before < 0.0 && r.min_det_after > 0.0, "{r:?}");
+        // the targets come from the folded grid, so the node comes back
+        // near, not onto, its place
+        let home = build(&t.topology).unwrap().points[v];
+        assert!((g.points[v] - home).length() < 0.05, "{:?}", g.points[v]);
+        assert_eq!(measure(&g).0.folded_corners, 0);
+    }
+
+    /// Invariant: on an extruded C-grid with one span cell every node off
+    /// the wall and far field slides in its symmetry plane, so the grid
+    /// stays two-dimensional (z bit-identical), the wall stays, and the
+    /// worst non-orthogonality drops below the TFI grid's. A plane fitted
+    /// to both symmetry sides together (one patch) would fix every node.
+    #[test]
+    fn airfoil_stays_in_its_planes() {
+        let section = Naca4::parse("2412").unwrap().section();
+        let p = AirfoilCgrid {
+            chord: 1.0,
+            span: 0.1,
+            farfield: 5.0,
+            wake: 5.0,
+            cells: [40, 20, 16, 1],
+            wall_spacing: 2e-3,
+            le_spacing: None,
+            te_spacing: None,
+        };
+        let t = airfoil_cgrid(&section, &p).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let tfi = g.points.clone();
+        let (q_tfi, _) = measure(&g);
+        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        let (q, _) = measure(&g);
+        assert!(r.plane_nodes > 0 && r.free_nodes == 0, "{r:?}");
+        assert!(q.max_deg < q_tfi.max_deg - 10.0, "{q:?} {q_tfi:?}");
+        assert_eq!(q.folded_corners, 0);
+        for (a, b) in g.points.iter().zip(&tfi) {
+            assert_eq!(a.z, b.z);
+        }
+        let wall = patches(&t.topology, "airfoil_wall")[0];
+        for &(quad, p, _) in &g.boundary {
+            if p == wall {
+                for v in quad {
+                    assert_eq!(g.points[v], tfi[v]);
+                }
+            }
+        }
     }
 }

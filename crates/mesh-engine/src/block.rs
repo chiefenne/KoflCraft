@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
+use mesh_algorithms::block::variational::{VariationalOptions, smooth_variational, wall_angles};
 use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
 };
@@ -25,6 +26,7 @@ pub const TOPOLOGY_FORMAT: &str = "koflcraft.block-topology";
 pub const TOPOLOGY_FORMAT_VERSION: &str = "1.0";
 pub const ALGORITHM: &str = "block_tfi_v1";
 pub const ELLIPTIC_ALGORITHM: &str = "block_elliptic_v1";
+pub const VARIATIONAL_ALGORITHM: &str = "block_variational_v1";
 const MULTI_ELEMENT_TEMPLATE: &str = "multi_element_airfoil";
 /// The control decay the elliptic smoother uses on a multi-element airfoil.
 const MULTI_ELEMENT_DECAY: f64 = 0.8;
@@ -52,6 +54,24 @@ pub enum VolumeAlgorithm {
         /// fixed (default false). Needs `wall_orthogonality`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wall_sliding: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_iterations: Option<usize>,
+    },
+    /// TFI, then the fold-free variational smoother (B1): every node off
+    /// the boundary, block corners and edges included, minimises one
+    /// energy of orthogonal corners with the TFI spacing; symmetry nodes
+    /// slide in their plane.
+    Variational {
+        /// Orthogonality and first-spacing terms at the faces of the
+        /// patches with the role `wall` (default true when there is one).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_orthogonality: Option<bool>,
+        /// Weight of the volume term against the shape term (default 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume_weight: Option<f64>,
+        /// Weight of the wall orthogonality and spacing terms (default 10).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_weight: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_iterations: Option<usize>,
     },
@@ -1035,6 +1055,7 @@ fn algorithm_name(algorithm: &VolumeAlgorithm) -> &'static str {
     match algorithm {
         VolumeAlgorithm::Tfi => ALGORITHM,
         VolumeAlgorithm::Elliptic { .. } => ELLIPTIC_ALGORITHM,
+        VolumeAlgorithm::Variational { .. } => VARIATIONAL_ALGORITHM,
     }
 }
 
@@ -1069,6 +1090,23 @@ pub fn grid(
     let t = file.topology()?;
     let mut grid = algo::build(&t).map_err(issues_error)?;
     let walls = wall_patches(file);
+    if let VolumeAlgorithm::Variational {
+        wall_orthogonality,
+        volume_weight,
+        wall_weight,
+        max_iterations,
+    } = *algorithm
+    {
+        return variational_grid(
+            file,
+            grid,
+            walls,
+            wall_orthogonality,
+            volume_weight,
+            wall_weight,
+            max_iterations,
+        );
+    }
     let mut options = SmoothOptions {
         wall_patches: walls.clone(),
         sliding_patches: role_patches(file, PatchRole::Symmetry),
@@ -1086,7 +1124,7 @@ pub fn grid(
         options.max_iterations = MULTI_ELEMENT_ITERATIONS;
     }
     match *algorithm {
-        VolumeAlgorithm::Tfi => options.max_iterations = 0,
+        VolumeAlgorithm::Tfi | VolumeAlgorithm::Variational { .. } => options.max_iterations = 0,
         VolumeAlgorithm::Elliptic {
             wall_orthogonality,
             wall_sliding,
@@ -1139,6 +1177,66 @@ pub fn grid(
         "first_spacing_change": s.first_spacing_change,
         "contour_nodes": s.contour_nodes,
         "contour_slide_max": s.contour_slide_max,
+    });
+    Ok((grid, report))
+}
+
+/// The grid of the variational smoother and its report.
+fn variational_grid(
+    file: &TopologyFile,
+    mut grid: BlockGrid,
+    walls: Vec<usize>,
+    wall_orthogonality: Option<bool>,
+    volume_weight: Option<f64>,
+    wall_weight: Option<f64>,
+    max_iterations: Option<usize>,
+) -> Result<(BlockGrid, Value), EngineError> {
+    let use_walls = wall_orthogonality.unwrap_or(!walls.is_empty());
+    if use_walls && walls.is_empty() {
+        // BS-12: a request the algorithm cannot honour is refused
+        return Err(EngineError::new(
+            ErrorCode::InvalidArguments,
+            "wall_orthogonality needs a patch with the role wall; set wall_orthogonality to false or give a patch that role",
+        ));
+    }
+    let mut options = VariationalOptions {
+        wall_patches: if use_walls { walls.clone() } else { Vec::new() },
+        sliding_patches: role_patches(file, PatchRole::Symmetry),
+        ..VariationalOptions::default()
+    };
+    if let Some(l) = volume_weight {
+        options.lambda = l;
+    }
+    if let Some(w) = wall_weight {
+        options.wall_weight = w;
+        options.spacing_weight = w;
+    }
+    if let Some(n) = max_iterations {
+        options.max_iterations = n;
+    }
+    let before = wall_angles(&grid, &walls, &options.sliding_patches);
+    let s = smooth_variational(&mut grid, &options)
+        .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
+    if s.min_det_after <= 0.0 {
+        return Err(EngineError::new(
+            ErrorCode::GenerationFailed,
+            format!(
+                "variational smoothing left a folded hexahedron corner (smallest det J {:e}); use kind tfi or elliptic",
+                s.min_det_after
+            ),
+        ));
+    }
+    let after = wall_angles(&grid, &walls, &options.sliding_patches);
+    let report = json!({
+        "iterations": s.iterations, "outer_steps": s.outer_steps, "converged": s.converged,
+        "energy": {"tfi": s.energy_before, "final": s.energy_after},
+        "min_corner_det": {"tfi": s.min_det_before, "final": s.min_det_after},
+        "epsilon": s.epsilon,
+        "nodes": {"free": s.free_nodes, "in_plane": s.plane_nodes, "on_line": s.line_nodes,
+                  "fixed": s.fixed_nodes},
+        "wall_lines": s.wall_lines,
+        "threads": s.threads,
+        "wall_angle_deg": {"max_tfi": before.0, "max": after.0, "mean_tfi": before.1, "mean": after.1},
     });
     Ok((grid, report))
 }
@@ -1485,5 +1583,41 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// Invariant (B1, BS-12): `{"kind": "variational"}` parses from the
+    /// settings, its grid validates for FoehnCraft with a smaller wall
+    /// angle than TFI, and wall orthogonality asked for on a topology
+    /// without a wall patch is refused; without the request the walls'
+    /// absence is fine. Breaks when the engine drops the new kind or runs
+    /// it without its checks.
+    #[test]
+    fn variational_validates_and_honours_walls() {
+        let mut file = template(&TemplateConfig::PipeOgrid {
+            radius: 0.5,
+            length: 1.0,
+            core_fraction: None,
+            core_cells: 6,
+            radial_cells: 6,
+            axial_cells: 3,
+            wall_spacing: Some(0.01),
+        })
+        .unwrap();
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        assert_eq!(algorithm_name(&variational), VARIATIONAL_ALGORITHM);
+        let (grid_v, s) = super::grid(&file, &variational).unwrap();
+        let (_, t) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        validate(&file, &grid_v).unwrap();
+        let angle = |v: &Value, k: &str| v["wall_angle_deg"][k].as_f64().unwrap();
+        assert!(angle(&s, "max") < 0.5 * angle(&t, "max"), "{s} {t}");
+        assert!(s["min_corner_det"]["final"].as_f64().unwrap() > 0.0);
+        file.patches[2].role = Some(PatchRole::Unspecified);
+        file.patches[2].name = "rim".into();
+        let asked: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational", "wall_orthogonality": true}"#).unwrap();
+        let e = super::grid(&file, &asked).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArguments);
+        super::grid(&file, &variational).unwrap();
     }
 }

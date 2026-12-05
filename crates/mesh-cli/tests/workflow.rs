@@ -501,10 +501,9 @@ fn kofl_mesh_plan_shows_the_regions_and_settings_switch_them() {
 
 /// Keep rule (SW-18). Invariant (maintainer cards, 2026-11-30): `kofl mesh`
 /// meshes a block topology with the block mesher, writing the solver mesh
-/// only by default, with an elliptic grid whose wall nodes slide unless
-/// `mesher.block` names another algorithm (it wrote the files of the
-/// former `block.grid` byte for byte), and the settings it writes build
-/// the same mesh again. The cell counts, spacings and patches are the
+/// only by default, with the variational grid (card 2026-12-05) unless
+/// `mesher.block` names another algorithm, and the settings it writes
+/// build the same mesh again. The cell counts, spacings and patches are the
 /// topology's: the size flags, a patch map and --plan are refused, naming
 /// the tool that sets them, and nothing is written.
 #[test]
@@ -523,8 +522,7 @@ fn kofl_mesh_builds_a_block_topology() {
     work.run(&["call", "block.template", "--input", "template.json"]);
     let mesh = work.run(&["mesh", "elbow.json", "m"]);
     assert_eq!(mesh["mesher"]["default"], "block", "{mesh}");
-    assert_eq!(mesh["report"]["volume_algorithm"]["kind"], "elliptic");
-    assert_eq!(mesh["report"]["volume_algorithm"]["wall_sliding"], true);
+    assert_eq!(mesh["report"]["volume_algorithm"]["kind"], "variational");
     let mut files: Vec<String> = fs::read_dir(work.path().join("m"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -595,9 +593,10 @@ fn kofl_mesh_builds_a_block_topology() {
     assert!(!work.path().join("refused").exists());
     let estimate = work.run(&["--check", "mesh", "elbow.json", "e"]);
     assert_eq!(estimate["cells"], mesh["report"]["cells"], "{estimate}");
-    // a T-junction topology has no elliptic grid yet: the default takes
-    // TFI and says why, its settings name TFI and rebuild it; an elliptic
-    // grid the settings name is refused, never replaced
+    // a T-junction topology gets the default variational grid with the
+    // T-junction faces kept, its settings rebuild it; an elliptic grid the
+    // settings name is refused (no elliptic grid with T-junctions yet),
+    // never replaced
     write(
         "tee.json",
         serde_json::json!({"format": "koflcraft.block-topology", "format_version": "1.0",
@@ -613,17 +612,11 @@ fn kofl_mesh_builds_a_block_topology() {
                             [2,12,15,6],[0,1,2,3],[1,10,11,8],[8,11,12,2],[4,5,6,7],[5,13,14,9],[9,14,15,6]]}]}),
     );
     let tee = work.run(&["mesh", "tee.json", "tee"]);
-    assert!(
-        tee["mesher"]["why"]
-            .as_str()
-            .unwrap()
-            .contains("T-junctions"),
-        "{tee}"
-    );
-    assert_eq!(tee["report"]["volume_algorithm"]["kind"], "tfi");
+    assert!(tee["mesher"].get("why").is_none(), "{tee}");
+    assert_eq!(tee["report"]["volume_algorithm"]["kind"], "variational");
     let written: Value =
         serde_json::from_slice(&fs::read(work.path().join("tee/settings.json")).unwrap()).unwrap();
-    assert_eq!(written["mesher"]["block"]["kind"], "tfi");
+    assert_eq!(written["mesher"]["block"]["kind"], "variational");
     let again = work.run(&[
         "mesh",
         "tee.json",
