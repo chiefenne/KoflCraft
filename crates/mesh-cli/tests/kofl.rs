@@ -400,7 +400,7 @@ fn patch_tools_define_a_boundary_that_meshes_and_replays() {
 /// from the command line: a template is written and checked, `kofl mesh`
 /// builds its grid into a new directory with the FoehnCraft files and
 /// evidence that names every block's cell range, the default grid is the
-/// converged elliptic one, and a broken chain is refused with BLOCK001
+/// converged variational one, and a broken chain is refused with BLOCK001
 /// before any grid is built. No other test runs the block tools through
 /// the registry.
 #[test]
@@ -454,7 +454,7 @@ fn block_tools_build_a_pipe_from_a_template() {
     let (ok, e) = kofl_in(&dir, &["mesh", "pipe.json", "smooth"]);
     assert!(ok, "{e}");
     assert!(e["mesher"]["why"].is_null(), "{e}");
-    assert_eq!(e["report"]["algorithm"], "block_elliptic_v1");
+    assert_eq!(e["report"]["algorithm"], "block_variational_v1");
     assert_eq!(e["report"]["smoothing"]["converged"], true);
     let mut topo: Value =
         serde_json::from_slice(&std::fs::read(dir.join("pipe.json")).unwrap()).unwrap();

@@ -205,7 +205,7 @@ fn auto_takes_the_layer_stack_and_cells_around_by_level() {
 
 /// Keep (maintainer cards, 2026-11-30): a block topology keeps its cell
 /// counts, spacings and patches; its settings take only `mesher.block`
-/// (elliptic with wall sliding by default) and `output`, refuse every key
+/// (the variational smoother by default, card 2026-12-05) and `output`, refuse every key
 /// of the surface meshers with the tool that sets it in the topology, and
 /// the written settings resolve to themselves. A surface refuses the block
 /// mesher.
@@ -215,9 +215,10 @@ fn block_settings_keep_the_counts_in_the_topology() {
     let r = settings::resolve_block(&MeshSettings::default()).unwrap();
     assert_eq!(
         r.algorithm,
-        VolumeAlgorithm::Elliptic {
-            wall_orthogonality: true,
-            wall_sliding: true,
+        VolumeAlgorithm::Variational {
+            wall_orthogonality: None,
+            volume_weight: None,
+            wall_weight: None,
             max_iterations: None
         }
     );

@@ -55,12 +55,11 @@ not exist yet.
    smoothing), `mesh-evidence.json` with the BLAKE3 hash of every file and
    `settings.json`. `--paraview` adds `volume.vtu`, `--gmsh` adds
    `mesh.msh` (Gmsh MSH 4.1) and `--handoff vtu` writes `foehncraft.vtu`
-   instead. The grid is elliptic with wall sliding unless `mesher.block` in
-   the settings names another algorithm. A grid with a non-positive corner
-   Jacobian, a gap or a volume error is refused, never written. A
-   topology without a wall patch gets the elliptic grid without the wall
-   terms (nothing to keep the spacing at or slide along), and the result
-   says so.
+   instead. The grid is variational unless `mesher.block` in the settings
+   names another algorithm. A grid with a non-positive corner Jacobian, a
+   gap or a volume error is refused, never written. A topology without a
+   wall patch gets the variational grid without the wall terms (no wall
+   spacing to keep), and the result says so.
 
 ## Templates
 
@@ -88,7 +87,8 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
 ## Grid algorithms
 
 `kofl mesh` takes the algorithm from `mesher.block` in its settings
-(default `{"kind": "elliptic", "wall_sliding": true}`).
+(default `{"kind": "variational"}` since 2026-12-05; before, the elliptic
+grid with wall sliding).
 
 - `{"kind": "tfi"}`: transfinite interpolation of faces and
   blocks from the edge curves and laws.

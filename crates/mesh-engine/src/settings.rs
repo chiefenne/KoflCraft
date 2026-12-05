@@ -181,8 +181,8 @@ pub struct MesherSettings {
     /// region `sweep` or `polyhedral`, every other region `polyhedral`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<usize, RegionMesher>,
-    /// `block`: the volume algorithm of the grid (default: elliptic with
-    /// orthogonal walls and wall sliding).
+    /// `block`: the volume algorithm of the grid (default: the variational
+    /// smoother).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<VolumeAlgorithm>,
 }
@@ -584,20 +584,21 @@ fn resolve_surface(
 pub struct BlockResolved {
     pub algorithm: VolumeAlgorithm,
     /// The algorithm is the default, not set by `mesher.block`: when the
-    /// elliptic grid cannot be built, the build takes TFI and says why.
+    /// default grid cannot be built, the build takes TFI and says why.
     pub defaulted: bool,
     pub handoff: HandoffFormat,
     pub extra: duct::ExtraFiles,
     pub settings: MeshSettings,
 }
 
-/// The default grid of a block topology (maintainer card, 2026-11-30):
-/// elliptic smoothing with orthogonal walls whose nodes slide along curved
-/// walls, as the gallery grids.
+/// The default grid of a block topology (maintainer card, 2026-12-05,
+/// replacing the elliptic default of 2026-11-30): the fold-free variational
+/// smoother, with the wall terms where the topology has a wall patch.
 pub fn default_block_algorithm() -> VolumeAlgorithm {
-    VolumeAlgorithm::Elliptic {
-        wall_orthogonality: true,
-        wall_sliding: true,
+    VolumeAlgorithm::Variational {
+        wall_orthogonality: None,
+        volume_weight: None,
+        wall_weight: None,
         max_iterations: None,
     }
 }
