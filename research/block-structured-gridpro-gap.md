@@ -237,3 +237,22 @@ numbers, belonging to no real engine (LIC-10), built as part of B2
 fixture. The motion fixture stays as it is for the moving-mesh line.
 Reference: `koflcraft-block-plan/ideal-engine-head-hypermesh-full.gif` in
 the project files (not in the repository).
+
+**Valve seats and valves (maintainer, 2026-12-05 16:48 UTC).** Look at the
+complex seat-to-cylinder shape: in the picture each seat is a stack of
+rings (seat cone, chamfers, the recess cut into the roof) and the recess
+runs into the roof and, at the outer valves, into the liner edge.
+Requirement: **valve and seat grids are rotationally symmetric about the
+valve axis as far as their shapes allow.**
+- Blocks around a valve and its seat are a revolved O-grid (`revolved`
+  topology): every azimuthal station carries the same nodes in the
+  meridian plane, so wall spacing and layers are equal all round, and a
+  valve that moves along its axis keeps its grid (motion line).
+- The asymmetry where the recess meets the pent roof, the other valves
+  and the liner is taken by one transition ring of blocks outside the
+  symmetric part; the smoother may not move the symmetric part's nodes
+  off their meridian planes (a constraint, not a weight).
+- Check: azimuthal deviation of every symmetric ring (spread of node
+  radius and height over the stations), reported per valve.
+- The 4-valve fixture models this: seat cone with chamfers, the valve
+  recess in the roof, and recesses that cut into the liner edge.
