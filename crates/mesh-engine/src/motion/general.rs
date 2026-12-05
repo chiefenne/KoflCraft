@@ -231,17 +231,31 @@ pub fn mesh_cell_count(case: &MeshCase, files: &[Vec<u8>]) -> Result<usize, Engi
     Ok(cells)
 }
 
-/// One epoch: the mesh with its weights, where it rests and its range.
-struct Built {
-    moved: MovedMesh,
-    rest: f64,
-    start: f64,
-    end: f64,
+/// One epoch: the mesh with its weights, where it rests and its range,
+/// and how messages name it (its file).
+pub(crate) struct Built {
+    pub moved: MovedMesh,
+    pub rest: f64,
+    pub start: f64,
+    pub end: f64,
+    pub label: String,
 }
 
 /// The displacement of every body at `theta` for a mesh stored at `rest`.
-fn travel(laws: &[Law], rest: f64, theta: f64) -> Vec<f64> {
+pub(crate) fn travel(laws: &[Law], rest: f64, theta: f64) -> Vec<f64> {
     laws.iter().map(|l| l.s(theta) - l.s(rest)).collect()
+}
+
+/// What every case of meshes of any geometry shares: the patch lists,
+/// the angles and the limits asked for.
+pub(crate) struct Common<'a> {
+    pub period: f64,
+    pub overlap: f64,
+    pub certificate_step: f64,
+    pub limits: Limits,
+    pub sliding_patches: &'a [String],
+    pub fixed: Vec<String>,
+    pub weights: WeightMethod,
 }
 
 /// Build the bundle of a mesh case into the new directory `name`. `files`
@@ -261,10 +275,9 @@ pub fn build_mesh(
     let (bodies, laws) = case.bodies()?;
     let n = case.meshes.len();
 
-    // every epoch: mesh, weights, the limits raised to the stored mesh
+    // every epoch: mesh, weights
     let mut epochs: Vec<Built> = Vec::with_capacity(n);
     let mut fixed = Vec::new();
-    let mut limits = case.limits;
     let mut solves = Vec::new();
     for (k, (m, bytes)) in case.meshes.iter().zip(files).enumerate() {
         let mesh = mesh_of(bytes, &m.mesh)?;
@@ -273,11 +286,6 @@ pub fn build_mesh(
         }
         let moved = MovedMesh::new(mesh, &bodies, &case.sliding_patches, &fixed, &case.weights)
             .map_err(|e| EngineError::new(e.code, format!("{}: {}", m.mesh, e.message)))?;
-        let raised = moved.limits(&case.limits);
-        limits.max_non_orthogonality_deg = limits
-            .max_non_orthogonality_deg
-            .max(raised.max_non_orthogonality_deg);
-        limits.max_aspect_ratio = limits.max_aspect_ratio.max(raised.max_aspect_ratio);
         solves.push(json!({"mesh": m.mesh, "bodies": moved.reports()}));
         let end = case
             .meshes
@@ -288,7 +296,50 @@ pub fn build_mesh(
             rest: m.rest,
             start: m.rest,
             end,
+            label: m.mesh.clone(),
         });
+    }
+    let first = epochs.first().map(|e| e.moved.mesh());
+    let config = serde_json::to_value(super::MotionConfig::Mesh(case.resolved(first)))
+        .map_err(serial)?;
+    let common = Common {
+        period: case.period,
+        overlap: case.overlap,
+        certificate_step: case.certificate_step,
+        limits: case.limits,
+        sliding_patches: &case.sliding_patches,
+        fixed,
+        weights: case.weights,
+    };
+    let mut result = write_bundle(&common, bodies, &laws, epochs, config, "mesh", dir, name)?;
+    result["solves"] = json!(solves);
+    Ok(result)
+}
+
+/// Certify the epochs, find the overlaps of every event and write the
+/// bundle into the new directory `name`; returns the report of the build.
+/// The limits are raised to every stored mesh (MOT-20).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_bundle(
+    case: &Common<'_>,
+    bodies: Vec<Body>,
+    laws: &[Law],
+    mut epochs: Vec<Built>,
+    config: Value,
+    case_name: &str,
+    dir: &MeshDirectory,
+    name: &OsStr,
+) -> Result<Value, EngineError> {
+    let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
+    let n = epochs.len();
+    let fixed = case.fixed.clone();
+    let mut limits = case.limits;
+    for e in &epochs {
+        let raised = e.moved.limits(&case.limits);
+        limits.max_non_orthogonality_deg = limits
+            .max_non_orthogonality_deg
+            .max(raised.max_non_orthogonality_deg);
+        limits.max_aspect_ratio = limits.max_aspect_ratio.max(raised.max_aspect_ratio);
     }
 
     // the certificate of every epoch over its valid range
@@ -306,11 +357,11 @@ pub fn build_mesh(
         for theta in
             super::build::certificate_angles(valid_from, e.start, valid_to, case.certificate_step)
         {
-            let q = e.moved.quality(&travel(&laws, e.rest, theta), &limits);
+            let q = e.moved.quality(&travel(laws, e.rest, theta), &limits);
             if let Some(problem) = &q.problem {
                 return Err(config_error(format!(
                     "epoch {k} ({}, stored at {} degrees, valid {valid_from} to {valid_to}) breaks a limit at theta = {theta}: {problem}. Give a mesh stored nearer to that angle, a smaller motion, or relax `limits`",
-                    case.meshes[k].mesh, e.rest
+                    e.label, e.rest
                 )));
             }
             if q.max_non_orthogonality_deg > worst.0 {
@@ -335,7 +386,7 @@ pub fn build_mesh(
         }));
         for i in 0..EXPECTED_PER_EPOCH {
             let theta = e.start + (e.end - e.start) * i as f64 / (EXPECTED_PER_EPOCH - 1) as f64;
-            e.moved.quality(&travel(&laws, e.rest, theta), &limits);
+            e.moved.quality(&travel(laws, e.rest, theta), &limits);
             expected.theta.push(theta);
             expected.epoch.push(k);
             expected.value.push(e.moved.cell_volumes().iter().sum());
@@ -369,9 +420,9 @@ pub fn build_mesh(
             let to = (from + 1) % n;
             let theta = epochs[from].end;
             let arrive = if to == 0 { theta - case.period } else { theta };
-            let d = travel(&laws, epochs[from].rest, theta);
+            let d = travel(laws, epochs[from].rest, theta);
             epochs[from].moved.quality(&d, &limits);
-            let d = travel(&laws, epochs[to].rest, arrive);
+            let d = travel(laws, epochs[to].rest, arrive);
             epochs[to].moved.quality(&d, &limits);
             let op = operator(
                 epochs[from].moved.mesh(),
@@ -387,7 +438,7 @@ pub fn build_mesh(
             if let Some(open) = op.open(limits.closure) {
                 return Err(failed(format!(
                     "the transfer of the event at theta = {theta} ({} to {}) does not close: {open}. The two meshes must bound the same domain at that angle",
-                    case.meshes[from].mesh, case.meshes[to].mesh
+                    epochs[from].label, epochs[to].label
                 )));
             }
             methods.push(op.method());
@@ -424,7 +475,7 @@ pub fn build_mesh(
     for (k, e) in epochs.iter().enumerate() {
         let metadata = [
             ("koflcraft_version", env!("CARGO_PKG_VERSION").to_string()),
-            ("koflcraft_algorithm", "motion.build mesh case".to_string()),
+            ("koflcraft_algorithm", format!("motion.build {case_name} case")),
             (ATTRIBUTE_FORMAT, BUNDLE_FORMAT.to_string()),
             (ATTRIBUTE_VERSION, BUNDLE_FORMAT_VERSION.to_string()),
             (ATTRIBUTE_EPOCH, k.to_string()),
@@ -450,7 +501,6 @@ pub fn build_mesh(
             .stream(&transfer_file(k), |w| write_transfer(t, w))
             .map_err(fail)?;
     }
-    let first = epochs.first().map(|e| e.moved.mesh());
     let index = BundleIndex {
         format: BUNDLE_FORMAT.to_string(),
         format_version: BUNDLE_FORMAT_VERSION.to_string(),
@@ -458,9 +508,8 @@ pub fn build_mesh(
             program: "koflcraft".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             tool: "motion.build".to_string(),
-            case: "mesh".to_string(),
-            config: serde_json::to_value(super::MotionConfig::Mesh(case.resolved(first)))
-                .map_err(serial)?,
+            case: case_name.to_string(),
+            config,
         },
         parameter: Parameter {
             name: "crank_angle".to_string(),
@@ -468,7 +517,7 @@ pub fn build_mesh(
             period: case.period,
         },
         bodies: bodies.clone(),
-        sliding_patches: case.sliding_patches.clone(),
+        sliding_patches: case.sliding_patches.to_vec(),
         fixed_patches: fixed.clone(),
         epochs: index_epochs,
         events,
@@ -523,10 +572,9 @@ pub fn build_mesh(
     Ok(json!({
         "bundle_format": BUNDLE_FORMAT,
         "bundle_format_version": BUNDLE_FORMAT_VERSION,
-        "case": "mesh",
+        "case": case_name,
         "period": case.period,
         "weights": case.weights,
-        "solves": solves,
         "cells": index.epochs.iter().map(|e| e.cells).sum::<usize>(),
         "epochs": index.epochs.iter().map(|e| json!({
             "index": e.index, "mesh": e.mesh, "start": e.start, "end": e.end,

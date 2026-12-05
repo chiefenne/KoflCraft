@@ -564,6 +564,69 @@ epoch, the angle and the place: store a mesh nearer to that angle. An
 event whose overlap does not close is refused too: the two meshes must
 bound the same domain at that angle.
 
+### Bundles from an STL (`case`: `stl`, stage KE2b)
+
+With `"case": "stl"` the engineer gives one closed STL of the domain with
+its patch map, the settings of `kofl mesh`, and the bodies. KoflCraft plans
+the epochs itself: it moves the STL to an angle, meshes it with
+`kofl mesh`, gives every node its weights, and moves the mesh through the
+cycle without flow until a limit of the certificate breaks (the limits
+raised to that mesh, MOT-20). There the epoch ends and the next mesh is
+made from the STL moved to that angle. The bundle is then written as for
+mesh files (above): certificate, polyhedral hand-overs, index.
+
+```json
+{
+  "case": "stl",
+  "geometry": "chamber.stl",
+  "settings": "settings.json",
+  "rest": 0,
+  "bodies": [{
+    "name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.006, "phase": 0}
+  }],
+  "plan": {"step": 2}
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `geometry` | – | the closed STL of the domain, every body where its law puts it at `rest`. A relative path is read from the working directory of the command |
+| `patches` | the map beside the STL | its patch map (`koflcraft.patch-map`), as `kofl mesh` finds it |
+| `settings` | all automatic | the settings of `kofl mesh` for every mesh of the cycle |
+| `rest` | 0 | the angle the STL shows; the cycle starts here |
+| `bodies`, `sliding_patches`, `fixed_patches`, `weights`, `period`, `overlap`, `certificate_step`, `limits` | as for mesh files | |
+| `plan.step` | 1 | the step of the march, degrees: an epoch ends on `rest` plus a multiple of it |
+| `plan.placement` | `start` | where a mesh sits in its epoch: `start` (at the start, it serves forward) or `both_ways` (ahead of the start, so it also serves the angles before it) |
+| `plan.max_epoch` | none | the longest epoch, degrees |
+| `plan.max_meshes` | 100 | the most meshes the plan may build, also those it does not keep |
+| `plan.epochs` | none | a plan made before: `rest` and `start` of every epoch. The planner then meshes the STL at these angles and does not search. The index holds the plan of every build here, so its `generator.config` builds the same epochs again |
+
+**How the STL moves.** A facet of a patch of body b moves with b; a
+facet of a fixed patch stays. The facets of a sliding wall are stretched
+along the axis of the body: a corner where the wall meets the body moves
+with it, a corner where it meets a wall that stays does not, and a corner
+in between moves by the share of its height between the two along the
+axis. This keeps every facet in its plane where the axis lies in the wall
+(a liner, a valve stem, any prism wall), so the moved STL bounds the same
+polyhedron as the mesh of the earlier epoch moved to that angle, and the
+event closes. A sliding wall whose facets lean against the axis, or that
+meets a body and a fixed wall at the same height along the axis, is
+refused.
+
+**Where `kofl mesh` cannot mesh.** When the STL at the start of an epoch
+does not mesh, or its mesh breaks a limit within the overlap before it,
+the earlier epoch ends one step sooner and the next mesh is made there (at
+most three steps).
+
+**The work directory.** Beside the bundle, `<bundle>-plan/` holds every
+mesh the planner made: `mesh_<n>/geometry.stl` and its patch map (the STL
+moved to that angle) and `mesh_<n>/mesh/` (the output of `kofl mesh`, to
+look at in ParaView or MurmelCraft), and `plan.json`: per mesh its angle,
+its cells, the seconds of meshing and weights, the epoch it serves and the
+limit that ended it, or why it was not kept. The result of the tool holds
+the same under `plan`.
+
 ### The hand-over between two mesh files
 
 `motion.transfer` takes two mesh files that KoflCraft wrote

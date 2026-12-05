@@ -13,6 +13,8 @@ mod check;
 mod general;
 pub mod law;
 mod measure;
+mod plan;
+mod stl;
 mod transfer;
 mod weights;
 
@@ -26,6 +28,8 @@ pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, V
 pub use check::check;
 pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
 pub use law::{Interpolation, MotionLaw};
+pub use plan::{EpochMesh, Placement, PlanOptions, StlCase, build_stl};
+pub use stl::StlMotion;
 pub use transfer::{
     TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,
     TRANSFER_REPORT_VERSION, TransferOptions, transfer, transfer_cells,

@@ -238,6 +238,9 @@ pub enum MotionConfig {
     ValveInPipe(ValveInPipe),
     /// Any geometry: mesh files and bodies (stage KE2).
     Mesh(super::general::MeshCase),
+    /// Any geometry from one STL: the epoch planner picks the angles,
+    /// moves the STL and meshes it (stage KE2b).
+    Stl(super::plan::StlCase),
 }
 
 /// A case resolved: the stack, how its stations follow the body, and the
@@ -438,7 +441,7 @@ impl MotionConfig {
                     });
                 }
             }
-            Self::Mesh(_) => {}
+            Self::Mesh(_) | Self::Stl(_) => {}
         }
         config
     }
@@ -448,6 +451,9 @@ impl MotionConfig {
         match self.resolved() {
             Self::Mesh(_) => Err(config_error(
                 "the mesh case reads mesh files: it is built by motion::build_mesh",
+            )),
+            Self::Stl(_) => Err(config_error(
+                "the stl case meshes an STL at every planned angle: it is built by motion::plan",
             )),
             Self::CylinderPiston(c) => {
                 common(Common {
