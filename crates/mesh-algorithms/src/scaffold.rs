@@ -813,6 +813,7 @@ pub fn build_with_shells(
     }
     stats.tetrahedra = tetrahedra.len();
     stats.volume = volume;
+    eprintln!("TMPDIAG scaffold {stats:?}");
     Ok((
         Scaffold {
             points,
