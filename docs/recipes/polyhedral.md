@@ -17,7 +17,7 @@ not exist yet (IO003: delete or rename the old one).
 | 62 | [Propose patches and write a FoehnCraft skeleton](#propose) |
 | 64 | [Refine where you say](#grading) |
 | 70 | [Add a baffle or a plate](#shells) |
-| zones | [Give a rotor its own cell zone](#zones) |
+| 146 | [Give a rotor its own cell zone](#zones) |
 
 ---
 
@@ -116,7 +116,7 @@ reach past the wall. Each shell becomes two wall patches, `<name>` and
 size along its free edges. Gallery [70](../gallery/polyhedral.md#pipe-shells).
 
 <a id="zones"></a>
-## zones. Give a rotor its own cell zone
+## 146. Give a rotor its own cell zone
 
 Add `zones` to the settings: the rotor as a meridian profile, (r, z) about
 the axis, from the axis round the impeller and back to the axis or out to
