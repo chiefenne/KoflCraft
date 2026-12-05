@@ -726,10 +726,14 @@ pub fn build_with_shells(
                         .flat_map(|i| (i + 1..4).map(move |j| (i, j)))
                         .map(|(i, j)| (p[i] - p[j]).length())
                         .fold(f64::INFINITY, f64::min);
+                    // fixed offsets, not random(): the random stream
+                    // belongs to the other candidates, and drawing from it
+                    // here changed the points that other meshes got
                     candidates.push(centroid);
-                    for _ in 0..8 {
+                    for k in 0..8u32 {
+                        let sign = |bit: u32| if k >> bit & 1 == 0 { 0.5 } else { -0.5 };
                         candidates.push(
-                            centroid + Vec3::new(random(), random(), random()) * (0.2 * shortest),
+                            centroid + Vec3::new(sign(0), sign(1), sign(2)) * (0.2 * shortest),
                         );
                     }
                 }
@@ -813,7 +817,6 @@ pub fn build_with_shells(
     }
     stats.tetrahedra = tetrahedra.len();
     stats.volume = volume;
-    eprintln!("TMPDIAG scaffold {stats:?}");
     Ok((
         Scaffold {
             points,
