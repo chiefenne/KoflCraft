@@ -262,6 +262,8 @@ pub(crate) fn analyse(
             max_size: h,
             rate: 0.4,
             max_points: MAX_POINTS,
+            // the sweep cuts follow this scaffold: keep it as it was
+            flat_walls: false,
             ..Default::default()
         },
     )

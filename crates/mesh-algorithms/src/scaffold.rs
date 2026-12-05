@@ -65,6 +65,15 @@ pub struct ScaffoldOptions {
     /// Tetrahedra below this mean ratio are treated as slivers.
     pub sliver_quality: f64,
     pub sliver_passes: usize,
+    /// Meet the facets of surfaces of revolution (CORE-10): flip tied wall
+    /// edges in the recovery, leave flat wall tetrahedra outside, and give
+    /// flat tetrahedra across a gap a point at their centre. Off, the
+    /// recovery only splits, as before; the region proposal keeps it off
+    /// because its sweep cuts follow the scaffold, and a different scaffold
+    /// of the same duct changed the remainder that `kofl mesh` fills behind
+    /// the cuts (the header fill test failed on CI with an inverted
+    /// tetrahedron after the wall offset).
+    pub flat_walls: bool,
 }
 
 impl Default for ScaffoldOptions {
@@ -78,6 +87,7 @@ impl Default for ScaffoldOptions {
             max_recovery_points: 0,
             sliver_quality: 0.2,
             sliver_passes: 6,
+            flat_walls: true,
         }
     }
 }
@@ -454,7 +464,9 @@ pub fn build_with_shells(
     for pass in 0..64 {
         let edges = dt.edge_set();
         let faces = dt.face_set();
-        stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges);
+        if opts.flat_walls {
+            stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges);
+        }
         let mut split: HashSet<(usize, usize)> = HashSet::default();
         for (t, _, _) in &surface {
             let mut missing_edge = false;
@@ -564,7 +576,9 @@ pub fn build_with_shells(
         .map(|(t, _, _)| sorted(*t))
         .collect();
     let mut inside = classify(&dt, &barrier);
-    stats.flat_wall_tetrahedra = drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface);
+    if opts.flat_walls {
+        stats.flat_wall_tetrahedra = drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface);
+    }
     if let Some(hole) = hole {
         for t in 0..dt.tets.len() {
             if inside[t] {
@@ -721,7 +735,7 @@ pub fn build_with_shells(
                 // centroid lies inside every sphere through the circle,
                 // so it removes the tetrahedron when it is clear of the
                 // wall.
-                if quality(p) < FLAT_QUALITY {
+                if opts.flat_walls && quality(p) < FLAT_QUALITY {
                     let shortest = (0..4)
                         .flat_map(|i| (i + 1..4).map(move |j| (i, j)))
                         .map(|(i, j)| (p[i] - p[j]).length())
