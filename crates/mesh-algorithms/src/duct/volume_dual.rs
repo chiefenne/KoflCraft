@@ -1547,7 +1547,7 @@ fn build_dual_once(
         if !six.is_finite() || six <= 0. {
             let o = t.map(|n| scaffold.points[n]);
             let before = (o[1] - o[0]).cross(o[2] - o[0]).dot(o[3] - o[0]);
-            let wall: Vec<bool> = t.iter().map(|n| surface_ids.contains(n)).collect();
+            let wall: Vec<bool> = t.iter().map(|n| surface_ids.contains_key(n)).collect();
             return Err(format!(
                 "inverted scaffold tetrahedron {index} after wall offset, determinant {six}; TMPDIAG before {before:e} pts {o:?} moved {:?} wall {wall:?}",
                 [a, b, c, d]
