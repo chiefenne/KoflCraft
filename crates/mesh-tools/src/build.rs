@@ -195,21 +195,21 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let mut why = None;
     let mut algorithm = r.algorithm.clone();
     if r.defaulted && !block::has_wall(&p.file) {
-        // Without a wall the default elliptic grid has no wall spacing to
-        // keep and no wall to slide along: smoothing only.
-        algorithm = VolumeAlgorithm::Elliptic {
-            wall_orthogonality: false,
-            wall_sliding: false,
+        // Without a wall the default grid has no wall spacing to keep:
+        // smoothing only.
+        algorithm = VolumeAlgorithm::Variational {
+            wall_orthogonality: Some(false),
+            volume_weight: None,
+            wall_weight: None,
             max_iterations: None,
         };
         settings.mesher.block = Some(algorithm.clone());
         why = Some(
-            "the topology has no wall patch, so the elliptic grid keeps no wall spacing and slides no wall nodes".to_string(),
+            "the topology has no wall patch, so the variational grid has no wall orthogonality or wall spacing terms".to_string(),
         );
     }
     let report = match block::generate_with(&p.file, &algorithm, r.handoff, r.extra, &dir, &name) {
-        // The default elliptic grid cannot be built (T-junctions, no
-        // convergence, a folded cell): TFI, said why, and the settings
+        // The default grid cannot be built (a folded cell): TFI, said why, and the settings
         // written with TFI so that they rebuild this mesh. An algorithm
         // the settings name is never replaced.
         Err(e)
@@ -223,7 +223,7 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
             let report = block::generate_with(&p.file, &tfi, r.handoff, r.extra, &dir, &name)?;
             settings.mesher.block = Some(tfi);
             why = Some(format!(
-                "the default elliptic grid could not be built ({}), so the grid is TFI",
+                "the default variational grid could not be built ({}), so the grid is TFI",
                 e.message
             ));
             report
@@ -257,7 +257,11 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
 }
 
 /// The patch map beside the geometry that belongs to it, if any.
-fn sibling_map(ctx: &Context, geometry: &str, digest: &str) -> Option<(String, PatchMap)> {
+pub(crate) fn sibling_map(
+    ctx: &Context,
+    geometry: &str,
+    digest: &str,
+) -> Option<(String, PatchMap)> {
     let path = Path::new(geometry);
     let stem = path.file_stem()?.to_string_lossy().into_owned();
     for name in [format!("{stem}.patches.json"), "patches.json".to_string()] {

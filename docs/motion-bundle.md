@@ -12,8 +12,11 @@ format.** A change here gets a new `format_version` and is told to the
 solver side.
 
 - Format name: `koflcraft.motion-bundle`
-- Format version: **0.2** (stage KE0). Version 0.1 was the starting draft of
-  2026-12-04; [what changed](#changes-from-01) is listed at the end.
+- Format version: **0.3** (stage KE2b, 2026-12-05): a pair volume of a
+  transfer can be negative ([what changed](#changes-from-02)).
+  KoflCraft still reads 0.2. Version 0.2 (stage KE0) was the first that
+  KoflCraft wrote, 0.1 the starting draft of 2026-12-04
+  ([what changed](#changes-from-01)).
 - Written by `motion.build`, checked by `motion.check`; `motion.transfer`
   writes a transfer file between any two mesh files of one domain
   ([tools.md](tools.md)); pictures in the
@@ -123,7 +126,7 @@ with weight 1.
 The bundle holds what this needs: the list a patch is in gives the wall
 velocity, the weights give the node velocity, and `motion.check` holds
 every sliding node on its surface (`max_boundary_deviation`, section 7).
-What 0.2 does not hold is the hand-over of face quantities at an event:
+What 0.3 does not hold is the hand-over of face quantities at an event:
 `/faces` in the transfer file is reserved (section 6) and must be written
 before a wall film can pass an event.
 
@@ -134,7 +137,7 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 ```json
 {
   "format": "koflcraft.motion-bundle",
-  "format_version": "0.2",
+  "format_version": "0.3",
   "generator": {"program": "koflcraft", "version": "0.4.0", "tool": "motion.build",
                 "case": "cylinder_piston", "config": {"…": "the input, every default written out"}},
   "parameter": {"name": "crank_angle", "unit": "deg", "period": 360.0},
@@ -211,7 +214,7 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 | `events[]` | one per change of mesh, in the order of the cycle (section 6). With more than one epoch the last event leads from the last epoch back to epoch 0 at the end of the period; its `theta` is the end of the last epoch. With one epoch the list is empty |
 | `events[].closure` | how well the transfer closes, as `motion.build` measured it (section 6) |
 | `events[].kind` | `layers` or `polyhedral`: how the writer found the overlaps (section 6). The transfer file has the same layout for both and a reader applies it the same way; `motion.check` refuses another value |
-| `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.2 |
+| `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.3 |
 | `certificate` | quality numbers per epoch and checked angle (section 7): exactly one entry per epoch, in the order of the epochs, its angles rising and inside `valid_from` to `valid_to` of its epoch. A reader refuses a bundle without it |
 | `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on; every angle lies inside `valid_from` to `valid_to` of that epoch. The solver's replay must match it to 1e-12 relative |
 | `files` | BLAKE3 digest (lower-case hex) of every epoch and transfer file |
@@ -240,7 +243,7 @@ anywhere in the bundle are `CellData/OriginalCellIds`, point numbers are
 `PointData/GlobalPointIds`, and a boundary face is named by its patch and
 its position in the patch's block.
 
-Not in 0.2: extra knots in theta per node (for motion a weighted sum
+Not in 0.3: extra knots in theta per node (for motion a weighted sum
 cannot give). The field name `knots` is reserved.
 
 ## 5. Motion laws
@@ -277,7 +280,7 @@ value moves the body in the direction of `axis`. Angles are in the unit of
   `s = (2t³ - 3t² + 1) s_i + (t³ - 2t² + t) h_i m_i + (-2t³ + 3t²) s_{i+1} + (t³ - t²) h_i m_{i+1}`.
 
 For a valve the axis points along the opening direction and `s` is the
-lift. A lift of zero (a closed valve) is not part of 0.2.
+lift. A lift of zero (a closed valve) is not part of 0.3.
 
 **Rounding.** Two programs agree on a law to the tolerance of `check`,
 not to the last bit. KoflCraft evaluates two of the laws in an order that
@@ -309,15 +312,15 @@ data sets, written by KoflCraft's own writer, as the mesh files are):
 
 | Path | Type | Content |
 |---|---|---|
-| attributes of `/` | text, integers | `format` = `koflcraft.motion-transfer`, `format_version` = `0.2`, `from_epoch`, `to_epoch`, `from_cells`, `to_cells` |
+| attributes of `/` | text, integers | `format` = `koflcraft.motion-transfer`, `format_version` = `0.3`, `from_epoch`, `to_epoch`, `from_cells`, `to_cells` |
 | `/theta` | float64 [1] | the angle of the event |
 | `/cells/identity` | int64 [to_cells] | for every cell j of the new mesh: the cell of the old mesh that is the same cell, or −1 when cell j has a row below |
 | `/cells/rows` | int64 [R] | the new cells that have a row, rising |
 | `/cells/offsets` | int64 [R + 1] | row r owns the pairs `offsets[r]` to `offsets[r+1]` − 1 |
 | `/cells/columns` | int64 [P] | the old cell i of every pair |
-| `/cells/volumes` | float64 [P] | the overlap volume V_ij of every pair, m³ |
+| `/cells/volumes` | float64 [P] | the overlap volume V_ij of every pair, m³; never 0, and negative where a moved cell is tangled (see below) |
 | `/cells/centroids` | float64 [P, 3] | the centroid c_ij of every overlap |
-| `/faces/<patch>/…` | | reserved: the same seven data sets for the boundary faces of a patch, with areas in place of volumes. Not written in 0.2 |
+| `/faces/<patch>/…` | | reserved: the same seven data sets for the boundary faces of a patch, with areas in place of volumes. Not written in 0.3 |
 
 What holds, and what `motion.check` measures on every transfer (the
 largest value of each goes to `events[].closure`):
@@ -367,8 +370,8 @@ How `motion.build` (with `transfer` = `polyhedral` or `alternate`) and
 - **Identity cells.** A new cell with the same nodes (to 1e-12 of its
   size) and the same faces as an old cell is an identity cell, as for
   `layers`.
-- **Rounding.** A pair whose volume is below 1e-15 of the smaller of its
-  two cells is left out. Faces that coincide on the drawing but differ in
+- **Rounding.** A pair whose volume lies within 1e-15 of the smaller of
+  its two cells of zero is left out. Faces that coincide on the drawing but differ in
   the last bits of their nodes can leave pairs of 1e-15 to 1e-12 of a
   cell: they are true overlaps of the stored nodes, and a reader treats
   them as any pair. A pair centroid lies inside the bounding boxes of both
@@ -377,6 +380,21 @@ How `motion.build` (with `transfer` = `polyhedral` or `alternate`) and
   1e-14 for rows and columns, up to about 1e-12 for moments on the cases
   measured so far. A writer refuses a transfer above the limit `closure`
   (1e-10).
+- **Negative pairs (0.3).** A moved mesh can have tangled cells: the
+  fan of one face of a cell passes through another face of the same cell
+  (the defect `kofl mesh` refuses at rest, CORE-09). Nodes that move by
+  their weights make some from the first steps on, near walls where the
+  stored faces are already steep. Such a cell counts a sliver of space
+  negatively, and a neighbour counts the same sliver twice, so the cells
+  still fill the domain once. A new cell that meets only the sliver gets
+  a negative V_ij from it. Kept, the pairs close to round-off. Dropped as
+  rounding, as 0.2 did, they open the rows and columns by their size: a
+  flat valve hand-over on a Mac failed at 8.3e-7 so, by one negative
+  pair of 8.3e-7 of a cell; kept, it closes to 1.1e-14. A reader
+  applies a negative pair like any other. The hand-over formula above
+  stays conservative and exact for linear fields; a negative weight of
+  this size moves a bounded field outside its bounds by at most that
+  fraction of its range.
 - **The same domain.** Both meshes must bound the same polyhedron. The
   generated cases do: the walls of all their meshes are the same polygons.
   Two triangulations of a curved wall do not, and neither does a mesh
@@ -410,6 +428,15 @@ average, edge) of its faces.
 
 `closure` in the limits is the bound for the four transfer measures of
 section 6, and for the change of the domain volume across an event.
+
+A build from mesh files or from an STL (section 8) also refuses a moved
+mesh where a face of a sliding wall folds over: a triangle of its fan
+(from the node average) that faced the way of the face at rest and no
+longer does. A node that slides in the plane of its wall past its
+neighbours, or over the edge of the wall, keeps the volumes positive and
+the boundary deviation at zero, but the solver sees a folded face and
+the overlaps of the next event do not add up. This is not a number of
+the certificate, so `motion.check` does not compute it again.
 
 `motion.check` computes every number again with the same code, so on the
 machine that wrote the bundle the numbers are equal. Between machines and
@@ -537,7 +564,7 @@ section 6 (`polyhedral`).
 |---|---|---|
 | `meshes` | – | 1 to 400 entries `{"mesh": FILE, "rest": ANGLE}`, in rising `rest` within one `period`. A relative path is read from the working directory of the command. Mesh k serves from its `rest` to the `rest` of the next one (the last up to the first plus `period`); an event at that angle hands over to the next mesh |
 | `bodies` | – | `name`, `patches` (they move with the body), `sliding_patches` (they slide along the body, as a valve stem in its guide), `axis` (a unit vector), `motion` (a law of section 5). The body moves by `s(theta) − s(rest)` from the stored mesh |
-| `sliding_patches` | none | walls the bodies slide along (a liner): their nodes keep the weight their solve gives along the axis |
+| `sliding_patches` | none | walls the bodies slide along (a liner): their nodes keep the weight their solve gives along the axis, for each body that reaches the wall (the wall touches a patch of the body, or a sliding wall that does). For any other body they stay (weight 0): a valve does not slide the liner, a piston not the valve stem, so no node slides out over the edge of a wall at rest |
 | `fixed_patches` | every patch no list names | walls that never move |
 | `weights` | `{"method": "rbf"}` | how the weights reach the inside, below |
 | `period`, `overlap`, `certificate_step`, `limits` | 360, 2, 5, section 7 | as for the generated cases |
@@ -563,6 +590,77 @@ that breaks its limits inside its range is refused (`MOT001`) with the
 epoch, the angle and the place: store a mesh nearer to that angle. An
 event whose overlap does not close is refused too: the two meshes must
 bound the same domain at that angle.
+
+### Bundles from an STL (`case`: `stl`, stage KE2b)
+
+With `"case": "stl"` the engineer gives one closed STL of the domain with
+its patch map, the settings of `kofl mesh`, and the bodies. KoflCraft plans
+the epochs itself: it moves the STL to an angle, meshes it with
+`kofl mesh`, gives every node its weights, and moves the mesh through the
+cycle without flow until a limit of the certificate breaks (the limits
+raised to that mesh, MOT-20). There the epoch ends and the next mesh is
+made from the STL moved to that angle. The bundle is then written as for
+mesh files (above): certificate, polyhedral hand-overs, index.
+
+```json
+{
+  "case": "stl",
+  "geometry": "chamber.stl",
+  "settings": "settings.json",
+  "rest": 0,
+  "bodies": [{
+    "name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.006, "phase": 0}
+  }],
+  "plan": {"step": 2}
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `geometry` | – | the closed STL of the domain, every body where its law puts it at `rest`. A relative path is read from the working directory of the command |
+| `patches` | the map beside the STL | its patch map (`koflcraft.patch-map`), as `kofl mesh` finds it |
+| `settings` | all automatic | the settings of `kofl mesh` for every mesh of the cycle |
+| `rest` | 0 | the angle the STL shows; the cycle starts here |
+| `bodies`, `sliding_patches`, `fixed_patches`, `weights`, `period`, `overlap`, `certificate_step`, `limits` | as for mesh files | |
+| `plan.step` | 1 | the step of the march, degrees: an epoch ends on `rest` plus a multiple of it |
+| `plan.placement` | `both_ways` | where a mesh sits in its epoch: `both_ways` (ahead of the start by what the last mesh lived backwards, so it serves the angles before it too; when it does not reach back to the start, it is built again nearer, then at the start) or `start` (at the start, it serves forward: the classic sequence). On the flat valve chamber `both_ways` gave 7 epochs from 12 meshes, `start` 9 epochs from 10 meshes, in the same time |
+| `plan.max_epoch` | none | the longest epoch, degrees |
+| `plan.max_meshes` | 100 | the most meshes the plan may build, also those it does not keep |
+| `plan.epochs` | none | a plan made before: `rest` and `start` of every epoch. The planner then meshes the STL at these angles and does not search. The index holds the plan of every build here, so its `generator.config` builds the same epochs again |
+
+**How the STL moves.** A facet of a patch of body b moves with b; a
+facet of a fixed patch stays. The facets of a sliding wall are stretched
+along the axis of the body: a corner where the wall meets the body moves
+with it, a corner where it meets a wall that stays does not, and a corner
+in between moves by the share of its height between the two along the
+axis. This keeps every facet in its plane where the axis lies in the wall
+(a liner, a valve stem, any prism wall), so the moved STL bounds the same
+polyhedron as the mesh of the earlier epoch moved to that angle, and the
+event closes. A sliding wall whose facets lean against the axis, or that
+meets a body and a fixed wall at the same height along the axis, is
+refused.
+
+**Where `kofl mesh` cannot mesh.** When the STL at the start of an epoch
+does not mesh, or its mesh breaks a limit within the overlap before it,
+the earlier epoch ends one step sooner and the next mesh is made there,
+step by step back to the start of the earlier epoch. `kofl mesh` fails at
+single angles a few steps apart, so one or two steps are usually enough;
+where it fails over a whole range of angles the build stops (`MOT001`)
+and names the first angle and the folder of its STL. Then mesh that STL
+with other settings (a smaller `size.max` helped on the engine chamber)
+and give those settings.
+
+**The work directory.** Beside the bundle, `<bundle>-plan/` (or the
+directory of `work`, `kofl motion build CONFIG BUNDLE --work DIR`) holds every
+mesh the planner made: `mesh_<n>/geometry.stl` and its patch map (the STL
+moved to that angle) and `mesh_<n>/mesh/` (the output of `kofl mesh`, to
+look at in ParaView or MurmelCraft), and `plan.json`: per mesh its angle,
+its cells, the seconds of meshing and weights, the epoch it serves and the
+limit that ended it, or why it was not kept. The result of the tool holds
+the same under `plan`. The work directory must be new: when a build
+fails, its meshes stay there to look at; remove the directory before the
+next build or name another.
 
 ### The hand-over between two mesh files
 
@@ -614,6 +712,14 @@ moves the nodes by section 2 on every step, computes the swept volumes
 from the node positions, and at an event applies the transfer and repairs
 the face fluxes. Its `motion.replay` moves the bundle without flow and
 compares with `expected` and with the certificate.
+
+## Changes from 0.2
+
+- 2026-12-05 (stage KE2b): a pair volume of a transfer file can be
+  negative (section 6, negative pairs). Every other entry and the file
+  layout are as in 0.2. A 0.2 reader refuses such a file by its version;
+  KoflCraft reads both versions and refuses a negative volume in a 0.2
+  file.
 
 ## Changes from 0.1
 

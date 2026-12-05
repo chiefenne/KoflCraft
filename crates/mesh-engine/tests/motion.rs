@@ -254,7 +254,7 @@ fn a_changed_bundle_does_not_pass() {
     f.remove("transfer_000.h5");
     unreadable(&f, "missing file");
     for (what, change) in [
-        ("version", json!({"format_version": "0.3"})),
+        ("version", json!({"format_version": "0.4"})),
         ("format", json!({"format": "koflcraft.mesh-evidence"})),
         ("knots", json!({"knots": []})),
         (
@@ -284,6 +284,11 @@ fn a_changed_bundle_does_not_pass() {
         set_index(&mut f, &i);
         fails(&f, word);
     };
+    // a 0.2 index is read, but its epoch files must say 0.2 as well
+    change(
+        &|i| i["format_version"] = json!("0.2"),
+        "koflcraft_motion_format_version",
+    );
     change(
         &|i| {
             let s = i["bodies"][0]["check"]["s"][4].as_f64().unwrap();
@@ -795,6 +800,49 @@ fn a_mesh_file_moves_by_its_weights_and_replays() {
         volumes.iter().filter_map(Value::as_f64).fold(0.0, f64::max),
     );
     assert!(largest > first, "{volumes:?}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-19): a sliding wall that a body
+/// does not reach stays for that body. In a valve in a pipe the pipe wall
+/// touches neither the valve head nor the stem, so the valve gives its
+/// nodes the weight 0 exactly, while the stem it carries slides (weights
+/// between 0 and 1). Taking the pipe wall free for the valve breaks it:
+/// its nodes then slide by what the volume gives them, and next to a wall
+/// at rest they slide out over its edge (a liner by a valve in the engine
+/// cycle of KE2b: the hand-over did not close). The replay accepts any
+/// weight on a sliding node, so only the weights tell.
+#[test]
+fn a_sliding_wall_the_body_does_not_reach_stays_for_it() {
+    let (_, built) = build(
+        "valve-file",
+        json!({"case": "valve_in_pipe", "core_cells": 2, "radial_cells": [1, 2, 1, 2],
+               "port_cells": 3, "side_cells": 1, "below_cells": 4}),
+    );
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "v.vtkhdf", "rest": 0}],
+        "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+                    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.0005}}],
+        "sliding_patches": ["pipe_wall"]});
+    let (_, files) =
+        build_mesh("valve-file-b", config, &[built["epoch_000.vtkhdf"].clone()]).unwrap();
+    let epoch = mesh_io::motion::read_mesh(&files["epoch_000.vtkhdf"]).unwrap();
+    let weight = &epoch.point_fields["weight_valve"];
+    let mesh = &epoch.mesh;
+    let nodes = |name: &str| -> Vec<usize> {
+        let p = mesh.patches.iter().position(|q| q.name == name).unwrap();
+        mesh.patch_faces(p)
+            .flat_map(|f| mesh.face(f).to_vec())
+            .collect()
+    };
+    let wall = nodes("pipe_wall");
+    assert!(!wall.is_empty());
+    for v in wall {
+        assert_eq!(weight[v], 0.0, "pipe wall node {v}");
+    }
+    let stem = nodes("valve_stem");
+    assert!(
+        stem.iter().any(|&v| weight[v] > 0.0 && weight[v] < 1.0),
+        "the stem slides"
+    );
 }
 
 /// Keep rule (SW-18). Invariant (MOT-18): two mesh files of a mesh case,

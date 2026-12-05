@@ -17,6 +17,10 @@ draw_handover: a smooth field is put on the old mesh and taken to the new
 mesh with the formula of docs/motion-bundle.md, section 6, from the transfer
 file alone (overlap volumes and centroids), as a solver does it.
 
+The planner entry (engine-planner) is drawn by draw_plan from the index of
+the bundle and the plan.json of its work folder: the valve lift, the epochs
+with the angle each mesh was made at, and the cut of three of the meshes.
+
 Needs Python 3 with numpy, h5py and matplotlib. MurmelCraft is not used:
 it shows a mesh as stored, and these pictures show it moved.
 """
@@ -88,6 +92,17 @@ ENTRIES = {
         "weights": {"bundle": "valve-chamber", "body": "valve", "theta": 180.0},
         "figure": "motion-engine-chamber-weights.png",
         "title": "A valve moves in a mesh of kofl mesh: node weights (RBF) and the certificate",
+    },
+    "engine-planner": {
+        "files": [
+            "test-fixtures/engine-chamber/flat.stl",
+            "test-fixtures/engine-chamber/flat.patches.json",
+            "test-fixtures/engine-chamber/settings.json",
+        ],
+        "builds": [("valve-plan.json", "valve-plan")],
+        "plan": {"bundle": "valve-plan", "body": "valve", "lift": 0.008},
+        "figure": "motion-engine-planner.png",
+        "title": "KoflCraft chooses the meshes of a valve cycle: the STL moved and meshed where a limit breaks",
     },
 }
 
@@ -768,6 +783,79 @@ def draw_weights(entry, spec, folder):
     return figure
 
 
+def draw_plan(entry, spec, folder):
+    """The plan of a bundle built from an STL: the valve lift over the
+    cycle, the epochs with the angle each mesh was made at, and the cut of
+    three of the meshes at the valve."""
+    how = spec["plan"]
+    bundle = folder / how["bundle"]
+    index = json.loads((bundle / "motion.json").read_text())
+    body = next(b for b in index["bodies"] if b["name"] == how["body"])
+    period = index["parameter"]["period"]
+    law = Law(body["motion"], period)
+    rest = index["epochs"][0]["rest"]
+
+    def lift(a):
+        return (how["lift"] + (law(a) - law(rest)) * body["axis"][0]) * 1e3
+
+    epochs = index["epochs"]
+    plan = json.loads((folder / f"{how['bundle']}-plan" / "plan.json").read_text())["plan"]
+    fig = plt.figure(figsize=(13.0, 8.4), constrained_layout=True)
+    grid = fig.add_gridspec(3, 3, height_ratios=[0.5, 0.36, 1.0])
+    fig.suptitle(spec["title"], fontsize=12, color=INK, x=0.01, ha="left")
+    angles = np.linspace(0.0, period, 361)
+    ax = fig.add_subplot(grid[0, :])
+    ax.plot(angles, [lift(a) for a in angles], color=MUTED, lw=1.4)
+    ax.set_xlim(0, period)
+    ax.set_ylabel("valve lift, mm", fontsize=8, color=MUTED)
+    ax.set_title("the valve over one cycle (harmonic law)", fontsize=10, color=INK, loc="left")
+    style(ax)
+    ax.tick_params(labelsize=7, colors=MUTED)
+    ax = fig.add_subplot(grid[1, :])
+    for e in epochs:
+        ax.barh(0, e["end"] - e["start"], left=e["start"], height=0.5, color=LINE, edgecolor="white", linewidth=2)
+        ax.plot(e["rest"], 0.4, marker="v", color=INK, markersize=8, linestyle="none", clip_on=False)
+        ax.text((e["start"] + e["end"]) / 2, 0, str(e["index"]), ha="center", va="center", fontsize=8, color="white")
+    ax.set_xlim(0, period)
+    ax.set_ylim(-0.45, 0.6)
+    ax.set_yticks([])
+    ax.set_xlabel("crank angle theta, degrees", fontsize=8, color=MUTED)
+    used = sum(1 for m in plan["meshes"] if m.get("use", {}).get("kept"))
+    ax.set_title(
+        f"{len(epochs)} epochs (blue, numbered), each mesh made at the triangle: {plan['meshes_built']} meshes built, "
+        f"{used} kept, {len(index['events'])} hand-overs",
+        fontsize=10, color=INK, loc="left")
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(GRID)
+    ax.tick_params(labelsize=7, colors=MUTED)
+    lifts = [lift(e["rest"]) for e in epochs]
+    shown = sorted({int(np.argmax(lifts)), int(np.argmin(lifts)), int(np.argsort(lifts)[len(lifts) // 2])})
+    plane = 1.3e-5  # just off z = 0, so no node of the mesh lies in the cut
+    for k, i in enumerate(shown[:3]):
+        e = epochs[i]
+        points, faces, cells, _ = read_cells(bundle / e["mesh"])
+        cut = slice_cells(points, faces, cells, 2, plane)
+        polys = [np.column_stack([loop[:, 1], loop[:, 0]]) * 1e3 for loops in cut.values() for loop in loops]
+        ax = fig.add_subplot(grid[2, k])
+        ax.add_collection(PolyCollection(polys, facecolors="#eef2f7", edgecolors=INK, linewidths=0.3))
+        ax.set_xlim(-8, 36)
+        ax.set_ylim(20, -6)
+        ax.set_aspect("equal")
+        ax.set_title(f"epoch {e['index']}: mesh made at {e['rest']:g}°, lift {lifts[i]:.1f} mm, {e['cells']:,} cells",
+                     fontsize=9, color=INK, loc="left")
+        ax.tick_params(labelsize=7, colors=MUTED)
+        ax.set_xlabel("y, mm", fontsize=8, color=MUTED)
+        if k == 0:
+            ax.set_ylabel("x along the cylinder axis, mm", fontsize=8, color=MUTED)
+        for side in ax.spines.values():
+            side.set_color(GRID)
+    figure = FIGURES / spec["figure"]
+    fig.savefig(figure, dpi=150)
+    plt.close(fig)
+    return figure
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
@@ -785,6 +873,8 @@ def main():
             shutil.copytree(INPUTS / name, folder)
         else:
             folder.mkdir(parents=True)
+        for name_in_repo in spec.get("files", []):
+            shutil.copy(REPO / name_in_repo, folder / Path(name_in_repo).name)
         commands = [[part.replace("{repo}", str(REPO)) for part in c] for c in spec.get("commands", [])]
         for config, out in spec.get("builds", []):
             commands += [["motion", "build", config, out], ["motion", "check", out]]
@@ -795,7 +885,9 @@ def main():
                 raise SystemExit(f"kofl {' '.join(command)} failed in {folder}:\n{run.stderr}")
             results[" ".join(command).replace(str(REPO) + "/", "")] = json.loads(run.stdout)
         (folder / "results.json").write_text(json.dumps(results, indent=1) + "\n")
-        if "weights" in spec:
+        if "plan" in spec:
+            figure = draw_plan(name, spec, folder)
+        elif "weights" in spec:
             figure = draw_weights(name, spec, folder)
         elif "handover" in spec:
             figure = draw_handover(name, spec, folder)

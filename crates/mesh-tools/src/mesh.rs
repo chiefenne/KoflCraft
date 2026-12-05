@@ -166,7 +166,14 @@ pub(crate) fn limitations(id: &str, output: &Value) -> Vec<String> {
                 l.push(why.to_string());
             }
             if report["algorithm"] == "block_tfi_v1" {
-                l.push("transfinite interpolation only: no smoothing or wall orthogonality control (mesher.block kind elliptic adds them)".into());
+                l.push("transfinite interpolation only: no smoothing or wall orthogonality control (mesher.block kind variational or elliptic adds them)".into());
+            } else if report["algorithm"] == "block_variational_v1" {
+                l.push("wall nodes on curved walls (airfoil, pipe, far-field arc) stay where TFI put them; only nodes on flat boundary pieces slide".into());
+                l.push("the nodes of faces at T-junctions stay where TFI put them".into());
+                l.push("the energy trades some cell growth for orthogonality: check max growth in the evidence".into());
+                if report["smoothing"]["converged"] == false {
+                    l.push("the variational smoother stopped at max_iterations before its energy settled; the grid is valid but may improve with more iterations".into());
+                }
             } else {
                 l.push("elliptic smoothing holds wall orthogonality and spacing on the interior of wall faces; along block edges that meet a wall it follows the nearest controlled node".into());
                 l.push("nodes on symmetry patches slide only when the patch is planar; nodes on every other boundary patch stay fixed".into());

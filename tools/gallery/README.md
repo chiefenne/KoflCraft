@@ -45,7 +45,7 @@ It reuses the machinery of the two scripts above and writes to
 
 [motion_gallery.py](motion_gallery.py) makes the page
 [Motion bundles](../../docs/gallery/motion.md) and needs no MurmelCraft:
-`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe|cylinder-alternate|elbow-handover|engine-chamber-valve]`
+`python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery [cylinder-piston|valve-in-pipe|cylinder-alternate|elbow-handover|engine-chamber-valve|engine-planner]`
 (Python 3 with `pip install numpy matplotlib h5py`). It copies the
 configurations of `examples/gallery/motion/<entry>/` into the work folder,
 runs `kofl motion build` and `kofl motion check` on each, keeps the two
@@ -76,3 +76,8 @@ bundle from that mesh file (`"case": "mesh"`) and draws the cut through
 the valve axis coloured by the node weight, the valve stored and moved by
 its weights at 180 degrees, and the worst face of the certificate over the
 cycle against the raised and the asked limit.
+The entry `engine-planner` copies `flat.stl`, its patch map and
+`settings.json` of `test-fixtures/engine-chamber/` into its folder, lets
+`motion.build` plan a valve cycle from the STL (`"case": "stl"`, about 15
+minutes) and draws the valve lift, the epochs with the angle of each mesh,
+and the cut of three of the meshes at the valve.
