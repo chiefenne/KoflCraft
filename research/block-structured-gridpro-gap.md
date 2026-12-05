@@ -144,3 +144,5 @@ Answers are recorded here.
 
 - Card 1 (2026-12-05 15:56 UTC): **full blocks, polyhedral as fallback.** The goal is GridPro-class all-hex blocking; the polyhedral remainder is used only where blocking fails, and the report says so. This replaces the block-dominant direction of 2026-11-27 as the general path.
 - Card 2 (2026-12-05 15:56 UTC): **B1 variational smoother first.**
+- Card 3 (2026-12-05 15:56 UTC): **variational and elliptic side by side** on the benchmark set; the better one is kept (ALG-16).
+- Card 4 (2026-12-05 15:56 UTC): **CPU threads now, GPU after B1**; the GPU kernel follows the chosen energy, adopted only at 2x end to end (GPU-05/09).
