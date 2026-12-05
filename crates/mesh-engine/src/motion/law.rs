@@ -43,6 +43,101 @@ pub enum MotionLaw {
     },
 }
 
+/// A motion law as a `motion.build` configuration gives it. Only the
+/// crank-slider differs from the file form [`MotionLaw`]: it takes the
+/// crankshaft offset as well as the piston pin offset, and its `tdc` is top
+/// dead centre itself, the angle where the piston stands highest.
+/// [`MotionInput::to_file`] gives the law `motion.json` holds (format 0.2,
+/// unchanged): one offset, pin less crank, and `tdc` the angle where the
+/// crank is parallel to the cylinder axis.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MotionInput {
+    CrankSlider {
+        /// Twice the crank radius.
+        stroke: f64,
+        rod: f64,
+        /// The piston pin's distance from the cylinder axis, positive on
+        /// the side where the crank pin is a quarter turn after top dead
+        /// centre.
+        #[serde(default)]
+        pin_offset: f64,
+        /// The crankshaft's distance from the cylinder axis, positive on
+        /// the same side.
+        #[serde(default)]
+        crank_offset: f64,
+        /// The angle of top dead centre, degrees.
+        #[serde(default)]
+        tdc: f64,
+    },
+    Harmonic {
+        amplitude: f64,
+        #[serde(default)]
+        phase: f64,
+    },
+    Table {
+        theta: Vec<f64>,
+        s: Vec<f64>,
+        interpolation: Interpolation,
+    },
+}
+
+impl MotionInput {
+    /// The law as `motion.json` holds it. For the crank-slider the two
+    /// offsets act as one, e = pin_offset − crank_offset (the crank-slider
+    /// only sees where the pin runs beside the crankshaft), and the crank
+    /// is parallel to the cylinder axis asin(e / (rod + r)) before top
+    /// dead centre, where crank and rod stand in one line. With e = 0 the
+    /// file law is the input law to the bit.
+    pub fn to_file(&self) -> Result<MotionLaw, String> {
+        Ok(match self {
+            Self::CrankSlider {
+                stroke,
+                rod,
+                pin_offset,
+                crank_offset,
+                tdc,
+            } => {
+                finite(*stroke, "stroke")?;
+                finite(*rod, "rod")?;
+                finite(*pin_offset, "pin_offset")?;
+                finite(*crank_offset, "crank_offset")?;
+                finite(*tdc, "tdc")?;
+                let r = 0.5 * stroke;
+                if r <= 0.0 {
+                    return Err("stroke must be positive".into());
+                }
+                let e = pin_offset - crank_offset;
+                if *rod <= r + e.abs() {
+                    return Err(format!(
+                        "rod must be longer than stroke / 2 + |pin_offset - crank_offset| = {:e}",
+                        r + e.abs()
+                    ));
+                }
+                MotionLaw::CrankSlider {
+                    stroke: *stroke,
+                    rod: *rod,
+                    pin_offset: e,
+                    tdc: tdc - (e / (rod + r)).asin().to_degrees(),
+                }
+            }
+            Self::Harmonic { amplitude, phase } => MotionLaw::Harmonic {
+                amplitude: *amplitude,
+                phase: *phase,
+            },
+            Self::Table {
+                theta,
+                s,
+                interpolation,
+            } => MotionLaw::Table {
+                theta: theta.clone(),
+                s: s.clone(),
+                interpolation: *interpolation,
+            },
+        })
+    }
+}
+
 /// The number of angles of `bodies[].check`.
 pub const CHECK_ANGLES: usize = 13;
 
@@ -338,6 +433,25 @@ impl Law {
             .collect();
         let s = theta.iter().map(|&t| self.s(t)).collect();
         (theta, s)
+    }
+
+    /// For a crank-slider, the law at top and at bottom dead centre, where
+    /// crank and rod stand in one line: the pin is sqrt((rod ± r)² − e²)
+    /// above the crankshaft there. Without an offset these are exactly 0
+    /// and −stroke. None for the other laws.
+    pub fn dead_centres(&self) -> Option<(f64, f64)> {
+        let Kind::CrankSlider {
+            r, rod, e, reach, ..
+        } = &self.kind
+        else {
+            return None;
+        };
+        if *e == 0.0 {
+            return Some((0.0, -2.0 * r));
+        }
+        let top = ((rod + r) * (rod + r) - e * e).sqrt();
+        let bottom = ((rod - r) * (rod - r) - e * e).sqrt();
+        Some((top - reach - r, bottom - reach - r))
     }
 
     /// The largest |s| over a fine scan of the period, for tolerances.
