@@ -13,7 +13,10 @@
 //!   for that body (the weight comes out of the solve, with no flux
 //!   through the wall); where it does not, the node is held as if the
 //!   patch were rigid: 0 on a wall at rest, the body's own value on a
-//!   sliding patch of a body.
+//!   sliding patch of a body;
+//! * a sliding patch that the body does not reach (it touches neither a
+//!   patch of the body nor a sliding patch that does) stays for that body:
+//!   weight 0. A valve does not slide the liner, a piston not the stem.
 
 use std::time::Instant;
 
@@ -157,6 +160,47 @@ fn unit_normal(mesh: &HandoffMesh, f: usize) -> Option<Vec3> {
     (length > 0.0).then(|| area * (1.0 / length))
 }
 
+/// Per patch: whether body `b` reaches it, for the sliding patches: the
+/// patch touches a patch of the body, or a sliding patch that does. A
+/// body's own sliding patches always count as reached.
+fn reaches_body(mesh: &HandoffMesh, kinds: &[PatchKind], b: usize) -> Vec<bool> {
+    let mut touched = vec![false; mesh.points.len()];
+    let mut reached: Vec<bool> = kinds
+        .iter()
+        .map(|k| matches!(k, PatchKind::Rigid(body) | PatchKind::BodySliding(body) if *body == b))
+        .collect();
+    for (p, _) in kinds.iter().enumerate().filter(|(p, _)| reached[*p]) {
+        for f in mesh.patch_faces(p) {
+            for &v in mesh.face(f) {
+                touched[v] = true;
+            }
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (p, kind) in kinds.iter().enumerate() {
+            if reached[p] || !matches!(kind, PatchKind::Sliding | PatchKind::BodySliding(_)) {
+                continue;
+            }
+            let touches = mesh
+                .patch_faces(p)
+                .any(|f| mesh.face(f).iter().any(|&v| touched[v]));
+            if touches {
+                reached[p] = true;
+                grew = true;
+                for f in mesh.patch_faces(p) {
+                    for &v in mesh.face(f) {
+                        touched[v] = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            return reached;
+        }
+    }
+}
+
 fn held(
     mesh: &HandoffMesh,
     bodies: &[Body],
@@ -170,6 +214,7 @@ fn held(
     let mut sliding = vec![0u8; mesh.points.len()];
     let mut source: Vec<usize> = vec![usize::MAX; mesh.points.len()];
     let mut off_axis = 0.0f64;
+    let reaches = reaches_body(mesh, kinds, b);
     for (p, kind) in kinds.iter().enumerate() {
         for f in mesh.patch_faces(p) {
             let cosine = unit_normal(mesh, f).map_or(1.0, |n| n.dot(axis).abs());
@@ -181,6 +226,11 @@ fn held(
                 PatchKind::BodySliding(body) if !in_wall => {
                     Some(if *body == b { 1.0 } else { 0.0 })
                 }
+                // a sliding wall the body does not reach stays for it: its
+                // nodes would slide by what the volume gives them, and next
+                // to a wall at rest they slide out over its edge (a liner
+                // by the weights of a valve, a stem by those of a piston)
+                PatchKind::Sliding | PatchKind::BodySliding(_) if !reaches[p] => Some(0.0),
                 PatchKind::Sliding | PatchKind::BodySliding(_) => None,
             };
             let slides = matches!(kind, PatchKind::Sliding | PatchKind::BodySliding(_));
@@ -317,6 +367,27 @@ pub struct MovedMesh {
     reports: Vec<Value>,
     /// The row of the stored mesh.
     stored: Row,
+    /// The boundary faces of the sliding patches: face, patch, the unit
+    /// normal at rest, and per triangle of its fan whether it faced that
+    /// way at rest.
+    sliding_faces: Vec<(usize, usize, Vec3, Vec<bool>)>,
+}
+
+/// The triangles of the fan of face `f` (from its node average), as their
+/// doubled area vectors.
+fn fan(mesh: &HandoffMesh, f: usize) -> Vec<Vec3> {
+    let ring = mesh.face(f);
+    let n = ring.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let centre = ring.iter().fold(Vec3::ZERO, |sum, &v| sum + mesh.points[v]) * (1.0 / n as f64);
+    (0..n)
+        .map(|i| {
+            let (a, b) = (mesh.points[ring[i]], mesh.points[ring[(i + 1) % n]]);
+            (a - centre).cross(b - centre)
+        })
+        .collect()
 }
 
 impl MovedMesh {
@@ -339,6 +410,25 @@ impl MovedMesh {
             .iter()
             .map(|b| Vec3::new(b.axis[0], b.axis[1], b.axis[2]))
             .collect();
+        let mut sliding_faces = Vec::new();
+        for (p, kind) in kinds.iter().enumerate() {
+            if !matches!(kind, PatchKind::Sliding | PatchKind::BodySliding(_)) {
+                continue;
+            }
+            for f in mesh.patch_faces(p) {
+                let triangles = fan(&mesh, f);
+                let area = triangles.iter().fold(Vec3::ZERO, |sum, t| sum + *t);
+                let length = area.length();
+                if length > 0.0 {
+                    let normal = area * (1.0 / length);
+                    let facing = triangles
+                        .iter()
+                        .map(|t| t.dot(normal) > 1e-9 * t.length())
+                        .collect();
+                    sliding_faces.push((f, p, normal, facing));
+                }
+            }
+        }
         let mut replay = Replay::new(mesh, weights, &kinds);
         replay.remember_faces();
         let stored = replay.row(&replay.cells());
@@ -347,6 +437,7 @@ impl MovedMesh {
             axes,
             reports,
             stored,
+            sliding_faces,
         })
     }
 
@@ -409,6 +500,9 @@ impl MovedMesh {
             }
         });
         let mut problem = row_problem(&row, &self.limits(limits));
+        if problem.is_none() {
+            problem = self.folded();
+        }
         if let (Some(text), Some(w)) = (&mut problem, &worst_face)
             && text.contains("non-orthogonality")
         {
@@ -430,6 +524,31 @@ impl MovedMesh {
         }
     }
 
+    /// A face of a sliding wall that turned over: a triangle of its fan
+    /// that faced the way of the face at rest and no longer does. Nodes
+    /// slide in the plane of the wall, so the volumes and the boundary
+    /// deviation do not see it when a node slides past its neighbours or
+    /// over the edge of the wall; the solver and the hand-over do.
+    fn folded(&self) -> Option<String> {
+        let mesh = &self.replay.mesh;
+        for (f, p, normal, facing) in &self.sliding_faces {
+            let turned = fan(mesh, *f)
+                .iter()
+                .zip(facing)
+                .any(|(t, &was)| was && t.dot(*normal) <= 0.0);
+            if turned {
+                let ring = mesh.face(*f);
+                let at = ring.iter().fold(Vec3::ZERO, |sum, &v| sum + mesh.points[v])
+                    * (1.0 / ring.len() as f64);
+                return Some(format!(
+                    "a face of the sliding wall {} folds over near ({:.4}, {:.4}, {:.4}) m: a node slides past its neighbours or over the edge of the wall",
+                    mesh.patches[*p].name, at.x, at.y, at.z
+                ));
+            }
+        }
+        None
+    }
+
     /// The non-orthogonality of every interior face of the mesh as it
     /// was last moved, degrees.
     pub fn face_angles(&self) -> Vec<f64> {
@@ -439,5 +558,80 @@ impl MovedMesh {
     /// The volume of every cell of the mesh as it was last moved.
     pub fn cell_volumes(&self) -> Vec<f64> {
         self.replay.cells().into_iter().map(|(v, _)| v).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+    use crate::MeshDirectory;
+    use crate::motion::law::{Law, MotionLaw};
+    use crate::motion::{LawCheck, MotionConfig, build};
+
+    /// Keep rule (SW-18). Invariant (MOT-20): a face of a sliding wall
+    /// that folds over is a problem of the moved mesh. A liner node of a
+    /// cylinder slid along the liner past the head keeps every cell volume
+    /// positive and stays in the plane of the liner, so neither the volume
+    /// ratio nor the boundary deviation sees it; the fan triangles of its
+    /// liner faces turn over. Checking only the area of a whole face, or
+    /// only the faces of fixed walls, breaks it; `quality` asks `folded`
+    /// once the limits of the row hold.
+    #[test]
+    fn a_folded_sliding_face_is_a_problem() {
+        let config: MotionConfig = serde_json::from_value(serde_json::json!(
+            {"case": "cylinder_piston", "core_cells": 2, "radial_cells": 2, "axial_cells": 4}
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!("kofl-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = MeshDirectory::open(&root).unwrap();
+        build(&config, &dir, OsStr::new("b")).unwrap();
+        let bytes = std::fs::read(root.join("b/epoch_000.vtkhdf")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let mesh = mesh_io::motion::read_mesh(&bytes).unwrap().mesh;
+        let motion = MotionLaw::Harmonic {
+            amplitude: 0.001,
+            phase: 0.0,
+        };
+        let law = Law::new(&motion, 360.0).unwrap();
+        let (theta, s) = law.check_values();
+        let body = Body {
+            name: "piston".into(),
+            patches: vec!["piston".into()],
+            sliding_patches: Vec::new(),
+            axis: [-1.0, 0.0, 0.0],
+            motion,
+            check: LawCheck { theta, s },
+        };
+        let mut moved = MovedMesh::new(
+            mesh,
+            &[body],
+            &["liner".to_string()],
+            &["head".to_string()],
+            &WeightMethod::default(),
+        )
+        .unwrap();
+        assert_eq!(moved.folded(), None);
+        let limits = Limits::default();
+        assert!(moved.quality(&[0.0], &limits).problem.is_none());
+        // the liner node nearest the head that is not on it, slid past it
+        let mesh = moved.mesh();
+        let liner = mesh.patches.iter().position(|p| p.name == "liner").unwrap();
+        let node = mesh
+            .patch_faces(liner)
+            .flat_map(|f| mesh.face(f).to_vec())
+            .filter(|&v| mesh.points[v].x > 1e-9)
+            .min_by(|&a, &b| mesh.points[a].x.total_cmp(&mesh.points[b].x))
+            .unwrap();
+        let x = moved.mesh().points[node].x;
+        moved.replay.mesh.points[node].x = -0.5 * x;
+        let problem = moved.folded().unwrap();
+        assert!(
+            problem.contains("sliding wall liner folds over"),
+            "{problem}"
+        );
     }
 }

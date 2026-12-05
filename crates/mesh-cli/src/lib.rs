@@ -32,7 +32,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl report ARTIFACT.json
   kofl export ARTIFACT.json vtu|gmsh|gmsh-2.2|foehncraft|foehncraft-vtkhdf OUTPUT
   kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
-  kofl motion build CONFIG.json NEW_OUTPUT_DIR
+  kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
   kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]
 
@@ -57,7 +57,11 @@ cells, memory, output, files) instead of running it.
 `kofl motion build` writes a motion bundle (the meshes of one cycle
 of a moving piston or valve, with node weights and hand-over files;
 docs/motion-bundle.md) and `kofl motion check` replays one from its
-files (`motion.build`, `motion.check`). `kofl motion transfer` writes
+files (`motion.build`, `motion.check`). With case stl the
+build plans the meshes itself: it moves the STL with the bodies,
+meshes it with `kofl mesh` where the plan needs a mesh and keeps the
+moved STLs, their meshes and plan.json in NEW_OUTPUT_DIR-plan
+(`--work` names another directory). `kofl motion transfer` writes
 the hand-over between two meshes of the same domain (overlap volume
 and centroid of every pair of cells, `motion.transfer`); `--back` adds
 the way back.
@@ -238,6 +242,10 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, config, output]) if verb == "build" => C(
             "motion.build",
             json!({ "config": read_json(config)?, "output": text(output)? }),
+        ),
+        ("motion", [verb, config, output, flag, work]) if verb == "build" && flag == "--work" => C(
+            "motion.build",
+            json!({ "config": read_json(config)?, "output": text(output)?, "work": text(work)? }),
         ),
         ("motion", [verb, bundle]) if verb == "check" => {
             C("motion.check", json!({ "bundle": text(bundle)? }))

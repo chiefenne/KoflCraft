@@ -157,6 +157,66 @@ fn the_cylinder_volume_follows_the_crank() {
     assert!((nearest - clearance).abs() < 1e-15, "{nearest}");
 }
 
+/// Keep rule (SW-18). Invariant (MOT-24): with a crankshaft and a pin
+/// offset the cylinder's volume still follows the crank-slider in closed
+/// form, the crank angle counts from true top dead centre (the smallest
+/// volume is at 0, where the piston is the clearance height from the
+/// head), and the compression ratio is that of the true travel, a little
+/// more than the stroke. The index holds the input as written and the
+/// law of the format: one offset, pin less crank, and the angle where the
+/// crank is parallel to the axis. A clearance taken at the parallel crank
+/// or from the stroke, or the offsets added, breaks it.
+#[test]
+fn the_cylinder_with_offsets_counts_from_true_top_dead_centre() {
+    let (_, files) = build(
+        "offsets",
+        json!({"case": "cylinder_piston", "bore": 0.08, "stroke": 0.09, "rod": 0.15,
+               "pin_offset": 0.004, "crank_offset": -0.009,
+               "compression_ratio": 11.0, "core_cells": 3, "radial_cells": 2, "axial_cells": 4}),
+    );
+    let index = index(&files);
+    let law = &index["bodies"][0]["motion"];
+    assert_eq!(law["pin_offset"], 0.013);
+    let shift = (0.013f64 / 0.195).asin();
+    assert!(
+        (law["tdc"].as_f64().unwrap() + shift.to_degrees()).abs() < 1e-12,
+        "{law}"
+    );
+    let config = &index["generator"]["config"]["motion"];
+    assert_eq!(
+        (&config["crank_offset"], &config["tdc"]),
+        (&json!(-0.009), &json!(0.0))
+    );
+
+    let n = 12.0f64;
+    let area = 0.5 * n * 0.04 * 0.04 * (std::f64::consts::TAU / n).sin();
+    let (r, rod, e) = (0.045f64, 0.15f64, 0.013f64);
+    let top = ((rod + r).powi(2) - e * e).sqrt();
+    let travel = top - ((rod - r).powi(2) - e * e).sqrt();
+    let clearance = travel / 10.0;
+    let rows = &index["certificate"]["epochs"][0];
+    let mut smallest = (f64::INFINITY, f64::NAN);
+    for (theta, volume) in rows["theta"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(rows["domain_volume"].as_array().unwrap())
+    {
+        let theta = theta.as_f64().unwrap();
+        let phi = theta.to_radians() + shift;
+        let pin = r * phi.cos() + (rod * rod - (r * phi.sin() - e).powi(2)).sqrt();
+        let want = area * (clearance + top - pin);
+        let got = volume.as_f64().unwrap();
+        assert!((got / want - 1.0).abs() < 1e-12, "{theta}: {got} {want}");
+        if got < smallest.0 {
+            smallest = (got, theta);
+        }
+    }
+    assert_eq!(smallest.1.rem_euclid(360.0), 0.0, "{smallest:?}");
+    assert!((smallest.0 / (area * clearance) - 1.0).abs() < 1e-12);
+    assert!(travel > 0.0903 && travel < 0.0904, "{travel}");
+}
+
 /// Keep rule (SW-18). Invariant (MOT-05, MOT-06): at every event the
 /// transfer closes (each new cell is filled, each old cell is handed over
 /// completely, the overlap centroids reproduce the old centroid), the
@@ -254,7 +314,7 @@ fn a_changed_bundle_does_not_pass() {
     f.remove("transfer_000.h5");
     unreadable(&f, "missing file");
     for (what, change) in [
-        ("version", json!({"format_version": "0.3"})),
+        ("version", json!({"format_version": "0.4"})),
         ("format", json!({"format": "koflcraft.mesh-evidence"})),
         ("knots", json!({"knots": []})),
         (
@@ -284,6 +344,11 @@ fn a_changed_bundle_does_not_pass() {
         set_index(&mut f, &i);
         fails(&f, word);
     };
+    // a 0.2 index is read, but its epoch files must say 0.2 as well
+    change(
+        &|i| i["format_version"] = json!("0.2"),
+        "koflcraft_motion_format_version",
+    );
     change(
         &|i| {
             let s = i["bodies"][0]["check"]["s"][4].as_f64().unwrap();
@@ -795,6 +860,49 @@ fn a_mesh_file_moves_by_its_weights_and_replays() {
         volumes.iter().filter_map(Value::as_f64).fold(0.0, f64::max),
     );
     assert!(largest > first, "{volumes:?}");
+}
+
+/// Keep rule (SW-18). Invariant (MOT-19): a sliding wall that a body
+/// does not reach stays for that body. In a valve in a pipe the pipe wall
+/// touches neither the valve head nor the stem, so the valve gives its
+/// nodes the weight 0 exactly, while the stem it carries slides (weights
+/// between 0 and 1). Taking the pipe wall free for the valve breaks it:
+/// its nodes then slide by what the volume gives them, and next to a wall
+/// at rest they slide out over its edge (a liner by a valve in the engine
+/// cycle of KE2b: the hand-over did not close). The replay accepts any
+/// weight on a sliding node, so only the weights tell.
+#[test]
+fn a_sliding_wall_the_body_does_not_reach_stays_for_it() {
+    let (_, built) = build(
+        "valve-file",
+        json!({"case": "valve_in_pipe", "core_cells": 2, "radial_cells": [1, 2, 1, 2],
+               "port_cells": 3, "side_cells": 1, "below_cells": 4}),
+    );
+    let config = json!({"case": "mesh", "meshes": [{"mesh": "v.vtkhdf", "rest": 0}],
+        "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+                    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": 0.0005}}],
+        "sliding_patches": ["pipe_wall"]});
+    let (_, files) =
+        build_mesh("valve-file-b", config, &[built["epoch_000.vtkhdf"].clone()]).unwrap();
+    let epoch = mesh_io::motion::read_mesh(&files["epoch_000.vtkhdf"]).unwrap();
+    let weight = &epoch.point_fields["weight_valve"];
+    let mesh = &epoch.mesh;
+    let nodes = |name: &str| -> Vec<usize> {
+        let p = mesh.patches.iter().position(|q| q.name == name).unwrap();
+        mesh.patch_faces(p)
+            .flat_map(|f| mesh.face(f).to_vec())
+            .collect()
+    };
+    let wall = nodes("pipe_wall");
+    assert!(!wall.is_empty());
+    for v in wall {
+        assert_eq!(weight[v], 0.0, "pipe wall node {v}");
+    }
+    let stem = nodes("valve_stem");
+    assert!(
+        stem.iter().any(|&v| weight[v] > 0.0 && weight[v] < 1.0),
+        "the stem slides"
+    );
 }
 
 /// Keep rule (SW-18). Invariant (MOT-18): two mesh files of a mesh case,

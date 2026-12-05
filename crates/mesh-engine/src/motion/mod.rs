@@ -13,6 +13,8 @@ mod check;
 mod general;
 pub mod law;
 mod measure;
+mod plan;
+mod stl;
 mod transfer;
 mod weights;
 
@@ -25,7 +27,9 @@ pub use build::{build, cell_count};
 pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
 pub use check::check;
 pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
-pub use law::{Interpolation, MotionLaw};
+pub use law::{Interpolation, MotionInput, MotionLaw};
+pub use plan::{EpochMesh, Placement, PlanOptions, StlCase, build_stl};
+pub use stl::StlMotion;
 pub use transfer::{
     TRANSFER_BACK_FILE, TRANSFER_FILE, TRANSFER_REPORT_FILE, TRANSFER_REPORT_FORMAT,
     TRANSFER_REPORT_VERSION, TransferOptions, transfer, transfer_cells,
@@ -38,9 +42,13 @@ pub use weights::{
 use crate::{EngineError, ErrorCode};
 
 pub const BUNDLE_FORMAT: &str = "koflcraft.motion-bundle";
-/// 0.2 (2026-12-04, stage KE0): the first version KoflCraft writes; 0.1
-/// was the draft the two programs started from.
-pub const BUNDLE_FORMAT_VERSION: &str = "0.2";
+/// 0.3 (2026-12-05, stage KE2b): the overlap volume of a pair can be
+/// negative, where a moved cell is tangled. 0.2 (2026-12-04, stage KE0):
+/// the first version KoflCraft writes; 0.1 was the draft the two programs
+/// started from.
+pub const BUNDLE_FORMAT_VERSION: &str = "0.3";
+/// The versions [`check`] reads: 0.2 is 0.3 with positive pair volumes.
+pub const READ_FORMAT_VERSIONS: [&str; 2] = ["0.2", "0.3"];
 /// The index of a bundle.
 pub const INDEX_FILE: &str = "motion.json";
 /// Where the certificate numbers are defined.

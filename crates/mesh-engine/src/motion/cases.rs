@@ -8,7 +8,7 @@ use mesh_core::geometry::Vec3;
 use mesh_io::handoff::PatchRole;
 use serde::{Deserialize, Serialize};
 
-use super::law::{Interpolation, Law, MotionLaw};
+use super::law::{Interpolation, Law, MotionInput, MotionLaw};
 use super::{Limits, config_error};
 use crate::EngineError;
 
@@ -124,8 +124,11 @@ pub struct CylinderPiston {
     pub rod: f64,
     #[serde(default)]
     pub pin_offset: f64,
-    /// (clearance + stroke) / clearance: the head is flat, so the
-    /// clearance height at top dead centre is stroke / (ratio − 1).
+    #[serde(default)]
+    pub crank_offset: f64,
+    /// (clearance + travel) / clearance: the head is flat, so the
+    /// clearance height at top dead centre is travel / (ratio − 1). The
+    /// travel is the stroke, a little more with an offset.
     #[serde(default = "compression_ratio")]
     pub compression_ratio: f64,
     /// Cells along a side of the core: a quarter of the cells around.
@@ -146,10 +149,11 @@ pub struct CylinderPiston {
     /// `radial_cells` and `core_fraction` of every second mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate: Option<Alternate<usize>>,
-    /// The law of the piston; the crank-slider of `stroke`, `rod` and
-    /// `pin_offset` with top dead centre at 0 when absent.
+    /// The law of the piston; the crank-slider of `stroke`, `rod`,
+    /// `pin_offset` and `crank_offset` with top dead centre at 0 when
+    /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion: Option<MotionLaw>,
+    pub motion: Option<MotionInput>,
     #[serde(default = "default_period")]
     pub period: f64,
     /// How far before its start an epoch's mesh is certified, degrees.
@@ -217,7 +221,7 @@ pub struct ValveInPipe {
     /// The lift law; a table with `cubic_periodic` through twelve points
     /// of a raised cosine from `lift_min` (at 0) to `lift_max` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion: Option<MotionLaw>,
+    pub motion: Option<MotionInput>,
     #[serde(default = "default_period")]
     pub period: f64,
     #[serde(default = "default_overlap")]
@@ -238,6 +242,9 @@ pub enum MotionConfig {
     ValveInPipe(ValveInPipe),
     /// Any geometry: mesh files and bodies (stage KE2).
     Mesh(super::general::MeshCase),
+    /// Any geometry from one STL: the epoch planner picks the angles,
+    /// moves the STL and meshes it (stage KE2b).
+    Stl(super::plan::StlCase),
 }
 
 /// A case resolved: the stack, how its stations follow the body, and the
@@ -407,10 +414,11 @@ impl MotionConfig {
                     c.axial_cells = Some(DEFAULT_CYLINDER_LAYERS);
                 }
                 if c.motion.is_none() {
-                    c.motion = Some(MotionLaw::CrankSlider {
+                    c.motion = Some(MotionInput::CrankSlider {
                         stroke: c.stroke,
                         rod: c.rod,
                         pin_offset: c.pin_offset,
+                        crank_offset: c.crank_offset,
                         tdc: 0.0,
                     });
                 }
@@ -431,14 +439,14 @@ impl MotionConfig {
                             v.lift_min + (v.lift_max - v.lift_min) * 0.5 * (1.0 - angle.cos())
                         })
                         .collect();
-                    v.motion = Some(MotionLaw::Table {
+                    v.motion = Some(MotionInput::Table {
                         theta,
                         s,
                         interpolation: Interpolation::CubicPeriodic,
                     });
                 }
             }
-            Self::Mesh(_) => {}
+            Self::Mesh(_) | Self::Stl(_) => {}
         }
         config
     }
@@ -448,6 +456,9 @@ impl MotionConfig {
         match self.resolved() {
             Self::Mesh(_) => Err(config_error(
                 "the mesh case reads mesh files: it is built by motion::build_mesh",
+            )),
+            Self::Stl(_) => Err(config_error(
+                "the stl case meshes an STL at every planned angle: it is built by motion::plan",
             )),
             Self::CylinderPiston(c) => {
                 common(Common {
@@ -469,10 +480,19 @@ impl MotionConfig {
                 if !(c.compression_ratio.is_finite() && c.compression_ratio > 1.0) {
                     return Err(config_error("compression_ratio must be above 1"));
                 }
-                let clearance = c.stroke / (c.compression_ratio - 1.0);
                 let Some(law) = c.motion else {
                     return Err(config_error("the cylinder has no motion law"));
                 };
+                let law = law
+                    .to_file()
+                    .map_err(|e| config_error(format!("motion: {e}")))?;
+                // the piston is `clearance` from the head at top dead
+                // centre, where the law is `top` (0 without an offset)
+                let (top, bottom) = Law::new(&law, c.period)
+                    .map_err(|e| config_error(format!("motion: {e}")))?
+                    .dead_centres()
+                    .unwrap_or((0.0, -c.stroke));
+                let clearance = (top - bottom) / (c.compression_ratio - 1.0);
                 Ok(Case {
                     name: "cylinder_piston",
                     body: "piston",
@@ -483,7 +503,7 @@ impl MotionConfig {
                     radial_cells: vec![c.radial_cells],
                     core_cells: c.core_cells,
                     core_fraction: c.core_fraction,
-                    base_stations: vec![0.0, clearance],
+                    base_stations: vec![0.0, clearance + top],
                     station_weights: vec![0.0, 1.0],
                     active: vec![vec![true]],
                     axial_cells: vec![c.axial_cells.unwrap_or(1)],
@@ -541,7 +561,7 @@ impl MotionConfig {
                 }
                 if !(v.lift_min > 0.0 && v.lift_max >= v.lift_min && v.lift_max.is_finite()) {
                     return Err(config_error(
-                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.2",
+                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.3",
                     ));
                 }
                 if !(v.pipe_length.is_finite() && v.pipe_length > v.port_length + v.head_thickness)
@@ -553,6 +573,9 @@ impl MotionConfig {
                 let Some(law) = v.motion else {
                     return Err(config_error("the valve has no motion law"));
                 };
+                let law = law
+                    .to_file()
+                    .map_err(|e| config_error(format!("motion: {e}")))?;
                 let seat = v.port_length;
                 Ok(Case {
                     name: "valve_in_pipe",

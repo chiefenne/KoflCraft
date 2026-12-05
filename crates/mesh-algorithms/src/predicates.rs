@@ -55,29 +55,40 @@ fn add(e: &[f64], f: &[f64]) -> Expansion {
 
 fn scale(e: &[f64], b: f64) -> Expansion {
     let mut out = Vec::with_capacity(2 * e.len());
+    scale_each(e, b, |v| out.push(v));
+    out
+}
+
+/// The components of `e` times `b`, smallest first, handed to `emit` one
+/// by one (the scaling of an expansion with zero elimination).
+fn scale_each(e: &[f64], b: f64, mut emit: impl FnMut(f64)) {
     let Some((&first, rest)) = e.split_first() else {
-        return vec![0.0];
+        emit(0.0);
+        return;
     };
+    let mut any = false;
     let (mut q, h) = two_product(first, b);
     if h != 0.0 {
-        out.push(h);
+        emit(h);
+        any = true;
     }
     for &c in rest {
         let (t1, t0) = two_product(c, b);
         let (s, h) = two_sum(q, t0);
         if h != 0.0 {
-            out.push(h);
+            emit(h);
+            any = true;
         }
         let (s2, h2) = two_sum(t1, s);
         if h2 != 0.0 {
-            out.push(h2);
+            emit(h2);
+            any = true;
         }
         q = s2;
     }
-    if q != 0.0 || out.is_empty() {
-        out.push(q);
+    if q != 0.0 || !any {
+        emit(q);
     }
-    out
 }
 
 fn mul(e: &[f64], f: &[f64]) -> Expansion {
@@ -114,6 +125,130 @@ fn det3(m: [[&Expansion; 3]; 3]) -> Expansion {
     add(&add(&t0, &neg(&t1)), &t2)
 }
 
+/// An expansion of at most `N` components held on the stack. The exact
+/// 2 × 2 and 3 × 3 determinants of point differences (the orientation
+/// predicates) run on these: the same steps as `grow`, `add`, `scale`,
+/// `mul`, `neg` and `det3` above, in the same order, so the components come
+/// out bit for bit the same, but without a heap allocation. A 3 × 3
+/// determinant made several hundred allocations; the overlap of two meshes
+/// asks for tens of millions of them on every thread, and the allocator of
+/// macOS aborted under that load (KE2b, a 16-thread Intel Mac).
+#[derive(Clone, Copy)]
+struct Fixed<const N: usize> {
+    len: usize,
+    c: [f64; N],
+}
+
+impl<const N: usize> Fixed<N> {
+    fn of(values: &[f64]) -> Self {
+        let mut out = Self {
+            len: values.len(),
+            c: [0.0; N],
+        };
+        out.c[..values.len()].copy_from_slice(values);
+        out
+    }
+
+    fn as_slice(&self) -> &[f64] {
+        &self.c[..self.len]
+    }
+
+    /// `grow` in place: every component is read before its slot (or an
+    /// earlier one) is written.
+    fn grow(&mut self, b: f64) {
+        let mut q = b;
+        let mut k = 0;
+        for i in 0..self.len {
+            let (s, h) = two_sum(q, self.c[i]);
+            if h != 0.0 {
+                self.c[k] = h;
+                k += 1;
+            }
+            q = s;
+        }
+        if q != 0.0 || k == 0 {
+            self.c[k] = q;
+            k += 1;
+        }
+        self.len = k;
+    }
+
+    /// `add` in place.
+    fn add(&mut self, f: &[f64]) {
+        for &c in f {
+            self.grow(c);
+        }
+    }
+
+    fn negate(&mut self) {
+        for v in &mut self.c[..self.len] {
+            *v = -*v;
+        }
+    }
+
+    /// `mul`: the scaled copies of `e` are added as they come.
+    fn mul(e: &[f64], f: &[f64]) -> Self {
+        let mut out = Self::of(&[0.0]);
+        for &c in f {
+            scale_each(e, c, |v| out.grow(v));
+        }
+        out
+    }
+}
+
+/// A point difference: two components.
+fn diff_fixed(a: f64, b: f64) -> Fixed<2> {
+    let (x, y) = two_sum(a, -b);
+    if y == 0.0 {
+        Fixed::of(&[x])
+    } else {
+        Fixed::of(&[y, x])
+    }
+}
+
+/// `det3` of point differences on the stack. Sizes, from len(e + f) <=
+/// len(e) + len(f), len(e·b) <= 2 len(e) and the 0 that `mul` starts from:
+/// a product of two differences at most 9 components, a 2 × 2 minor 18, a
+/// term 1 + 18 · 4 = 73, the determinant 219.
+fn det3_fixed(m: &[[Fixed<2>; 3]; 3]) -> Fixed<219> {
+    let minor = |a: &Fixed<2>, b: &Fixed<2>, c: &Fixed<2>, d: &Fixed<2>| {
+        let mut out = Fixed::<18>::of(Fixed::<9>::mul(a.as_slice(), b.as_slice()).as_slice());
+        let mut cd = Fixed::<9>::mul(c.as_slice(), d.as_slice());
+        cd.negate();
+        out.add(cd.as_slice());
+        out
+    };
+    let t0 = Fixed::<73>::mul(
+        m[0][0].as_slice(),
+        minor(&m[1][1], &m[2][2], &m[1][2], &m[2][1]).as_slice(),
+    );
+    let mut t1 = Fixed::<73>::mul(
+        m[0][1].as_slice(),
+        minor(&m[1][0], &m[2][2], &m[1][2], &m[2][0]).as_slice(),
+    );
+    let t2 = Fixed::<73>::mul(
+        m[0][2].as_slice(),
+        minor(&m[1][0], &m[2][1], &m[1][1], &m[2][0]).as_slice(),
+    );
+    t1.negate();
+    let mut out = Fixed::<219>::of(t0.as_slice());
+    out.add(t1.as_slice());
+    out.add(t2.as_slice());
+    out
+}
+
+/// The exact det[u, v, w] of the rows `rows[k] = p_k − q_k`.
+fn det3_of_differences(rows: [(Vec3, Vec3); 3]) -> Fixed<219> {
+    let m = rows.map(|(p, q)| {
+        [
+            diff_fixed(p.x, q.x),
+            diff_fixed(p.y, q.y),
+            diff_fixed(p.z, q.z),
+        ]
+    });
+    det3_fixed(&m)
+}
+
 const BOUND: f64 = 1e-13;
 
 /// The sign of det[b − a, c − a] for points of the plane: positive when
@@ -125,9 +260,13 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Ordering {
     if det.abs() > BOUND * (l.abs() + r.abs()) {
         return det.total_cmp(&0.0);
     }
-    let (bx, by) = (diff(b[0], a[0]), diff(b[1], a[1]));
-    let (cx, cy) = (diff(c[0], a[0]), diff(c[1], a[1]));
-    sign(&add(&mul(&bx, &cy), &neg(&mul(&by, &cx))))
+    let (bx, by) = (diff_fixed(b[0], a[0]), diff_fixed(b[1], a[1]));
+    let (cx, cy) = (diff_fixed(c[0], a[0]), diff_fixed(c[1], a[1]));
+    let mut det = Fixed::<18>::of(Fixed::<9>::mul(bx.as_slice(), cy.as_slice()).as_slice());
+    let mut right = Fixed::<9>::mul(by.as_slice(), cx.as_slice());
+    right.negate();
+    det.add(right.as_slice());
+    sign(det.as_slice())
 }
 
 /// The sign of det[b − a, c − a, d − a]: positive when a, b, c, d form a
@@ -142,12 +281,7 @@ pub fn orient3d(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Ordering {
     if det.abs() > BOUND * perm {
         return det.total_cmp(&0.0);
     }
-    let rows = [b, c, d].map(|p| [diff(p.x, a.x), diff(p.y, a.y), diff(p.z, a.z)]);
-    sign(&det3([
-        [&rows[0][0], &rows[0][1], &rows[0][2]],
-        [&rows[1][0], &rows[1][1], &rows[1][2]],
-        [&rows[2][0], &rows[2][1], &rows[2][2]],
-    ]))
+    sign(det3_of_differences([(b, a), (c, a), (d, a)]).as_slice())
 }
 
 /// det[u, v, w] in floating point, and whether its sign is beyond doubt
@@ -188,16 +322,12 @@ pub fn orient3d_sized(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (f64, f64) {
 /// the ratio of two such determinants (where an edge passes a plane it
 /// almost lies in).
 pub fn orient3d_value(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
-    let rows = [b, c, d].map(|p| [diff(p.x, a.x), diff(p.y, a.y), diff(p.z, a.z)]);
-    let exact = det3([
-        [&rows[0][0], &rows[0][1], &rows[0][2]],
-        [&rows[1][0], &rows[1][1], &rows[1][2]],
-        [&rows[2][0], &rows[2][1], &rows[2][2]],
-    ]);
+    let exact = det3_of_differences([(b, a), (c, a), (d, a)]);
+    let exact = exact.as_slice();
     // the components rise in size and do not overlap: their sum from the
     // small end is the rounded value, and it keeps the sign
     let value: f64 = exact.iter().sum();
-    match sign(&exact) {
+    match sign(exact) {
         Ordering::Equal => 0.0,
         Ordering::Greater => value.max(f64::MIN_POSITIVE),
         Ordering::Less => value.min(-f64::MIN_POSITIVE),
@@ -220,13 +350,7 @@ pub fn orient3d_step(a: Vec3, b: Vec3, c: Vec3, p: Vec3, q: Vec3) -> Ordering {
     if certain {
         return det.total_cmp(&0.0);
     }
-    let rows =
-        [(b, a), (c, a), (q, p)].map(|(x, y)| [diff(x.x, y.x), diff(x.y, y.y), diff(x.z, y.z)]);
-    sign(&det3([
-        [&rows[0][0], &rows[0][1], &rows[0][2]],
-        [&rows[1][0], &rows[1][1], &rows[1][2]],
-        [&rows[2][0], &rows[2][1], &rows[2][2]],
-    ]))
+    sign(det3_of_differences([(b, a), (c, a), (q, p)]).as_slice())
 }
 
 /// Positive when `e` lies strictly inside the circumsphere of the
@@ -521,6 +645,69 @@ mod tests {
             orient3d(a, b, v(2., 0., 0.), v(1e-300, 1., 0.)),
             Ordering::Equal
         );
+    }
+
+    /// Invariant: the orientation predicates' determinants on the stack
+    /// take the steps of the heap expansions: over points on a plane,
+    /// rounded and lifted by last bits, with coordinates of mixed sizes,
+    /// their components equal those of `det3` (and of the heap 2 × 2) bit
+    /// for bit, so the values of `orient3d_value` did not change. A changed
+    /// order of steps fails here, a capacity that is too small panics.
+    #[test]
+    fn the_stack_determinants_are_the_heap_ones_bit_for_bit() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut longest = 0;
+        for k in 0..20_000 {
+            // every coordinate of its own size, so that the differences keep
+            // two components and the products long expansions
+            let point = |next: &mut dyn FnMut() -> f64| {
+                let mut coordinate = || (next() - 0.5) * 10f64.powi((next() * 24.0) as i32 - 12);
+                v(coordinate(), coordinate(), coordinate())
+            };
+            let (a, b, c) = (point(&mut next), point(&mut next), point(&mut next));
+            let (s, t) = (next(), next());
+            let on = a + (b - a) * s + (c - a) * t;
+            let d = match k % 3 {
+                0 => on,
+                1 => v(on.x, on.y, on.z * (1.0 + (k % 7) as f64 * f64::EPSILON)),
+                _ => point(&mut next),
+            };
+            let rows = [b, c, d].map(|p| [diff(p.x, a.x), diff(p.y, a.y), diff(p.z, a.z)]);
+            let heap = det3([
+                [&rows[0][0], &rows[0][1], &rows[0][2]],
+                [&rows[1][0], &rows[1][1], &rows[1][2]],
+                [&rows[2][0], &rows[2][1], &rows[2][2]],
+            ]);
+            let stack = det3_of_differences([(b, a), (c, a), (d, a)]);
+            longest = longest.max(stack.len);
+            let bits = |e: &[f64]| e.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(stack.as_slice()), bits(&heap), "case {k}");
+            let heap2 = add(
+                &mul(&rows[0][0], &rows[1][1]),
+                &neg(&mul(&rows[0][1], &rows[1][0])),
+            );
+            let mut stack2 = Fixed::<18>::of(
+                Fixed::<9>::mul(
+                    diff_fixed(b.x, a.x).as_slice(),
+                    diff_fixed(c.y, a.y).as_slice(),
+                )
+                .as_slice(),
+            );
+            let mut right = Fixed::<9>::mul(
+                diff_fixed(b.y, a.y).as_slice(),
+                diff_fixed(c.x, a.x).as_slice(),
+            );
+            right.negate();
+            stack2.add(right.as_slice());
+            assert_eq!(bits(stack2.as_slice()), bits(&heap2), "2 x 2, case {k}");
+        }
+        assert!(longest > 16, "the cases reach long expansions ({longest})");
     }
 
     /// Keep rule (SW-18). Invariant (MOT-14): the exact value of the

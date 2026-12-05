@@ -23,7 +23,9 @@ around the axis are not shown; they are the O-grid of the pipe template
 The last two entries are about the hand-over between two meshes that share
 no cell (stage KE1, the tool `motion.transfer`); their pictures show a
 field carried from the old mesh to the new one. The last entry builds a
-bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`).
+bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`),
+and the last lets KoflCraft choose the meshes of a cycle from an STL
+(stage KE2b, `"case": "stl"`).
 
 | # | Example | Body and law | Meshes, cells |
 |---|---|---|---|
@@ -32,6 +34,7 @@ bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`).
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
 | 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
+| 144 | [KoflCraft chooses the meshes of a valve cycle](#engine-planner) | valve, harmonic | 7 meshes from the STL, 33,135 to 35,826 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -238,5 +241,43 @@ the hand-over between them. Two meshes of this chamber from `kofl mesh`
 (lift 8 and 7.6 mm, stored at 0 and 180 degrees) hand over at both events
 to 1e-14 (336,460 overlaps each), and the bundle replays; that is a step
 of `python3 tools/checks/motion_weights.py`. Choosing those angles is the
-epoch planner of the next stage.
+epoch planner of the next entry.
+
+---
+
+<a id="engine-planner"></a>
+## 144. KoflCraft chooses the meshes of a valve cycle
+
+<img src="../figures/gallery/motion-engine-planner.png" alt="Top: the valve lift over one cycle, from 8 mm at 0 degrees down to 2 mm at 180 degrees and back. Middle: a bar over the crank angle split into seven numbered epochs of 16 to 108 degrees, with a triangle above each at the angle its mesh was made: the first at 0, the others ahead of the start of their epoch. Bottom: cuts through the valve axis of three of the meshes, made at lift 8, 4.7 and 2.1 mm, each a fresh polyhedral mesh of kofl mesh with three thin wall layers around the valve head and the stem." width="100%">
+
+The same chamber with the flat valve
+([test-fixtures/engine-chamber/flat.stl](../../test-fixtures/engine-chamber/README.md)),
+but no mesh is given: `motion.build` with `"case": "stl"` gets the STL,
+the settings of `kofl mesh` and the valve, and plans the cycle itself.
+From the folder `examples/gallery/motion/engine-planner/`, with
+`flat.stl`, `flat.patches.json` and `settings.json` of the fixture beside
+it:
+
+```
+kofl motion build valve-plan.json valve-plan
+kofl motion check valve-plan
+```
+
+The planner moves the STL to an angle (the valve head rigid, the stem
+stretched along its axis), meshes it with `kofl mesh`, moves the mesh by
+its weights in steps of 2 degrees until a limit breaks, and makes the next
+mesh there. Each mesh is stored ahead of the start of its epoch, by what
+the last mesh lived backwards, so it serves both ways: 7 epochs from 12
+meshes built (5 did not reach back far enough and were built again
+nearer), 7 hand-overs, every one closed to 6e-14. Every epoch ended on
+the non-orthogonality of a face on top of the wall layers at the valve
+rim, raised to the stored mesh (its worst face plus 2 degrees).
+
+Every mesh the planner made, kept or not, is in `valve-plan-plan/` with
+its moved STL and `plan.json` (angle, cells, seconds, the epoch it serves
+and the limit that ended it, or why it was not kept). The build took 15.7
+minutes on four threads in the cloud; the hand-overs (about 75 s each)
+take most of it. Stored at the start of every epoch instead
+(`"placement": "start"`, the classic sequence), the same cycle needs 9
+epochs from 10 meshes in 15.5 minutes: [research/motion-epoch-planner.md](../../research/motion-epoch-planner.md).
 
