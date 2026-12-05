@@ -19,6 +19,7 @@ nothing else. It writes only below target/.
 import json
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -39,17 +40,43 @@ def run(command):
     return done.returncode, done.stdout, done.stderr, time.time() - start
 
 
+def crash_report(since, stem):
+    """The newest macOS crash report of kofl written after `since`, copied beside the logs as `stem`.ips."""
+    folder = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+    if not folder.is_dir():
+        return None
+    for _ in range(20):  # the report is written a few seconds after the crash
+        reports = [p for p in folder.glob("kofl*") if p.stat().st_mtime >= since - 1]
+        if reports:
+            newest = max(reports, key=lambda p: p.stat().st_mtime)
+            kept = WORK / f"{stem}{newest.suffix}"
+            shutil.copyfile(newest, kept)
+            return kept
+        time.sleep(1)
+    return None
+
+
 def step(name, command, judge):
     """Run a command, let `judge(status, stdout, stderr)` say (passed, note), print one line."""
     number = len(results) + 1
     print(f"  ...  {name}", end="\r", flush=True)
+    started = time.time()
     status, out, err, seconds = run(command)
-    log = WORK / f"{number:02d}-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}.log"
+    stem = f"{number:02d}-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}"
+    log = WORK / f"{stem}.log"
     log.write_text("$ " + " ".join(command) + f"\n[exit {status}]\n--- stdout\n{out}\n--- stderr\n{err}\n")
     try:
         passed, note = judge(status, out, err)
     except Exception as problem:  # output that is not what the step expects is a failure, with the reason
         passed, note = False, f"unexpected output ({problem})"
+    if status < 0:  # stopped by a signal: name it, and keep the crash report where macOS wrote one
+        try:
+            signal_name = signal.Signals(-status).name
+        except ValueError:
+            signal_name = f"signal {-status}"
+        report = crash_report(started, stem)
+        passed = False
+        note = f"stopped by {signal_name}" + (f", crash report {report.relative_to(REPO)}" if report else ", no crash report found")
     results.append((name, passed, log))
     mark = "PASS" if passed else "FAIL"
     tail = "" if passed else f"   -> {log.relative_to(REPO)}"
