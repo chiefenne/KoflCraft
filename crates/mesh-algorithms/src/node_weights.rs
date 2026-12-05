@@ -281,11 +281,11 @@ impl Subdivision {
     ) -> Vec<Option<f64>> {
         let mut held = Vec::with_capacity(self.unknowns());
         held.extend_from_slice(fixed);
-        for f in 0..self.faces {
+        for (f, &on_boundary) in self.boundary.iter().enumerate().take(self.faces) {
             let ring = mesh.face(f);
             let values: Option<f64> = ring.iter().map(|&v| fixed[v]).sum();
             held.push(match values {
-                Some(sum) if self.boundary[f] => Some(sum / ring.len() as f64),
+                Some(sum) if on_boundary => Some(sum / ring.len() as f64),
                 _ => None,
             });
         }
