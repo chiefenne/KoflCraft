@@ -24,6 +24,11 @@ pub struct Scaffold {
     /// at a rim vertex never retract, its free wall neighbours give way
     /// ([`front::Front::yield_to`]). Otherwise a rim vertex yields itself.
     pub fixed_rims: bool,
+    /// Boundary tags of sides that are welded to a twin side after the
+    /// build (a rotor-stator interface): a dual cell split into parts keeps,
+    /// in each part, its faces on such a side as one disk, so the weld
+    /// gives one face between two cells.
+    pub weld_sides: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -502,6 +507,7 @@ fn split_reentrant(
     site: usize,
     cell: &Dual,
     wall: &dyn Fn(&[usize; 3]) -> Option<Vec3>,
+    weld: &[usize],
 ) -> Vec<Vec<usize>> {
     let all: Vec<usize> = (0..cell.corners.len()).collect();
     let before = wall_inversions(p, cell, &all, wall);
@@ -533,7 +539,11 @@ fn split_reentrant(
     }
     let mut parts = connected_parts(cell, groups);
     parts.sort();
-    if parts.len() < 2 || !parts.iter().all(|part| manifold(cell, part)) {
+    if parts.len() < 2
+        || !parts
+            .iter()
+            .all(|part| manifold(cell, part) && welded_disks(cell, part, weld))
+    {
         return vec![all];
     }
     let after: usize = parts
@@ -596,7 +606,13 @@ fn manifold(cell: &Dual, part: &[usize]) -> bool {
 /// cell does; the faces between the parts lie on the scaffold faces
 /// through the node, around the plane beyond the edge. Kept only where
 /// every part is a closed manifold shell.
-fn split_shell_edge(p: &[Vec3], site: usize, cell: &Dual, normal: Vec3) -> Vec<Vec<usize>> {
+fn split_shell_edge(
+    p: &[Vec3],
+    site: usize,
+    cell: &Dual,
+    normal: Vec3,
+    weld: &[usize],
+) -> Vec<Vec<usize>> {
     let all: Vec<usize> = (0..cell.corners.len()).collect();
     let mut groups = vec![Vec::new(), Vec::new()];
     for (c, corner) in cell.corners.iter().enumerate() {
@@ -607,10 +623,35 @@ fn split_shell_edge(p: &[Vec3], site: usize, cell: &Dual, normal: Vec3) -> Vec<V
     }
     let mut parts = connected_parts(cell, groups);
     parts.sort();
-    if parts.len() < 2 || !parts.iter().all(|part| manifold(cell, part)) {
+    if parts.len() < 2
+        || !parts
+            .iter()
+            .all(|part| manifold(cell, part) && welded_disks(cell, part, weld))
+    {
         return vec![all];
     }
     parts
+}
+
+/// Whether the faces of the part `group` on each welded side (see
+/// [`Scaffold::weld_sides`]) form one disk: a single loop of boundary
+/// edges, without a pinch.
+fn welded_disks(cell: &Dual, group: &[usize], weld: &[usize]) -> bool {
+    weld.iter().all(|&tag| {
+        let rings: Vec<Vec<usize>> = cell
+            .boundary
+            .iter()
+            .filter(|(_, t, key)| {
+                *t == tag
+                    && group
+                        .iter()
+                        .any(|&c| cell.corners[c].sides.iter().any(|(k, _)| k == key))
+            })
+            .map(|(nodes, _, _)| nodes.to_vec())
+            .collect();
+        let refs: Vec<&Vec<usize>> = rings.iter().collect();
+        super::voronoi_core::one_loop(&refs)
+    })
 }
 
 /// Splits a part that breaks the solver rules (verify::Shell::valid: closed,
@@ -628,6 +669,7 @@ fn split_invalid(
     earlier: &[Vec<usize>],
     split_quads: &HashMap<[usize; 4], usize>,
     limit: Option<f64>,
+    weld: &[usize],
 ) -> Vec<Vec<usize>> {
     let mut parts: Vec<Vec<usize>> = earlier.to_vec();
     // The part as the solver sees it after the hand-off: the faces it shares
@@ -704,6 +746,7 @@ fn split_invalid(
         by_edge
             .values()
             .all(|rings| super::voronoi_core::one_loop(rings))
+            && welded_disks(cell, group, weld)
             && done.iter().all(|other| {
                 let shared: Vec<&Vec<usize>> = group
                     .iter()
@@ -1613,11 +1656,19 @@ fn build_dual_once(
             Some((b - a).cross(c - a) * -1.)
         });
         let first = match shell_normal {
-            Some(n) => split_shell_edge(p, site, cell, n),
-            None => split_reentrant(p, site, cell, &wall),
+            Some(n) => split_shell_edge(p, site, cell, n, &scaffold.weld_sides),
+            None => split_reentrant(p, site, cell, &wall, &scaffold.weld_sides),
         };
         for part in first {
-            let split = split_invalid(p, cell, part, &parts, &split_quads, None);
+            let split = split_invalid(
+                p,
+                cell,
+                part,
+                &parts,
+                &split_quads,
+                None,
+                &scaffold.weld_sides,
+            );
             parts.extend(split);
         }
         if parts.len() > 1 {
@@ -1776,7 +1827,15 @@ fn build_dual_once(
                 })
                 .collect();
             let half = group.iter().map(|&k| cell.corners[k].volume).sum::<f64>() / 2.;
-            let pieces = split_invalid(p, cell, group, &earlier, &split_quads, Some(half));
+            let pieces = split_invalid(
+                p,
+                cell,
+                group,
+                &earlier,
+                &split_quads,
+                Some(half),
+                &scaffold.weld_sides,
+            );
             for (k, piece) in pieces.into_iter().enumerate() {
                 let id = if k == 0 { c } else { front.cells.len() };
                 for &corner in &piece {

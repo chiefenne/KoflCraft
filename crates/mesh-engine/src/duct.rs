@@ -45,6 +45,9 @@ pub struct Partition {
     /// into the finished mesh as walls with two sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<ShellConfig>,
+    /// Rotor and stator cell zones with their interface (MD-01, MD-05).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<crate::zones::ZonesConfig>,
 }
 
 /// The layers of the openings' slabs (see [`Partition::opening_layers`]).
@@ -642,11 +645,27 @@ pub fn generate_with(
     let (surface, patches, mut names) = prepare(data, patch_map, plan)?;
     // the STL's own patches; shells built into the scaffold follow them
     let stl_patches = names.len();
-    let scaffold_shells = !plan.shells.is_empty()
-        && plan
-            .volume_scaffold
-            .as_ref()
-            .is_some_and(|s| matches!(s.core, CoreKind::MedianDual));
+    let median_dual = plan
+        .volume_scaffold
+        .as_ref()
+        .is_some_and(|s| matches!(s.core, CoreKind::MedianDual));
+    let zone_regions = match &plan.zones {
+        Some(z) => {
+            if !median_dual {
+                return Err(invalid(
+                    "zones need the median dual core (mesher.core median_dual)",
+                ));
+            }
+            if !plan.layers_yield.is_empty() {
+                return Err(invalid(
+                    "zones with layers.yield_on in one build are not supported yet",
+                ));
+            }
+            z.regions()?
+        }
+        None => Vec::new(),
+    };
+    let scaffold_shells = (!plan.shells.is_empty() || plan.zones.is_some()) && median_dual;
     if scaffold_shells {
         if !plan.layers_yield.is_empty() {
             return Err(invalid(
@@ -661,6 +680,19 @@ pub fn generate_with(
                     )));
                 }
                 names.push((name, "wall".to_string()));
+            }
+        }
+        if let Some(z) = &plan.zones {
+            for k in 0..z.rotors.len() {
+                let (a, b) = z.side_names(k);
+                for name in [a, b] {
+                    if names.iter().any(|(n, _)| *n == name) {
+                        return Err(invalid(&format!(
+                            "interface patch name {name:?} is already a patch of the STL"
+                        )));
+                    }
+                    names.push((name, "interface".to_string()));
+                }
             }
         }
     }
@@ -807,14 +839,22 @@ pub fn generate_with(
             return Err(invalid("invalid scaffold geometry error limit"));
         }
         let shell_configs: &[ShellConfig] = if scaffold_shells { &plan.shells } else { &[] };
-        let (input, built, hex, shell_surfaces) =
-            load_scaffold(&surface, &patches, spec, steps.iter().sum(), shell_configs)?;
+        let zone_input = plan.zones.as_ref().map(|z| (z, zone_regions.as_slice()));
+        let (input, built, hex, shell_surfaces) = load_scaffold(
+            &surface,
+            &patches,
+            spec,
+            steps.iter().sum(),
+            shell_configs,
+            zone_input,
+        )?;
         lap("scaffold");
         let deviation = wall_deviation(&surface, &patches, &input);
         lap("wall deviation");
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
-        let sides: Vec<(usize, usize)> = (0..shell_surfaces.len())
+        let sides: Vec<(usize, usize)> = (0..shell_surfaces.len()
+            + plan.zones.as_ref().map_or(0, |z| z.rotors.len()))
             .map(|k| {
                 (
                     stl_patches + 1 + 2 * k + duct::SLIP,
@@ -822,7 +862,13 @@ pub fn generate_with(
                 )
             })
             .collect();
-        let (input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
+        let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
+        // the interface sides are welded after the build: each split part
+        // keeps its faces on them as one disk
+        input.weld_sides = sides[shell_surfaces.len()..]
+            .iter()
+            .flat_map(|&(a, b)| [a, b])
+            .collect();
         shell_report = shell_surfaces
             .iter()
             .enumerate()
@@ -1007,6 +1053,19 @@ pub fn generate_with(
     let mut mesh = mesh;
     mesh.patches = names.clone();
     unmark_slip(&mut mesh, names.len());
+    // the cell zones: each side of the interface its zone, the interface
+    // welded into interior faces or kept as two patches
+    let split = match &plan.zones {
+        Some(z) => {
+            let first = stl_patches + 2 * plan.shells.len();
+            let sides: Vec<(usize, usize)> = (0..z.rotors.len())
+                .map(|k| (first + 1 + 2 * k, first + 2 + 2 * k))
+                .collect();
+            Some(crate::zones::split(&mut mesh, z, &zone_regions, &sides)?)
+        }
+        None => None,
+    };
+    lap("zones");
     let shells = if scaffold_shells {
         scaffold_shell_report(&mesh, stl_patches, &shell_report)
     } else {
@@ -1064,6 +1123,7 @@ pub fn generate_with(
         "schema_version": 1,
         "grading": grading,
         "shells": shells,
+        "zones": split.as_ref().map(|s| &s.report),
         "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
         "config_sha256": digest(&(patch_map, plan))?,
@@ -1144,7 +1204,10 @@ pub fn generate_with(
         Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes)),
     ));
     let (handoff, written) = std::thread::scope(|scope| {
-        let handoff = scope.spawn(|| mesh_io::duct::handoff(mesh_ref));
+        let handoff = scope.spawn(|| match &split {
+            Some(s) => mesh_io::duct::handoff_zoned(mesh_ref, Some(&s.cell_zone), s.zones.clone()),
+            None => mesh_io::duct::handoff(mesh_ref),
+        });
         let written = bundle.stream_all(files);
         (handoff.join(), written)
     });
@@ -1274,6 +1337,14 @@ fn opening_slabs(
                 && patches.contains(&(id + duct::SLIP))
         })
         .collect();
+    if plan.zones.is_some() {
+        if openings.is_empty() {
+            return Ok(None);
+        }
+        return Err(invalid(
+            "opening layers with zones in one build are not supported yet; set layers.openings.count to 0",
+        ));
+    }
     let projector = PatchProjector::new(surface, patches);
     let mut skipped = Vec::new();
     if openings.len() < 2 {
@@ -1284,7 +1355,7 @@ fn opening_slabs(
             ));
         }
     }
-    let (scaffold, _, _, _) = load_scaffold(surface, patches, spec, steps.iter().sum(), &[])?;
+    let (scaffold, _, _, _) = load_scaffold(surface, patches, spec, steps.iter().sum(), &[], None)?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
         &scaffold.points,
@@ -1362,7 +1433,8 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
     };
-    let (mut input, built, _, _) = load_scaffold(surface, patches, &spec, steps.iter().sum(), &[])?;
+    let (mut input, built, _, _) =
+        load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None)?;
     // a cut's layer rows were placed by its sweep: the rims keep them
     input.fixed_rims = spec.build.fixed_caps;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
@@ -1741,6 +1813,7 @@ pub fn setup(
     };
     let plan = Partition {
         shells: Vec::new(),
+        zones: None,
         schema_version: 1,
         source_sha256: crate::surface::source_digest(data)?,
         volume_scaffold: Some(ScaffoldConfig {
@@ -2064,7 +2137,7 @@ pub fn cell_count(
     } else {
         plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
     };
-    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[])?;
+    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[], None)?;
     let walls = scaffold
         .boundary
         .iter()
@@ -2124,6 +2197,10 @@ fn load_scaffold(
     spec: &ScaffoldConfig,
     layer_height: f64,
     shells: &[ShellConfig],
+    zones: Option<(
+        &crate::zones::ZonesConfig,
+        &[mesh_algorithms::revolved_surface::RevolvedRegion],
+    )>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -2386,6 +2463,62 @@ fn load_scaffold(
             .map_err(|e| invalid(&format!("shell {:?}: {e}", shells[k].name)))?;
         shell_triangles.extend(m.triangles.into_iter().map(|t| (t, k)));
         shell_stats.push(m.stats);
+    }
+    // each rotor's interface, a surface of revolution at the same spacing,
+    // meeting the wall in the wall's points on its circle (MD-02, MD-21)
+    if let Some((cfg, regions)) = zones {
+        for (k, (rotor, region)) in cfg.rotors.iter().zip(regions).enumerate() {
+            let fail = |e: String| invalid(&format!("rotor zone {:?}: {e}", rotor.name));
+            let mut rims: [Option<Vec<(usize, mesh_core::geometry::Vec3)>>; 2] = [None, None];
+            for (end, r, z) in region.open_ends() {
+                rims[end] = Some(
+                    crate::zones::rim_points(
+                        region,
+                        r,
+                        z,
+                        &wall.vertices,
+                        &wall.triangles,
+                        &wall.group,
+                    )
+                    .map_err(fail)?,
+                );
+            }
+            // the wall's own curvature rule: a chord of a circle of radius
+            // r deviates by h^2 / (8 r), kept below the remesh tolerance
+            let size = |x: mesh_core::geometry::Vec3| {
+                let (r, _, _) = region.frame.cylindrical(x);
+                let chord = (8.0 * r * tolerance).sqrt();
+                rotor.size.unwrap_or_else(|| spacing.at(x)).min(if r > 0.0 {
+                    chord
+                } else {
+                    f64::INFINITY
+                })
+            };
+            let m = mesh_algorithms::revolved_surface::mesh_revolved(
+                region,
+                &size,
+                [rims[0].as_deref(), rims[1].as_deref()],
+                vertices.len(),
+            )
+            .map_err(fail)?;
+            if mesh_algorithms::trace_enabled() {
+                let st = m.stats;
+                eprintln!(
+                    "kofl trace: rotor interface {:?}: {} rings, {} triangles, {}..{} points per ring, edges {:.3e}..{:.3e}, area {:.6e} (exact {:.6e})",
+                    rotor.name,
+                    st.rings,
+                    st.triangles,
+                    st.ring_points[0],
+                    st.ring_points[1],
+                    st.edge_lengths[0],
+                    st.edge_lengths[1],
+                    st.area,
+                    st.exact_area
+                );
+            }
+            vertices.extend(m.vertices);
+            shell_triangles.extend(m.triangles.into_iter().map(|t| (t, shells.len() + k)));
+        }
     }
     let (scaffold, st) = scaffold_build::build_with_shells(
         &vertices,

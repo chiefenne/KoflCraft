@@ -45,6 +45,10 @@ pub struct MeshSettings {
     /// Zero-thickness baffles, plates and fins (SHL-01).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<ShellConfig>,
+    /// Rotor and stator cell zones (MD-01, MD-05): the rotor a volume of
+    /// revolution, the interface built into the mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<crate::zones::ZonesConfig>,
     #[serde(default)]
     pub output: OutputSettings,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -560,6 +564,10 @@ fn resolve_surface(
     for shell in &s.shells {
         partition.add_shell(shell.clone())?;
     }
+    if let Some(z) = &s.zones {
+        z.regions()?;
+        partition.zones = Some(z.clone());
+    }
     let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
     let extra = s.output.extra_files();
@@ -623,6 +631,9 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
     }
     if !s.shells.is_empty() {
         return not_here("shells");
+    }
+    if s.zones.is_some() {
+        return not_here("zones");
     }
     if s.advanced != AdvancedSettings::default() {
         return not_here("advanced");
@@ -708,6 +719,9 @@ fn sweep_fill(
     };
     if !s.shells.is_empty() {
         return refuse("shells");
+    }
+    if s.zones.is_some() {
+        return refuse("zones");
     }
     if !s.layers.none_on.is_empty() {
         return refuse("layers.none_on");
@@ -809,6 +823,7 @@ fn written_out(
             block: None,
         },
         shells: p.shells.clone(),
+        zones: p.zones.clone(),
         output: OutputSettings {
             handoff: Some(handoff),
             paraview: Some(extra.paraview),

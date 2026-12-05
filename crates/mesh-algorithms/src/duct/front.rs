@@ -654,7 +654,11 @@ fn slip_patches(
                 // at its free edges: each side is a plane of its own
                 let back_to_back = facets[f].plane.normal().dot(facets[g].plane.normal())
                     < -1.0 + PORT_NORMAL_SLACK;
-                if back_to_back || patches[f] != patches[g] {
+                // a fold (a rotor interface turning round a corner of its
+                // profile) separates two pieces, each planar or gently
+                // curved, as two planes of one patch meet at an edge
+                let fold = facets[f].plane.normal().dot(facets[g].plane.normal()) < CURVED_SLIP_COS;
+                if back_to_back || fold || patches[f] != patches[g] {
                     continue;
                 }
                 let (x, y) = (root(&mut parent, f), root(&mut parent, g));
