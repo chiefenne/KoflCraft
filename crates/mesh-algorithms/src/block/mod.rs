@@ -17,6 +17,7 @@ pub mod revolved;
 pub mod smooth;
 pub mod templates;
 pub mod tri_center;
+pub mod variational;
 
 use std::collections::{BTreeMap, HashMap};
 
