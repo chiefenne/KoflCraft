@@ -19,7 +19,7 @@ The output directory holds what a solver needs:
 | --- | --- |
 | `foehncraft.vtkhdf` | the mesh for FoehnCraft (`--handoff vtu` writes `foehncraft.vtu` instead) |
 | `report.json` | sizes, cell counts, layer thicknesses, volume and patch areas against the STL |
-| `mesh-evidence.json` | the validation: closed cells, matching faces, no inverted face, digests of every file |
+| `mesh-evidence.json` | the validation: closed cells, matching faces, no inverted face, no tangled cell (two faces of a cell passing through each other), digests of every file |
 | `settings.json` | the settings of this mesh with every choice written out |
 | `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
 

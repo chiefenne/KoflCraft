@@ -800,8 +800,14 @@ fn build_part(
     } else {
         witness
     };
+    // Where the witness stays at the site and the site is a corner of the
+    // part (a part of a split cell that its node mean does not see whole),
+    // the part is still the cone of its other faces over the site, every
+    // corner piece having the site as a corner: the Gmsh export fans it
+    // from that node instead of a new point at the same place.
+    let apex = (witness == p[site] && faces.iter().flatten().any(|&v| v == site)).then_some(site);
     let built = Cell {
-        element: Element::Polyhedron(Box::new(Polyhedron::new(faces, witness, None, part_volume))),
+        element: Element::Polyhedron(Box::new(Polyhedron::new(faces, witness, apex, part_volume))),
         layer: 0,
         region: 0,
     };
