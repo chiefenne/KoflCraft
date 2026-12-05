@@ -1437,12 +1437,15 @@ fn motion_build_from_an_stl_names_its_work_and_refuses_bad_input() {
 /// with its patch map and mesh and `plan.json`, and the bundle replays
 /// with `kofl motion check`. About 10 seconds in a release build, two
 /// minutes in a debug build (two meshes, two polyhedral hand-overs).
+/// The second mesh is stored at 420 degrees: with the tie flips of CORE-10
+/// the coarse cylinder meshes differently, and one stored at 360 reaches only
+/// to 440 degrees.
 #[test]
 fn motion_build_meshes_a_planned_stl_and_checks() {
     let dir = fresh("motion-stl-full");
     piston_plan(
         &dir,
-        r#"{"epochs": [{"rest": 180, "start": 180}, {"rest": 360, "start": 300}]}"#,
+        r#"{"epochs": [{"rest": 180, "start": 180}, {"rest": 420, "start": 300}]}"#,
     );
     let (ok, built) = kofl_in(&dir, &["motion", "build", "plan.json", "p", "--work", "w"]);
     assert!(ok, "{built}");
