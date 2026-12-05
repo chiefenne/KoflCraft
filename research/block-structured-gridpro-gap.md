@@ -195,3 +195,27 @@ ceiling of expert manual blocking, not what any tool does automatically.
 Realistic bar for B2: the automatic proposal gets the topology (port
 sweeps, collars, roof singular points) right and the engineer only
 adjusts it; the remaining distance to the picture is measured, not hidden.
+
+## 9. Engine template with block mapping (card 2026-12-05 16:40 UTC)
+
+The maintainer asked for a template blocking for engines (it may be made
+by hand) with an interactive blocking tool, so that blockings can be
+adapted or extended. This is block mapping as GridPro offers it (G1):
+
+1. **Template** = a saved block topology whose vertices, edges and faces
+   are tied to patch names (ports, valve faces, seats, liner, roof,
+   piston), made once by hand on the engine chamber fixture.
+2. **Mapping** puts it on a new engine STL by those patch names plus a few
+   landmarks (bore axis, valve axes); the B1 smoother lets every corner
+   float onto its entity.
+3. **Adapt and extend** with the `block.*` edit tools (split, add, move,
+   tri/tet pieces); the result can be saved as a new template.
+4. **Interactive tool** = the block editor (R2) on top of the same tools,
+   in the shared egui GUI project; the tool/JSON layer comes first.
+
+Decided: map before automatic blocking. **Order now:** B0 baseline,
+**B1** smoother, **B2** geometry attachment (STL patches, STEP faces),
+**B3** engine template + block mapping, **B4** automatic rough blocking
+(fields + tet/prism void fill + proposal/confirm), **B5** counts from
+sizes, **B6** one topology model, then GPU, nesting and the editor.
+This order replaces the one in section 7.
