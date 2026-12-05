@@ -17,7 +17,7 @@ rename the old one).
 | 136 | [Hand over between two mesh files](#motion-transfer) |
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
 | 140 | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
-| KE2b | [Let KoflCraft choose the meshes of a cycle](#motion-plan) |
+| 144 | [Let KoflCraft choose the meshes of a cycle](#motion-plan) |
 
 ---
 
@@ -256,7 +256,7 @@ kofl motion check valve-chamber
 ---
 
 <a id="motion-plan"></a>
-## KE2b. Let KoflCraft choose the meshes of a cycle
+## 144. Let KoflCraft choose the meshes of a cycle
 
 Give the STL instead of meshes. KoflCraft moves it, meshes it with
 `kofl mesh` where a mesh runs out, and writes the bundle:

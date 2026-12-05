@@ -842,6 +842,6 @@ tests = [
 ]
 commands = [
   "python3 tools/checks/motion_planner.py (one command for a machine check: builds kofl, runs the tests of the feature, plans the engine cylinder and replays its plan, plans the valve cycle of the flat-valve chamber, one PASS or FAIL line per step; --quick leaves out the valve cycle, about 15 minutes)",
-  "kofl motion build CONFIG.json BUNDLE [--work DIR] with case stl (docs/recipes/motion.md, recipe KE2b)",
+  "kofl motion build CONFIG.json BUNDLE [--work DIR] with case stl (docs/recipes/motion.md, recipe 144)",
 ]
 gaps = "Tested on Linux x86_64 only so far. kofl mesh fails on the seat chamber at 13 of 23 valve lifts (fixed in its own thread) and on the flat chamber with size.max 0.005 from 58 degrees of the piston cycle on; the planner steps around single failed angles but not around a range that wide. A hand-over of two meshes of 34,000 polyhedra takes about 75 s on four threads, so a cycle with many events takes long. The march looks at the mesh every plan.step degrees only; the exact inversion life between steps (Smith and Schaefer 2015) is a follow-up. No valve closure (KE3)"

@@ -5,7 +5,7 @@
 The verification grade of every feature (AG-17), how it was checked and what is still missing. A partial result is never presented as success; every tool result also carries a `limitations` list.
 
 - **verified** (9): checked against an exact or independent reference by a named test
-- **partial** (35): works on the named fixtures, with known gaps
+- **partial** (36): works on the named fixtures, with known gaps
 - **unverified** (1): built, not yet checked
 - **open** (0): not built
 
@@ -556,4 +556,4 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `motion_build_from_an_stl_names_its_work_and_refuses_bad_input` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
 - `motion_build_meshes_a_planned_stl_and_checks` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
 - `python3 tools/checks/motion_planner.py (one command for a machine check: builds kofl, runs the tests of the feature, plans the engine cylinder and replays its plan, plans the valve cycle of the flat-valve chamber, one PASS or FAIL line per step; --quick leaves out the valve cycle, about 15 minutes)` (CI)
-- `kofl motion build CONFIG.json BUNDLE [--work DIR] with case stl (docs/recipes/motion.md, recipe KE2b)` (CI)
+- `kofl motion build CONFIG.json BUNDLE [--work DIR] with case stl (docs/recipes/motion.md, recipe 144)` (CI)

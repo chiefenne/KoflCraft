@@ -34,7 +34,7 @@ and the last lets KoflCraft choose the meshes of a cycle from an STL
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
 | 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
-| KE2b | [KoflCraft chooses the meshes of a valve cycle](#engine-planner) | valve, harmonic | 7 meshes from the STL, 33,135 to 35,826 polyhedra |
+| 144 | [KoflCraft chooses the meshes of a valve cycle](#engine-planner) | valve, harmonic | 7 meshes from the STL, 33,135 to 35,826 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -246,7 +246,7 @@ epoch planner of the next entry.
 ---
 
 <a id="engine-planner"></a>
-## KE2b. KoflCraft chooses the meshes of a valve cycle
+## 144. KoflCraft chooses the meshes of a valve cycle
 
 <img src="../figures/gallery/motion-engine-planner.png" alt="Top: the valve lift over one cycle, from 8 mm at 0 degrees down to 2 mm at 180 degrees and back. Middle: a bar over the crank angle split into seven numbered epochs of 16 to 108 degrees, with a triangle above each at the angle its mesh was made: the first at 0, the others ahead of the start of their epoch. Bottom: cuts through the valve axis of three of the meshes, made at lift 8, 4.7 and 2.1 mm, each a fresh polyhedral mesh of kofl mesh with three thin wall layers around the valve head and the stem." width="100%">
 
