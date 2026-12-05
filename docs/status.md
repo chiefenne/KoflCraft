@@ -528,6 +528,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `layered_columns_hand_over_as_in_closed_form` in [crates/mesh-algorithms/src/overlap.rs](../crates/mesh-algorithms/src/overlap.rs)
 - `a_cell_that_is_not_convex_keeps_its_shape` in [crates/mesh-algorithms/src/overlap.rs](../crates/mesh-algorithms/src/overlap.rs)
 - `a_tangled_cell_hands_over_with_negative_pairs` in [crates/mesh-algorithms/src/overlap.rs](../crates/mesh-algorithms/src/overlap.rs)
+- `a_pair_with_pieces_of_both_signs_keeps_its_moment` in [crates/mesh-algorithms/src/overlap.rs](../crates/mesh-algorithms/src/overlap.rs)
 - `a_negative_pair_volume_is_read_from_version_0_3_only` in [crates/mesh-io/src/motion.rs](../crates/mesh-io/src/motion.rs)
 - `the_orientation_value_is_exact_near_zero` in [crates/mesh-algorithms/src/predicates.rs](../crates/mesh-algorithms/src/predicates.rs)
 - `the_stack_determinants_are_the_heap_ones_bit_for_bit` in [crates/mesh-algorithms/src/predicates.rs](../crates/mesh-algorithms/src/predicates.rs)

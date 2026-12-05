@@ -8,9 +8,10 @@ machine.
 It builds kofl, runs the tests of the change, meshes the engine chamber
 with the 45 degree seat (test-fixtures/engine-chamber) at 31 valve lifts
 from 2 to 8 mm and the flat valve of the epoch planner with the coarser
-size, builds the two motion bundles of stage KE2a from chamber meshes
-(one mesh, and two meshes handed over), and meshes the elbow and the
-furnace, which must not change. It prints one line per step: PASS or FAIL
+size, builds the motion bundles of stage KE2a from chamber meshes (one mesh;
+two meshes handed over at lift 8 and 7.6 mm, and at 2.6 and 2.2 mm, where
+the move tangles cells), and meshes the elbow and the furnace, which must
+not change. It prints one line per step: PASS or FAIL
 and the numbers that matter. The whole output of a step is kept in
 target/seat-chamber-check/NN-step.log. The last line says whether every
 step passed; the exit status is 0 only then. Needs Python 3 and cargo,
@@ -191,6 +192,44 @@ def ports(status, out, err):
     return status == 0, "inlet and outlet found" if status == 0 else first_line(err)
 
 
+def pair_meshes(low, high):
+    """Mesh the seat chamber at two lifts (mm) for a hand-over, in one step."""
+    name = f"chamber meshes, lift {high} and {low} mm"
+    print(f"  ...  {name}", end="\r", flush=True)
+    log = log_path(name)
+    start, notes, ok = time.time(), [], True
+    for lift in (high, low):
+        stl, folder = WORK / f"chamber-{lift}.stl", WORK / f"chamber-{lift}"
+        status, _, err, _ = run([sys.executable, str(FIXTURE / "make_chamber.py"), str(stl),
+                                 "--lift", repr(float(lift) / 1000)])
+        if status == 0:
+            status, out, err, _ = run([KOFL, "mesh", str(stl), str(folder), "--settings",
+                                       str(FIXTURE / "settings.json")])
+        if status != 0:
+            ok = False
+            notes.append(f"{lift} mm: {first_line(err)}")
+            continue
+        s = summary(folder)
+        ok &= s["tangled_cells"] == 0
+        notes.append(f"{s['cells']:,} and" if lift == high else f"{s['cells']:,} cells")
+    log.write_text("\n".join(notes) + "\n")
+    return report(name, ok, " ".join(notes), time.time() - start, log)
+
+
+def two_meshes(high, low, amplitude):
+    """The settings of a bundle from the chamber meshes at two lifts."""
+    config = WORK / f"valve-{high}-{low}.json"
+    config.write_text(json.dumps({
+        "case": "mesh",
+        "meshes": [{"mesh": str(WORK / f"chamber-{high}" / "foehncraft.vtkhdf"), "rest": 0},
+                   {"mesh": str(WORK / f"chamber-{low}" / "foehncraft.vtkhdf"), "rest": 180}],
+        "bodies": [{"name": "valve", "patches": ["valve_head"], "sliding_patches": ["valve_stem"],
+                    "axis": [1, 0, 0], "motion": {"kind": "harmonic", "amplitude": amplitude}}],
+        "sliding_patches": ["liner"],
+    }, indent=2))
+    return config
+
+
 def motion_configs():
     """The two bundle settings of the KE2a check (tools/checks/motion_weights.py)."""
     chamber = str(WORK / "chamber" / "foehncraft.vtkhdf")
@@ -217,7 +256,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Seat chamber check (CORE-10). Logs: {WORK.relative_to(REPO)}/. About six minutes after the build.\n")
+    print(f"Seat chamber check (CORE-10). Logs: {WORK.relative_to(REPO)}/. About eight minutes after the build.\n")
     cargo_test = ["cargo", "test", "--release", "--locked"]
     if not step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
         return
@@ -248,6 +287,11 @@ def main():
                  str(FIXTURE / "settings.json")], meshed(WORK / "chamber-76")):
             step("valve bundle from two meshes", [KOFL, "motion", "build", str(two), str(WORK / "valve-two")],
                  handed_over)
+
+    if pair_meshes("2.2", "2.6"):
+        step("valve bundle, 2.6 to 2.2 mm",
+             [KOFL, "motion", "build", str(two_meshes("2.6", "2.2", 0.0004)), str(WORK / "valve-low")],
+             handed_over)
 
     # unchanged meshes; the bands are those of the regression ladder (tests/ladder/ladder.toml), and the
     # furnace's is the same +-5 % around its count of main (16,917)
