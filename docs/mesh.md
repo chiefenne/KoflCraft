@@ -91,7 +91,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32 |
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
-| `mesher.block` | `block`: the grid algorithm, `{"kind": "elliptic", "wall_sliding": true}` (default) or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
+| `mesher.block` | `block`: the grid algorithm, `{"kind": "variational"}` (default), `{"kind": "elliptic", "wall_sliding": true}` or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
@@ -207,18 +207,22 @@ kofl mesh elbow.json mesh                        # foehncraft.vtkhdf and the JSO
 kofl mesh elbow.json mesh-2 --settings mesh/settings.json
 ```
 
-The default grid is elliptic: transfinite interpolation, then smoothing
-with orthogonal grid lines and the first spacing kept at the walls, the
-wall nodes sliding along curved walls (as the [gallery](gallery/block.md)
-grids). `mesher.block` picks another algorithm, for example
+The default grid is variational (maintainer card, 2026-12-05):
+transfinite interpolation, then the fold-free variational smoother, which
+moves every node off the boundary, block corners and edges included,
+toward orthogonal cells with the edge spacing and orthogonal grid lines
+with the first spacing kept at the walls
+([research/block-smoother-benchmark.md](../research/block-smoother-benchmark.md)).
+`mesher.block` picks another algorithm, for example
+`{"mesher": {"block": {"kind": "elliptic", "wall_sliding": true}}}` for
+the elliptic grid of the [gallery](gallery/block.md) or
 `{"mesher": {"block": {"kind": "tfi"}}}` for a quick look. When the
-default elliptic grid cannot be built (a topology with T-junctions,
-smoothing that does not converge, a folded cell), the grid is TFI, the
-result says why (`mesher.why`) and `settings.json` names TFI; an algorithm
-that `mesher.block` names is never replaced. `--paraview`
+default grid cannot be built (a folded cell), the grid is TFI, the result
+says why (`mesher.why`) and `settings.json` names TFI; an algorithm that
+`mesher.block` names is never replaced. `--paraview`
 adds `volume.vtu` and `--gmsh` adds `mesh.msh`. A topology without a wall
-patch has no wall spacing to keep and no wall to slide along: its default
-grid is elliptic without the wall terms, and the result says so.
+patch has no wall spacing to keep: its default grid is variational
+without the wall terms, and the result says so.
 
 The settings of a topology take only `mesher` and `output`. To change the
 cells, edit the topology (`kofl call block.set_count`,

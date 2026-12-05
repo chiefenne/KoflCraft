@@ -46,7 +46,7 @@ reason, when that fails); it writes its plan (plan.svg, plan.json and
 mesher.regions in settings.json) beside the mesh, and `--plan` writes
 only the plan. A block topology (`block.template` writes one) as the
 geometry is meshed by the block mesher (mesher.block: the grid
-algorithm, elliptic with wall sliding by default); its cell counts and
+algorithm, the variational smoother by default); its cell counts and
 patches are set in the topology with the `block.*` tools.
 `inspect`, `generate`, `check`, `report` and `export` are the M1 box
 reference of the acceptance run.
