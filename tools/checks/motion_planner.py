@@ -191,8 +191,9 @@ def main():
         step("planner tests", cargo_test + ["-p", "mesh-engine", "--test", "motion_plan"], tests(5))
         step("all bundle tests", cargo_test + ["-p", "mesh-engine", "--test", "motion"], tests(15))
         step("motion unit tests", cargo_test + ["-p", "mesh-engine", "--lib", "--", "motion"], tests(7))
-        step("overlap and transfer file tests",
-             cargo_test + ["-p", "mesh-algorithms", "-p", "mesh-io", "--lib", "--", "overlap", "motion"], tests(14))
+        step("overlap, predicate and transfer file tests",
+             cargo_test + ["-p", "mesh-algorithms", "-p", "mesh-io", "--lib", "--", "overlap", "motion", "predicates"],
+             tests(23))
         step("tool registry tests", cargo_test + ["-p", "mesh-tools"], tests(7))
         step("command line tests", cargo_test + ["-p", "mesh-cli", "--test", "kofl", "--", "motion", "tools_md"],
              tests(5))
