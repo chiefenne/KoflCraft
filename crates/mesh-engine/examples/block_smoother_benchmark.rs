@@ -20,7 +20,9 @@ use mesh_algorithms::block::attach::{AttachOptions, attach};
 use mesh_algorithms::block::grid::{BlockGrid, boundary_faces, fine_faces};
 use mesh_algorithms::block::quality3d::measure;
 use mesh_algorithms::block::variational::wall_angles;
-use mesh_engine::block::{TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall, template};
+use mesh_engine::block::{
+    SurfaceShape, TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall, template,
+};
 use mesh_io::handoff::PatchRole;
 use serde_json::{Value, json};
 
@@ -37,8 +39,24 @@ fn from_template(config: &str) -> TopologyFile {
 
 fn from_file(path: &str) -> TopologyFile {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
-    let text = std::fs::read_to_string(format!("{root}{path}")).expect("topology file");
-    serde_json::from_str(&text).expect("topology json")
+    let full = format!("{root}{path}");
+    let text = std::fs::read_to_string(&full).expect("topology file");
+    let mut file: TopologyFile = serde_json::from_str(&text).expect("topology json");
+    // STL surfaces, relative to the topology's folder
+    let dir = std::path::Path::new(&full).parent().expect("folder");
+    let mut stls: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for s in &file.surfaces {
+        if let SurfaceShape::Stl { file: name, .. } = &s.shape {
+            stls.insert(
+                name.clone(),
+                std::fs::read(dir.join(name)).expect("stl file"),
+            );
+        }
+    }
+    if !stls.is_empty() {
+        file.load_meshes(&stls).expect("stl surfaces");
+    }
+    file
 }
 
 fn cases() -> Vec<Case> {
@@ -115,6 +133,11 @@ fn cases() -> Vec<Case> {
             name: "cylinder_duct",
             what: "cylinder in a duct, O-ring + H (2D)",
             file: from_file("test-fixtures/block-bench/cylinder_duct.json"),
+        },
+        Case {
+            name: "pent_roof",
+            what: "chamber under an STL pent roof, bowed ridge crease (3D)",
+            file: from_file("test-fixtures/block-bench/pent_roof.json"),
         },
     ]
 }

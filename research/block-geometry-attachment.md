@@ -219,11 +219,76 @@ the analytic cylinder; wall nodes 1e-6 off the true radius where the
 facet sag is 6e-4, because the Phong surface of a regular polygon prism
 is the circle to second order.
 
-## 6. Next
+## 6. Part 3: feature curves (2026-12-06)
 
-- STEP faces as entities, feature curves from dihedral angles and STEP
-  edges as curve entities (then creases inside a patch slide too), and
-  the deviation from the input reported per patch (BS-07).
+A crease inside one surface (the ridge of a pent roof, a chamfer, the
+closed trailing edge of a wing) held its nodes in parts 1 and 2. Part 3
+makes it an entity of its own, a curve.
+
+- Detection. An edge of a surface's triangles (STL facets, or the
+  triangles of a curved piece of the grid) is a feature edge when its two
+  triangles meet at more than 30° (the angle at which the Phong surface
+  already keeps a normal per side), or when more than two share it.
+  Feature edges are chained through the vertices with two of them; a
+  vertex with one or three and more, or where the chain turns by more
+  than 30°, ends it; a chain that returns to its start is closed (dihedral
+  feature edges as in Hubeli and Gross, *Multiresolution feature
+  extraction for unstructured meshes*, IEEE Visualization 2001).
+- Shape. Between the chain's vertices the curve is a cubic with the
+  tangents of the circles through three neighbouring vertices and handles
+  of (2/3) L tan(θ/4) / sin(θ/2), the standard cubic of a circular arc, so
+  a circular crease is followed to fourth order: a quarter circle through
+  6 points is within 1e-6 of its radius where the chords are 1.2e-2 off.
+  This is the curve counterpart of the Phong surfaces (second order on
+  arcs).
+- Nodes. A grid node is on a crease when two of its wall quads on one
+  surface meet at more than 30°; it slides along the nearest feature curve
+  of that surface when its two crease edges run straight through it, the
+  curve runs along them within twice its longest wall edge, and the
+  closest point is not an end of the curve. Its constraint is the curve:
+  the closest point is its projection, the curve tangent its one freedom
+  (the variational solver's `Line` freedom, two normals whose cross
+  product is the tangent). A corner of creases, the end of a crease, a
+  crease that meets another entity (a symmetry plane) and a grid crease
+  with no feature curve near it hold, as before.
+- Edges. A straight block edge whose boundary faces all lie on one STL
+  surface is put on the feature curve that passes through both its
+  vertices (within the check tolerance; the way round whose midpoint is
+  nearest the chord's, at most three chords long), its nodes spaced by the
+  curve's arc length with the edge's law; otherwise its nodes are
+  projected onto the smooth surface. So TFI starts on the STL and the
+  smoother does not have to pull a whole edge onto it. Edges with an
+  explicit arc or spline keep it.
+- Report. `kofl mesh` writes `surface_deviation` per surface: for an STL
+  the largest and mean distance of the grid's nodes on it from the facets
+  as read and from the smooth surface (largest also per bounding-box
+  diagonal), for a cylinder or torus the largest and mean distance. The
+  variational report counts `on_creases` and `held_on_creases`.
+
+Result. Bench case `pent_roof` (test-fixtures/block-bench, a chamber under
+an STL pent roof whose ridge bows 0.08 above the straight block edge
+between its ends; 2 blocks, 15,360 cells):
+
+| | main TFI | main variational | part 3 TFI | part 3 variational |
+|---|---:|---:|---:|---:|
+| max non-orthogonality ° | 30.0 | 27.5 | 30.2 | 18.1 |
+| min scaled Jacobian | 0.865 | 0.617 | 0.859 | 0.865 |
+| wall off / first spacing | 8.65 | 10.1 | 0.001 | 0.003 |
+| time s | 0.03 | 6.8 | 0.03 | 4.1 |
+
+23 ridge nodes slide, 2 (the ridge's ends on the end walls) hold. The
+nine other bench cases give the same numbers as main; square-to-round
+goes from 31.1° to 31.2° (wall off 0.034 → 0.042 first spacings, 42 →
+51 s): its corner creases fade into the round section, and 96 nodes on
+them slide now. The unit test (`crease_nodes_slide_along_the_ridge`, 10 ×
+16 × 8 cells per block) reads main 23.8°, part 3 12.8°, ridge on the roof
+to 1e-6.
+
+## 7. Next
+
+- STEP faces and STEP edges as entities, on the route the maintainer picks
+  (card of 2026-12-06: exact CAD surfaces through a STEP reader, STEP
+  tessellated onto the Phong path, or STL export from CAD).
 - The 4-valve pent-roof head fixture on STL patches (B3 flagship).
 - Coarse-to-fine schedule and a growth term (B1 leftovers); fine faces for
   topologies with T-junctions.

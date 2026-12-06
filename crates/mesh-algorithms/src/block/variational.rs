@@ -135,6 +135,10 @@ pub struct Variational {
     pub curved_pieces: usize,
     /// Curved pieces that slid on fine faces.
     pub fine_pieces: usize,
+    /// Nodes on creases inside curved walls that slide along their
+    /// feature curves, and those that stay (corners and ends of creases).
+    pub crease_nodes: usize,
+    pub crease_held: usize,
     pub wall_lines: usize,
     pub threads: usize,
 }
@@ -858,6 +862,8 @@ pub fn smooth_variational(
         curved_nodes,
         curved_pieces: att.mesh_pieces,
         fine_pieces: att.fine_pieces,
+        crease_nodes: att.crease_nodes,
+        crease_held: att.crease_held,
         wall_lines: wall_count,
         threads,
     })

@@ -26,7 +26,12 @@
 //! order on circular arcs). That curves the
 //! flat facets into a surface that follows the normals, so a node sliding
 //! between the TFI nodes stays on the curved wall to third order, not on
-//! the chords. The same structure takes STL or STEP face triangles later.
+//! the chords. The same structure takes STL facets (part 2).
+//!
+//! **Creases.** A sharp crease inside one piece or STL surface (a pent
+//! roof's ridge, a closed trailing edge) is a feature curve
+//! ([`super::feature`]): a node on it slides along the curve (constraint
+//! [`Entity::Curve`]); corners and ends of creases hold.
 //!
 //! **Smooth seams.** Two entities that meet tangentially at a node (the
 //! seam between an elbow's straight cylinder and its torus) cannot be
@@ -45,6 +50,7 @@ use std::collections::HashMap;
 use mesh_core::block::Surface;
 use mesh_core::geometry::Vec3;
 
+use super::feature::{FeatureCurve, feature_chains};
 use super::grid::{BlockGrid, FineFace, boundary_faces};
 
 /// Neighbouring boundary quads that meet at a larger angle start a new
@@ -76,6 +82,9 @@ pub enum Entity {
     Analytic(Surface),
     /// A curved piece: index into [`Attachment::surfaces`].
     Mesh(usize),
+    /// A feature curve (a crease inside a curved piece or an STL patch):
+    /// index into [`Attachment::curves`]. Nodes on it slide along it.
+    Curve(usize),
 }
 
 /// A smooth triangle surface: flat triangles curved by Phong
@@ -288,6 +297,18 @@ impl TriSurface {
         Some((p - (v[0] * w[0] + v[1] * w[1] + v[2] * w[2])).length())
     }
 
+    /// The feature curves of the triangles: their creases sharper than
+    /// `sharp_deg`, chained between corners ([`feature_chains`]).
+    pub fn feature_curves(&self, sharp_deg: f64) -> Vec<FeatureCurve> {
+        feature_chains(&self.vertices, &self.triangles, sharp_deg)
+            .into_iter()
+            .filter_map(|(chain, closed)| {
+                let pts: Vec<Vec3> = chain.iter().map(|&v| self.vertices[v]).collect();
+                FeatureCurve::new(&pts, closed)
+            })
+            .collect()
+    }
+
     /// The Phong point and the interpolated unit normal at the closest
     /// point of the flat triangles to `p`.
     pub fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
@@ -321,8 +342,15 @@ pub struct Attachment {
     pub plane_pieces: usize,
     /// Nodes held on a smooth seam between two entities.
     pub seam_nodes: usize,
-    /// Nodes on a sharp crease inside a curved piece (they stay).
+    /// Nodes on a sharp crease inside a curved piece or STL patch that
+    /// slide along its feature curve.
     pub crease_nodes: usize,
+    /// Nodes on a crease that stay: a corner of creases, the end of a
+    /// crease, a crease that meets another entity, or a crease of the
+    /// grid without a feature curve of the surface near it.
+    pub crease_held: usize,
+    /// The feature curves nodes slide along ([`Entity::Curve`]).
+    pub curves: Vec<FeatureCurve>,
     /// Curved pieces that slide on fine faces (the others on the grid's
     /// own boundary quads).
     pub fine_pieces: usize,
@@ -364,6 +392,9 @@ impl Attachment {
                 let (q, n) = self.surfaces[*s].closest(p)?;
                 Some(((p - q).dot(n), n))
             }
+            // a curve is not the zero set of one distance: nodes on it are
+            // projected by its closest point ([`Self::project_with_normals`])
+            Entity::Curve(_) => None,
         }
     }
 
@@ -374,11 +405,29 @@ impl Attachment {
             Entity::Plane { point, normal } => Some((p - *point).dot(*normal).abs()),
             Entity::Analytic(s) => Some((p - s.project(p)).length()),
             Entity::Mesh(s) => self.surfaces[*s].closest(p).map(|(q, _)| (p - q).length()),
+            Entity::Curve(c) => self.curves[*c].closest(p).map(|q| (p - q.point).length()),
+        }
+    }
+
+    /// The feature curve node `v` slides along, if it is on one.
+    fn curve_of(&self, v: usize) -> Option<&FeatureCurve> {
+        match self.constraints[v].as_slice() {
+            [e] => match self.entities[*e] {
+                Entity::Curve(c) => self.curves.get(c),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
     /// The normals of a node's entities at `p`.
     pub fn normals(&self, v: usize, p: Vec3) -> Vec<Vec3> {
+        if let Some(c) = self.curve_of(v) {
+            return c.closest(p).map_or(Vec::new(), |q| {
+                let (a, b) = perpendiculars(q.tangent);
+                vec![a, b]
+            });
+        }
         self.constraints[v]
             .iter()
             .filter_map(|&e| self.distance(e, p).map(|(_, n)| n))
@@ -401,6 +450,17 @@ impl Attachment {
         mut p: Vec3,
         scale: f64,
     ) -> (Vec3, [Vec3; 2], usize) {
+        if let Some(c) = self.curve_of(v) {
+            // the closest point of the curve; its two normals give the
+            // tangent as their cross product
+            return match c.closest(p) {
+                Some(q) => {
+                    let (a, b) = perpendiculars(q.tangent);
+                    (q.point, [a, b], 2)
+                }
+                None => (p, [Vec3::ZERO; 2], 0),
+            };
+        }
         let cons = &self.constraints[v];
         let tol = 1e-13 * scale.max(f64::MIN_POSITIVE);
         let plane = |e: usize| match self.entities[e] {
@@ -493,6 +553,18 @@ impl Attachment {
     pub fn tangent(&self, v: usize, p: Vec3, g: Vec3) -> Vec3 {
         Self::tangent_of(&self.normals(v, p), g)
     }
+}
+
+/// Two unit vectors normal to `t` and to each other, with `a × b` along
+/// `t`.
+fn perpendiculars(t: Vec3) -> (Vec3, Vec3) {
+    let s = if t.x.abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let a = unit(s - t * s.dot(t)).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+    (a, t.cross(a))
 }
 
 /// Which boundary nodes may move.
@@ -784,6 +856,90 @@ fn on_crease(grid: &BlockGrid, quads: &[usize]) -> bool {
     ns.iter().any(|a| ns.iter().any(|b| a.dot(*b) < sharp))
 }
 
+/// The feature curves of the curved surfaces, found when a node first
+/// needs them, and the entity of each curve once a node is on it.
+#[derive(Default)]
+struct CurveCache {
+    /// surface -> its curves (indices into `Attachment::curves`)
+    of_surface: HashMap<usize, Vec<usize>>,
+    /// curve -> its entity
+    entity: HashMap<usize, usize>,
+}
+
+/// The entity of the feature curve that node `v` on a crease of surface
+/// `s` lies on (its quads on the surface: `qs`), or `None` when the node
+/// must stay: the grid's crease does not run straight through the node
+/// (two crease edges, opposite within `SHARP_DEG`), or no feature curve of
+/// the surface runs along it within twice the node's longest quad edge,
+/// or the closest point is the end of a curve.
+fn crease_curve(
+    grid: &BlockGrid,
+    att: &mut Attachment,
+    cache: &mut CurveCache,
+    v: usize,
+    s: usize,
+    qs: &[usize],
+) -> Option<usize> {
+    let x = &grid.points;
+    let sharp = SHARP_DEG.to_radians().cos();
+    let normal = |b: usize| {
+        let q = grid.boundary[b].0;
+        unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
+    };
+    // the quads at each edge from v, and the longest edge
+    let mut at_edge: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut reach = 0.0f64;
+    for &b in qs {
+        let q = grid.boundary[b].0;
+        let k = q.iter().position(|&w| w == v)?;
+        for w in [q[(k + 1) % 4], q[(k + 3) % 4]] {
+            at_edge.entry(w).or_default().push(b);
+            reach = reach.max((x[w] - x[v]).length());
+        }
+    }
+    let mut dirs: Vec<Vec3> = Vec::new();
+    let mut ws: Vec<&usize> = at_edge.keys().collect();
+    ws.sort_unstable();
+    for w in ws {
+        if let [a, b] = at_edge[w].as_slice()
+            && let (Some(m), Some(n)) = (normal(*a), normal(*b))
+            && m.dot(n) < sharp
+        {
+            dirs.push(unit(x[*w] - x[v])?);
+        }
+    }
+    let [d1, d2] = dirs.as_slice() else {
+        return None;
+    };
+    if d1.dot(*d2) > -sharp {
+        return None;
+    }
+    if let std::collections::hash_map::Entry::Vacant(slot) = cache.of_surface.entry(s) {
+        let found = att.surfaces[s].feature_curves(SHARP_DEG);
+        let first = att.curves.len();
+        att.curves.extend(found);
+        slot.insert((first..att.curves.len()).collect());
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for &c in &cache.of_surface[&s] {
+        let Some(q) = att.curves[c].closest(x[v]) else {
+            continue;
+        };
+        let d = (q.point - x[v]).length();
+        if q.at_end || d > 2.0 * reach || q.tangent.dot(*d1).abs() < sharp {
+            continue;
+        }
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((c, d));
+        }
+    }
+    let (c, _) = best?;
+    Some(*cache.entity.entry(c).or_insert_with(|| {
+        att.entities.push(Entity::Curve(c));
+        att.entities.len() - 1
+    }))
+}
+
 /// The entities of the boundary and the constraints of every node.
 pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
     let x = &grid.points;
@@ -895,6 +1051,7 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
         }
     }
     let sharp = SHARP_DEG.to_radians().cos();
+    let mut curves = CurveCache::default();
     for v in 0..n {
         if node_quads[v].is_empty() {
             continue;
@@ -913,21 +1070,37 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                 ents.push(e);
             }
         }
-        // a node on a crease inside a curved piece (a closed trailing
-        // edge) stays: the crease is not an entity of its own yet
-        let crease = ents.iter().any(|&e| {
-            matches!(att.entities[e], Entity::Mesh(_)) && {
-                let qs: Vec<usize> = node_quads[v]
-                    .iter()
-                    .copied()
-                    .filter(|&b| quad_entity[b] == Some(e))
-                    .collect();
-                on_crease(grid, &qs)
-            }
+        // a node on a crease inside a curved piece or STL patch slides
+        // along the surface's feature curve there; it stays at a corner
+        // of creases, where the crease meets another entity, or where the
+        // surface has no feature curve near it
+        let crease = ents.iter().copied().find_map(|e| {
+            let Entity::Mesh(s) = att.entities[e] else {
+                return None;
+            };
+            let qs: Vec<usize> = node_quads[v]
+                .iter()
+                .copied()
+                .filter(|&b| quad_entity[b] == Some(e))
+                .collect();
+            on_crease(grid, &qs).then_some((s, qs))
         });
-        if crease {
-            att.fixed[v] = true;
-            att.crease_nodes += 1;
+        if let Some((s, qs)) = crease {
+            let curve = if ents.len() == 1 {
+                crease_curve(grid, &mut att, &mut curves, v, s, &qs)
+            } else {
+                None
+            };
+            match curve {
+                Some(e) => {
+                    att.constraints[v] = vec![e];
+                    att.crease_nodes += 1;
+                }
+                None => {
+                    att.fixed[v] = true;
+                    att.crease_held += 1;
+                }
+            }
             continue;
         }
         // merge entities that meet tangentially at the node: the node

@@ -1,6 +1,6 @@
 """Block topologies of the B0/B1 smoother benchmark that no template makes.
 
-Writes three `koflcraft.block-topology` files next to this script:
+Writes four `koflcraft.block-topology` files next to this script:
 
 - `cylinder_duct.json`: a cylinder of diameter 1 between two duct walls
   (2D, one cell in span), an O-ring of four blocks around the cylinder
@@ -12,6 +12,9 @@ Writes three `koflcraft.block-topology` files next to this script:
   branch) is wrapped by ring blocks out to the walls; the rings of the
   main pipe and of the branch meet on the intersection curve of the two
   cylinders (29 blocks).
+- `pent_roof.json` + `pent_roof.stl`: a chamber under a pent roof whose
+  ridge (a crease inside the one roof patch of the STL) bows 0.08 above
+  the straight block edge between its ends (2 blocks).
 
 Run: python3 test-fixtures/block-bench/make_cases.py
 Provenance (LIC-10): written for KoflCraft by its contributors, MIT like
@@ -411,7 +414,68 @@ def tee():
     t.write(os.path.join(HERE, "tee.json"), {"branch_outlet": "outlet"})
 
 
+# ---------------------------------------------------------------- pent roof
+def pent_roof():
+    """A chamber under a pent roof whose ridge bows up: the roof
+    z = h + (1 - |x - 1|)(s + a sin(pi y)) over [0, 2] x [0, 1] is an STL
+    (pent_roof.stl, binary, all facets); the ridge along x = 1 is a crease
+    inside that one patch, 0.08 above the straight block edge between the
+    ridge's end vertices in the middle. Two blocks, x = 0..1 and 1..2."""
+    import struct
+
+    h, s, a = 0.6, 0.5, 0.08
+    nx, ny = 16, 48
+
+    def z(x, y):
+        return h + (1.0 - abs(x - 1.0)) * (s + a * math.sin(math.pi * y))
+
+    tris = []
+    p = lambda i, j: (i / nx, j / ny, z(i / nx, j / ny))
+    for j in range(ny):
+        for i in range(2 * nx):
+            tris.append((p(i, j), p(i + 1, j), p(i + 1, j + 1)))
+            tris.append((p(i, j), p(i + 1, j + 1), p(i, j + 1)))
+    with open(os.path.join(HERE, "pent_roof.stl"), "wb") as f:
+        f.write(b"roof".ljust(80, b" "))
+        f.write(struct.pack("<I", len(tris)))
+        for t3 in tris:
+            f.write(struct.pack("<3f", 0.0, 0.0, 0.0))
+            for v in t3:
+                f.write(struct.pack("<3f", *v))
+            f.write(struct.pack("<H", 0))
+
+    t = Topology()
+    for name, q in [("a0", [0, 0, 0]), ("a1", [1, 0, 0]), ("a2", [1, 1, 0]), ("a3", [0, 1, 0]),
+                    ("b0", [0, 0, h]), ("b1", [1, 0, h + s]), ("b2", [1, 1, h + s]),
+                    ("b3", [0, 1, h]), ("a4", [2, 0, 0]), ("a5", [2, 1, 0]),
+                    ("b4", [2, 0, h]), ("b5", [2, 1, h])]:
+        t.v(name, q)
+    NX, NY, NZ = 20, 24, 16
+
+    def count(u, w):
+        if u[0] != w[0]:
+            return NZ
+        k = sorted([int(u[1]), int(w[1])])
+        return NY if k in ([0, 3], [1, 2], [4, 5]) else NX
+
+    t.block(["a0", "a1", "a2", "a3"], ["b0", "b1", "b2", "b3"], count)
+    t.block(["a1", "a4", "a5", "a2"], ["b1", "b4", "b5", "b2"], count)
+    for lo, hi in [("a0", "b0"), ("a1", "b1"), ("a2", "b2"), ("a3", "b3"),
+                   ("a4", "b4"), ("a5", "b5")]:
+        t.edge(lo, hi, dist={"law": "geometric", "last": 0.008})
+    t.surfaces["roof"] = ({"kind": "stl", "file": "pent_roof.stl", "patches": []}, [])
+    for f in [["b0", "b1", "b2", "b3"], ["b1", "b4", "b5", "b2"]]:
+        t.face("wall_roof", f)
+        t.surface_face("roof", f)
+    for f in [["a0", "a1", "a2", "a3"], ["a1", "a4", "a5", "a2"], ["a0", "a3", "b3", "b0"],
+              ["a4", "a5", "b5", "b4"], ["a0", "a1", "b1", "b0"], ["a1", "a4", "b4", "b1"],
+              ["a3", "a2", "b2", "b3"], ["a2", "a5", "b5", "b2"]]:
+        t.face("walls", f)
+    t.write(os.path.join(HERE, "pent_roof.json"), {})
+
+
 if __name__ == "__main__":
     cylinder_duct()
     square_to_round()
     tee()
+    pent_roof()

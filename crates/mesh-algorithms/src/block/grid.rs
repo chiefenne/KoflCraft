@@ -21,11 +21,12 @@
 
 use std::collections::HashMap;
 
-use mesh_core::block::{BLOCK_FACES, BlockTopology, Surface, corner_slot, face_key};
+use mesh_core::block::{BLOCK_FACES, BlockTopology, Curve, Surface, corner_slot, face_key};
 use mesh_core::geometry::Vec3;
 
 use super::attach::{SHARP_DEG, TriSurface, smooth_triangles};
 use super::distribution::{Evaluator, fractions};
+use super::feature::FeatureCurve;
 use super::{
     Checked, DEFAULT_EDGE, Issue, check, corner_edges, edge_key, edge_slots, face_vertices,
 };
@@ -50,7 +51,21 @@ pub struct EdgeReport {
     pub last_spacing: f64,
     /// Largest ratio of neighbouring cell lengths along the edge, ≥ 1.
     pub max_growth: f64,
+    /// How a straight edge on an STL surface was put on it.
+    pub follows: Option<EdgeFollows>,
 }
+
+/// How a straight block edge whose boundary faces all lie on one STL
+/// surface is put on it (B2 part 3, BS-07): along the feature curve both
+/// its vertices lie on (a crease), else projected onto the smooth surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeFollows {
+    FeatureCurve,
+    Surface,
+}
+
+/// Samples per curve segment of the path an edge's nodes are spaced on.
+const PATH_SAMPLES: usize = 32;
 
 /// Per block quality (BS-13).
 #[derive(Clone, Debug, PartialEq)]
@@ -113,9 +128,91 @@ struct Builder<'a> {
     edges: HashMap<(usize, usize), Vec<usize>>,
     faces: HashMap<[usize; 4], StoredFace>,
     reports: Vec<EdgeReport>,
+    /// The smooth surfaces of the topology's meshes, the distance a
+    /// vertex may be off each, and the straight edges whose boundary
+    /// faces all lie on one of them.
+    meshes: &'a [TriSurface],
+    mesh_tolerance: Vec<f64>,
+    on_mesh: HashMap<(usize, usize), usize>,
+    /// The feature curves of each mesh, found on first use.
+    curves: HashMap<usize, Vec<FeatureCurve>>,
 }
 
 impl Builder<'_> {
+    /// The feature curve of mesh `m` that joins vertices `from` and `to`
+    /// (both within the mesh tolerance of it), and the path between them
+    /// along it: the way round whose midpoint is nearest the chord's,
+    /// within three quarters of the chord, and at most three chords long.
+    fn feature_path(&mut self, m: usize, from: usize, to: usize) -> Option<(usize, Vec<Vec3>)> {
+        let meshes = self.meshes;
+        let curves = self
+            .curves
+            .entry(m)
+            .or_insert_with(|| meshes[m].feature_curves(SHARP_DEG));
+        let (a, b) = (self.t.vertices[from], self.t.vertices[to]);
+        let tol = self.mesh_tolerance[m];
+        let chord = (b - a).length();
+        let mid = (a + b) * 0.5;
+        let mut best: Option<(usize, Vec<Vec3>, f64)> = None;
+        for (c, curve) in curves.iter().enumerate() {
+            let (Some((ua, da)), Some((ub, db))) = (curve.locate(a), curve.locate(b)) else {
+                continue;
+            };
+            if da > tol || db > tol || (ua - ub).abs() < 1e-9 {
+                continue;
+            }
+            let ways: &[bool] = if curve.closed {
+                &[true, false]
+            } else {
+                &[ub > ua]
+            };
+            for &forward in ways {
+                let path = curve.path(ua, ub, forward, PATH_SAMPLES);
+                let (len, at_half) = half_way(&path);
+                let off = (at_half - mid).length();
+                if off > 0.75 * chord || len > 3.0 * chord {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|b| off < b.2) {
+                    best = Some((c, path, off));
+                }
+            }
+        }
+        best.map(|(c, path, _)| (c, path))
+    }
+
+    /// The interior nodes of an edge of `n` cells along a path, spaced by
+    /// its arc length with the law, and the path's length.
+    fn on_path(
+        &self,
+        path: &[Vec3],
+        law: mesh_core::block::Distribution,
+        n: usize,
+    ) -> Result<(Vec<Vec3>, f64), String> {
+        let mut acc = vec![0.0; path.len()];
+        for k in 1..path.len() {
+            acc[k] = acc[k - 1] + (path[k] - path[k - 1]).length();
+        }
+        let total = acc[path.len() - 1];
+        let s = fractions(law, n, total)?;
+        let mut k = 1;
+        let mut out = Vec::with_capacity(n.saturating_sub(1));
+        for &f in &s[1..n] {
+            let target = f * total;
+            while k + 1 < path.len() && acc[k] < target {
+                k += 1;
+            }
+            let span = acc[k] - acc[k - 1];
+            let w = if span > 0.0 {
+                ((target - acc[k - 1]) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            out.push(path[k - 1] + (path[k] - path[k - 1]) * w);
+        }
+        Ok((out, total))
+    }
+
     /// Node ids from `a` to `b` along the edge, built on first use. An edge
     /// through T-junctions joins the nodes of its pieces; a cut inside a
     /// coarse face has its nodes from that face.
@@ -159,12 +256,41 @@ impl Builder<'_> {
                 None => (key.0, key.1, DEFAULT_EDGE.0, DEFAULT_EDGE.1),
             };
             let ev = Evaluator::new(self.t.vertices[from], self.t.vertices[to], &curve)?;
-            let s = fractions(law, n, ev.length())?;
+            let along = match curve {
+                Curve::Line => self.on_mesh.get(&key).copied(),
+                _ => None,
+            };
+            let feature = along.and_then(|m| self.feature_path(m, from, to));
+            let (interior, length, follows) = match feature {
+                Some((c, path)) => {
+                    let (pts, length) = self.on_path(&path, law, n)?;
+                    let curve = &self.curves[&along.unwrap_or(0)][c];
+                    let pts = pts
+                        .into_iter()
+                        .map(|p| curve.closest(p).map_or(p, |q| q.point))
+                        .collect();
+                    (pts, length, Some(EdgeFollows::FeatureCurve))
+                }
+                None => {
+                    let s = fractions(law, n, ev.length())?;
+                    let mut pts: Vec<Vec3> = s[1..n].iter().map(|&f| ev.at(f)).collect();
+                    let mut follows = None;
+                    if let Some(m) = along {
+                        for p in &mut pts {
+                            if let Some((q, _)) = self.meshes[m].closest(*p) {
+                                *p = q;
+                            }
+                        }
+                        follows = Some(EdgeFollows::Surface);
+                    }
+                    (pts, ev.length(), follows)
+                }
+            };
             let mut ids = Vec::with_capacity(n + 1);
             ids.push(from);
-            for &f in &s[1..n] {
+            for p in interior {
                 ids.push(self.points.len());
-                self.points.push(ev.at(f));
+                self.points.push(p);
             }
             ids.push(to);
             let lengths: Vec<f64> = ids
@@ -178,10 +304,11 @@ impl Builder<'_> {
             self.reports.push(EdgeReport {
                 vertices: [from, to],
                 cells: n,
-                length: ev.length(),
+                length,
                 first_spacing: lengths[0],
                 last_spacing: lengths[n - 1],
                 max_growth,
+                follows,
             });
             if from != key.0 {
                 ids.reverse();
@@ -198,6 +325,20 @@ impl Builder<'_> {
         }
         Ok(ids)
     }
+}
+
+/// The length of a polyline and its point half way along.
+fn half_way(p: &[Vec3]) -> (f64, Vec3) {
+    let total: f64 = p.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+    let mut acc = 0.0;
+    for w in p.windows(2) {
+        let l = (w[1] - w[0]).length();
+        if acc + l >= 0.5 * total && l > 0.0 {
+            return (total, w[0] + (w[1] - w[0]) * ((0.5 * total - acc) / l));
+        }
+        acc += l;
+    }
+    (total, p[p.len() / 2])
 }
 
 /// Chord-length fractions of a polyline of points.
@@ -220,6 +361,8 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
             message: m,
         }]
     };
+    let meshes = mesh_surfaces(t);
+    let on_mesh = edges_on_meshes(t);
     let mut g = Builder {
         t,
         checked: &checked,
@@ -227,9 +370,16 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         edges: HashMap::new(),
         faces: HashMap::new(),
         reports: Vec::new(),
+        meshes: &meshes,
+        mesh_tolerance: t
+            .meshes
+            .iter()
+            .map(|m| super::MESH_VERTEX_TOLERANCE * m.diagonal())
+            .collect(),
+        on_mesh,
+        curves: HashMap::new(),
     };
     coarse_faces(&mut g).map_err(fail)?;
-    let meshes = mesh_surfaces(t);
     let mut hexes = Vec::with_capacity(checked.cells);
     let mut blocks = Vec::with_capacity(t.blocks.len());
     let mut boundary = Vec::new();
@@ -426,6 +576,51 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         meshes,
         junction_faces,
     })
+}
+
+/// The edges of boundary block faces whose boundary faces all lie on one
+/// mesh surface (STL patches), with the mesh's index.
+fn edges_on_meshes(t: &BlockTopology) -> HashMap<(usize, usize), usize> {
+    let mut mesh_of: HashMap<[usize; 4], usize> = HashMap::new();
+    for spec in &t.surfaces {
+        if let Surface::Mesh { index } = spec.surface {
+            for &f in &spec.faces {
+                mesh_of.insert(face_key(f), index);
+            }
+        }
+    }
+    let mut boundary: std::collections::HashSet<[usize; 4]> = std::collections::HashSet::new();
+    for patch in &t.patches {
+        for &f in &patch.faces {
+            boundary.insert(face_key(f));
+        }
+    }
+    let mut seen: HashMap<(usize, usize), Option<usize>> = HashMap::new();
+    for block in &t.blocks {
+        for f in 0..6 {
+            let corners = face_vertices(&block.vertices, f);
+            let key = face_key(corners);
+            if !boundary.contains(&key) {
+                continue;
+            }
+            let m = mesh_of.get(&key).copied();
+            for i in 0..4 {
+                let e = edge_key(corners[i], corners[(i + 1) % 4]);
+                match seen.get(&e) {
+                    Some(&old) if old != m => {
+                        seen.insert(e, None);
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen.insert(e, m);
+                    }
+                }
+            }
+        }
+    }
+    seen.into_iter()
+        .filter_map(|(e, m)| m.map(|m| (e, m)))
+        .collect()
 }
 
 /// The smooth triangle surfaces of a topology's meshes (STL patches).

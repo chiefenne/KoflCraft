@@ -29,6 +29,7 @@ because no template makes them.
 | `tee` | **new**: round T-junction, branch radius 0.7 of the main pipe; a T of square core boxes wrapped by ring blocks whose main and branch walls meet on the intersection curve of the two cylinders | 29 | 61,632 |
 | `square_to_round` | **new**: square duct of side 1 into a round pipe of diameter 1, O-grid, four sections | 20 | 47,424 |
 | `cylinder_duct` | **new**: cylinder of diameter 1 between two duct walls, O-ring of four blocks inside an H-grid of eight, one span cell | 12 | 5,480 |
+| `pent_roof` | added with B2 part 3 (2026-12-06): chamber under an STL pent roof whose ridge, a crease inside the roof surface, bows 0.08 above its straight block edge; results in [block-geometry-attachment.md](block-geometry-attachment.md) section 6 | 2 | 15,360 |
 
 The prism and tet pieces stand for the voids that field-based rough
 blocking (B2) will fill with template pieces before falling back to
