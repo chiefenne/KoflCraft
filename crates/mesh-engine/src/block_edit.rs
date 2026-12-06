@@ -415,6 +415,16 @@ fn remove_block(
         return Err(refused("the last block cannot be removed"));
     }
     let removed = file.blocks.remove(b);
+    // revolutions lose the block and follow the renumbering
+    for r in &mut file.revolutions {
+        r.blocks.retain(|&x| x != b);
+        for x in &mut r.blocks {
+            if *x > b {
+                *x -= 1;
+            }
+        }
+    }
+    file.revolutions.retain(|r| !r.blocks.is_empty());
     let mut boundary = BTreeSet::new();
     let mut opened = Vec::new();
     for f in 0..6 {
@@ -905,8 +915,15 @@ fn split_block(
         }
         file.blocks[b] = low;
         file.blocks.push(high);
+        // the new half belongs to the revolutions of the block it came from
+        let added = file.blocks.len() - 1;
+        for r in &mut file.revolutions {
+            if r.blocks.contains(&b) {
+                r.blocks.push(added);
+            }
+        }
         change.blocks.push(b);
-        change.added_blocks.push(file.blocks.len() - 1);
+        change.added_blocks.push(added);
     }
     file.edges.extend(new_edges);
     let replace = |faces: &mut Vec<[usize; 4]>| {
@@ -1107,6 +1124,19 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             }
             change.patches.push(out.patches[i].name.clone());
         }
+    }
+    // a triangle or tet split replaces blocks by pieces that the meridian
+    // lattice of a revolution does not follow
+    if matches!(edit, Edit::SplitTriangle { .. } | Edit::SplitTet { .. })
+        && let Some(r) = file
+            .revolutions
+            .iter()
+            .find(|r| change.blocks.iter().any(|b| r.blocks.contains(b)))
+    {
+        return Err(refused(format!(
+            "the split changes blocks of revolution `{}` (held on meridian planes); split them with block.split_block or take them out of the revolution",
+            r.name
+        )));
     }
     check(&out)?;
     Ok((out, change))
@@ -1370,6 +1400,64 @@ mod tests {
             wall_spacing: None,
         })
         .unwrap()
+    }
+
+    /// Invariant (B3): a revolution follows block edits: a removed block
+    /// leaves it and the blocks after it keep their own numbers there, a
+    /// split block's new half joins it, and a triangle split of one of its
+    /// blocks (which works without the revolution) is refused. Without the renumbering a revolution would hold
+    /// the wrong blocks (or a missing one) after a removal.
+    #[test]
+    fn revolutions_follow_block_edits() {
+        let mut f = pipe();
+        f.revolutions = vec![crate::block::RevolutionFile {
+            name: "rings".into(),
+            point: [0.0, 0.0, 0.0],
+            axis: [1.0, 0.0, 0.0],
+            blocks: vec![2, 4],
+        }];
+        let (g, _) = apply(
+            &f,
+            &Edit::RemoveBlock {
+                block: 1,
+                patch: Some("opened".into()),
+                role: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.revolutions[0].blocks, [1, 3]);
+        assert_eq!(g.blocks[1], f.blocks[2]);
+        let (h, _) = apply(
+            &f,
+            &Edit::SplitBlock {
+                block: 2,
+                axis: 2,
+                at: 2,
+            },
+        )
+        .unwrap();
+        let mut held = h.revolutions[0].blocks.clone();
+        held.sort_unstable();
+        assert!(
+            held.len() > 2 && held.contains(&2) && held.contains(&4),
+            "{held:?}"
+        );
+        // a triangle split of a held block: the wedge's working split
+        let mut w = crate::block_triangle::tests::wedge();
+        let split = Edit::SplitTriangle {
+            block: 0,
+            vertex: 1,
+            along: None,
+            cells: Some(3),
+            stop: None,
+        };
+        assert!(apply(&w, &split).is_ok(), "the split itself works");
+        w.revolutions = vec![crate::block::RevolutionFile {
+            blocks: vec![0],
+            ..f.revolutions[0].clone()
+        }];
+        let e = apply(&w, &split).unwrap_err();
+        assert!(e.message.contains("revolution `rings`"), "{}", e.message);
     }
 
     /// Invariant (BS-04, BS-05): a count set on one edge reaches every

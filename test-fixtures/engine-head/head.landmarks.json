@@ -1,0 +1,163 @@
+{
+ "format": "koflcraft.engine-landmarks",
+ "format_version": "1.0",
+ "units": "m",
+ "bore": {
+  "axis": [
+   0.0,
+   0.0,
+   1.0
+  ],
+  "centre": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "radius": 0.043000000000000003
+ },
+ "piston_z": -0.01,
+ "deck_z": 0.0,
+ "roof": {
+  "angle_deg": 20.0,
+  "ridge_z": 0.019650720073,
+  "edge_z": 0.004,
+  "ridge_direction": [
+   0.0,
+   1.0,
+   0.0
+  ]
+ },
+ "plug": {
+  "centre": [
+   0.0,
+   0.0,
+   0.019650720073
+  ],
+  "radius": 0.006,
+  "depth": 0.003
+ },
+ "valves": [
+  {
+   "name": "in1",
+   "side": "intake",
+   "centre": [
+    -0.0175,
+    -0.019,
+    0.013281241
+   ],
+   "axis": [
+    -0.3420201433256687,
+    0.0,
+    0.9396926207859084
+   ],
+   "head_radius": 0.014,
+   "recess_radius": 0.016,
+   "throat_radius": 0.0115,
+   "stem_radius": 0.0035,
+   "lift": 0.004,
+   "boss_s": 0.0322
+  },
+  {
+   "name": "in2",
+   "side": "intake",
+   "centre": [
+    -0.0175,
+    0.019,
+    0.013281241
+   ],
+   "axis": [
+    -0.3420201433256687,
+    0.0,
+    0.9396926207859084
+   ],
+   "head_radius": 0.014,
+   "recess_radius": 0.016,
+   "throat_radius": 0.0115,
+   "stem_radius": 0.0035,
+   "lift": 0.004,
+   "boss_s": 0.0322
+  },
+  {
+   "name": "ex1",
+   "side": "exhaust",
+   "centre": [
+    0.019,
+    -0.017,
+    0.012735286
+   ],
+   "axis": [
+    0.3420201433256687,
+    0.0,
+    0.9396926207859084
+   ],
+   "head_radius": 0.013000000000000001,
+   "recess_radius": 0.015,
+   "throat_radius": 0.0105,
+   "stem_radius": 0.0035,
+   "lift": 0.003,
+   "boss_s": 0.03155
+  },
+  {
+   "name": "ex2",
+   "side": "exhaust",
+   "centre": [
+    0.019,
+    0.017,
+    0.012735286
+   ],
+   "axis": [
+    0.3420201433256687,
+    0.0,
+    0.9396926207859084
+   ],
+   "head_radius": 0.013000000000000001,
+   "recess_radius": 0.015,
+   "throat_radius": 0.0105,
+   "stem_radius": 0.0035,
+   "lift": 0.003,
+   "boss_s": 0.03155
+  }
+ ],
+ "ports": [
+  {
+   "name": "intake",
+   "trunk_start": [
+    -0.052,
+    0.0,
+    0.042
+   ],
+   "direction": [
+    -0.9063077870366499,
+    0.0,
+    0.42261826174069944
+   ],
+   "opening_centre": [
+    -0.088252311,
+    0.0,
+    0.05890473
+   ],
+   "half_width": 0.024,
+   "radius": 0.0115
+  },
+  {
+   "name": "exhaust",
+   "trunk_start": [
+    0.052,
+    0.0,
+    0.042
+   ],
+   "direction": [
+    0.9063077870366499,
+    0.0,
+    0.42261826174069944
+   ],
+   "opening_centre": [
+    0.088252311,
+    0.0,
+    0.05890473
+   ],
+   "half_width": 0.022,
+   "radius": 0.0105
+  }
+ ]
+}

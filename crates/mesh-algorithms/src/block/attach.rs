@@ -68,7 +68,7 @@ const PHONG_ALPHA: f64 = 0.5;
 /// Newton steps of a projection at most.
 const PROJECTION_STEPS: usize = 30;
 
-pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
+pub fn unit(v: Vec3) -> Option<Vec3> {
     let l = v.length();
     (l > 0.0 && l.is_finite()).then(|| v / l)
 }
@@ -492,6 +492,11 @@ pub struct Attachment {
     pub fine_pieces: usize,
     /// The entity of every boundary quad (`None`: its nodes stay).
     pub quad_entity: Vec<Option<usize>>,
+    /// Nodes held on a meridian plane ([`Revolution`]), and those the hold
+    /// fixes: on a curve across the plane (a circular edge of a valve), or
+    /// on two entities already.
+    pub meridian_nodes: usize,
+    pub meridian_held: usize,
 }
 
 impl Attachment {
@@ -716,6 +721,20 @@ pub struct AttachOptions {
     /// piece whose block faces all have one slides on them instead of on
     /// the grid's own boundary quads.
     pub fine: Vec<FineFace>,
+    /// Nodes held on the meridian planes of an axis (a valve's grid).
+    pub revolutions: Vec<Revolution>,
+}
+
+/// Grid nodes that keep their azimuth about an axis: each stays in the
+/// plane through the axis and its own TFI position (a meridian plane), as
+/// a constraint, not a weight; a node on the axis stays on it. This keeps
+/// a grid made rotationally symmetric (a valve and its seat, the same
+/// meridian lattice at every azimuth) symmetric while it is smoothed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Revolution {
+    pub point: Vec3,
+    pub axis: Vec3,
+    pub nodes: Vec<usize>,
 }
 
 /// The quads of one patch without an analytic surface, split into pieces
@@ -1344,7 +1363,140 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
         att.constraints[v] = kept;
     }
     att.quad_entity = quad_entity;
+    for r in &options.revolutions {
+        hold_on_meridians(&mut att, x, r);
+    }
     att
+}
+
+/// The rings of revolution `r` at the node positions `x` (the TFI grid):
+/// its nodes grouped by radius and axial position about the axis, equal
+/// within 1e-5 of the revolution's reach (far below a cell, above the
+/// rounding of exact surfaces), each ring with at least two nodes; nodes
+/// on the axis are left out. In a grid with the same meridian lattice at
+/// every azimuth a ring is one lattice position at all azimuths.
+pub fn rings(x: &[Vec3], r: &Revolution) -> Vec<Vec<usize>> {
+    let Some(a) = unit(r.axis) else {
+        return Vec::new();
+    };
+    let reach = r
+        .nodes
+        .iter()
+        .map(|&v| (x[v] - r.point).length())
+        .fold(0.0f64, f64::max)
+        .max(f64::MIN_POSITIVE);
+    let tol = 1e-5 * reach;
+    let mut keyed = Vec::new();
+    let mut bins: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for &v in &r.nodes {
+        let d = x[v] - r.point;
+        let s = d.dot(a);
+        let rho = (d - a * s).length();
+        if rho <= 1e-9 * reach {
+            continue;
+        }
+        let key = ((rho / tol).floor() as i64, (s / tol).floor() as i64);
+        bins.entry(key).or_default().push(keyed.len());
+        keyed.push((v, rho, s, key));
+    }
+    // bins of size tol joined with their neighbours (union-find), so two
+    // equal positions on both sides of a bin border are one ring
+    let mut parent: Vec<usize> = (0..keyed.len()).collect();
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for k in 0..keyed.len() {
+        let (_, rho, s, (bi, bj)) = keyed[k];
+        for di in -1..=1 {
+            for dj in -1..=1 {
+                for &o in bins.get(&(bi + di, bj + dj)).into_iter().flatten() {
+                    if (keyed[o].1 - rho).abs() <= tol && (keyed[o].2 - s).abs() <= tol {
+                        let (p, q) = (root(&mut parent, k), root(&mut parent, o));
+                        parent[p] = q;
+                    }
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, key) in keyed.iter().enumerate() {
+        groups.entry(root(&mut parent, k)).or_default().push(key.0);
+    }
+    let mut out: Vec<Vec<usize>> = groups.into_values().filter(|g| g.len() > 1).collect();
+    for g in &mut out {
+        g.sort_unstable();
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Add the meridian plane of [`Revolution`] `r` to the constraints of its
+/// nodes (two planes through the axis for a node on it). A node that then
+/// has three entities, or a curve and a plane, or two parallel planes,
+/// stays where it is.
+fn hold_on_meridians(att: &mut Attachment, x: &[Vec3], r: &Revolution) {
+    let Some(a) = unit(r.axis) else { return };
+    let reach = r
+        .nodes
+        .iter()
+        .map(|&v| (x[v] - r.point).length())
+        .fold(0.0f64, f64::max);
+    for &v in &r.nodes {
+        if att.fixed[v] {
+            continue;
+        }
+        if att.curve_of(v).is_some() {
+            att.fixed[v] = true;
+            att.meridian_held += 1;
+            continue;
+        }
+        let d = x[v] - r.point;
+        let radial = d - a * d.dot(a);
+        let normals: Vec<Vec3> = match unit(radial) {
+            Some(e) if radial.length() > 1e-9 * reach => unit(a.cross(e)).into_iter().collect(),
+            _ => {
+                let (p, q) = perpendiculars(a);
+                vec![p, q]
+            }
+        };
+        let mut cons = att.constraints[v].clone();
+        for m in normals {
+            // a plane through the axis the node is on already (a symmetry
+            // plane) adds nothing
+            let has = cons.iter().any(|&e| {
+                matches!(att.entities[e], Entity::Plane { normal, .. } if normal.cross(m).length() < 1e-9)
+            });
+            if !has {
+                att.entities.push(Entity::Plane {
+                    point: r.point,
+                    normal: m,
+                });
+                cons.push(att.entities.len() - 1);
+            }
+        }
+        let independent = match cons.len() {
+            0 | 1 => true,
+            2 => {
+                let ns: Vec<Vec3> = cons
+                    .iter()
+                    .filter_map(|&e| att.distance(e, x[v]).map(|(_, n)| n))
+                    .collect();
+                ns.len() == 2 && ns[0].cross(ns[1]).length() >= 1e-6
+            }
+            _ => false,
+        };
+        if independent {
+            att.constraints[v] = cons;
+            att.meridian_nodes += 1;
+        } else {
+            att.fixed[v] = true;
+            att.meridian_held += 1;
+        }
+    }
 }
 
 /// Whether node `v`'s entities are all planes (it moves by a linear map

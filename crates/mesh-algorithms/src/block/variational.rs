@@ -51,7 +51,7 @@ use std::collections::HashMap;
 
 use mesh_core::geometry::Vec3;
 
-use super::attach::{AttachOptions, Attachment, attach, only_planes, unit};
+use super::attach::{AttachOptions, Attachment, Revolution, attach, only_planes, unit};
 use super::grid::{BlockGrid, FineFace, boundary_faces, fine_faces};
 use super::{corner_edges, slot_corner};
 use mesh_core::block::{BLOCK_FACES, corner_slot};
@@ -83,6 +83,8 @@ pub struct VariationalOptions {
     pub spacing_weight: f64,
     /// Total L-BFGS iterations allowed over all outer steps.
     pub max_iterations: usize,
+    /// Nodes held on meridian planes of an axis (a valve's grid).
+    pub revolutions: Vec<Revolution>,
     /// L-BFGS iterations per outer step (one value of ε).
     pub inner_iterations: usize,
     /// Stop when an outer step lowers the energy by less than this
@@ -104,6 +106,7 @@ impl Default for VariationalOptions {
             wall_weight: 10.0,
             spacing_weight: 10.0,
             max_iterations: 20_000,
+            revolutions: Vec::new(),
             inner_iterations: 200,
             tolerance: 1e-5,
             threads: 0,
@@ -139,6 +142,14 @@ pub struct Variational {
     /// feature curves, and those that stay (corners and ends of creases).
     pub crease_nodes: usize,
     pub crease_held: usize,
+    /// Nodes held on meridian planes, and those the hold fixes.
+    pub meridian_nodes: usize,
+    pub meridian_held: usize,
+    /// Rings of revolutions whose nodes moved together, their nodes, and
+    /// the rings left untied (nodes that move in different ways).
+    pub tied_rings: usize,
+    pub tied_nodes: usize,
+    pub untied_rings: usize,
     pub wall_lines: usize,
     pub threads: usize,
 }
@@ -438,12 +449,115 @@ fn corner_energy(e: [Vec3; 3], inv_h: [f64; 3], lambda: f64, eps: f64) -> (f64, 
     (energy, grad, d)
 }
 
+/// Nodes that move together: one ring of a revolution, every node in its
+/// own meridian plane by the same radial and axial step (or the same step
+/// along its meridian curve on a wall), so the ring stays a ring.
+#[derive(Clone, Debug)]
+struct Tie {
+    nodes: Vec<usize>,
+    point: Vec3,
+    axis: Vec3,
+}
+
+/// The freedom of a tied node in its meridian frame: radial and axial for
+/// a node free in its plane; the line of a node on a wall turned to point
+/// up the axis (outward where the line is normal to the axis), so that one
+/// step moves every node of the ring alike.
+fn tied_freedom(f: Freedom, p: Vec3, t: &Tie) -> Freedom {
+    let d = p - t.point;
+    let Some(e) = unit(d - t.axis * d.dot(t.axis)) else {
+        return f;
+    };
+    match f {
+        Freedom::Plane(..) => Freedom::Plane(e, t.axis),
+        Freedom::Line(l) => {
+            let (la, le) = (l.dot(t.axis), l.dot(e));
+            let flip = if la.abs() > 1e-9 { la < 0.0 } else { le < 0.0 };
+            Freedom::Line(if flip { l * -1.0 } else { l })
+        }
+        other => other,
+    }
+}
+
+/// The rings of `revolutions` at the TFI positions `x` that can move
+/// together, with the freedoms of their nodes turned into their meridian
+/// frames. A ring with a fixed node stays (all its nodes fixed), so the
+/// grid stays symmetric; a ring whose nodes move in different ways (in a
+/// plane, along a line) is left untied. Returns the ties and the rings
+/// left untied.
+fn tie_rings(freedom: &mut [Freedom], x: &[Vec3], revolutions: &[Revolution]) -> (Vec<Tie>, usize) {
+    let mut ties = Vec::new();
+    let mut untied = 0;
+    for r in revolutions {
+        let Some(axis) = unit(r.axis) else { continue };
+        for nodes in super::attach::rings(x, r) {
+            let dofs: Vec<usize> = nodes.iter().map(|&v| freedom[v].dofs()).collect();
+            if dofs.contains(&0) {
+                for &v in &nodes {
+                    freedom[v] = Freedom::Fixed;
+                }
+                continue;
+            }
+            if dofs.iter().any(|&d| d != dofs[0] || d == 3) {
+                untied += 1;
+                continue;
+            }
+            let tie = Tie {
+                nodes,
+                point: r.point,
+                axis,
+            };
+            for &v in &tie.nodes {
+                freedom[v] = tied_freedom(freedom[v], x[v], &tie);
+            }
+            ties.push(tie);
+        }
+    }
+    (ties, untied)
+}
+
+/// The first free coordinate of every node, the nodes of a tie sharing
+/// theirs; the count of free coordinates and the tie of every node.
+fn offsets(freedom: &[Freedom], ties: &[Tie]) -> (Vec<usize>, usize, Vec<Option<usize>>) {
+    let mut tie_of = vec![None; freedom.len()];
+    for (t, tie) in ties.iter().enumerate() {
+        for &v in &tie.nodes {
+            tie_of[v] = Some(t);
+        }
+    }
+    let mut tie_offset: Vec<Option<usize>> = vec![None; ties.len()];
+    let mut offset = vec![0; freedom.len()];
+    let mut dofs = 0;
+    for (v, f) in freedom.iter().enumerate() {
+        match tie_of[v] {
+            Some(t) => match tie_offset[t] {
+                Some(o) => offset[v] = o,
+                None => {
+                    tie_offset[t] = Some(dofs);
+                    offset[v] = dofs;
+                    dofs += f.dofs();
+                }
+            },
+            None => {
+                offset[v] = dofs;
+                dofs += f.dofs();
+            }
+        }
+    }
+    (offset, dofs, tie_of)
+}
+
 struct Problem<'a> {
     x0: Vec<Vec3>,
     freedom: Vec<Freedom>,
-    /// First free coordinate of each node.
+    /// First free coordinate of each node (the nodes of a tied ring share
+    /// theirs).
     offset: Vec<usize>,
     dofs: usize,
+    /// Rings of revolutions whose nodes move together, and the ring of
+    /// each node.
+    ties: Vec<Tie>,
+    tie_of: Vec<Option<usize>>,
     corners: &'a [Corner],
     walls: Vec<WallLine>,
     /// The entities of the boundary nodes, the nodes that are projected
@@ -531,7 +645,10 @@ impl Problem<'_> {
         }
         for &v in &self.curved {
             let old = self.freedom[v];
-            let new = freedom_at(self.att, v, self.x0[v]);
+            let mut new = freedom_at(self.att, v, self.x0[v]);
+            if let Some(t) = self.tie_of[v] {
+                new = tied_freedom(new, self.x0[v], &self.ties[t]);
+            }
             // the count of free coordinates of a node stays
             if new.dofs() == old.dofs() {
                 self.freedom[v] = new;
@@ -622,7 +739,7 @@ impl Problem<'_> {
         for (v, f) in self.freedom.iter().enumerate() {
             let b = f.basis();
             for k in 0..f.dofs() {
-                gu[self.offset[v] + k] = b[k].dot(g[v]);
+                gu[self.offset[v] + k] += b[k].dot(g[v]);
             }
         }
         (energy, gu, dmin)
@@ -649,15 +766,14 @@ pub fn smooth_variational(
             all_planar: options.slide_planar,
             curved: options.slide_curved,
             fine: options.fine_faces.clone(),
+            revolutions: options.revolutions.clone(),
         },
     );
-    let freedom = freedoms(grid, &att);
-    let mut offset = vec![0; freedom.len()];
-    let mut dofs = 0;
-    for (v, f) in freedom.iter().enumerate() {
-        offset[v] = dofs;
-        dofs += f.dofs();
-    }
+    let mut freedom = freedoms(grid, &att);
+    let (ties, untied_rings) = tie_rings(&mut freedom, &grid.points, &options.revolutions);
+    let (offset, dofs, tie_of) = offsets(&freedom, &ties);
+    let tied_nodes = ties.iter().map(|t| t.nodes.len()).sum();
+    let tied_rings = ties.len();
     let corners = corners(grid);
     // a thread per CORNERS_PER_THREAD corners at most: starting threads
     // costs more than small grids gain
@@ -691,6 +807,8 @@ pub fn smooth_variational(
         freedom: freedom.clone(),
         offset,
         dofs,
+        ties,
+        tie_of,
         corners: &corners,
         walls,
         att: &att,
@@ -703,6 +821,19 @@ pub fn smooth_variational(
         spacing_weight: options.spacing_weight,
         threads,
     };
+    // A diagonal preconditioner: a tied ring's coordinates carry the
+    // energy of all its nodes, so its curvature is about that many times a
+    // single node's; scale its steps down alike.
+    let mut weight = vec![0.0; dofs];
+    for (v, f) in problem.freedom.iter().enumerate() {
+        for k in 0..f.dofs() {
+            weight[problem.offset[v] + k] += 1.0;
+        }
+    }
+    let weight: Vec<f64> = weight
+        .iter()
+        .map(|&n| if n > 0.0 { 1.0 / n } else { 1.0 })
+        .collect();
     let mut u = vec![0.0; dofs];
     let (_, _, d0) = problem.evaluate(&u, 0.0);
     // A valid start needs no regularisation beyond a thin barrier; a
@@ -733,11 +864,17 @@ pub fn smooth_variational(
                 }
             }
             let gamma = match (s_hist.last(), y_hist.last()) {
-                (Some(s), Some(y)) => dot(s, y) / dot(y, y),
+                (Some(s), Some(y)) => {
+                    let ydy: f64 = y.iter().zip(&weight).map(|(a, w)| a * a * w).sum();
+                    dot(s, y) / ydy
+                }
                 _ => {
                     // first step: move the worst node by about 1 % of its
                     // shortest edge scale
-                    let gmax = g.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+                    let gmax = g
+                        .iter()
+                        .zip(&weight)
+                        .fold(0.0f64, |a, (b, w)| a.max((b * w).abs()));
                     let hmin = corners
                         .iter()
                         .flat_map(|c| c.inv_h)
@@ -746,7 +883,7 @@ pub fn smooth_variational(
                     if gmax > 0.0 { 0.01 * hmin / gmax } else { 0.0 }
                 }
             };
-            q.iter_mut().for_each(|v| *v *= gamma);
+            q.iter_mut().zip(&weight).for_each(|(v, w)| *v *= gamma * w);
             for k in 0..s_hist.len() {
                 let rho = 1.0 / dot(&y_hist[k], &s_hist[k]);
                 let beta = rho * dot(&y_hist[k], &q);
@@ -757,7 +894,11 @@ pub fn smooth_variational(
             let mut dir: Vec<f64> = q.iter().map(|v| -v).collect();
             let mut slope = dot(&g, &dir);
             if slope.is_nan() || slope >= 0.0 {
-                dir = g.iter().map(|v| -v * gamma.abs().max(1e-30)).collect();
+                dir = g
+                    .iter()
+                    .zip(&weight)
+                    .map(|(v, w)| -v * w * gamma.abs().max(1e-30))
+                    .collect();
                 slope = dot(&g, &dir);
                 s_hist.clear();
                 y_hist.clear();
@@ -864,6 +1005,11 @@ pub fn smooth_variational(
         fine_pieces: att.fine_pieces,
         crease_nodes: att.crease_nodes,
         crease_held: att.crease_held,
+        meridian_nodes: att.meridian_nodes,
+        meridian_held: att.meridian_held,
+        tied_rings,
+        tied_nodes,
+        untied_rings,
         wall_lines: wall_count,
         threads,
     })
@@ -912,12 +1058,7 @@ mod tests {
         walls: &'a [usize],
     ) -> Problem<'a> {
         let freedom = freedoms(grid, att);
-        let mut offset = vec![0; freedom.len()];
-        let mut dofs = 0;
-        for (v, f) in freedom.iter().enumerate() {
-            offset[v] = dofs;
-            dofs += f.dofs();
-        }
+        let (offset, dofs, tie_of) = offsets(&freedom, &[]);
         let curved = (0..freedom.len())
             .filter(|&v| freedom[v].dofs() > 0 && !only_planes(att, v))
             .collect();
@@ -926,6 +1067,8 @@ mod tests {
             freedom,
             offset,
             dofs,
+            ties: Vec::new(),
+            tie_of,
             corners,
             walls: wall_lines(grid, walls),
             att,
@@ -1035,5 +1178,46 @@ mod tests {
         );
         let u = vec![0.0; problem.dofs];
         check_gradient(&problem, &u, 0.05, 3);
+    }
+
+    /// Invariant (B3): with the pipe's nodes held on meridian planes and
+    /// every ring tied (its nodes share one radial and axial coordinate,
+    /// or one coordinate along the wall), the gradient by the shared
+    /// coordinates matches central differences: it is the sum over the
+    /// ring's nodes. Assigning instead of summing the nodes' parts (the
+    /// last node wins) breaks it; untied coordinates do not see it.
+    #[test]
+    fn gradient_of_tied_rings_matches_differences() {
+        let t = super::super::templates::pipe_ogrid(0.5, 2.0, 0.55, [4, 4, 3], Some(0.05))
+            .unwrap()
+            .topology;
+        let grid = super::super::build(&t).unwrap();
+        let revolution = Revolution {
+            point: Vec3::new(0.0, 0.0, 0.0),
+            axis: Vec3::new(1.0, 0.0, 0.0),
+            nodes: (0..grid.points.len()).collect(),
+        };
+        let att = attach(
+            &grid,
+            &AttachOptions {
+                all_planar: true,
+                curved: true,
+                revolutions: vec![revolution.clone()],
+                ..AttachOptions::default()
+            },
+        );
+        let corners = corners(&grid);
+        let walls: Vec<usize> = (0..t.patches.len())
+            .filter(|&p| t.patches[p].name.contains("wall"))
+            .collect();
+        let mut problem = problem(&grid, &att, &corners, &walls);
+        let (ties, untied) = tie_rings(&mut problem.freedom, &grid.points, &[revolution]);
+        let (offset, dofs, tie_of) = offsets(&problem.freedom, &ties);
+        assert!(ties.len() > 10 && untied == 0, "{} {untied}", ties.len());
+        assert!(dofs < problem.dofs / 2, "{dofs} {}", problem.dofs);
+        problem.curved.retain(|&v| problem.freedom[v].dofs() > 0);
+        (problem.offset, problem.dofs, problem.ties, problem.tie_of) = (offset, dofs, ties, tie_of);
+        let u = vec![0.0; problem.dofs];
+        check_gradient(&problem, &u, 0.05, 1);
     }
 }
