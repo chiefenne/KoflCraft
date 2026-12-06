@@ -199,6 +199,7 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
         // smoothing only.
         algorithm = VolumeAlgorithm::Variational {
             wall_orthogonality: Some(false),
+            wall_sliding: None,
             volume_weight: None,
             wall_weight: None,
             max_iterations: None,

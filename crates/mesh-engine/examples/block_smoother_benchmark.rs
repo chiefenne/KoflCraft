@@ -6,7 +6,9 @@
 //! measured the same way: the finite-volume non-orthogonality and growth
 //! across inner faces (the measure FoehnCraft reports), the scaled
 //! Jacobian of every hexahedron corner, folded corners, the deviation of
-//! the first grid line off a wall from the wall normal, and wall time.
+//! the first grid line off a wall from the wall normal, the distance of the
+//! wall nodes from the wall (B2: the TFI wall of the topology with four
+//! times the cells in every direction, as flat triangles), and wall time.
 //!
 //! Run: `cargo run --release -p mesh-engine --example block_smoother_benchmark [-- CASE ...]`
 //! The table goes to stdout, the numbers to target/block-bench/results.json.
@@ -14,6 +16,8 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use mesh_algorithms::block::attach::{AttachOptions, attach};
+use mesh_algorithms::block::grid::{BlockGrid, boundary_faces, fine_faces};
 use mesh_algorithms::block::quality3d::measure;
 use mesh_algorithms::block::variational::wall_angles;
 use mesh_engine::block::{TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall, template};
@@ -125,6 +129,87 @@ fn role(file: &TopologyFile, role: PatchRole) -> Vec<usize> {
         .collect()
 }
 
+/// Largest distance of a wall node of `g` from the wall of the topology:
+/// its cylinders and tori exact, its other wall faces gridded sixteen times
+/// finer than the topology from its edge curves and made smooth by Phong
+/// tessellation (four times finer than the faces the smoother slides on);
+/// absolute and relative to the smallest first spacing off the wall in `g`.
+fn wall_deviation(file: &TopologyFile, g: &BlockGrid, walls: &[usize]) -> Option<(f64, f64)> {
+    let (tfi, _) = grid(file, &VolumeAlgorithm::Tfi).ok()?;
+    let t = file.topology().ok()?;
+    let mut faces: Vec<(usize, usize)> = boundary_faces(&tfi)
+        .into_iter()
+        .zip(&tfi.boundary)
+        .filter(|(_, (_, p, _))| walls.contains(p))
+        .filter_map(|(f, _)| f)
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let fine = fine_faces(&t, &faces, 16).unwrap_or_default();
+    let att = attach(
+        &tfi,
+        &AttachOptions {
+            all_planar: true,
+            curved: true,
+            fine,
+            ..AttachOptions::default()
+        },
+    );
+    let mut entities: Vec<usize> = tfi
+        .boundary
+        .iter()
+        .zip(&att.quad_entity)
+        .filter(|((_, p, _), _)| walls.contains(p))
+        .filter_map(|(_, e)| *e)
+        .collect();
+    entities.sort_unstable();
+    entities.dedup();
+    if entities.is_empty() {
+        return None;
+    }
+    let mut max = 0.0f64;
+    let mut on_wall = vec![false; g.points.len()];
+    for &(q, p, _) in &g.boundary {
+        if walls.contains(&p) {
+            for v in q {
+                if !on_wall[v] {
+                    on_wall[v] = true;
+                    let d = entities
+                        .iter()
+                        .filter_map(|&e| att.gap(e, g.points[v]))
+                        .fold(f64::INFINITY, f64::min);
+                    max = max.max(d);
+                }
+            }
+        }
+    }
+    // the smallest first spacing: the shortest hexahedron edge from a
+    // wall node to a node off the wall
+    let mut spacing = f64::INFINITY;
+    for h in &g.hexes {
+        for (a, b) in [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ] {
+            let (u, v) = (h[a], h[b]);
+            if on_wall[u] != on_wall[v] {
+                spacing = spacing.min((g.points[u] - g.points[v]).length());
+            }
+        }
+    }
+    Some((max, max / spacing))
+}
+
 /// A tuning value from the environment (for parameter studies).
 fn env(name: &str) -> Option<f64> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
@@ -138,6 +223,17 @@ fn methods(file: &TopologyFile) -> Vec<(&'static str, VolumeAlgorithm)> {
             "variational",
             VolumeAlgorithm::Variational {
                 wall_orthogonality: None,
+                wall_sliding: None,
+                volume_weight: env("BENCH_VOLUME_WEIGHT"),
+                wall_weight: env("BENCH_WALL_WEIGHT"),
+                max_iterations: None,
+            },
+        ),
+        (
+            "variational_fixed",
+            VolumeAlgorithm::Variational {
+                wall_orthogonality: None,
+                wall_sliding: Some(false),
                 volume_weight: env("BENCH_VOLUME_WEIGHT"),
                 wall_weight: env("BENCH_WALL_WEIGHT"),
                 max_iterations: None,
@@ -173,9 +269,9 @@ fn main() {
     let only: Vec<String> = std::env::args().skip(1).collect();
     let mut results: BTreeMap<String, Value> = BTreeMap::new();
     println!(
-        "| case | method | cells | max non-ortho ° | mean ° | cells > 70° | min scaled J | max growth | folds | wall angle max ° | time s |"
+        "| case | method | cells | max non-ortho ° | mean ° | cells > 70° | min scaled J | max growth | folds | wall angle max ° | wall off / first spacing | time s |"
     );
-    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for case in cases() {
         if !only.is_empty() && !only.iter().any(|o| o == case.name) {
             continue;
@@ -193,8 +289,10 @@ fn main() {
                         &role(&case.file, PatchRole::Wall),
                         &role(&case.file, PatchRole::Symmetry),
                     );
+                    let walls = role(&case.file, PatchRole::Wall);
+                    let deviation = wall_deviation(&case.file, &g, &walls);
                     println!(
-                        "| {} | {} | {} | {:.1} | {:.2} | {} | {:.3} | {:.2} | {} | {:.1} | {:.2} |",
+                        "| {} | {} | {} | {:.1} | {:.2} | {} | {:.3} | {:.2} | {} | {:.1} | {} | {:.2} |",
                         case.name,
                         label,
                         g.hexes.len(),
@@ -205,6 +303,7 @@ fn main() {
                         q.max_growth,
                         q.folded_corners,
                         wall,
+                        deviation.map_or("–".into(), |d| format!("{:.3}", d.1)),
                         seconds
                     );
                     per.insert(
@@ -212,7 +311,8 @@ fn main() {
                         json!({"cells": g.hexes.len(), "max_deg": q.max_deg, "mean_deg": q.mean_deg,
                                "cells_over_70": q.cells_over_70, "min_scaled_jacobian": q.min_scaled_jacobian,
                                "max_growth": q.max_growth, "folded_corners": q.folded_corners,
-                               "wall_angle_max_deg": wall, "seconds": seconds, "report": report}),
+                               "wall_angle_max_deg": wall, "wall_deviation": deviation.map(|d| d.0),
+                               "wall_deviation_per_first_spacing": deviation.map(|d| d.1), "seconds": seconds, "report": report}),
                     );
                 }
                 Err(e) => {

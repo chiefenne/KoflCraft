@@ -1099,7 +1099,12 @@ mod variational {
         };
         smooth(&mut e, &el).unwrap();
         let (q_el, _) = measure(&e);
-        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        // B1: curved walls stay (the B2 sliding is the next test)
+        let o = VariationalOptions {
+            slide_curved: false,
+            ..options(&t.topology)
+        };
+        let r = smooth_variational(&mut g, &o).unwrap();
         let (q, _) = measure(&g);
         assert!(r.converged && r.plane_nodes > 0, "{r:?}");
         assert!(
@@ -1174,7 +1179,12 @@ mod variational {
         let mut g = build(&t.topology).unwrap();
         let tfi = g.points.clone();
         let (q_tfi, _) = measure(&g);
-        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        // B1: the curved wall stays (the B2 sliding is the next test)
+        let o = VariationalOptions {
+            slide_curved: false,
+            ..options(&t.topology)
+        };
+        let r = smooth_variational(&mut g, &o).unwrap();
         let (q, _) = measure(&g);
         assert!(r.plane_nodes > 0 && r.free_nodes == 0, "{r:?}");
         assert!(q.max_deg < q_tfi.max_deg - 10.0, "{q:?} {q_tfi:?}");
@@ -1190,5 +1200,148 @@ mod variational {
                 }
             }
         }
+    }
+
+    /// Invariant (B2): on the pipe O-grid the wall nodes slide on the
+    /// cylinder and the rim nodes along the circles where the wall meets
+    /// inlet and outlet: every wall node ends on the cylinder to 1e-12 of
+    /// the radius, inlet nodes stay in x = 0, no corner folds, faces still
+    /// conform, and the worst non-orthogonality is no worse than with the
+    /// walls fixed. A node that leaves its surface, a rim node that leaves
+    /// its plane, or a tangent step that is not projected back breaks it;
+    /// the B1 test above keeps the walls fixed.
+    #[test]
+    fn pipe_walls_slide_on_the_cylinder() {
+        let t = pipe_ogrid(0.05, 0.2, 0.55, [8, 10, 6], Some(0.0005)).unwrap();
+        let mut fixed = build(&t.topology).unwrap();
+        let tfi = fixed.points.clone();
+        let mut g = fixed.clone();
+        let o = VariationalOptions {
+            slide_curved: false,
+            ..options(&t.topology)
+        };
+        smooth_variational(&mut fixed, &o).unwrap();
+        let r = smooth_variational(&mut g, &options(&t.topology)).unwrap();
+        assert!(r.converged && r.curved_nodes > 100, "{r:?}");
+        let (q, _) = measure(&g);
+        let (q_fixed, _) = measure(&fixed);
+        assert_eq!(q.folded_corners, 0);
+        assert!(q.max_deg <= q_fixed.max_deg + 0.1, "{q:?} {q_fixed:?}");
+        let walls = patches(&t.topology, "walls");
+        let inlet = patches(&t.topology, "inlet")[0];
+        let mut moved = 0.0f64;
+        for &(quad, p, _) in &g.boundary {
+            for v in quad {
+                let x = g.points[v];
+                if walls.contains(&p) {
+                    let r = (x.y * x.y + x.z * x.z).sqrt();
+                    assert!((r - 0.05).abs() < 1e-12 * 0.05, "{x:?}");
+                    moved = moved.max((x - tfi[v]).length());
+                }
+                if p == inlet {
+                    assert!((x.x - tfi[v].x).abs() < 1e-12);
+                }
+            }
+        }
+        assert!(moved > 1e-6, "no wall node moved");
+        assert_conforming(&g);
+    }
+
+    /// Invariant (B2): on an extruded C-grid the airfoil wall nodes slide
+    /// along the section (the Phong-smoothed TFI wall), the grid stays 2D
+    /// to the bit, the closed trailing edge (a crease inside the wall
+    /// piece) stays, every wall node stays within 1e-5 chords of the
+    /// section (a Phong-smoothed wall of four times the surface cells), and the worst
+    /// non-orthogonality drops below the fixed-wall grid's. Losing the
+    /// crease lets the trailing edge slide away (2e-4 chords, found while
+    /// building B2); flat chords instead of Phong put nodes off the wall.
+    #[test]
+    fn airfoil_wall_slides_on_its_section() {
+        let section = Naca4::parse("2412").unwrap().section();
+        let p = AirfoilCgrid {
+            chord: 1.0,
+            span: 0.1,
+            farfield: 5.0,
+            wake: 5.0,
+            cells: [40, 20, 16, 1],
+            wall_spacing: 2e-3,
+            le_spacing: None,
+            te_spacing: None,
+        };
+        let t = airfoil_cgrid(&section, &p).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let tfi = g.points.clone();
+        let mut fixed = g.clone();
+        let o = VariationalOptions {
+            slide_curved: false,
+            ..options(&t.topology)
+        };
+        smooth_variational(&mut fixed, &o).unwrap();
+        let o = VariationalOptions {
+            fine_faces: super::super::variational::reference_faces(&t.topology, &g),
+            ..options(&t.topology)
+        };
+        let r = smooth_variational(&mut g, &o).unwrap();
+        assert!(r.curved_nodes > 0 && r.fine_pieces > 0, "{r:?}");
+        let (q, _) = measure(&g);
+        let (q_fixed, _) = measure(&fixed);
+        assert_eq!(q.folded_corners, 0);
+        assert!(q.max_deg < q_fixed.max_deg, "{q:?} {q_fixed:?}");
+        for (a, b) in g.points.iter().zip(&tfi) {
+            assert_eq!(a.z, b.z);
+        }
+        // a fine wall of the same section
+        let fine = AirfoilCgrid {
+            cells: [160, 20, 16, 1],
+            ..p
+        };
+        let tf = airfoil_cgrid(&section, &fine).unwrap();
+        let gf = build(&tf.topology).unwrap();
+        let wall_f = patches(&tf.topology, "airfoil_wall")[0];
+        // its wall pieces, Phong-smoothed (the closed trailing edge splits
+        // nothing, so one piece)
+        let att = super::super::attach::attach(
+            &gf,
+            &super::super::attach::AttachOptions {
+                curved: true,
+                ..Default::default()
+            },
+        );
+        let mut ents: Vec<usize> = gf
+            .boundary
+            .iter()
+            .zip(&att.quad_entity)
+            .filter(|((_, p, _), _)| *p == wall_f)
+            .filter_map(|(_, e)| *e)
+            .collect();
+        ents.sort_unstable();
+        ents.dedup();
+        assert!(!ents.is_empty());
+        let distance = |x: Vec3| {
+            ents.iter()
+                .filter_map(|&e| att.gap(e, x))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let wall = patches(&t.topology, "airfoil_wall")[0];
+        let (mut off, mut moved, mut tfi_off) = (0.0f64, 0.0f64, 0.0f64);
+        for &(quad, p, _) in &g.boundary {
+            if p != wall {
+                continue;
+            }
+            for v in quad {
+                off = off.max(distance(g.points[v]));
+                tfi_off = tfi_off.max(distance(tfi[v]));
+                moved = moved.max((g.points[v] - tfi[v]).length());
+                // the trailing edge stays
+                if (tfi[v].x - 1.0).abs() < 1e-12 && tfi[v].y.abs() < 1e-12 {
+                    assert_eq!(g.points[v], tfi[v]);
+                }
+            }
+        }
+        assert!(moved > 1e-4, "no wall node moved");
+        assert!(
+            off < 1e-5,
+            "wall nodes {off:e} off the section (TFI {tfi_off:e})"
+        );
     }
 }

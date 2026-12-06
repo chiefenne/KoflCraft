@@ -743,3 +743,110 @@ impl BlockGrid {
             / 6.0
     }
 }
+
+/// A boundary block face gridded more finely than the topology asks, from
+/// the same edge curves and laws (B2: the wall the boundary nodes of a
+/// smoother slide on). `points` are indexed i + (m1 + 1) j with i along
+/// the face's first axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FineFace {
+    pub block: usize,
+    /// The face in the order of `BLOCK_FACES`.
+    pub face: usize,
+    pub dims: [usize; 2],
+    pub points: Vec<Vec3>,
+}
+
+/// The points of the edge from vertex `a` to `b` with `n` cells, from the
+/// topology's curve and law of that edge.
+fn edge_points(t: &BlockTopology, a: usize, b: usize, n: usize) -> Result<Vec<Vec3>, String> {
+    let key = edge_key(a, b);
+    let spec = t
+        .edges
+        .iter()
+        .find(|e| edge_key(e.vertices[0], e.vertices[1]) == key);
+    let (from, to, curve, law) = match spec {
+        Some(s) => (
+            s.vertices[0],
+            s.vertices[1],
+            s.curve.clone(),
+            s.distribution,
+        ),
+        None => (key.0, key.1, DEFAULT_EDGE.0, DEFAULT_EDGE.1),
+    };
+    let ev = Evaluator::new(t.vertices[from], t.vertices[to], &curve)?;
+    let s = fractions(law, n, ev.length())?;
+    let mut p: Vec<Vec3> = s.iter().map(|&f| ev.at(f)).collect();
+    p[0] = t.vertices[from];
+    p[n] = t.vertices[to];
+    if from != a {
+        p.reverse();
+    }
+    Ok(p)
+}
+
+/// The block faces `faces` (block, face) gridded `factor` times finer in
+/// both directions than the topology's counts, by the same TFI as `build`
+/// from the edge curves at the finer count. Topologies with T-junctions are
+/// refused (their edges are pieces of others).
+pub fn fine_faces(
+    t: &BlockTopology,
+    faces: &[(usize, usize)],
+    factor: usize,
+) -> Result<Vec<FineFace>, String> {
+    if !t.junctions.is_empty() {
+        return Err("fine faces of a topology with T-junctions are not built".into());
+    }
+    let factor = factor.max(1);
+    let mut out = Vec::with_capacity(faces.len());
+    for &(b, f) in faces {
+        let block = t
+            .blocks
+            .get(b)
+            .ok_or_else(|| format!("block {b} does not exist"))?;
+        let &(fixed, side, a, bx) = BLOCK_FACES
+            .get(f)
+            .ok_or_else(|| format!("face {f} does not exist"))?;
+        let corner = |ca: usize, cb: usize| {
+            let mut q = [0; 3];
+            q[fixed] = side;
+            q[a] = ca;
+            q[bx] = cb;
+            block.vertices[corner_slot(q[0], q[1], q[2])]
+        };
+        let (m1, m2) = (block.cells[a] * factor, block.cells[bx] * factor);
+        let mut points: Vec<Vec3> = Vec::new();
+        let mut side_ids = |p: Vec<Vec3>| {
+            let start = points.len();
+            points.extend(p);
+            (start..points.len()).collect::<Vec<usize>>()
+        };
+        let bottom = side_ids(edge_points(t, corner(0, 0), corner(1, 0), m1)?);
+        let top = side_ids(edge_points(t, corner(0, 1), corner(1, 1), m1)?);
+        let left = side_ids(edge_points(t, corner(0, 0), corner(0, 1), m2)?);
+        let right = side_ids(edge_points(t, corner(1, 0), corner(1, 1), m2)?);
+        let ids = tfi_face(&mut points, &bottom, &top, &left, &right, None);
+        out.push(FineFace {
+            block: b,
+            face: f,
+            dims: [m1, m2],
+            points: ids.into_iter().map(|i| points[i]).collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// The block and block face (order of `BLOCK_FACES`) of each boundary quad.
+pub fn boundary_faces(grid: &BlockGrid) -> Vec<Option<(usize, usize)>> {
+    grid.boundary
+        .iter()
+        .map(|&(q, _, owner)| {
+            let b = grid.blocks.iter().position(|r| {
+                owner >= r.first_cell && owner < r.first_cell + r.cells.iter().product::<usize>()
+            })?;
+            let hex = grid.hexes[owner];
+            let f = (0..6).find(|&f| HEX_FACES[f].map(|s| hex[s]) == q)?;
+            Some((b, f))
+        })
+        .collect()
+}

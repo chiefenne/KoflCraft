@@ -5,6 +5,7 @@
 //!
 //! Design notes and sources: `research/block-structured-concept.md`.
 
+pub mod attach;
 pub mod counts;
 pub mod distribution;
 pub mod grid;

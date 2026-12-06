@@ -1,0 +1,992 @@
+//! Geometry attachment of block grid nodes (B2, BS-07).
+//!
+//! Every boundary node of a block grid lies on one or more geometric
+//! entities: a plane, an analytic surface of the topology (cylinder,
+//! torus), or a curved boundary piece without an analytic definition (an
+//! airfoil, a Coons face between curved edges). A smoother that moves
+//! boundary nodes keeps each of them on all its entities: on one entity it
+//! slides on the surface, on two it slides along their intersection curve
+//! (the rim of a pipe at its inlet, the intersection of a tee's two
+//! cylinders), on three or more it stays.
+//!
+//! **Pieces.** The boundary quads of a patch without an analytic surface
+//! are split into pieces at edges where neighbouring quads meet at more
+//! than [`SHARP_DEG`] (the trailing edge of an airfoil, the corners of a
+//! square duct), so a sharp edge becomes the intersection of two entities
+//! and its nodes stay on it. A planar piece is a plane.
+//!
+//! **Curved pieces.** A curved piece without an analytic surface is
+//! represented by the TFI grid's own boundary quads, which lie on the
+//! surface the topology defines (Coons patches of its edge curves), split
+//! into triangles and made smooth by Phong tessellation (Boubekeur and
+//! Alexa, *Phong Tessellation*, ACM TOG 27(5), SIGGRAPH Asia 2008): the
+//! point of a flat triangle at barycentric coordinates b is moved to
+//! (1 − α) p + α Σ bᵢ πᵢ(p), πᵢ the projection onto the tangent plane at
+//! vertex i (normal from the quads around it), α = 1/2 (exact to second
+//! order on circular arcs). That curves the
+//! flat facets into a surface that follows the normals, so a node sliding
+//! between the TFI nodes stays on the curved wall to third order, not on
+//! the chords. The same structure takes STL or STEP face triangles later.
+//!
+//! **Smooth seams.** Two entities that meet tangentially at a node (the
+//! seam between an elbow's straight cylinder and its torus) cannot be
+//! intersected: the node slides on the first of them and in the plane
+//! through its start normal to the direction across the seam, so the seam
+//! stays a seam.
+//!
+//! **Projection.** A point is put on its k ≤ 2 entities by Newton steps of
+//! the least-norm correction: with φᵢ the signed distance to entity i and
+//! nᵢ its normal at the point, x ← x − N (NᵀN)⁻¹ φ.
+//!
+//! Built from the cited papers and textbook geometry (clean room, LIC-03).
+
+use std::collections::HashMap;
+
+use mesh_core::block::Surface;
+use mesh_core::geometry::Vec3;
+
+use super::grid::{BlockGrid, FineFace, boundary_faces};
+
+/// Neighbouring boundary quads that meet at a larger angle start a new
+/// piece; the same limit marks sharp wall corners in the smoothers.
+pub const SHARP_DEG: f64 = 30.0;
+
+/// Weight of the tangent-plane projections in Phong tessellation. On a
+/// circular arc of half angle h with exact vertex normals the Phong offset
+/// over the chord is 4α t(1 − t) h² R and the arc's 2 t(1 − t) h² R, so
+/// α = 1/2 reproduces arcs to second order (Boubekeur and Alexa use 3/4,
+/// tuned for silhouettes, which overshoots an arc by half its sag).
+const PHONG_ALPHA: f64 = 0.5;
+
+/// Newton steps of a projection at most.
+const PROJECTION_STEPS: usize = 30;
+
+pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
+    let l = v.length();
+    (l > 0.0 && l.is_finite()).then(|| v / l)
+}
+
+/// A geometric entity boundary nodes lie on.
+#[derive(Clone, Debug)]
+pub enum Entity {
+    Plane {
+        point: Vec3,
+        normal: Vec3,
+    },
+    Analytic(Surface),
+    /// A curved piece: index into [`Attachment::surfaces`].
+    Mesh(usize),
+}
+
+/// A smooth triangle surface: flat triangles curved by Phong
+/// tessellation, with a bounding volume hierarchy for closest points.
+#[derive(Clone, Debug)]
+pub struct TriSurface {
+    vertices: Vec<Vec3>,
+    /// The unit normal at each corner of each triangle (corners on a
+    /// sharp edge have one normal per side).
+    normals: Vec<[Vec3; 3]>,
+    triangles: Vec<[usize; 3]>,
+    nodes: Vec<BvhNode>,
+    order: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    min: Vec3,
+    max: Vec3,
+    start: usize,
+    end: usize,
+    children: Option<(usize, usize)>,
+}
+
+fn vmin(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z))
+}
+
+fn vmax(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z))
+}
+
+fn box_sq(q: Vec3, min: Vec3, max: Vec3) -> f64 {
+    let d = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
+    let (x, y, z) = (
+        d(q.x, min.x, max.x),
+        d(q.y, min.y, max.y),
+        d(q.z, min.z, max.z),
+    );
+    x * x + y * y + z * z
+}
+
+/// Barycentric coordinates of the closest point of triangle abc to p
+/// (Ericson, *Real-Time Collision Detection*, 5.1.5).
+fn closest_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [1.0 - v, v, 0.0];
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [1.0 - w, 0.0, w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0.0, 1.0 - w, w];
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    [1.0 - v - w, v, w]
+}
+
+impl TriSurface {
+    /// A surface from triangles and one unit normal per vertex.
+    pub fn new(vertices: Vec<Vec3>, normals: Vec<Vec3>, triangles: Vec<[usize; 3]>) -> Self {
+        let corners = triangles.iter().map(|t| t.map(|v| normals[v])).collect();
+        Self::with_corner_normals(vertices, corners, triangles)
+    }
+
+    /// A surface from triangles and one unit normal per triangle corner.
+    pub fn with_corner_normals(
+        vertices: Vec<Vec3>,
+        normals: Vec<[Vec3; 3]>,
+        triangles: Vec<[usize; 3]>,
+    ) -> Self {
+        let mut s = Self {
+            vertices,
+            normals,
+            order: (0..triangles.len()).collect(),
+            triangles,
+            nodes: Vec::new(),
+        };
+        if !s.triangles.is_empty() {
+            let n = s.triangles.len();
+            s.build(0, n);
+        }
+        s
+    }
+
+    fn centroid(&self, t: usize) -> Vec3 {
+        let [a, b, c] = self.triangles[t];
+        (self.vertices[a] + self.vertices[b] + self.vertices[c]) / 3.0
+    }
+
+    fn build(&mut self, start: usize, end: usize) -> usize {
+        let first = self.vertices[self.triangles[self.order[start]][0]];
+        let (mut min, mut max) = (first, first);
+        for &t in &self.order[start..end] {
+            for v in self.triangles[t] {
+                min = vmin(min, self.vertices[v]);
+                max = vmax(max, self.vertices[v]);
+            }
+        }
+        let id = self.nodes.len();
+        self.nodes.push(BvhNode {
+            min,
+            max,
+            start,
+            end,
+            children: None,
+        });
+        if end - start > 4 {
+            let e = max - min;
+            let axis = if e.x >= e.y && e.x >= e.z {
+                0
+            } else if e.y >= e.z {
+                1
+            } else {
+                2
+            };
+            let key = |s: &Self, t: usize| {
+                let c = s.centroid(t);
+                [c.x, c.y, c.z][axis]
+            };
+            let mid = start + (end - start) / 2;
+            let mut part: Vec<usize> = self.order[start..end].to_vec();
+            part.select_nth_unstable_by(mid - start, |&a, &b| {
+                key(self, a).total_cmp(&key(self, b))
+            });
+            self.order[start..end].copy_from_slice(&part);
+            let l = self.build(start, mid);
+            let r = self.build(mid, end);
+            self.nodes[id].children = Some((l, r));
+        }
+        id
+    }
+
+    /// The closest flat triangle and the barycentric coordinates of the
+    /// closest point on it.
+    fn closest_flat(&self, p: Vec3) -> Option<(usize, [f64; 3])> {
+        let mut best = None;
+        let mut best_sq = f64::INFINITY;
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let Some(&node) = self.nodes.get(i) else {
+                break;
+            };
+            if box_sq(p, node.min, node.max) >= best_sq {
+                continue;
+            }
+            match node.children {
+                None => {
+                    for &t in &self.order[node.start..node.end] {
+                        let [a, b, c] = self.triangles[t].map(|v| self.vertices[v]);
+                        let w = closest_barycentric(p, a, b, c);
+                        let q = a * w[0] + b * w[1] + c * w[2];
+                        let d = (p - q).dot(p - q);
+                        if d < best_sq {
+                            best_sq = d;
+                            best = Some((t, w));
+                        }
+                    }
+                }
+                Some((l, r)) => {
+                    let (dl, dr) = (
+                        box_sq(p, self.nodes[l].min, self.nodes[l].max),
+                        box_sq(p, self.nodes[r].min, self.nodes[r].max),
+                    );
+                    if dl <= dr {
+                        stack.push(r);
+                        stack.push(l);
+                    } else {
+                        stack.push(l);
+                        stack.push(r);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The distance of `p` from the flat triangles.
+    pub fn flat_distance(&self, p: Vec3) -> Option<f64> {
+        let (t, w) = self.closest_flat(p)?;
+        let v = self.triangles[t].map(|i| self.vertices[i]);
+        Some((p - (v[0] * w[0] + v[1] * w[1] + v[2] * w[2])).length())
+    }
+
+    /// The Phong point and the interpolated unit normal at the closest
+    /// point of the flat triangles to `p`.
+    pub fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+        let (t, w) = self.closest_flat(p)?;
+        let tri = self.triangles[t];
+        let v = tri.map(|i| self.vertices[i]);
+        let n = self.normals[t];
+        let flat = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+        let mut phong = Vec3::ZERO;
+        for i in 0..3 {
+            phong = phong + (flat - n[i] * (flat - v[i]).dot(n[i])) * w[i];
+        }
+        let point = flat * (1.0 - PHONG_ALPHA) + phong * PHONG_ALPHA;
+        let normal = unit(n[0] * w[0] + n[1] * w[1] + n[2] * w[2])?;
+        Some((point, normal))
+    }
+}
+
+/// The entities of a grid's boundary and the constraints of every node.
+#[derive(Clone, Debug, Default)]
+pub struct Attachment {
+    pub entities: Vec<Entity>,
+    pub surfaces: Vec<TriSurface>,
+    /// The entities each node must stay on (empty: free or interior).
+    /// At most two; a node with three or more is in `fixed`.
+    pub constraints: Vec<Vec<usize>>,
+    pub fixed: Vec<bool>,
+    /// Boundary quads that are on a curved piece without an analytic
+    /// surface, and the pieces found.
+    pub mesh_pieces: usize,
+    pub plane_pieces: usize,
+    /// Nodes held on a smooth seam between two entities.
+    pub seam_nodes: usize,
+    /// Nodes on a sharp crease inside a curved piece (they stay).
+    pub crease_nodes: usize,
+    /// Curved pieces that slide on fine faces (the others on the grid's
+    /// own boundary quads).
+    pub fine_pieces: usize,
+    /// The entity of every boundary quad (`None`: its nodes stay).
+    pub quad_entity: Vec<Option<usize>>,
+}
+
+impl Attachment {
+    /// Signed distance of `p` to entity `e` along its normal, and the unit
+    /// normal there.
+    pub fn distance(&self, e: usize, p: Vec3) -> Option<(f64, Vec3)> {
+        match &self.entities[e] {
+            Entity::Plane { point, normal } => Some(((p - *point).dot(*normal), *normal)),
+            Entity::Analytic(s) => {
+                let q = s.project(p);
+                let n = match *s {
+                    Surface::Cylinder { point, axis, .. } => {
+                        let a = unit(axis)?;
+                        let d = q - point;
+                        unit(d - a * d.dot(a))?
+                    }
+                    Surface::Torus {
+                        centre,
+                        axis,
+                        major,
+                        ..
+                    } => {
+                        let a = unit(axis)?;
+                        let d = q - centre;
+                        let radial = unit(d - a * d.dot(a))?;
+                        unit(q - (centre + radial * major))?
+                    }
+                };
+                Some(((p - q).dot(n), n))
+            }
+            Entity::Mesh(s) => {
+                let (q, n) = self.surfaces[*s].closest(p)?;
+                Some(((p - q).dot(n), n))
+            }
+        }
+    }
+
+    /// The distance of `p` from entity `e` (from the closest point, not
+    /// along the normal only).
+    pub fn gap(&self, e: usize, p: Vec3) -> Option<f64> {
+        match &self.entities[e] {
+            Entity::Plane { point, normal } => Some((p - *point).dot(*normal).abs()),
+            Entity::Analytic(s) => Some((p - s.project(p)).length()),
+            Entity::Mesh(s) => self.surfaces[*s].closest(p).map(|(q, _)| (p - q).length()),
+        }
+    }
+
+    /// The normals of a node's entities at `p`.
+    pub fn normals(&self, v: usize, p: Vec3) -> Vec<Vec3> {
+        self.constraints[v]
+            .iter()
+            .filter_map(|&e| self.distance(e, p).map(|(_, n)| n))
+            .collect()
+    }
+
+    /// `p` moved onto all entities of node `v`; `scale` is a length of the
+    /// node's neighbourhood (for the stopping test). A node on a plane and
+    /// a curved entity moves only in the plane (the plane is exact: a 2D
+    /// topology stays 2D to the bit).
+    pub fn project(&self, v: usize, p: Vec3, scale: f64) -> Vec3 {
+        self.project_with_normals(v, p, scale).0
+    }
+
+    /// [`Self::project`], and the normals of the node's entities at the
+    /// result (the first `count` of them).
+    pub fn project_with_normals(
+        &self,
+        v: usize,
+        mut p: Vec3,
+        scale: f64,
+    ) -> (Vec3, [Vec3; 2], usize) {
+        let cons = &self.constraints[v];
+        let tol = 1e-13 * scale.max(f64::MIN_POSITIVE);
+        let plane = |e: usize| match self.entities[e] {
+            Entity::Plane { normal, .. } => Some(normal),
+            _ => None,
+        };
+        // (curved entity, the plane it is cut with)
+        let (curved, cut): (Vec<usize>, Option<Vec3>) = match cons.as_slice() {
+            [a, b] => match (plane(*a), plane(*b)) {
+                (Some(m), None) => (vec![*b], Some(m)),
+                (None, Some(m)) => (vec![*a], Some(m)),
+                _ => (cons.clone(), None),
+            },
+            _ => (cons.clone(), None),
+        };
+        for _ in 0..PROJECTION_STEPS {
+            let mut fs = [(0.0, Vec3::ZERO); 2];
+            let mut ok = true;
+            for (k, &e) in curved.iter().take(2).enumerate() {
+                let Some(f) = self.distance(e, p) else {
+                    return self.with_normals(v, p);
+                };
+                ok &= f.0.abs() <= tol;
+                fs[k] = f;
+            }
+            if ok {
+                let mut normals = [Vec3::ZERO; 2];
+                let mut count = 0;
+                for (k, f) in fs.iter().enumerate().take(curved.len().min(2)) {
+                    normals[k] = f.1;
+                    count += 1;
+                }
+                if let Some(m) = cut {
+                    normals[count] = m;
+                    count += 1;
+                }
+                return (p, normals, count);
+            }
+            match (curved.len(), cut) {
+                (1, None) => p = p - fs[0].1 * fs[0].0,
+                (1, Some(m)) => {
+                    let n = fs[0].1;
+                    let d = n - m * n.dot(m);
+                    let dn = d.dot(n);
+                    if dn.abs() < 1e-12 {
+                        return self.with_normals(v, p);
+                    }
+                    p = p - d * (fs[0].0 / dn);
+                }
+                (2, _) => {
+                    let (n1, n2) = (fs[0].1, fs[1].1);
+                    let (g11, g12, g22) = (n1.dot(n1), n1.dot(n2), n2.dot(n2));
+                    let det = g11 * g22 - g12 * g12;
+                    if det.abs() < 1e-12 {
+                        return self.with_normals(v, p);
+                    }
+                    let c1 = (g22 * fs[0].0 - g12 * fs[1].0) / det;
+                    let c2 = (g11 * fs[1].0 - g12 * fs[0].0) / det;
+                    p = p - n1 * c1 - n2 * c2;
+                }
+                _ => return self.with_normals(v, p),
+            }
+        }
+        self.with_normals(v, p)
+    }
+
+    fn with_normals(&self, v: usize, p: Vec3) -> (Vec3, [Vec3; 2], usize) {
+        let ns = self.normals(v, p);
+        let mut normals = [Vec3::ZERO; 2];
+        for (k, n) in ns.iter().take(2).enumerate() {
+            normals[k] = *n;
+        }
+        (p, normals, ns.len().min(2))
+    }
+
+    /// The tangent part of `g` for the entity normals `normals`.
+    pub fn tangent_of(normals: &[Vec3], g: Vec3) -> Vec3 {
+        match normals {
+            [n] => g - *n * g.dot(*n),
+            [n1, n2] => match unit(n1.cross(*n2)) {
+                Some(t) => t * g.dot(t),
+                None => Vec3::ZERO,
+            },
+            _ => g,
+        }
+    }
+
+    /// The tangent part of `g` at `p` (the projection onto the directions
+    /// that keep node `v` on its entities).
+    pub fn tangent(&self, v: usize, p: Vec3, g: Vec3) -> Vec3 {
+        Self::tangent_of(&self.normals(v, p), g)
+    }
+}
+
+/// Which boundary nodes may move.
+#[derive(Clone, Debug, Default)]
+pub struct AttachOptions {
+    /// Patches whose planar pieces slide (all patches when `all_planar`).
+    pub sliding_patches: Vec<usize>,
+    pub all_planar: bool,
+    /// Let nodes slide on curved entities (analytic surfaces and curved
+    /// pieces); off, a node on a curved entity stays where it is.
+    pub curved: bool,
+    /// Finer grids of boundary block faces (`grid::fine_faces`): a curved
+    /// piece whose block faces all have one slides on them instead of on
+    /// the grid's own boundary quads.
+    pub fine: Vec<FineFace>,
+}
+
+/// The quads of one patch without an analytic surface, split into pieces
+/// at shared edges whose quads meet at more than `SHARP_DEG`.
+fn pieces(grid: &BlockGrid, quads: &[usize]) -> Vec<Vec<usize>> {
+    let x = &grid.points;
+    let normal = |b: usize| {
+        let q = grid.boundary[b].0;
+        unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
+    };
+    let mut parent: Vec<usize> = (0..quads.len()).collect();
+    fn find(p: &mut [usize], mut a: usize) -> usize {
+        while p[a] != a {
+            p[a] = p[p[a]];
+            a = p[a];
+        }
+        a
+    }
+    let sharp = SHARP_DEG.to_radians().cos();
+    let mut by_edge: HashMap<(usize, usize), usize> = HashMap::new();
+    for (k, &b) in quads.iter().enumerate() {
+        let q = grid.boundary[b].0;
+        for i in 0..4 {
+            let (a, c) = (q[i], q[(i + 1) % 4]);
+            let key = (a.min(c), a.max(c));
+            if let Some(&o) = by_edge.get(&key) {
+                let smooth = match (normal(b), normal(quads[o])) {
+                    (Some(m), Some(n)) => m.dot(n) >= sharp,
+                    _ => true,
+                };
+                if smooth {
+                    let (ra, rb) = (find(&mut parent, k), find(&mut parent, o));
+                    parent[ra] = rb;
+                }
+            } else {
+                by_edge.insert(key, k);
+            }
+        }
+    }
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, &b) in quads.iter().enumerate() {
+        let r = find(&mut parent, k);
+        out.entry(r).or_default().push(b);
+    }
+    let mut out: Vec<Vec<usize>> = out.into_values().collect();
+    out.sort_unstable();
+    out
+}
+
+/// The plane of a piece, if all its nodes lie on one.
+fn piece_plane(grid: &BlockGrid, piece: &[usize]) -> Option<(Vec3, Vec3)> {
+    let x = &grid.points;
+    let mut normal = Vec3::ZERO;
+    let mut centre = Vec3::ZERO;
+    let mut count = 0.0;
+    let first = x[grid.boundary[piece[0]].0[0]];
+    let (mut lo, mut hi) = (first, first);
+    for &b in piece {
+        let q = grid.boundary[b].0;
+        normal = normal + (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
+        for &v in &q {
+            centre = centre + x[v];
+            count += 1.0;
+            lo = vmin(lo, x[v]);
+            hi = vmax(hi, x[v]);
+        }
+    }
+    let normal = unit(normal)?;
+    let point = centre / count;
+    let scale = (hi - lo).length().max(f64::MIN_POSITIVE);
+    piece
+        .iter()
+        .flat_map(|&b| grid.boundary[b].0)
+        .all(|v| (x[v] - point).dot(normal).abs() <= 1e-9 * scale)
+        .then_some((point, normal))
+}
+
+/// The smooth surface of a curved piece: its quads as triangles. The
+/// normal at a node sums, over the piece's quads at the node that meet
+/// this quad at less than `SHARP_DEG`, the corner's e₁ × e₂ / (|e₁|² |e₂|²)
+/// (Max, *Weights for computing vertex normals from facet normals*, J.
+/// Graphics Tools 4(2), 1999: exact on a sphere, and on a cylinder to
+/// second order however unequal the neighbouring cells, where area weights
+/// are only first order); a sharp edge inside a piece (the trailing edge of
+/// a closed airfoil section) keeps a normal on each side.
+fn piece_surface(x: &[Vec3], piece: &[[usize; 4]]) -> TriSurface {
+    let sharp = SHARP_DEG.to_radians().cos();
+    let mut index: HashMap<usize, usize> = HashMap::new();
+    let mut vertices = Vec::new();
+    let mut at: Vec<Vec<(Vec3, Vec3)>> = Vec::new();
+    let mut quads = Vec::new();
+    for &q in piece {
+        let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
+        let ids = q.map(|v| {
+            *index.entry(v).or_insert_with(|| {
+                vertices.push(x[v]);
+                at.push(Vec::new());
+                vertices.len() - 1
+            })
+        });
+        for k in 0..4 {
+            let o = x[q[k]];
+            let (e1, e2) = (x[q[(k + 1) % 4]] - o, x[q[(k + 3) % 4]] - o);
+            let w = e1.dot(e1) * e2.dot(e2);
+            let mut c = e1.cross(e2);
+            // (the quad's own normal tells which side a corner is on)
+            if c.dot(n) < 0.0 {
+                c = c * -1.0;
+            }
+            at[ids[k]].push((n, if w > 0.0 { c / w } else { Vec3::ZERO }));
+        }
+        quads.push((q, ids, n));
+    }
+    let mut triangles = Vec::new();
+    let mut normals = Vec::new();
+    for (q, ids, n) in quads {
+        let corner = |i: usize| {
+            let own = unit(n).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+            let mut sum = Vec3::ZERO;
+            for &(m, c) in &at[i] {
+                if unit(m).is_some_and(|u| u.dot(own) >= sharp) {
+                    sum = sum + c;
+                }
+            }
+            unit(sum).unwrap_or(own)
+        };
+        let cn = ids.map(corner);
+        // split along the shorter diagonal
+        if (x[q[2]] - x[q[0]]).length() <= (x[q[3]] - x[q[1]]).length() {
+            triangles.push([ids[0], ids[1], ids[2]]);
+            normals.push([cn[0], cn[1], cn[2]]);
+            triangles.push([ids[0], ids[2], ids[3]]);
+            normals.push([cn[0], cn[2], cn[3]]);
+        } else {
+            triangles.push([ids[0], ids[1], ids[3]]);
+            normals.push([cn[0], cn[1], cn[3]]);
+            triangles.push([ids[1], ids[2], ids[3]]);
+            normals.push([cn[1], cn[2], cn[3]]);
+        }
+    }
+    TriSurface::with_corner_normals(vertices, normals, triangles)
+}
+
+/// The fine faces of a piece as outward-wound quads on welded points
+/// (nodes on an edge two faces share are one point), or `None` when a
+/// block face of the piece has no fine face or is shared with another
+/// piece.
+fn fine_piece(
+    grid: &BlockGrid,
+    piece: &[usize],
+    faces: &[Option<(usize, usize)>],
+    fine: &HashMap<(usize, usize), &FineFace>,
+) -> Option<(Vec<Vec3>, Vec<[usize; 4]>)> {
+    if fine.is_empty() {
+        return None;
+    }
+    let x = &grid.points;
+    let mut own: HashMap<(usize, usize), Vec3> = HashMap::new();
+    for &b in piece {
+        let key = faces[b]?;
+        fine.get(&key)?;
+        let q = grid.boundary[b].0;
+        let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
+        let sum = own.entry(key).or_insert(Vec3::ZERO);
+        *sum = *sum + n;
+    }
+    // a block face with quads in another piece
+    let inside: std::collections::HashSet<usize> = piece.iter().copied().collect();
+    if (0..grid.boundary.len())
+        .any(|b| !inside.contains(&b) && faces[b].is_some_and(|k| own.contains_key(&k)))
+    {
+        return None;
+    }
+    let mut keys: Vec<(usize, usize)> = own.keys().copied().collect();
+    keys.sort_unstable();
+    let mut points = Vec::new();
+    let mut weld: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut quads = Vec::new();
+    for key in keys {
+        let ff = fine[&key];
+        let [m1, m2] = ff.dims;
+        let ids: Vec<usize> = ff
+            .points
+            .iter()
+            .map(|p| {
+                *weld
+                    .entry([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                    .or_insert_with(|| {
+                        points.push(*p);
+                        points.len() - 1
+                    })
+            })
+            .collect();
+        let at = |i: usize, j: usize| ids[i + (m1 + 1) * j];
+        let mut face_quads = Vec::with_capacity(m1 * m2);
+        let mut n = Vec3::ZERO;
+        for j in 0..m2 {
+            for i in 0..m1 {
+                let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                n = n + (points[q[2]] - points[q[0]]).cross(points[q[3]] - points[q[1]]);
+                face_quads.push(q);
+            }
+        }
+        // wind the fine quads like the grid's outward quads of the face
+        if n.dot(own[&key]) < 0.0 {
+            for q in &mut face_quads {
+                q.reverse();
+            }
+        }
+        quads.extend(face_quads);
+    }
+    Some((points, quads))
+}
+
+/// Whether two of the quads at node `v` in the same piece meet at a sharp
+/// angle: the node is on a crease inside the piece.
+fn on_crease(grid: &BlockGrid, quads: &[usize]) -> bool {
+    let x = &grid.points;
+    let sharp = SHARP_DEG.to_radians().cos();
+    let ns: Vec<Vec3> = quads
+        .iter()
+        .filter_map(|&b| {
+            let q = grid.boundary[b].0;
+            unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
+        })
+        .collect();
+    ns.iter().any(|a| ns.iter().any(|b| a.dot(*b) < sharp))
+}
+
+/// The entities of the boundary and the constraints of every node.
+pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
+    let x = &grid.points;
+    let n = x.len();
+    let mut att = Attachment {
+        constraints: vec![Vec::new(); n],
+        fixed: vec![false; n],
+        ..Attachment::default()
+    };
+    // entity of every boundary quad (None: the quad's nodes stay)
+    let mut quad_entity: Vec<Option<usize>> = vec![None; grid.boundary.len()];
+    let mut analytic: HashMap<usize, usize> = HashMap::new();
+    let mut patch_quads: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (b, &(_, patch, _)) in grid.boundary.iter().enumerate() {
+        match grid.boundary_surfaces.get(b).copied().flatten() {
+            Some(s) => {
+                if options.curved {
+                    let e = *analytic.entry(s).or_insert_with(|| {
+                        att.entities.push(Entity::Analytic(grid.surfaces[s]));
+                        att.entities.len() - 1
+                    });
+                    quad_entity[b] = Some(e);
+                }
+            }
+            None => patch_quads.entry(patch).or_default().push(b),
+        }
+    }
+    let mut patches: Vec<usize> = patch_quads.keys().copied().collect();
+    patches.sort_unstable();
+    let faces = if options.fine.is_empty() {
+        Vec::new()
+    } else {
+        boundary_faces(grid)
+    };
+    let fine: HashMap<(usize, usize), &FineFace> = options
+        .fine
+        .iter()
+        .map(|f| ((f.block, f.face), f))
+        .collect();
+    for patch in patches {
+        let slides_planar = options.all_planar || options.sliding_patches.contains(&patch);
+        for piece in pieces(grid, &patch_quads[&patch]) {
+            let entity = match piece_plane(grid, &piece) {
+                Some((point, normal)) => {
+                    if !slides_planar {
+                        continue;
+                    }
+                    att.plane_pieces += 1;
+                    Entity::Plane { point, normal }
+                }
+                None => {
+                    if !options.curved {
+                        continue;
+                    }
+                    let surface = match fine_piece(grid, &piece, &faces, &fine) {
+                        Some((points, quads)) => {
+                            att.fine_pieces += 1;
+                            piece_surface(&points, &quads)
+                        }
+                        None => {
+                            let quads: Vec<[usize; 4]> =
+                                piece.iter().map(|&b| grid.boundary[b].0).collect();
+                            piece_surface(&grid.points, &quads)
+                        }
+                    };
+                    att.surfaces.push(surface);
+                    att.mesh_pieces += 1;
+                    Entity::Mesh(att.surfaces.len() - 1)
+                }
+            };
+            att.entities.push(entity);
+            let e = att.entities.len() - 1;
+            for b in piece {
+                quad_entity[b] = Some(e);
+            }
+        }
+    }
+    // planes that are the same plane (front pieces of an extruded
+    // topology under two patches) count once
+    let same_plane = |a: &Entity, b: &Entity| match (a, b) {
+        (
+            Entity::Plane {
+                point: p,
+                normal: m,
+            },
+            Entity::Plane {
+                point: q,
+                normal: k,
+            },
+        ) => m.cross(*k).length() < 1e-9 && (*q - *p).dot(*m).abs() < 1e-9,
+        _ => false,
+    };
+    let mut node_quads: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (b, &(q, _, _)) in grid.boundary.iter().enumerate() {
+        for v in q {
+            node_quads[v].push(b);
+        }
+    }
+    let sharp = SHARP_DEG.to_radians().cos();
+    for v in 0..n {
+        if node_quads[v].is_empty() {
+            continue;
+        }
+        if node_quads[v].iter().any(|&b| quad_entity[b].is_none()) {
+            att.fixed[v] = true;
+            continue;
+        }
+        let mut ents: Vec<usize> = Vec::new();
+        for &b in &node_quads[v] {
+            let Some(e) = quad_entity[b] else { continue };
+            if !ents
+                .iter()
+                .any(|&o| o == e || same_plane(&att.entities[o], &att.entities[e]))
+            {
+                ents.push(e);
+            }
+        }
+        // a node on a crease inside a curved piece (a closed trailing
+        // edge) stays: the crease is not an entity of its own yet
+        let crease = ents.iter().any(|&e| {
+            matches!(att.entities[e], Entity::Mesh(_)) && {
+                let qs: Vec<usize> = node_quads[v]
+                    .iter()
+                    .copied()
+                    .filter(|&b| quad_entity[b] == Some(e))
+                    .collect();
+                on_crease(grid, &qs)
+            }
+        });
+        if crease {
+            att.fixed[v] = true;
+            att.crease_nodes += 1;
+            continue;
+        }
+        // merge entities that meet tangentially at the node: the node
+        // stays on the first and in the plane across the seam
+        let mut kept: Vec<usize> = Vec::new();
+        let mut seams: Vec<Vec3> = Vec::new();
+        for &e in &ents {
+            let Some((_, ne)) = att.distance(e, x[v]) else {
+                att.fixed[v] = true;
+                break;
+            };
+            let tangential = kept.iter().find(|&&k| {
+                att.distance(k, x[v])
+                    .is_some_and(|(_, nk)| nk.dot(ne).abs() >= sharp)
+            });
+            match tangential {
+                None => kept.push(e),
+                Some(&k) => {
+                    // the direction across the seam: from the node's quads
+                    // on k to its quads on e, in the tangent plane
+                    let centre = |ent: usize| {
+                        let qs: Vec<usize> = node_quads[v]
+                            .iter()
+                            .copied()
+                            .filter(|&b| quad_entity[b] == Some(ent))
+                            .collect();
+                        let mut c = Vec3::ZERO;
+                        for &b in &qs {
+                            for w in grid.boundary[b].0 {
+                                c = c + x[w];
+                            }
+                        }
+                        c / (4.0 * qs.len().max(1) as f64)
+                    };
+                    let d = centre(e) - centre(k);
+                    match unit(d - ne * d.dot(ne)) {
+                        Some(m) => seams.push(m),
+                        None => att.fixed[v] = true,
+                    }
+                }
+            }
+        }
+        if att.fixed[v] {
+            continue;
+        }
+        for m in seams {
+            att.entities.push(Entity::Plane {
+                point: x[v],
+                normal: m,
+            });
+            kept.push(att.entities.len() - 1);
+            att.seam_nodes += 1;
+        }
+        if kept.len() >= 3 {
+            att.fixed[v] = true;
+            continue;
+        }
+        if kept.len() == 2 {
+            let ns = kept
+                .iter()
+                .filter_map(|&e| att.distance(e, x[v]).map(|(_, n)| n))
+                .collect::<Vec<_>>();
+            if ns.len() < 2 || ns[0].cross(ns[1]).length() < 1e-6 {
+                att.fixed[v] = true;
+                continue;
+            }
+        }
+        att.constraints[v] = kept;
+    }
+    att.quad_entity = quad_entity;
+    att
+}
+
+/// Whether node `v`'s entities are all planes (it moves by a linear map
+/// and needs no projection).
+pub fn only_planes(att: &Attachment, v: usize) -> bool {
+    att.constraints[v]
+        .iter()
+        .all(|&e| matches!(att.entities[e], Entity::Plane { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Invariant: Phong tessellation of a coarse polygon of a circle
+    /// (exact vertex normals) lies much closer to the circle than its
+    /// chords. A wrong sign of the tangent-plane projection or of α moves
+    /// the point outside the circle by more than the chord sag.
+    #[test]
+    fn phong_follows_a_cylinder_closer_than_its_chords() {
+        let r = 1.0;
+        let m = 16;
+        let mut vertices = Vec::new();
+        let mut normals = Vec::new();
+        for z in [0.0, 1.0] {
+            for i in 0..m {
+                let a = std::f64::consts::TAU * i as f64 / m as f64;
+                vertices.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+                normals.push(Vec3::new(a.cos(), a.sin(), 0.0));
+            }
+        }
+        let mut triangles = Vec::new();
+        for i in 0..m {
+            let j = (i + 1) % m;
+            triangles.push([i, j, m + j]);
+            triangles.push([i, m + j, m + i]);
+        }
+        let s = TriSurface::new(vertices, normals, triangles);
+        let half = std::f64::consts::PI / m as f64;
+        let sag = r * (1.0 - half.cos());
+        let mut worst = 0.0f64;
+        for k in 0..200 {
+            let a = std::f64::consts::TAU * k as f64 / 200.0;
+            let p = Vec3::new(1.2 * a.cos(), 1.2 * a.sin(), 0.37);
+            let (q, n) = s.closest(p).unwrap();
+            let radius = (q.x * q.x + q.y * q.y).sqrt();
+            worst = worst.max((radius - r).abs());
+            assert!(n.dot(Vec3::new(a.cos(), a.sin(), 0.0)) > 0.99);
+        }
+        assert!(worst < 0.1 * sag, "worst {worst:e} sag {sag:e}");
+    }
+}

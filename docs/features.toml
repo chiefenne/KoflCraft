@@ -549,7 +549,22 @@ tests = [
   "crates/mesh-engine/src/block.rs::variational_validates_and_honours_walls",
 ]
 commands = ["cargo run --release -p mesh-engine --example block_smoother_benchmark"]
-gaps = "Default of kofl mesh for block topologies since the maintainer's card of 2026-12-05; wall nodes on curved walls do not slide yet (B2), so the tee's worst cell at the intersection curve stays at 54°; growth gets worse on the three-element airfoil (27.9 → 33.6) and the prism split (1.65 → 2.11); 0.02 to 30 s on 4 threads, about twice the elliptic smoother on 3D cases; no coarse-to-fine schedule; non-orthogonality measured with KoflCraft's own function, the FoehnCraft read-back of these grids belongs to the full acceptance run, which was not run; no GPU kernel yet (B6)"
+gaps = "Default of kofl mesh for block topologies since the maintainer's card of 2026-12-05; curved walls slide since B2 (block-b2-attachment), with `wall_sliding: false` the B1 behaviour stays; growth gets worse on the three-element airfoil (27.9 → 33.6) and the prism split (1.65 → 2.11); 0.02 to 30 s on 4 threads, about twice the elliptic smoother on 3D cases; no coarse-to-fine schedule; non-orthogonality measured with KoflCraft's own function, the FoehnCraft read-back of these grids belongs to the full acceptance run, which was not run; no GPU kernel yet (B6)"
+
+[[feature]]
+id = "block-b2-attachment"
+title = "Block-structured B2 part 1: boundary nodes of the variational grid slide on the geometry the topology defines (planes, cylinders, tori, curved edge-curve faces) and along the curves where two meet"
+requirements = ["BS-07", "BS-09", "BS-12", "ALG-16"]
+grade = "partial"
+how = "Every boundary quad gets an entity: the analytic surface of its block face, else its piece of the patch split at edges sharper than 30° (a plane, or a smooth surface of its block faces gridded four times finer from the topology's edge curves, curved by Phong tessellation with α = 1/2 and Max's normal weights). A node slides on one entity, along the intersection of two (pipe rim, tee intersection curve), stays on three, on a crease inside a piece (closed trailing edge) and on T-junction faces; tangential seams (elbow cylinder to torus) slide in the plane across the seam. The variational solver moves nodes in their tangent frame and projects them back by least-norm Newton steps; 2D grids stay 2D to the bit. Ten-case benchmark (research/block-geometry-attachment.md): max non-orthogonality tee 54.2° → 38.2°, prism piece 60.5° → 36.5°, tet piece 41.5° → 17.9°, wedge 40.0° → 30.7°, NACA 2412 32.9° → 27.5°, square-to-round 36.1° → 31.1°, three-element 44.0° → 40.3°, pipe/elbow/cylinder within 0.1°; no fold; smallest scaled Jacobian at most 0.005 below B1; wall nodes on cylinders exact (TFI up to 0.35 first spacings off on the tee), airfoil wall nodes within 0.0005 (NACA) and 0.005 (three-element) first spacings of a sixteen times finer section; FoehnCraft read back the acceptance pipe, elbow and NACA C-grid and the tee by hand (max non-orthogonality TFI/B1/B2: pipe 23.4/19.9/19.9°, elbow 23.8/19.9/19.9°, NACA 60.5/32.0/27.1°, tee 66.7/54.3/42.7°, no inverted face)"
+tests = [
+  "crates/mesh-algorithms/src/block/attach.rs::phong_follows_a_cylinder_closer_than_its_chords",
+  "crates/mesh-algorithms/src/block/variational.rs::gradient_on_curved_walls_matches_differences",
+  "crates/mesh-algorithms/src/block/tests.rs::pipe_walls_slide_on_the_cylinder",
+  "crates/mesh-algorithms/src/block/tests.rs::airfoil_wall_slides_on_its_section",
+]
+commands = ["cargo run --release -p mesh-engine --example block_smoother_benchmark", "cargo m1 --require-gmsh --require-foehn"]
+gaps = "STL patches, STEP faces and feature curves are not entities yet (part 2), so creases inside a piece hold their nodes; topologies with T-junctions slide on their own coarse wall (no fine faces); about twice B1's time on the three-element airfoil and the elbow; growth on the three-element airfoil 33.9 (B1 33.6); the acceptance block cases with the variational grid were added, but the full run on main stopped earlier, at the auto-manifold check (2026-12-06), so the read-back in CI is still open"
 
 [[feature]]
 id = "block-mb1e-edit-tools"
