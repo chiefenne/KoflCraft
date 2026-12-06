@@ -105,6 +105,7 @@ pub fn channel(
                 },
             ],
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         },
         analytic_volume: l * w * h,
         layout: None,
@@ -443,6 +444,7 @@ fn swept_ogrid(
             },
         ],
         surfaces,
+        meshes: Vec::new(),
     })
 }
 
@@ -1054,6 +1056,7 @@ pub fn airfoil_cgrid(section: &Section, p: &AirfoilCgrid) -> Result<Template, St
             blocks,
             patches,
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         },
         analytic_volume: area * span,
         layout: None,

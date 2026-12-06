@@ -23,10 +23,15 @@ pub mod variational;
 use std::collections::{BTreeMap, HashMap};
 
 use mesh_core::block::{
-    BLOCK_FACES, BlockTopology, Curve, Distribution, block_edges, corner_slot, face_corner_slot,
-    face_key,
+    BLOCK_FACES, BlockTopology, Curve, Distribution, Surface, block_edges, corner_slot,
+    face_corner_slot, face_key,
 };
 use mesh_core::geometry::Vec3;
+
+/// A block vertex on a mesh surface (STL patches) may lie this fraction of
+/// the surface's bounding box diagonal off its facets: STL coordinates are
+/// single precision, and a vertex picked by an engineer is rarely exact.
+pub const MESH_VERTEX_TOLERANCE: f64 = 1e-4;
 
 pub use grid::{BlockGrid, BlockQuality, BlockRange, EdgeReport, build};
 pub use junction::{Cover, Junctions};
@@ -458,6 +463,7 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
     // Surfaces: valid, on boundary faces only, each face projected once,
     // its corners on the surface.
     let mut projected: HashMap<[usize; 4], usize> = HashMap::new();
+    let meshes = grid::mesh_surfaces(t);
     for (sn, spec) in t.surfaces.iter().enumerate() {
         if spec.name.is_empty() || t.surfaces[..sn].iter().any(|q| q.name == spec.name) {
             issues.push(issue(
@@ -469,7 +475,47 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
             issues.push(issue("surface", format!("surface {}: {m}", spec.name)));
             continue;
         }
-        let tol = 1e-6 * spec.surface.scale();
+        // a mesh surface (STL patches): its facets read, a vertex within
+        // MESH_VERTEX_TOLERANCE of their bounding box diagonal
+        let mesh = match spec.surface {
+            Surface::Mesh { index } => match (t.meshes.get(index), meshes.get(index)) {
+                (Some(m), Some(tri)) if !m.triangles.is_empty() => Some((m, tri)),
+                (Some(m), _) => {
+                    issues.push(issue(
+                        "surface",
+                        format!(
+                            "surface {}: {} has no facets{} (or was not read)",
+                            spec.name,
+                            m.file,
+                            if m.patches.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" in the patches {}", m.patches.join(", "))
+                            }
+                        ),
+                    ));
+                    continue;
+                }
+                _ => {
+                    issues.push(issue(
+                        "surface",
+                        format!("surface {}: mesh {index} does not exist", spec.name),
+                    ));
+                    continue;
+                }
+            },
+            _ => None,
+        };
+        let tol = match mesh {
+            Some((m, _)) => MESH_VERTEX_TOLERANCE * m.diagonal(),
+            None => 1e-6 * spec.surface.scale(),
+        };
+        let off = |p: Vec3| match mesh {
+            Some((_, tri)) => tri
+                .closest(p)
+                .map_or(f64::INFINITY, |(q, _)| (q - p).length()),
+            None => (spec.surface.project(p) - p).length(),
+        };
         for &face in &spec.faces {
             let key = face_key(face);
             if faces.get(&key).map(Vec::len) != Some(1)
@@ -493,11 +539,12 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
             }
             for v in face {
                 let p = t.vertices[v];
-                if (spec.surface.project(p) - p).length() > tol {
+                let d = off(p);
+                if d > tol {
                     issues.push(issue(
                         "surface",
                         format!(
-                            "surface {}: vertex {v} of face {face:?} is not on the surface",
+                            "surface {}: vertex {v} of face {face:?} is {d:.3e} off the surface (allowed {tol:.1e}); move it onto the surface (kofl call block.move_vertex)",
                             spec.name
                         ),
                     ));

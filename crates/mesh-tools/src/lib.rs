@@ -776,6 +776,17 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_patch,
     },
     Tool {
+        id: "block.set_surface",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Put boundary faces of a block topology on a surface (B2, BS-07): `shape` is an STL (`{\"kind\": \"stl\", \"file\", \"patches\"}`, optional `patch_map`; files relative to the topology's folder, open STLs work), a `cylinder` or a `torus`; `patch` (a block patch, all its faces) or `faces` puts those faces on it, away from any other surface. TFI projects the faces' grids onto the surface and the variational grid slides wall nodes on it; every face corner must lie on it (within 1e-4 of an STL's bounding box diagonal; `block.move_vertex` otherwise). Only `name` removes the surface. Writes a new checked topology into the same folder.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_surface,
+        output_schema: schemas::block_edit_result,
+        run: block::set_surface,
+    },
+    Tool {
         id: "motion.build",
         version: 1,
         action: Action::StartBuild,

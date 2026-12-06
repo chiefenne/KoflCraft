@@ -3,7 +3,7 @@
 //! (BS-03), the check (BS-05) and the build of a validated hexahedral mesh
 //! into a new bundle (BS-13, BS-14).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
@@ -14,8 +14,8 @@ use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
 };
 use mesh_core::block::{
-    BlockSpec, BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec, JunctionSpec, PatchSpec,
-    Surface, SurfaceSpec,
+    BlockSpec, BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec, JunctionSpec, MeshSurface,
+    PatchSpec, Surface, SurfaceSpec,
 };
 use mesh_core::geometry::Vec3;
 use mesh_io::handoff::{PatchRole, patches_from_names};
@@ -162,10 +162,21 @@ pub struct PatchFile {
     pub faces: Vec<[usize; 4]>,
 }
 
-/// An analytic surface in the file.
+/// A surface in the file: analytic, or the facets of STL patches.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SurfaceShape {
+    /// The facets of an STL or surface file (B2, BS-07): those of the
+    /// named `patches` (STL solids, the surface file's patches, or the
+    /// patches of `patch_map`), or all. `file` and `patch_map` are read
+    /// relative to the topology file's folder.
+    Stl {
+        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch_map: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patches: Vec<String>,
+    },
     Cylinder {
         point: [f64; 3],
         axis: [f64; 3],
@@ -222,6 +233,10 @@ pub struct TopologyFile {
     pub interfaces: Vec<InterfaceFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Reference>,
+    /// The facets read for the STL surfaces (name, vertices, triangles),
+    /// by [`TopologyFile::load_meshes`]; not part of the file.
+    #[serde(skip)]
+    pub meshes: Vec<(String, Vec<Vec3>, Vec<[usize; 3]>)>,
 }
 
 /// A non-conformal interface in the file: `coarse` names the patch that is
@@ -570,6 +585,9 @@ impl TopologyFile {
                 .map(|s| SurfaceSpec {
                     name: s.name.clone(),
                     surface: match s.shape {
+                        SurfaceShape::Stl { .. } => Surface::Mesh {
+                            index: self.mesh_index(&s.name),
+                        },
                         SurfaceShape::Cylinder {
                             point,
                             axis,
@@ -602,7 +620,136 @@ impl TopologyFile {
                     through: j.through.clone(),
                 })
                 .collect(),
+            meshes: self
+                .surfaces
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    SurfaceShape::Stl {
+                        file,
+                        patch_map,
+                        patches,
+                    } => {
+                        let read = self.meshes.iter().find(|m| m.0 == s.name);
+                        Some(MeshSurface {
+                            file: file.clone(),
+                            patch_map: patch_map.clone(),
+                            patches: patches.clone(),
+                            vertices: read.map(|m| m.1.clone()).unwrap_or_default(),
+                            triangles: read.map(|m| m.2.clone()).unwrap_or_default(),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect(),
         })
+    }
+
+    /// The index of STL surface `name` among the file's STL surfaces.
+    fn mesh_index(&self, name: &str) -> usize {
+        self.surfaces
+            .iter()
+            .filter(|s| matches!(s.shape, SurfaceShape::Stl { .. }))
+            .position(|s| s.name == name)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// Read the facets of every STL surface from `files` (the bytes of each
+    /// file by the path the topology names it with). Without this the
+    /// build refuses the STL surfaces as not read.
+    pub fn load_meshes(&mut self, files: &BTreeMap<String, Vec<u8>>) -> Result<(), EngineError> {
+        let read = |name: &str| {
+            files
+                .get(name)
+                .cloned()
+                .ok_or_else(|| invalid(format!("{name} was not read")))
+        };
+        let mut loaded = Vec::new();
+        for s in &self.surfaces {
+            let SurfaceShape::Stl {
+                file,
+                patch_map,
+                patches,
+            } = &s.shape
+            else {
+                continue;
+            };
+            let bytes = read(file)?;
+            // every facet's corners and patch name; only a patch map needs
+            // the closed shell (its facet order is the shell's)
+            let (points, facets, names): (Vec<Vec3>, Vec<[usize; 3]>, Vec<String>) = match patch_map
+            {
+                Some(map) => {
+                    let map: crate::patches::PatchMap = serde_json::from_slice(&read(map)?)
+                        .map_err(|e| invalid(format!("surface {}: patch map: {e}", s.name)))?;
+                    let ps = crate::patches::PatchSurface::import(&bytes, None)?;
+                    let names = ps.facet_names(&map)?;
+                    let facets = ps.surface.facets().iter().map(|f| f.triangle.vertices);
+                    (ps.surface.vertices().to_vec(), facets.collect(), names)
+                }
+                None if crate::surface::is_surface_file(&bytes) => {
+                    let f = crate::surface::read_surface_file(&bytes)?;
+                    (
+                        f.points
+                            .iter()
+                            .map(|&[x, y, z]| Vec3::new(x, y, z))
+                            .collect(),
+                        f.triangles.clone(),
+                        f.facet_patch
+                            .iter()
+                            .map(|&p| f.patches[p].name.clone())
+                            .collect(),
+                    )
+                }
+                None => {
+                    let (points, triangles, patch_names) = mesh_geometry::import_stl_facets(
+                        &bytes,
+                        mesh_geometry::StlOptions::default(),
+                    )
+                    .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
+                    (
+                        points,
+                        triangles.iter().map(|t| t.vertices).collect(),
+                        triangles
+                            .iter()
+                            .map(|t| patch_names[t.patch.0].clone())
+                            .collect(),
+                    )
+                }
+            };
+            for p in patches {
+                if !names.contains(p) {
+                    let mut known: Vec<&String> = names.iter().collect();
+                    known.sort_unstable();
+                    known.dedup();
+                    return Err(invalid(format!(
+                        "surface {}: {file} has no patch {p} (it has {})",
+                        s.name,
+                        known
+                            .iter()
+                            .map(|n| n.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
+            }
+            let mut index = HashMap::new();
+            let mut vertices = Vec::new();
+            let mut triangles = Vec::new();
+            for (f, name) in facets.iter().zip(&names) {
+                if !patches.is_empty() && !patches.contains(name) {
+                    continue;
+                }
+                triangles.push(f.map(|v| {
+                    *index.entry(v).or_insert_with(|| {
+                        vertices.push(points[v]);
+                        vertices.len() - 1
+                    })
+                }));
+            }
+            loaded.push((s.name.clone(), vertices, triangles));
+        }
+        self.meshes = loaded;
+        Ok(())
     }
 
     pub(crate) fn from_topology(t: &BlockTopology, reference: Option<Reference>) -> Self {
@@ -680,6 +827,14 @@ impl TopologyFile {
                             major,
                             minor,
                         },
+                        Surface::Mesh { index } => {
+                            let m = t.meshes.get(index).cloned().unwrap_or_default();
+                            SurfaceShape::Stl {
+                                file: m.file,
+                                patch_map: m.patch_map,
+                                patches: m.patches,
+                            }
+                        }
                     },
                     faces: s.faces.clone(),
                 })
@@ -694,6 +849,17 @@ impl TopologyFile {
                 .collect(),
             interfaces: Vec::new(),
             reference,
+            meshes: t
+                .surfaces
+                .iter()
+                .filter_map(|s| match s.surface {
+                    Surface::Mesh { index } => t
+                        .meshes
+                        .get(index)
+                        .map(|m| (s.name.clone(), m.vertices.clone(), m.triangles.clone())),
+                    _ => None,
+                })
+                .collect(),
         }
     }
 }
@@ -1129,6 +1295,12 @@ pub fn grid(
                 return Err(EngineError::new(
                     ErrorCode::InvalidArguments,
                     "wall_sliding needs wall_orthogonality; set wall_orthogonality to true or wall_sliding to false",
+                ));
+            }
+            if wall_sliding && !t.meshes.is_empty() {
+                return Err(EngineError::new(
+                    ErrorCode::InvalidArguments,
+                    "wall_sliding of the elliptic grid does not follow STL surfaces; use {\"kind\": \"variational\"} (the default), whose wall nodes slide on them, or set wall_sliding to false",
                 ));
             }
             options.slide_walls = wall_sliding;
@@ -1633,5 +1805,150 @@ mod tests {
         let e = super::grid(&file, &asked).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidArguments);
         super::grid(&file, &variational).unwrap();
+    }
+
+    /// An ASCII STL of a closed cylinder along x from 0 to `length`:
+    /// `around` facets round, `along` rows, caps fanned from the axis;
+    /// solids wall, inlet (x = 0) and outlet.
+    fn cylinder_stl(radius: f64, length: f64, around: usize, along: usize) -> Vec<u8> {
+        let mut out = String::new();
+        let p = |i: usize, j: usize| {
+            let a = std::f64::consts::TAU * (i % around) as f64 / around as f64;
+            [
+                length * j as f64 / along as f64,
+                radius * a.cos(),
+                radius * a.sin(),
+            ]
+        };
+        let facet = |out: &mut String, t: [[f64; 3]; 3]| {
+            out.push_str("facet normal 0 0 0\nouter loop\n");
+            for v in t {
+                out.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            out.push_str("endloop\nendfacet\n");
+        };
+        out.push_str("solid wall\n");
+        for j in 0..along {
+            for i in 0..around {
+                // outward: counter-clockwise seen from outside
+                facet(&mut out, [p(i, j), p(i + 1, j), p(i + 1, j + 1)]);
+                facet(&mut out, [p(i, j), p(i + 1, j + 1), p(i, j + 1)]);
+            }
+        }
+        out.push_str("endsolid wall\nsolid inlet\n");
+        for i in 0..around {
+            facet(&mut out, [[0.0, 0.0, 0.0], p(i + 1, 0), p(i, 0)]);
+        }
+        out.push_str("endsolid inlet\nsolid outlet\n");
+        for i in 0..around {
+            facet(&mut out, [[length, 0.0, 0.0], p(i, along), p(i + 1, along)]);
+        }
+        out.push_str("endsolid outlet\n");
+        out.into_bytes()
+    }
+
+    /// Invariant (B2, BS-07): a pipe whose wall is the "wall" solid of a
+    /// faceted STL instead of the analytic cylinder grids like the analytic
+    /// one: TFI projects the wall faces onto the smooth (Phong) facets, the
+    /// variational grid slides the wall nodes on them, every wall node ends
+    /// within a twentieth of the facets' sag of the true cylinder, the
+    /// largest non-orthogonality stays within 0.5° of the analytic grid's,
+    /// the grid validates, the STL entry survives a write and read of the
+    /// topology, a vertex off the STL and an unknown patch are refused, and
+    /// the elliptic wall sliding refuses STL walls. Projecting onto the
+    /// flat facets puts nodes a whole sag off; not reading the file leaves
+    /// the surface without facets.
+    #[test]
+    fn stl_walls_grid_like_their_cylinder() {
+        let analytic = template(&TemplateConfig::PipeOgrid {
+            radius: 0.5,
+            length: 1.0,
+            core_fraction: None,
+            core_cells: 6,
+            radial_cells: 6,
+            axial_cells: 6,
+            wall_spacing: Some(0.01),
+        })
+        .unwrap();
+        let mut file = analytic.clone();
+        for s in &mut file.surfaces {
+            s.shape = SurfaceShape::Stl {
+                file: "pipe.stl".into(),
+                patch_map: None,
+                patches: vec!["wall".into()],
+            };
+        }
+        let around = 64;
+        let stl = cylinder_stl(0.5, 1.0, around, 8);
+        let files: BTreeMap<String, Vec<u8>> = [("pipe.stl".to_string(), stl)].into();
+        // not read: refused by the check
+        assert!(super::grid(&file, &VolumeAlgorithm::Tfi).is_err());
+        file.load_meshes(&files).unwrap();
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let (g, report) = super::grid(&file, &variational).unwrap();
+        let (ga, _) = super::grid(&analytic, &variational).unwrap();
+        validate(&file, &g).unwrap();
+        assert!(
+            report["nodes"]["on_curved_walls"].as_u64().unwrap() > 50,
+            "{report}"
+        );
+        let sag = 0.5 * (1.0 - (std::f64::consts::PI / around as f64).cos());
+        let wall = file
+            .patches
+            .iter()
+            .position(|p| p.name == "walls" || p.name == "wall")
+            .unwrap();
+        let mut off = 0.0f64;
+        for &(q, p, _) in &g.boundary {
+            if p == wall {
+                for v in q {
+                    let x = g.points[v];
+                    off = off.max(((x.y * x.y + x.z * x.z).sqrt() - 0.5).abs());
+                }
+            }
+        }
+        assert!(
+            off < 0.05 * sag,
+            "wall nodes {off:e} off the cylinder, sag {sag:e}"
+        );
+        let (q, _) = mesh_algorithms::block::quality3d::measure(&g);
+        let (qa, _) = mesh_algorithms::block::quality3d::measure(&ga);
+        eprintln!(
+            "stl pipe: max {:.2} deg vs analytic {:.2}, wall off {off:.2e} (sag {sag:.2e})",
+            q.max_deg, qa.max_deg
+        );
+        assert!(
+            q.max_deg < qa.max_deg + 0.5 && q.folded_corners == 0,
+            "{q:?} {qa:?}"
+        );
+        // the STL entry is written back as it was read
+        let t = file.topology().unwrap();
+        let back = TopologyFile::from_topology(&t, None);
+        assert_eq!(back.surfaces, file.surfaces);
+        // elliptic wall sliding does not follow STL walls
+        let sliding: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "elliptic", "wall_sliding": true}"#).unwrap();
+        assert_eq!(
+            super::grid(&file, &sliding).unwrap_err().code,
+            ErrorCode::InvalidArguments
+        );
+        // a patch the file does not have
+        let mut wrong = file.clone();
+        if let SurfaceShape::Stl { patches, .. } = &mut wrong.surfaces[0].shape {
+            *patches = vec!["walls_typo".into()];
+        }
+        let e = wrong.load_meshes(&files).unwrap_err();
+        assert!(
+            e.message.contains("has no patch walls_typo"),
+            "{}",
+            e.message
+        );
+        // a vertex moved off the STL
+        let mut moved = file.clone();
+        let v = moved.surfaces[0].faces[0][0];
+        moved.vertices[v][1] *= 1.01;
+        let e = super::grid(&moved, &VolumeAlgorithm::Tfi).unwrap_err();
+        assert!(e.message.contains("off the surface"), "{}", e.message);
     }
 }

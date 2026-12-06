@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::block::{
-    BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TopologyFile, check,
+    BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, SurfaceFile, SurfaceShape,
+    TopologyFile, check,
 };
 use crate::{EngineError, ErrorCode};
 
@@ -1111,6 +1112,95 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
     Ok((out, change))
 }
 
+/// Set the surface `name` (B2, BS-07): give it `shape` (a new surface
+/// needs one), and with `patch` or `faces` put those boundary faces on it
+/// (they leave any other surface; a surface left without faces is
+/// removed). Without `shape`, `patch` and `faces` the surface is removed.
+/// The result is not checked: an STL shape must be read first
+/// ([`TopologyFile::load_meshes`]), then [`check`]ed.
+pub fn set_surface(
+    file: &TopologyFile,
+    name: &str,
+    shape: Option<&SurfaceShape>,
+    patch: Option<&str>,
+    faces: Option<&[[usize; 4]]>,
+) -> Result<(TopologyFile, Change), EngineError> {
+    check(file)?;
+    if name.is_empty() {
+        return Err(refused("a surface needs a name"));
+    }
+    if patch.is_some() && faces.is_some() {
+        return Err(refused("give `patch` or `faces`, not both"));
+    }
+    let mut out = file.clone();
+    let mut change = Change::default();
+    let at = out.surfaces.iter().position(|s| s.name == name);
+    if shape.is_none() && patch.is_none() && faces.is_none() {
+        let Some(i) = at else {
+            return Err(refused(format!("no surface `{name}` to remove")));
+        };
+        out.surfaces.remove(i);
+        out.reference = None;
+        change.reference_removed = file.reference.is_some();
+        return Ok((out, change));
+    }
+    let chosen: Option<Vec<[usize; 4]>> = match (patch, faces) {
+        (Some(p), _) => {
+            let Some(found) = file.patches.iter().find(|q| q.name == p) else {
+                let known: Vec<&str> = file.patches.iter().map(|q| q.name.as_str()).collect();
+                return Err(EngineError::new(
+                    ErrorCode::UnknownPatch,
+                    format!("no patch `{p}` (patches: {})", known.join(", ")),
+                ));
+            };
+            change.patches.push(p.to_string());
+            Some(found.faces.clone())
+        }
+        (None, Some(f)) => Some(f.to_vec()),
+        (None, None) => None,
+    };
+    let i = match (at, shape) {
+        (Some(i), _) => i,
+        (None, Some(sh)) => {
+            if chosen.is_none() {
+                return Err(refused(format!(
+                    "a new surface `{name}` needs its faces: give `patch` or `faces`"
+                )));
+            }
+            out.surfaces.push(SurfaceFile {
+                name: name.to_string(),
+                shape: sh.clone(),
+                faces: Vec::new(),
+            });
+            out.surfaces.len() - 1
+        }
+        (None, None) => {
+            return Err(refused(format!(
+                "no surface `{name}`: a new surface needs a `shape`"
+            )));
+        }
+    };
+    if let Some(sh) = shape {
+        out.surfaces[i].shape = sh.clone();
+    }
+    if let Some(chosen) = chosen {
+        let keys: BTreeSet<[usize; 4]> = chosen.iter().map(|&f| face_key(f)).collect();
+        for (k, s) in out.surfaces.iter_mut().enumerate() {
+            if k != i {
+                s.faces.retain(|&f| !keys.contains(&face_key(f)));
+            }
+        }
+        out.surfaces[i].faces = chosen;
+        let kept = out.surfaces[i].name.clone();
+        out.surfaces
+            .retain(|s| s.name == kept || !s.faces.is_empty());
+    }
+    // the analytic volume of a template no longer holds on other geometry
+    change.reference_removed = file.reference.is_some();
+    out.reference = None;
+    Ok((out, change))
+}
+
 /// The contents of a topology for `block.list`: vertices, blocks, edges
 /// with their curves and laws, patches with roles, surfaces, the check.
 pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
@@ -1619,5 +1709,33 @@ mod tests {
         let (a, b) = (grid_of(&elbow), grid_of(&g));
         let all = node_gap(&a, &b);
         assert!(all < 1e-4, "{all}");
+    }
+
+    /// Invariant (B2, BS-07): `set_surface` moves faces between surfaces
+    /// (a surface left without faces goes), removes a surface by its name
+    /// alone, refuses a new surface without faces or shape and an unknown
+    /// patch, and drops the template's analytic volume.
+    #[test]
+    fn surfaces_are_set_moved_and_removed() {
+        let f = pipe();
+        let name = f.surfaces[0].name.clone();
+        let wall = f.patches.iter().find(|p| p.name == "walls").unwrap();
+        let shape = f.surfaces[0].shape.clone();
+        // the same wall faces on a second, equal cylinder: the first goes
+        let (g, c) = set_surface(&f, "copy", Some(&shape), Some("walls"), None).unwrap();
+        assert_eq!(g.surfaces.len(), 1);
+        assert_eq!(g.surfaces[0].name, "copy");
+        assert_eq!(g.surfaces[0].faces.len(), wall.faces.len());
+        assert!(c.reference_removed && g.reference.is_none());
+        check(&g).unwrap();
+        // the name alone removes it
+        let (h, _) = set_surface(&g, "copy", None, None, None).unwrap();
+        assert!(h.surfaces.is_empty());
+        let e = set_surface(&f, "new", Some(&shape), None, None).unwrap_err();
+        assert!(e.message.contains("needs its faces"), "{}", e.message);
+        let e = set_surface(&f, "new", None, Some("walls"), None).unwrap_err();
+        assert!(e.message.contains("needs a `shape`"), "{}", e.message);
+        let e = set_surface(&f, &name, None, Some("wal"), None).unwrap_err();
+        assert!(e.message.contains("no patch `wal`"), "{}", e.message);
     }
 }

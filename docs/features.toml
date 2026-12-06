@@ -564,8 +564,22 @@ tests = [
   "crates/mesh-algorithms/src/block/tests.rs::airfoil_wall_slides_on_its_section",
 ]
 commands = ["cargo run --release -p mesh-engine --example block_smoother_benchmark", "cargo m1 --require-gmsh --require-foehn"]
-gaps = "STL patches, STEP faces and feature curves are not entities yet (part 2), so creases inside a piece hold their nodes; topologies with T-junctions slide on their own coarse wall (no fine faces); about twice B1's time on the three-element airfoil and the elbow; growth on the three-element airfoil 33.9 (B1 33.6); the acceptance block cases with the variational grid were added, but the full run on main stopped earlier, at the auto-manifold check (2026-12-06), so the read-back in CI is still open"
+gaps = "STL patches are entities since part 2 (block-b2-stl); STEP faces and feature curves are not entities yet, so creases inside a piece hold their nodes; topologies with T-junctions slide on their own coarse wall (no fine faces); about twice B1's time on the three-element airfoil and the elbow; growth on the three-element airfoil 33.9 (B1 33.6); the acceptance block cases with the variational grid were added, but the full run on main stopped earlier, at the auto-manifold check (2026-12-06), so the read-back in CI is still open"
 
+[[feature]]
+id = "block-b2-stl"
+title = "Block-structured B2 part 2: block faces on STL patches (`surfaces` entry of kind `stl`), projected by TFI and slid on by the variational grid"
+requirements = ["BS-07", "BS-09", "GEO-02"]
+grade = "partial"
+how = "A topology's `surfaces` entry may be `{\"kind\": \"stl\", \"file\": ..., \"patches\": [...]}` (optional `patch_map`) next to cylinder and torus, read relative to the topology file; the STL need not be closed (one wall patch is enough) unless a patch map names its facets, and MurmelCraft surface files work too. The named patches' facets become a smooth surface (Phong tessellation, α = 1/2, Max's normal weights, corner normals split at edges sharper than 30°): TFI projects the boundary face grids onto it and the variational grid slides wall nodes on it. `block.check` refuses an STL that was not read or has no facets in the patches, names the patches it has when one is missing, and refuses a block vertex more than 1e-4 of the STL's bounding box diagonal off the facets, pointing to `block.move_vertex`. The pipe O-grid on a 64 × 8 facet STL grids exactly like its analytic cylinder (max non-orthogonality 11.09° both, wall nodes 1e-6 off a radius of 0.5 where the facet sag is 6e-4); the entry is written back as read; `block.set_surface` puts a block patch's faces (or given faces) on an STL, cylinder or torus and removes a surface by name, and refuses an output outside the topology's folder; the elliptic smoother's wall sliding refuses STL walls"
+tests = [
+  "crates/mesh-engine/src/block.rs::stl_walls_grid_like_their_cylinder",
+  "crates/mesh-cli/tests/kofl.rs::block_stl_walls_mesh_from_the_command_line",
+  "crates/mesh-algorithms/src/block/tests.rs::misplaced_surfaces_are_refused",
+  "crates/mesh-engine/src/block_edit.rs::surfaces_are_set_moved_and_removed",
+]
+commands = ["cargo test --release -p mesh-engine --lib -- stl_walls --nocapture"]
+gaps = "STEP faces and feature curves (dihedral or STEP edges) are not entities yet, so a crease inside a patch holds its nodes; TFI projects face nodes onto the STL but block edges follow their edge curves (the variational grid puts edge nodes on the STL, a TFI grid with straight edges on a curved STL leaves them off); the deviation from the STL is not reported per patch; the elliptic smoother does not slide on STL walls; no engine-head fixture on STL yet (B3)"
 [[feature]]
 id = "block-mb1e-edit-tools"
 title = "Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)"
