@@ -51,7 +51,8 @@ use std::collections::HashMap;
 
 use mesh_core::geometry::Vec3;
 
-use super::grid::BlockGrid;
+use super::attach::{AttachOptions, Attachment, attach, only_planes, unit};
+use super::grid::{BlockGrid, FineFace, boundary_faces, fine_faces};
 use super::{corner_edges, slot_corner};
 use mesh_core::block::{BLOCK_FACES, corner_slot};
 
@@ -67,6 +68,13 @@ pub struct VariationalOptions {
     /// Let the nodes of every planar boundary piece slide in its plane
     /// (walls, inlets, outlets too), along the line where two meet.
     pub slide_planar: bool,
+    /// Let boundary nodes on curved walls slide on them (B2): on analytic
+    /// surfaces (cylinder, torus) and on curved pieces of the TFI wall,
+    /// along the curve where two meet; off, they stay (B1).
+    pub slide_curved: bool,
+    /// Finer grids of the curved boundary faces ([`reference_faces`]) to
+    /// slide on; empty, curved nodes slide on the grid's own wall.
+    pub fine_faces: Vec<FineFace>,
     /// Weight λ of the volume term against the shape term.
     pub lambda: f64,
     /// Weight of the wall orthogonality term.
@@ -90,6 +98,8 @@ impl Default for VariationalOptions {
             wall_patches: Vec::new(),
             sliding_patches: Vec::new(),
             slide_planar: true,
+            slide_curved: true,
+            fine_faces: Vec::new(),
             lambda: 1.0,
             wall_weight: 10.0,
             spacing_weight: 10.0,
@@ -119,6 +129,12 @@ pub struct Variational {
     pub plane_nodes: usize,
     pub line_nodes: usize,
     pub fixed_nodes: usize,
+    /// Nodes that slide on a curved entity, and the curved pieces of the
+    /// boundary without an analytic surface.
+    pub curved_nodes: usize,
+    pub curved_pieces: usize,
+    /// Curved pieces that slid on fine faces.
+    pub fine_pieces: usize,
     pub wall_lines: usize,
     pub threads: usize,
 }
@@ -156,17 +172,6 @@ impl Freedom {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct PlaneOf {
-    point: Vec3,
-    normal: Vec3,
-}
-
-fn unit(v: Vec3) -> Option<Vec3> {
-    let l = v.length();
-    (l > 0.0 && l.is_finite()).then(|| v / l)
-}
-
 /// Two unit vectors normal to `n` and to each other.
 fn tangents(n: Vec3) -> (Vec3, Vec3) {
     let a = if n.x.abs() < 0.9 {
@@ -178,87 +183,31 @@ fn tangents(n: Vec3) -> (Vec3, Vec3) {
     (t1, n.cross(t1))
 }
 
-/// The planes of a patch: its quads split into edge-connected pieces, and
-/// for each piece its plane if every node of it lies on one plane (a
-/// symmetry patch of an extruded topology has a front and a back piece).
-fn patch_planes(grid: &BlockGrid, patch: usize) -> Vec<(Vec<usize>, Option<PlaneOf>)> {
-    let x = &grid.points;
-    let quads: Vec<usize> = (0..grid.boundary.len())
-        .filter(|&b| grid.boundary[b].1 == patch)
-        .collect();
-    // union-find over quads sharing an edge
-    let mut parent: Vec<usize> = (0..quads.len()).collect();
-    fn find(p: &mut [usize], mut a: usize) -> usize {
-        while p[a] != a {
-            p[a] = p[p[a]];
-            a = p[a];
+/// The freedom of node `v` at `p` from its entities: in the tangent plane
+/// of one, along the intersection of two.
+fn freedom_at(att: &Attachment, v: usize, p: Vec3) -> Freedom {
+    if att.fixed[v] {
+        return Freedom::Fixed;
+    }
+    match att.normals(v, p).as_slice() {
+        [] if att.constraints[v].is_empty() => Freedom::Free,
+        [n] => {
+            let (a, b) = tangents(*n);
+            Freedom::Plane(a, b)
         }
-        a
+        [n1, n2] => match unit(n1.cross(*n2)) {
+            Some(t) => Freedom::Line(t),
+            None => Freedom::Fixed,
+        },
+        _ => Freedom::Fixed,
     }
-    let mut by_edge: HashMap<(usize, usize), usize> = HashMap::new();
-    for (k, &b) in quads.iter().enumerate() {
-        let q = grid.boundary[b].0;
-        for i in 0..4 {
-            let (a, c) = (q[i], q[(i + 1) % 4]);
-            let key = (a.min(c), a.max(c));
-            if let Some(&o) = by_edge.get(&key) {
-                let (ra, rb) = (find(&mut parent, k), find(&mut parent, o));
-                parent[ra] = rb;
-            } else {
-                by_edge.insert(key, k);
-            }
-        }
-    }
-    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
-    for k in 0..quads.len() {
-        let r = find(&mut parent, k);
-        pieces.entry(r).or_default().push(quads[k]);
-    }
-    pieces
-        .into_values()
-        .map(|piece| {
-            let mut normal = Vec3::ZERO;
-            let mut centre = Vec3::ZERO;
-            let mut count = 0.0;
-            let first = x[grid.boundary[piece[0]].0[0]];
-            let (mut lo, mut hi) = (first, first);
-            for &b in &piece {
-                let q = grid.boundary[b].0;
-                normal = normal + (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
-                for &v in &q {
-                    centre = centre + x[v];
-                    count += 1.0;
-                    lo = Vec3::new(lo.x.min(x[v].x), lo.y.min(x[v].y), lo.z.min(x[v].z));
-                    hi = Vec3::new(hi.x.max(x[v].x), hi.y.max(x[v].y), hi.z.max(x[v].z));
-                }
-            }
-            let plane = unit(normal).and_then(|normal| {
-                let point = centre / count;
-                let scale = (hi - lo).length().max(f64::MIN_POSITIVE);
-                piece
-                    .iter()
-                    .flat_map(|&b| grid.boundary[b].0)
-                    .all(|v| (x[v] - point).dot(normal).abs() <= 1e-9 * scale)
-                    .then_some(PlaneOf { point, normal })
-            });
-            (piece, plane)
-        })
-        .collect()
 }
 
-/// The freedom of every node: fixed on any boundary face that is not on a
-/// planar sliding patch; in the plane of one sliding plane, on the line of
-/// two, fixed at three or more; free inside.
-fn freedoms(grid: &BlockGrid, sliding: &[usize]) -> Vec<Freedom> {
+/// The freedom of every node: from the entities it lies on (planes,
+/// analytic surfaces, curved pieces, `attach`); the nodes of block faces
+/// at a T-junction stay.
+fn freedoms(grid: &BlockGrid, att: &Attachment) -> Vec<Freedom> {
     let n = grid.points.len();
-    let mut plane_of: Vec<Option<PlaneOf>> = vec![None; grid.boundary.len()];
-    for &p in sliding {
-        for (piece, plane) in patch_planes(grid, p) {
-            for b in piece {
-                plane_of[b] = plane;
-            }
-        }
-    }
     let mut fixed = vec![false; n];
     // the nodes of a face at a T-junction (BS-21) stay: the fine side's
     // nodes must stay on the coarse face
@@ -279,46 +228,42 @@ fn freedoms(grid: &BlockGrid, sliding: &[usize]) -> Vec<Freedom> {
             }
         }
     }
-    let mut on: Vec<Vec<PlaneOf>> = vec![Vec::new(); n];
-    for (b, &(q, _, _)) in grid.boundary.iter().enumerate() {
-        match plane_of[b] {
-            None => q.iter().for_each(|&v| fixed[v] = true),
-            Some(pl) => {
-                for &v in &q {
-                    let same = on[v].iter().any(|o| {
-                        o.normal.cross(pl.normal).length() < 1e-9
-                            && (o.point - pl.point).dot(pl.normal).abs() < 1e-9
-                    });
-                    if !same {
-                        on[v].push(pl);
-                    }
-                }
-            }
-        }
-    }
     (0..n)
         .map(|v| {
             if fixed[v] {
-                return Freedom::Fixed;
-            }
-            match on[v].as_slice() {
-                [] => Freedom::Free,
-                [p] => {
-                    let (a, b) = tangents(p.normal);
-                    Freedom::Plane(a, b)
-                }
-                [p, q] => match unit(p.normal.cross(q.normal)) {
-                    Some(t) => Freedom::Line(t),
-                    None => Freedom::Fixed,
-                },
-                _ => Freedom::Fixed,
+                Freedom::Fixed
+            } else {
+                freedom_at(att, v, grid.points[v])
             }
         })
         .collect()
 }
 
+/// How much finer than the grid the reference faces of curved walls are.
+pub const REFERENCE_FACTOR: usize = 4;
+
+/// The boundary block faces of `grid` that are not on an analytic surface,
+/// gridded [`REFERENCE_FACTOR`] times finer from the topology's edge curves:
+/// the walls curved nodes slide on. Empty when the topology cannot give
+/// them (T-junctions); then the nodes slide on the grid's own wall.
+pub fn reference_faces(t: &mesh_core::block::BlockTopology, grid: &BlockGrid) -> Vec<FineFace> {
+    let mut faces: Vec<(usize, usize)> = boundary_faces(grid)
+        .into_iter()
+        .zip(&grid.boundary_surfaces)
+        .filter(|(_, s)| s.is_none())
+        .filter_map(|(f, _)| f)
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    fine_faces(t, &faces, REFERENCE_FACTOR).unwrap_or_default()
+}
+
 /// Hexahedron corners that make one thread worth starting.
 const CORNERS_PER_THREAD: usize = 20_000;
+
+/// Nodes on curved entities that make one projection thread worth
+/// starting.
+const CURVED_PER_THREAD: usize = 2_000;
 
 /// Steps in a row that lower the energy by less than 1e-10 of it end the
 /// L-BFGS run of one ε.
@@ -441,6 +386,27 @@ fn wall_lines(grid: &BlockGrid, walls: &[usize]) -> Vec<WallLine> {
         .collect()
 }
 
+/// The sum of the inward normals of the wall quads at each of their nodes.
+fn wall_normals(
+    boundary: &[([usize; 4], usize, usize)],
+    x: &[Vec3],
+    walls: &[usize],
+) -> HashMap<usize, Vec3> {
+    let mut normal: HashMap<usize, Vec3> = HashMap::new();
+    for &(q, patch, _) in boundary {
+        if !walls.contains(&patch) {
+            continue;
+        }
+        // boundary quads are wound outward
+        let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
+        for &v in &q {
+            let sum = normal.entry(v).or_insert(Vec3::ZERO);
+            *sum = *sum - n;
+        }
+    }
+    normal
+}
+
 /// χ(D, ε) and dχ/dD.
 fn chi(d: f64, eps: f64) -> (f64, f64) {
     let s = (eps * eps + d * d).sqrt();
@@ -475,7 +441,16 @@ struct Problem<'a> {
     offset: Vec<usize>,
     dofs: usize,
     corners: &'a [Corner],
-    walls: &'a [WallLine],
+    walls: Vec<WallLine>,
+    /// The entities of the boundary nodes, the nodes that are projected
+    /// back onto curved entities after every move, and a length near each
+    /// node (for the projection's stopping test).
+    att: &'a Attachment,
+    curved: Vec<usize>,
+    scale: Vec<f64>,
+    /// Boundary quads, for the wall normals at the current positions.
+    boundary: &'a [([usize; 4], usize, usize)],
+    wall_patches: &'a [usize],
     lambda: f64,
     wall_weight: f64,
     spacing_weight: f64,
@@ -484,6 +459,12 @@ struct Problem<'a> {
 
 impl Problem<'_> {
     fn positions(&self, u: &[f64]) -> Vec<Vec3> {
+        self.positions_normals(u).0
+    }
+
+    /// The node positions for the free coordinates `u`, and for each node
+    /// of `curved` the normals of its entities there.
+    fn positions_normals(&self, u: &[f64]) -> (Vec<Vec3>, Vec<([Vec3; 2], usize)>) {
         let mut x = self.x0.clone();
         for (v, f) in self.freedom.iter().enumerate() {
             let b = f.basis();
@@ -491,13 +472,80 @@ impl Problem<'_> {
                 x[v] = x[v] + b[k] * u[self.offset[v] + k];
             }
         }
-        x
+        // a node on a curved entity moved in its tangent plane (or along
+        // the tangent of its curve) and goes back onto the entity
+        let project = |vs: &[usize], x: &[Vec3]| -> Vec<(Vec3, [Vec3; 2], usize)> {
+            vs.iter()
+                .map(|&v| {
+                    if self.freedom[v].dofs() > 0 {
+                        self.att.project_with_normals(v, x[v], self.scale[v])
+                    } else {
+                        (x[v], [Vec3::ZERO; 2], 0)
+                    }
+                })
+                .collect()
+        };
+        let threads = self
+            .threads
+            .min(self.curved.len() / CURVED_PER_THREAD + 1)
+            .max(1);
+        let chunk = self.curved.len().div_ceil(threads).max(1);
+        let parts: Vec<Vec<(Vec3, [Vec3; 2], usize)>> = if threads == 1 {
+            vec![project(&self.curved, &x)]
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = self
+                    .curved
+                    .chunks(chunk)
+                    .map(|vs| {
+                        let x = &x;
+                        let project = &project;
+                        scope.spawn(move || project(vs, x))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            })
+        };
+        let mut normals = Vec::with_capacity(self.curved.len());
+        for (&v, (p, n, k)) in self.curved.iter().zip(parts.into_iter().flatten()) {
+            x[v] = p;
+            normals.push((n, k));
+        }
+        (x, normals)
+    }
+
+    /// Start the free coordinates afresh at `u`: the nodes are where `u`
+    /// puts them, the tangents of curved entities and the wall normals are
+    /// taken there. Returns the new (zero) coordinates.
+    fn rebase(&mut self, u: &[f64]) -> Vec<f64> {
+        self.x0 = self.positions(u);
+        if self.curved.is_empty() {
+            return vec![0.0; self.dofs];
+        }
+        for &v in &self.curved {
+            let old = self.freedom[v];
+            let new = freedom_at(self.att, v, self.x0[v]);
+            // the count of free coordinates of a node stays
+            if new.dofs() == old.dofs() {
+                self.freedom[v] = new;
+            }
+        }
+        let normals = wall_normals(self.boundary, &self.x0, self.wall_patches);
+        for w in &mut self.walls {
+            if let Some(n) = normals.get(&w.wall).copied().and_then(unit) {
+                w.normal = n;
+            }
+        }
+        vec![0.0; self.dofs]
     }
 
     /// Energy, its gradient by the free coordinates, and the smallest
     /// corner det J.
     fn evaluate(&self, u: &[f64], eps: f64) -> (f64, Vec<f64>, f64) {
-        let x = self.positions(u);
+        let (x, normals) = self.positions_normals(u);
         let n = x.len();
         let chunk = self.corners.len().div_ceil(self.threads.max(1)).max(1);
         let parts: Vec<(f64, Vec<Vec3>, f64)> = std::thread::scope(|scope| {
@@ -544,7 +592,7 @@ impl Problem<'_> {
                 *a = *a + b;
             }
         }
-        for w in self.walls {
+        for w in &self.walls {
             let e = x[w.off] - x[w.wall];
             let l = e.length();
             if l <= 0.0 || !l.is_finite() {
@@ -560,6 +608,11 @@ impl Problem<'_> {
             let ge = dl * self.spacing_weight - dc * self.wall_weight;
             g[w.off] = g[w.off] + ge;
             g[w.wall] = g[w.wall] - ge;
+        }
+        for (&v, (ns, k)) in self.curved.iter().zip(&normals) {
+            if *k > 0 {
+                g[v] = Attachment::tangent_of(&ns[..*k], g[v]);
+            }
         }
         let mut gu = vec![0.0; self.dofs];
         for (v, f) in self.freedom.iter().enumerate() {
@@ -585,15 +638,16 @@ pub fn smooth_variational(
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         t => t,
     };
-    let sliding: Vec<usize> = if options.slide_planar {
-        let mut all: Vec<usize> = grid.boundary.iter().map(|b| b.1).collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    } else {
-        options.sliding_patches.clone()
-    };
-    let freedom = freedoms(grid, &sliding);
+    let att = attach(
+        grid,
+        &AttachOptions {
+            sliding_patches: options.sliding_patches.clone(),
+            all_planar: options.slide_planar,
+            curved: options.slide_curved,
+            fine: options.fine_faces.clone(),
+        },
+    );
+    let freedom = freedoms(grid, &att);
     let mut offset = vec![0; freedom.len()];
     let mut dofs = 0;
     for (v, f) in freedom.iter().enumerate() {
@@ -611,20 +665,37 @@ pub fn smooth_variational(
         return Err("a hexahedron of the TFI grid has an edge of zero length".into());
     }
     let walls = wall_lines(grid, &options.wall_patches);
+    let wall_count = walls.len();
+    let wall_weight = if walls.is_empty() {
+        0.0
+    } else {
+        options.wall_weight
+    };
     let count = |k: usize| freedom.iter().filter(|f| f.dofs() == k).count();
-    let problem = Problem {
+    let curved: Vec<usize> = (0..freedom.len())
+        .filter(|&v| freedom[v].dofs() > 0 && !only_planes(&att, v))
+        .collect();
+    // the shortest target edge at each node
+    let mut scale = vec![f64::INFINITY; freedom.len()];
+    for c in &corners {
+        let h = c.inv_h.iter().fold(0.0f64, |a, &b| a.max(b)).recip();
+        scale[c.node] = scale[c.node].min(h);
+    }
+    let curved_nodes = curved.len();
+    let mut problem = Problem {
         x0: grid.points.clone(),
         freedom: freedom.clone(),
         offset,
         dofs,
         corners: &corners,
-        walls: &walls,
+        walls,
+        att: &att,
+        curved,
+        scale,
+        boundary: &grid.boundary,
+        wall_patches: &options.wall_patches,
         lambda: options.lambda,
-        wall_weight: if walls.is_empty() {
-            0.0
-        } else {
-            options.wall_weight
-        },
+        wall_weight,
         spacing_weight: options.spacing_weight,
         threads,
     };
@@ -711,6 +782,11 @@ pub fn smooth_variational(
                 }
                 s_hist.clear();
                 y_hist.clear();
+                if !problem.curved.is_empty() {
+                    // the tangents of curved entities may be stale too
+                    u = problem.rebase(&u);
+                    (energy, g, dmin) = problem.evaluate(&u, eps);
+                }
                 continue;
             };
             let s: Vec<f64> = trial.iter().zip(&u).map(|(a, b)| a - b).collect();
@@ -755,6 +831,7 @@ pub fn smooth_variational(
         } else {
             new_eps
         };
+        u = problem.rebase(&u);
         let (e, gn, dn) = problem.evaluate(&u, eps);
         energy = e;
         g = gn;
@@ -778,7 +855,10 @@ pub fn smooth_variational(
         plane_nodes: count(2),
         line_nodes: count(1),
         fixed_nodes: count(0),
-        wall_lines: walls.len(),
+        curved_nodes,
+        curved_pieces: att.mesh_pieces,
+        fine_pieces: att.fine_pieces,
+        wall_lines: wall_count,
         threads,
     })
 }
@@ -819,6 +899,66 @@ mod tests {
     /// terms, through the plane and line coordinates) matches central
     /// differences. A wrong sign or factor in any term breaks the descent
     /// direction, which no grid-level test pins down to one term.
+    fn problem<'a>(
+        grid: &'a BlockGrid,
+        att: &'a Attachment,
+        corners: &'a [Corner],
+        walls: &'a [usize],
+    ) -> Problem<'a> {
+        let freedom = freedoms(grid, att);
+        let mut offset = vec![0; freedom.len()];
+        let mut dofs = 0;
+        for (v, f) in freedom.iter().enumerate() {
+            offset[v] = dofs;
+            dofs += f.dofs();
+        }
+        let curved = (0..freedom.len())
+            .filter(|&v| freedom[v].dofs() > 0 && !only_planes(att, v))
+            .collect();
+        Problem {
+            x0: grid.points.clone(),
+            freedom,
+            offset,
+            dofs,
+            corners,
+            walls: wall_lines(grid, walls),
+            att,
+            curved,
+            scale: vec![1e-3; grid.points.len()],
+            boundary: &grid.boundary,
+            wall_patches: walls,
+            lambda: 0.7,
+            wall_weight: 3.0,
+            spacing_weight: 2.0,
+            threads: 2,
+        }
+    }
+
+    fn check_gradient(problem: &Problem, u: &[f64], eps: f64, every: usize) {
+        let (_, g, _) = problem.evaluate(u, eps);
+        let h = 1e-6;
+        for k in (0..problem.dofs).step_by(every) {
+            let mut a = u.to_vec();
+            let mut b = u.to_vec();
+            a[k] += h;
+            b[k] -= h;
+            let fd = (problem.evaluate(&a, eps).0 - problem.evaluate(&b, eps).0) / (2.0 * h);
+            let v = problem.offset.iter().rposition(|&o| o <= k).unwrap();
+            assert!(
+                (fd - g[k]).abs() <= 1e-5 * (1.0 + fd.abs()),
+                "coordinate {k}: {fd} against {} node {v} {:?} {:?} {:?}",
+                g[k],
+                problem.freedom[v],
+                problem.att.constraints[v],
+                problem.x0[v]
+            );
+        }
+    }
+
+    /// Invariant: the analytic gradient of the energy (corners and wall
+    /// terms, through the plane and line coordinates) matches central
+    /// differences. A wrong sign or factor in any term breaks the descent
+    /// direction, which no grid-level test pins down to one term.
     #[test]
     fn gradient_matches_differences() {
         let t = super::super::templates::channel([1.0, 0.5, 0.3], [3, 3, 3], Some(0.05))
@@ -830,45 +970,64 @@ mod tests {
             let f = k as f64;
             *p = *p + Vec3::new((0.7 * f).sin(), (1.3 * f).cos(), (2.1 * f).sin()) * 0.01;
         }
-        let walls: Vec<usize> = (0..t.patches.len()).collect();
-        let all: Vec<usize> = walls.clone();
-        let freedom = freedoms(&grid, &all);
-        let mut offset = vec![0; freedom.len()];
-        let mut dofs = 0;
-        for (v, f) in freedom.iter().enumerate() {
-            offset[v] = dofs;
-            dofs += f.dofs();
-        }
+        // the wobbled walls are not planar: they stay (curved pieces are
+        // the next test)
+        let att = attach(
+            &grid,
+            &AttachOptions {
+                all_planar: true,
+                curved: false,
+                ..AttachOptions::default()
+            },
+        );
         let corners = corners(&grid);
-        let wl = wall_lines(&grid, &[2]);
-        assert!(!wl.is_empty());
-        let problem = Problem {
-            x0: grid.points.clone(),
-            freedom,
-            offset,
-            dofs,
-            corners: &corners,
-            walls: &wl,
-            lambda: 0.7,
-            wall_weight: 3.0,
-            spacing_weight: 2.0,
-            threads: 2,
-        };
-        let u: Vec<f64> = (0..dofs).map(|k| 0.003 * (k as f64 * 0.37).sin()).collect();
-        let eps = 0.05;
-        let (_, g, _) = problem.evaluate(&u, eps);
-        let h = 1e-6;
-        for k in (0..dofs).step_by(7) {
-            let mut a = u.clone();
-            let mut b = u.clone();
-            a[k] += h;
-            b[k] -= h;
-            let fd = (problem.evaluate(&a, eps).0 - problem.evaluate(&b, eps).0) / (2.0 * h);
-            assert!(
-                (fd - g[k]).abs() <= 1e-5 * (1.0 + fd.abs()),
-                "coordinate {k}: {fd} against {}",
-                g[k]
-            );
-        }
+        let problem = problem(&grid, &att, &corners, &[2]);
+        assert!(!problem.walls.is_empty());
+        let u: Vec<f64> = (0..problem.dofs)
+            .map(|k| 0.003 * (k as f64 * 0.37).sin())
+            .collect();
+        check_gradient(&problem, &u, 0.05, 7);
+    }
+
+    /// Invariant (B2): on a pipe O-grid whose wall nodes slide on the
+    /// cylinder and along its rims at inlet and outlet, the gradient by the
+    /// tangent coordinates at the anchor matches central differences of
+    /// the energy of the projected positions. A missing tangent projection
+    /// of the node gradient, or a projection that leaves the cylinder,
+    /// breaks it; the planar test above has no curved node.
+    #[test]
+    fn gradient_on_curved_walls_matches_differences() {
+        let t = super::super::templates::pipe_ogrid(0.5, 2.0, 0.55, [4, 4, 3], Some(0.05))
+            .unwrap()
+            .topology;
+        let grid = super::super::build(&t).unwrap();
+        let att = attach(
+            &grid,
+            &AttachOptions {
+                all_planar: true,
+                curved: true,
+                ..AttachOptions::default()
+            },
+        );
+        let corners = corners(&grid);
+        let walls: Vec<usize> = (0..t.patches.len())
+            .filter(|&p| t.patches[p].name.contains("wall"))
+            .collect();
+        let problem = problem(&grid, &att, &corners, &walls);
+        let lines = problem
+            .freedom
+            .iter()
+            .zip(&grid.points)
+            .filter(|(f, p)| {
+                matches!(f, Freedom::Line(_)) && (p.y * p.y + p.z * p.z).sqrt() > 0.499
+            })
+            .count();
+        assert!(
+            problem.curved.len() > 50 && lines > 10,
+            "{} {lines}",
+            problem.curved.len()
+        );
+        let u = vec![0.0; problem.dofs];
+        check_gradient(&problem, &u, 0.05, 3);
     }
 }

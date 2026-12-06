@@ -513,7 +513,9 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
     }
     write_json(&fills.join("quality.json"), &fill_quality)?;
     // MB1 (BS-13, BS-14): block-structured meshes from the templates, with
-    // TFI and with elliptic smoothing, and one split with the edit tools;
+    // TFI, with elliptic smoothing and with the variational grid (B1, the
+    // default of kofl mesh, with wall nodes sliding on the walls, B2), and
+    // one split with the edit tools;
     // FoehnCraft reads each back, and smoothing must not make the worst
     // non-orthogonality FoehnCraft measures larger than TFI's
     let blocks = bundles.join("block");
@@ -559,6 +561,7 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
             ("tfi", json!({"kind": "tfi"})),
             ("elliptic", json!({"kind": "elliptic"})),
             ("sliding", json!({"kind": "elliptic", "wall_sliding": true})),
+            ("variational", json!({"kind": "variational"})),
         ];
         for (kind, algorithm) in &kinds {
             let name = format!("{case}-{kind}");
@@ -602,18 +605,11 @@ fn round_trip(cli: &Path, foehn: &Path, root: &Path, workspace: &Path) -> RunRes
             )?;
         }
         println!(
-            "block {case}: FoehnCraft max non-orthogonality TFI {:.2}°, elliptic {:.2}°{}",
-            worst[0],
-            worst[1],
-            worst
-                .get(2)
-                .map(|w| format!(", sliding walls {w:.2}°"))
-                .unwrap_or_default()
+            "block {case}: FoehnCraft max non-orthogonality TFI {:.2}°, elliptic {:.2}°, sliding walls {:.2}°, variational {:.2}°",
+            worst[0], worst[1], worst[2], worst[3]
         );
-        let mut q = json!({"case": case, "tfi_deg": worst[0], "elliptic_deg": worst[1]});
-        if let Some(w) = worst.get(2) {
-            q["sliding_deg"] = json!(w);
-        }
+        let q = json!({"case": case, "tfi_deg": worst[0], "elliptic_deg": worst[1],
+                       "sliding_deg": worst[2], "variational_deg": worst[3]});
         block_quality.push(q);
     }
     // BS-04: a pipe split through its chain by the edit tools still meshes

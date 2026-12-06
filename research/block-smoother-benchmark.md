@@ -166,8 +166,10 @@ upper bounds. The wedge has no wall patch.)
 
 The maintainer chose on the card of 2026-12-05: the variational smoother
 is the default grid of `kofl mesh` for block topologies; elliptic and TFI
-stay selectable. Open for later stages: sliding on curved
-walls and STL/STEP faces (B2), coarse-to-fine schedule (G4, speed), a
+stay selectable. Sliding on curved walls is built (B2 part 1, 2026-12-06,
+[block-geometry-attachment.md](block-geometry-attachment.md): tee 54.2° →
+38.2°, NACA 2412 32.9° → 27.5°). Open for later stages: STL/STEP faces (B2
+part 2), coarse-to-fine schedule (G4, speed), a
 growth term, the GPU kernel of the same energy (B6). The node freedoms
 (free, in a plane, on a line, fixed) are the interface later constraints
 plug into: the nodes of a revolved O-grid around a valve axis held on

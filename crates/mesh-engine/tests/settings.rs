@@ -217,6 +217,7 @@ fn block_settings_keep_the_counts_in_the_topology() {
         r.algorithm,
         VolumeAlgorithm::Variational {
             wall_orthogonality: None,
+            wall_sliding: None,
             volume_weight: None,
             wall_weight: None,
             max_iterations: None

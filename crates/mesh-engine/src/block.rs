@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
-use mesh_algorithms::block::variational::{VariationalOptions, smooth_variational, wall_angles};
+use mesh_algorithms::block::variational::{
+    VariationalOptions, reference_faces, smooth_variational, wall_angles,
+};
 use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
 };
@@ -59,13 +61,20 @@ pub enum VolumeAlgorithm {
     },
     /// TFI, then the fold-free variational smoother (B1): every node off
     /// the boundary, block corners and edges included, minimises one
-    /// energy of orthogonal corners with the TFI spacing; symmetry nodes
-    /// slide in their plane.
+    /// energy of orthogonal corners with the TFI spacing; boundary nodes
+    /// slide on the geometry they lie on (B2).
     Variational {
         /// Orthogonality and first-spacing terms at the faces of the
         /// patches with the role `wall` (default true when there is one).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wall_orthogonality: Option<bool>,
+        /// Let boundary nodes slide on curved walls (default true): on the
+        /// topology's cylinders and tori and on the curved TFI wall
+        /// (airfoils, Coons faces), along the curve where two surfaces
+        /// meet (a pipe rim, a tee's intersection), fixed where three
+        /// meet. Nodes on flat pieces slide in their plane either way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_sliding: Option<bool>,
         /// Weight of the volume term against the shape term (default 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         volume_weight: Option<f64>,
@@ -1090,22 +1099,8 @@ pub fn grid(
     let t = file.topology()?;
     let mut grid = algo::build(&t).map_err(issues_error)?;
     let walls = wall_patches(file);
-    if let VolumeAlgorithm::Variational {
-        wall_orthogonality,
-        volume_weight,
-        wall_weight,
-        max_iterations,
-    } = *algorithm
-    {
-        return variational_grid(
-            file,
-            grid,
-            walls,
-            wall_orthogonality,
-            volume_weight,
-            wall_weight,
-            max_iterations,
-        );
+    if let VolumeAlgorithm::Variational { .. } = algorithm {
+        return variational_grid(file, grid, walls, algorithm);
     }
     let mut options = SmoothOptions {
         wall_patches: walls.clone(),
@@ -1186,11 +1181,22 @@ fn variational_grid(
     file: &TopologyFile,
     mut grid: BlockGrid,
     walls: Vec<usize>,
-    wall_orthogonality: Option<bool>,
-    volume_weight: Option<f64>,
-    wall_weight: Option<f64>,
-    max_iterations: Option<usize>,
+    algorithm: &VolumeAlgorithm,
 ) -> Result<(BlockGrid, Value), EngineError> {
+    let VolumeAlgorithm::Variational {
+        wall_orthogonality,
+        wall_sliding,
+        volume_weight,
+        wall_weight,
+        max_iterations,
+    } = *algorithm
+    else {
+        return Err(EngineError::new(
+            ErrorCode::InvalidArguments,
+            "the variational grid needs the variational algorithm",
+        ));
+    };
+    let wall_sliding = wall_sliding.unwrap_or(true);
     let use_walls = wall_orthogonality.unwrap_or(!walls.is_empty());
     if use_walls && walls.is_empty() {
         // BS-12: a request the algorithm cannot honour is refused
@@ -1202,6 +1208,12 @@ fn variational_grid(
     let mut options = VariationalOptions {
         wall_patches: if use_walls { walls.clone() } else { Vec::new() },
         sliding_patches: role_patches(file, PatchRole::Symmetry),
+        slide_curved: wall_sliding,
+        fine_faces: if wall_sliding {
+            reference_faces(&file.topology()?, &grid)
+        } else {
+            Vec::new()
+        },
         ..VariationalOptions::default()
     };
     if let Some(l) = volume_weight {
@@ -1233,7 +1245,9 @@ fn variational_grid(
         "min_corner_det": {"tfi": s.min_det_before, "final": s.min_det_after},
         "epsilon": s.epsilon,
         "nodes": {"free": s.free_nodes, "in_plane": s.plane_nodes, "on_line": s.line_nodes,
-                  "fixed": s.fixed_nodes},
+                  "fixed": s.fixed_nodes, "on_curved_walls": s.curved_nodes},
+        "curved_pieces": s.curved_pieces,
+        "curved_pieces_on_fine_faces": s.fine_pieces,
         "wall_lines": s.wall_lines,
         "threads": s.threads,
         "wall_angle_deg": {"max_tfi": before.0, "max": after.0, "mean_tfi": before.1, "mean": after.1},

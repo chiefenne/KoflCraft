@@ -104,16 +104,26 @@ grid with wall sliding).
   (B1): every node off the boundary, block corners and edges included,
   moves to minimise one energy that wants orthogonal cells with the TFI
   spacing and no folded cell (Garanzha et al. 2021), with orthogonality and
-  first-spacing terms at wall patches. Nodes on flat boundary pieces
-  (symmetry planes, flat walls, inlets, outlets) slide in their plane;
-  curved walls stay. Optional keys: `wall_orthogonality` (default true
-  when there is a wall patch), `volume_weight` (1), `wall_weight` (10),
-  `max_iterations` (20,000). It runs on all CPU threads. On the ten-case
+  first-spacing terms at wall patches. Boundary nodes slide on the
+  geometry they lie on (B2): in the plane of flat pieces (symmetry planes,
+  flat walls, inlets, outlets), on the topology's cylinders and tori, and
+  on curved faces made by edge curves (airfoil sections, faces between
+  curved edges, gridded four times finer from the edge curves); along the
+  curve where two of them cross (a pipe rim, a tee's intersection curve);
+  fixed where three meet and on sharp creases such as a closed trailing
+  edge. Optional keys: `wall_orthogonality` (default true when there is a
+  wall patch), `wall_sliding` (default true; false keeps curved walls
+  where TFI put them, as before 2026-12-06), `volume_weight` (1),
+  `wall_weight` (10), `max_iterations` (20,000). It runs on all CPU threads. On the ten-case
   benchmark it has the lowest worst-cell non-orthogonality of all grid
-  algorithms ([research/block-smoother-benchmark.md](../research/block-smoother-benchmark.md)).
+  algorithms ([research/block-smoother-benchmark.md](../research/block-smoother-benchmark.md),
+  [research/block-geometry-attachment.md](../research/block-geometry-attachment.md)).
+  The report of `kofl mesh` counts the nodes by freedom (`free`,
+  `in_plane`, `on_line`, `fixed`, `on_curved_walls`) and the curved
+  pieces.
 
 The acceptance run (`cargo m1 --require-foehn`) builds the pipe, the elbow
-and the airfoil with all three and fails if smoothing raises FoehnCraft's
+and the airfoil with each of them and fails if smoothing raises FoehnCraft's
 largest non-orthogonality above the TFI grid's.
 
 ## Editing a topology

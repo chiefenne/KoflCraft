@@ -605,6 +605,7 @@ pub struct BlockResolved {
 pub fn default_block_algorithm() -> VolumeAlgorithm {
     VolumeAlgorithm::Variational {
         wall_orthogonality: None,
+        wall_sliding: None,
         volume_weight: None,
         wall_weight: None,
         max_iterations: None,
