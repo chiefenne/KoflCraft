@@ -8,6 +8,7 @@
 pub mod attach;
 pub mod counts;
 pub mod distribution;
+pub mod feature;
 pub mod grid;
 pub mod junction;
 pub mod layout;

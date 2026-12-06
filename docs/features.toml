@@ -564,7 +564,7 @@ tests = [
   "crates/mesh-algorithms/src/block/tests.rs::airfoil_wall_slides_on_its_section",
 ]
 commands = ["cargo run --release -p mesh-engine --example block_smoother_benchmark", "cargo m1 --require-gmsh --require-foehn"]
-gaps = "STL patches are entities since part 2 (block-b2-stl); STEP faces and feature curves are not entities yet, so creases inside a piece hold their nodes; topologies with T-junctions slide on their own coarse wall (no fine faces); about twice B1's time on the three-element airfoil and the elbow; growth on the three-element airfoil 33.9 (B1 33.6); the acceptance block cases with the variational grid were added, but the full run on main stopped earlier, at the auto-manifold check (2026-12-06), so the read-back in CI is still open"
+gaps = "STL patches are entities since part 2 (block-b2-stl); creases inside a piece slide along feature curves since part 3 (block-b2-features); STEP faces are not entities yet; topologies with T-junctions slide on their own coarse wall (no fine faces); about twice B1's time on the three-element airfoil and the elbow; growth on the three-element airfoil 33.9 (B1 33.6); the acceptance block cases with the variational grid were added, but the full run on main stopped earlier, at the auto-manifold check (2026-12-06), so the read-back in CI is still open"
 
 [[feature]]
 id = "block-b2-stl"
@@ -579,7 +579,22 @@ tests = [
   "crates/mesh-engine/src/block_edit.rs::surfaces_are_set_moved_and_removed",
 ]
 commands = ["cargo test --release -p mesh-engine --lib -- stl_walls --nocapture"]
-gaps = "STEP faces and feature curves (dihedral or STEP edges) are not entities yet, so a crease inside a patch holds its nodes; TFI projects face nodes onto the STL but block edges follow their edge curves (the variational grid puts edge nodes on the STL, a TFI grid with straight edges on a curved STL leaves them off); the deviation from the STL is not reported per patch; the elliptic smoother does not slide on STL walls; no engine-head fixture on STL yet (B3)"
+gaps = "Creases inside a patch, straight block edges on the STL and the deviation per surface came with part 3 (block-b2-features); STEP faces are not entities yet; block edges with an explicit curve (arc, spline) keep it on an STL; the elliptic smoother does not slide on STL walls; no engine-head fixture on STL yet (B3)"
+
+[[feature]]
+id = "block-b2-features"
+title = "Block-structured B2 part 3: creases inside a surface as feature curves, straight block edges on STL surfaces, deviation per surface"
+requirements = ["BS-07", "BS-09", "GEO-02"]
+grade = "partial"
+how = "A crease inside one STL patch or one curved piece (edges whose facets meet at more than 30 degrees) is chained between its corners into a feature curve: cubic segments through the facet vertices with the tangents of the circles through three neighbours and the handles of a circular arc, so a circular crease is followed to fourth order (quarter circle in 6 points within 1e-6 of the radius where the chords are 1.2e-2 off). A grid node whose wall quads meet sharply at it, with its two crease edges running straight through, slides along the curve (constraint Entity::Curve: closest point, tangent from the curve); corners and ends of creases, and creases that meet another entity, hold. A straight block edge whose boundary faces all lie on one STL surface is placed on the feature curve through both its vertices (spaced by the curve's arc length with the edge's law), else projected onto the smooth surface, so TFI starts on the STL. Pent-roof chamber (bench case pent_roof, ridge bowing 0.08 above its straight block edge, 15,360 cells): main TFI ridge 8.7 first spacings off the roof, variational max non-orthogonality 27.5 deg and min scaled Jacobian 0.617; now TFI on the roof (0.001), variational 18.1 deg, 0.865, 4.1 s instead of 6.8 s. The nine other bench cases are unchanged; square-to-round 31.1 -> 31.2 deg (96 nodes on its fading corner creases slide now). `kofl mesh` reports `surface_deviation` per surface (STL: from the facets and from the smooth surface, max also per diagonal; analytic: max and mean) and the variational report counts `on_creases` and `held_on_creases` (research/block-geometry-attachment.md, part 3)"
+tests = [
+  "crates/mesh-engine/src/block.rs::crease_nodes_slide_along_the_ridge",
+  "crates/mesh-algorithms/src/block/feature.rs::a_curve_through_circle_points_is_the_circle",
+  "crates/mesh-algorithms/src/block/feature.rs::a_closed_curve_has_no_end",
+  "crates/mesh-algorithms/src/block/feature.rs::creases_are_chained_between_corners",
+]
+commands = ["cargo test --release -p mesh-engine --lib -- crease_nodes_slide --nocapture", "cargo run --release -p mesh-engine --example block_smoother_benchmark -- pent_roof"]
+gaps = "STEP faces and STEP edges as entities wait for the maintainer's card on the STEP route; crease detection is by dihedral angle only (30 degrees), so a fillet sampled coarsely reads as a crease and a crease flatter than 30 degrees is smooth; edges that join an STL surface and a plane or a second surface are not put on their intersection by TFI (the variational grid slides them onto it); a straight block edge whose ends both lie on one feature curve is taken to run along it; the TFI and variational FoehnCraft read-back of the pent roof belongs to the full acceptance run, which was not run"
 [[feature]]
 id = "block-mb1e-edit-tools"
 title = "Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)"

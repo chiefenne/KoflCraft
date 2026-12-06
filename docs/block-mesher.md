@@ -110,8 +110,9 @@ grid with wall sliding).
   on curved faces made by edge curves (airfoil sections, faces between
   curved edges, gridded four times finer from the edge curves); along the
   curve where two of them cross (a pipe rim, a tee's intersection curve);
-  fixed where three meet and on sharp creases such as a closed trailing
-  edge. Optional keys: `wall_orthogonality` (default true when there is a
+  along a sharp crease inside one wall (a pent roof's ridge, a closed
+  trailing edge of a wing); fixed where three meet and at corners and
+  ends of creases. Optional keys: `wall_orthogonality` (default true when there is a
   wall patch), `wall_sliding` (default true; false keeps curved walls
   where TFI put them, as before 2026-12-06), `volume_weight` (1),
   `wall_weight` (10), `max_iterations` (20,000). It runs on all CPU threads. On the ten-case
@@ -119,8 +120,8 @@ grid with wall sliding).
   algorithms ([research/block-smoother-benchmark.md](../research/block-smoother-benchmark.md),
   [research/block-geometry-attachment.md](../research/block-geometry-attachment.md)).
   The report of `kofl mesh` counts the nodes by freedom (`free`,
-  `in_plane`, `on_line`, `fixed`, `on_curved_walls`) and the curved
-  pieces.
+  `in_plane`, `on_line`, `fixed`, `on_curved_walls`, `on_creases`,
+  `held_on_creases`) and the curved pieces.
 
 The acceptance run (`cargo m1 --require-foehn`) builds the pipe, the elbow
 and the airfoil with each of them and fails if smoothing raises FoehnCraft's
@@ -147,6 +148,18 @@ facets the faces follow.
 - TFI projects the faces' grids onto the facets (curved by Phong
   tessellation, sharp edges above 30° kept), and the variational grid
   slides the wall nodes on them.
+- A sharp crease inside the STL (facets meeting at more than 30°, such as
+  a pent roof's ridge) is a curve: a straight block edge whose two ends
+  lie on it follows it (its nodes spaced along the crease with the edge's
+  law), and the variational grid slides the nodes on it along it. Any
+  other straight block edge whose faces all lie on the STL is put on the
+  STL. A crease needs a block edge on it; nodes stay at the crease's
+  corners and ends.
+- The report of `kofl mesh` gives `surface_deviation` per surface: how far
+  the grid's nodes on it are from the STL's facets and from the smooth
+  surface (largest and mean; largest also as a fraction of the STL's
+  bounding-box diagonal), and for a cylinder or torus from the exact
+  surface.
 - Every face corner must lie on the STL, within 1e-4 of its bounding-box
   diagonal; `block.check` names a vertex that is off and how far, and
   `block.move_vertex` puts it on. A patch the STL lacks is refused with the

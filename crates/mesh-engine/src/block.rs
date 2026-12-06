@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 
+use mesh_algorithms::block::grid::EdgeFollows;
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
 use mesh_algorithms::block::variational::{
     VariationalOptions, reference_faces, smooth_variational, wall_angles,
@@ -1156,6 +1157,7 @@ pub fn generate_with(
     report["volume_algorithm"] = json!(algorithm);
     report["algorithm"] = json!(algorithm_name(algorithm));
     report["smoothing"] = smoothing;
+    report["surface_deviation"] = surface_deviation(file, &grid);
     let json_report = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
     let fail = crate::handoff::stream_error;
@@ -1348,6 +1350,72 @@ pub fn grid(
     Ok((grid, report))
 }
 
+/// How far the grid's nodes on each surface of the topology are from it
+/// (BS-07): per surface its kind, node count and largest and mean
+/// distance; for an STL surface from the input facets as read and from
+/// the smooth (Phong) surface the nodes slide on, with the largest
+/// relative to the STL's bounding-box diagonal.
+pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
+    let mut out = Vec::new();
+    for (sn, spec) in file.surfaces.iter().enumerate() {
+        let mut nodes: Vec<usize> = grid
+            .boundary
+            .iter()
+            .zip(&grid.boundary_surfaces)
+            .filter(|(_, s)| **s == Some(sn))
+            .flat_map(|((q, _, _), _)| *q)
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let stats = |d: &dyn Fn(Vec3) -> Option<f64>| {
+            let (mut max, mut sum, mut count) = (0.0f64, 0.0, 0usize);
+            for &v in &nodes {
+                if let Some(x) = d(grid.points[v]) {
+                    max = max.max(x);
+                    sum += x;
+                    count += 1;
+                }
+            }
+            (max, if count > 0 { sum / count as f64 } else { 0.0 })
+        };
+        let entry = match grid.surfaces.get(sn) {
+            Some(Surface::Mesh { index }) => {
+                let Some(tri) = grid.meshes.get(*index) else {
+                    continue;
+                };
+                let diagonal = file.meshes.get(*index).map_or(0.0, |(_, vs, _)| {
+                    let Some(&first) = vs.first() else { return 0.0 };
+                    let (mut lo, mut hi) = (first, first);
+                    for v in vs {
+                        lo = Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z));
+                        hi = Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z));
+                    }
+                    (hi - lo).length()
+                });
+                let (fmax, fmean) = stats(&|p| tri.flat_distance(p));
+                let (smax, smean) = stats(&|p| tri.closest(p).map(|(q, _)| (q - p).length()));
+                json!({"name": spec.name, "kind": "stl", "nodes": nodes.len(),
+                       "from_facets": {"max": fmax, "mean": fmean,
+                                       "max_of_diagonal": if diagonal > 0.0 { fmax / diagonal } else { 0.0 }},
+                       "from_smooth_surface": {"max": smax, "mean": smean}})
+            }
+            Some(surface) => {
+                let (max, mean) = stats(&|p| Some((surface.project(p) - p).length()));
+                let kind = match surface {
+                    Surface::Cylinder { .. } => "cylinder",
+                    Surface::Torus { .. } => "torus",
+                    Surface::Mesh { .. } => "stl",
+                };
+                json!({"name": spec.name, "kind": kind, "nodes": nodes.len(),
+                       "max": max, "mean": mean})
+            }
+            None => continue,
+        };
+        out.push(entry);
+    }
+    Value::Array(out)
+}
+
 /// The grid of the variational smoother and its report.
 fn variational_grid(
     file: &TopologyFile,
@@ -1417,7 +1485,8 @@ fn variational_grid(
         "min_corner_det": {"tfi": s.min_det_before, "final": s.min_det_after},
         "epsilon": s.epsilon,
         "nodes": {"free": s.free_nodes, "in_plane": s.plane_nodes, "on_line": s.line_nodes,
-                  "fixed": s.fixed_nodes, "on_curved_walls": s.curved_nodes},
+                  "fixed": s.fixed_nodes, "on_curved_walls": s.curved_nodes,
+                  "on_creases": s.crease_nodes, "held_on_creases": s.crease_held},
         "curved_pieces": s.curved_pieces,
         "curved_pieces_on_fine_faces": s.fine_pieces,
         "wall_lines": s.wall_lines,
@@ -1535,11 +1604,21 @@ pub(crate) fn validate(
         "max_aspect_ratio": quality.iter().map(|q| q.max_aspect_ratio).fold(1.0, f64::max),
         "reference": reference,
         "blocks": blocks,
-        "edges": grid.edges.iter().map(|e| json!({
-            "vertices": e.vertices, "cells": e.cells, "length": e.length,
-            "first_spacing": e.first_spacing, "last_spacing": e.last_spacing,
-            "max_growth": e.max_growth,
-        })).collect::<Vec<_>>(),
+        "edges": grid.edges.iter().map(|e| {
+            let mut entry = json!({
+                "vertices": e.vertices, "cells": e.cells, "length": e.length,
+                "first_spacing": e.first_spacing, "last_spacing": e.last_spacing,
+                "max_growth": e.max_growth,
+            });
+            // a straight edge put on an STL surface (B2 part 3)
+            if let Some(f) = e.follows {
+                entry["follows"] = json!(match f {
+                    EdgeFollows::FeatureCurve => "stl_crease",
+                    EdgeFollows::Surface => "stl_surface",
+                });
+            }
+            entry
+        }).collect::<Vec<_>>(),
         "summary": summary,
         "interfaces": joins,
         "polyhedra": mesh_io::block_join::polyhedral_cells(&handoff).iter().filter(|&&p| p).count(),
@@ -1950,5 +2029,150 @@ mod tests {
         moved.vertices[v][1] *= 1.01;
         let e = super::grid(&moved, &VolumeAlgorithm::Tfi).unwrap_err();
         assert!(e.message.contains("off the surface"), "{}", e.message);
+    }
+    /// An ASCII STL of the roof z = h + (1 − |x − 1|)(s + a sin πy) over
+    /// [0, 2] × [0, 1]: two ruled halves meeting at a ridge along x = 1
+    /// that rises by `a` in the middle (a pent roof with a bowed ridge),
+    /// `nx` facet columns per half and `ny` rows; solid roof.
+    fn roof_stl(h: f64, s: f64, a: f64, nx: usize, ny: usize) -> Vec<u8> {
+        let p = |i: usize, j: usize| {
+            let x = i as f64 / nx as f64;
+            let y = j as f64 / ny as f64;
+            let z = h + (1.0 - (x - 1.0).abs()) * (s + a * (std::f64::consts::PI * y).sin());
+            [x, y, z]
+        };
+        let mut out = String::from("solid roof\n");
+        let mut facet = |t: [[f64; 3]; 3]| {
+            out.push_str("facet normal 0 0 0\nouter loop\n");
+            for v in t {
+                out.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            out.push_str("endloop\nendfacet\n");
+        };
+        for j in 0..ny {
+            for i in 0..2 * nx {
+                // counter-clockwise seen from above: normal +z
+                facet([p(i, j), p(i + 1, j), p(i + 1, j + 1)]);
+                facet([p(i, j), p(i + 1, j + 1), p(i, j + 1)]);
+            }
+        }
+        out.push_str("endsolid roof\n");
+        out.into_bytes()
+    }
+
+    /// The two-block chamber under [`roof_stl`]: blocks [0, 1] and [1, 2]
+    /// in x, the ridge a straight block edge from (1, 0) to (1, 1) at
+    /// z = h + s (the roof rises `a` above it in the middle), the roof on
+    /// the STL, every other face planar.
+    fn roof_chamber(h: f64, s: f64, cells: [usize; 3]) -> TopologyFile {
+        let text = format!(
+            r#"{{"format": "koflcraft.block-topology", "format_version": "1.0",
+            "vertices": [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,{h}],[1,0,{r}],[1,1,{r}],[0,1,{h}],
+                         [2,0,0],[2,1,0],[2,0,{h}],[2,1,{h}]],
+            "edges": [],
+            "blocks": [{{"vertices": [0,1,2,3,4,5,6,7], "cells": [{c0},{c1},{c2}]}},
+                       {{"vertices": [1,8,9,2,5,10,11,6], "cells": [{c0},{c1},{c2}]}}],
+            "patches": [{{"name": "wall_roof", "faces": [[4,5,6,7],[5,10,11,6]]}},
+                        {{"name": "walls", "faces": [[0,1,2,3],[1,8,9,2],[0,3,7,4],[8,9,11,10],
+                                                    [0,1,5,4],[1,8,10,5],[3,2,6,7],[2,9,11,6]]}}],
+            "surfaces": [{{"name": "roof", "shape": {{"kind": "stl", "file": "roof.stl", "patches": ["roof"]}},
+                          "faces": [[4,5,6,7],[5,10,11,6]]}}]}}"#,
+            r = h + s,
+            c0 = cells[0],
+            c1 = cells[1],
+            c2 = cells[2],
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Invariant (B2 part 3, BS-07): a crease inside one STL patch is a
+    /// feature curve. The pent roof's ridge bows up by a = 0.08 over the
+    /// straight block edge of the topology: the grid builder puts that
+    /// edge on the ridge curve (spaced by its arc length), so TFI's ridge
+    /// nodes are on the roof, and the variational grid slides the 15 ridge
+    /// nodes along the ridge (x = 1 to 1e-9, on the roof within 2e-3 a)
+    /// with every roof node on the roof, no fold, a valid grid and a lower
+    /// largest non-orthogonality than TFI; the report's surface deviation
+    /// gives the roof's nodes within the facets' sag of the smooth surface
+    /// and of the facets (the crease curve and the Phong surfaces of its
+    /// two sides are different interpolants of the same facets). Holding
+    /// the crease nodes (part 2) left the ridge `a` off the roof and the
+    /// TFI start folded; letting them slide on one side's surface moves
+    /// them off x = 1.
+    #[test]
+    fn crease_nodes_slide_along_the_ridge() {
+        let (h, s, a) = (0.6, 0.5, 0.08);
+        let mut file = roof_chamber(h, s, [10, 16, 8]);
+        let files: BTreeMap<String, Vec<u8>> =
+            [("roof.stl".to_string(), roof_stl(h, s, a, 8, 32))].into();
+        file.load_meshes(&files).unwrap();
+        let roof_z = |x: f64, y: f64| {
+            h + (1.0 - (x - 1.0).abs()) * (s + a * (std::f64::consts::PI * y).sin())
+        };
+        let roof = file
+            .patches
+            .iter()
+            .position(|p| p.name == "wall_roof")
+            .unwrap();
+        let measure = |g: &BlockGrid| {
+            let (mut off, mut ridge_x, mut ridge_off) = (0.0f64, 0.0f64, 0.0f64);
+            let mut ridge_nodes = 0;
+            for &(q, p, _) in &g.boundary {
+                if p != roof {
+                    continue;
+                }
+                for v in q {
+                    let x = g.points[v];
+                    let d = (x.z - roof_z(x.x, x.y)).abs();
+                    off = off.max(d);
+                    if (x.x - 1.0).abs() < 1e-3 {
+                        ridge_nodes += 1;
+                        ridge_x = ridge_x.max((x.x - 1.0).abs());
+                        ridge_off = ridge_off.max(d);
+                    }
+                }
+            }
+            (off, ridge_x, ridge_off, ridge_nodes)
+        };
+        let (tfi, _) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let (g, report) = super::grid(&file, &variational).unwrap();
+        validate(&file, &g).unwrap();
+        let (t_off, _, t_ridge, _) = measure(&tfi);
+        let (off, ridge_x, ridge_off, ridge_nodes) = measure(&g);
+        let (q, _) = mesh_algorithms::block::quality3d::measure(&g);
+        let (qt, _) = mesh_algorithms::block::quality3d::measure(&tfi);
+        eprintln!(
+            "roof: TFI off {t_off:.2e} (ridge {t_ridge:.2e}, max {:.2} deg), variational off {off:.2e} (ridge {ridge_off:.2e}, x {ridge_x:.1e}, {ridge_nodes} ridge node visits, max {:.2} deg); {}",
+            qt.max_deg, q.max_deg, report["nodes"]
+        );
+        assert!(t_ridge < 2e-3 * a, "TFI ridge {t_ridge}");
+        let on_curves = tfi
+            .edges
+            .iter()
+            .filter(|e| e.follows == Some(mesh_algorithms::block::grid::EdgeFollows::FeatureCurve))
+            .count();
+        assert_eq!(on_curves, 1);
+        assert_eq!(
+            report["nodes"]["on_creases"].as_u64().unwrap(),
+            15,
+            "{report}"
+        );
+        assert!(q.max_deg < qt.max_deg, "{q:?} {qt:?}");
+        // the report gives the roof's deviation from its facets and from
+        // the smooth surface the nodes slide on
+        let dev = surface_deviation(&file, &g);
+        assert_eq!(dev[0]["kind"], "stl");
+        let facets = dev[0]["from_facets"]["max"].as_f64().unwrap();
+        let smooth = dev[0]["from_smooth_surface"]["max"].as_f64().unwrap();
+        assert!(facets > 0.0 && facets < 2e-3 * a, "{dev}");
+        assert!(smooth < 1e-3 * a, "{dev}");
+        assert!(
+            off < 2e-3 * a && ridge_off < 2e-3 * a,
+            "{off:e} {ridge_off:e}"
+        );
+        assert!(ridge_x < 1e-9 && ridge_nodes > 0, "{ridge_x:e}");
+        assert_eq!(q.folded_corners, 0);
     }
 }
