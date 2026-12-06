@@ -308,13 +308,19 @@ impl TrimmedFace {
             let scale = (p - q).length().max(1e-9 * p.length().max(1.0));
             for i in 0..2 {
                 let Some(per) = periods[i] else { continue };
+                // a pole does not move either way; one step alone can end
+                // past the end of a closed B-spline's domain, clamped back
+                // onto the point itself (a seam point is no pole)
                 let h = 1e-3 * per;
-                let moved = if i == 0 {
-                    s.at(u + h, v).map(|(r, _)| (r - q).length())
-                } else {
-                    s.at(u, v + h).map(|(r, _)| (r - q).length())
+                let moved = |h: f64| {
+                    if i == 0 {
+                        s.at(u + h, v).map(|(r, _)| (r - q).length())
+                    } else {
+                        s.at(u, v + h).map(|(r, _)| (r - q).length())
+                    }
                 };
-                let singular = moved.is_some_and(|m| m <= scale * 1e-3);
+                let still = |m: Option<f64>| m.is_some_and(|m| m <= scale * 1e-3);
+                let singular = still(moved(h)) && still(moved(-h));
                 if let Some(prev) = out.last() {
                     uv[i] = if singular {
                         prev[i]
@@ -861,7 +867,7 @@ impl ExactSurface for FaceSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cad::Frame;
+    use crate::cad::{Frame, NurbsSurface};
     use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
     /// The full circle of `radius` about `frame.z` at height `z`, as a
@@ -1053,6 +1059,67 @@ mod tests {
             assert!(seg.contains(0.1, v) && seg.contains(1.4, v), "{v}");
             assert!(!seg.contains(2.0, v) && !seg.contains(-1.0, v), "{v}");
             assert!(!seg.contains(TAU - 0.2, v), "{v}");
+        }
+    }
+
+    /// Invariant: a tube swept from a closed B-spline circle (a B-spline
+    /// surface closed in u, seam at the ends of its u domain) with a seam
+    /// edge in its loop holds every angle, both sides of the seam
+    /// included, and a point on the tube next to the seam is its own
+    /// closest point. A seam point stepped past the end of the domain was
+    /// taken for a pole (the clamped step does not move): the loop's
+    /// second seam then kept the previous sample's angle and cut a sliver
+    /// one sample wide off the face (0.8 mm off on an engine port). The
+    /// band test above has no seam edge and an analytic cylinder.
+    #[test]
+    fn a_swept_b_spline_tube_holds_both_sides_of_its_seam() {
+        let f = frame();
+        let (bottom, top) = (circle(&f, 0.7, -0.5), circle(&f, 0.7, 0.5));
+        let seam = line(bottom.point(0.0), top.point(0.0));
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..9 {
+            for c in [&bottom, &top] {
+                points.push(c.points[i]);
+                weights.push(c.weights[i]);
+            }
+        }
+        let tube = NurbsSurface::new(
+            2,
+            1,
+            9,
+            2,
+            points,
+            weights,
+            bottom.knots.clone(),
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .unwrap();
+        let (t, problem) = TrimmedFace::new(
+            CadSurface::Nurbs(Box::new(tube)),
+            true,
+            &[vec![
+                (&bottom, true),
+                (&seam, true),
+                (&top, false),
+                (&seam, false),
+            ]],
+        );
+        assert!(problem.is_none(), "{problem:?}");
+        for u in [0.001, 0.01, 0.03, 0.5, 0.97, 0.99, 0.999] {
+            assert!(t.contains(u, 0.5), "{u}");
+            assert!(!t.contains(u, 1.2) && !t.contains(u, -0.2), "{u}");
+        }
+        for deg in [-5.0f64, -1.0, -0.1, 0.1, 1.0, 5.0] {
+            let a = deg.to_radians();
+            let p = f.global(Vec3::new(0.7 * a.cos(), 0.7 * a.sin(), 0.2));
+            let fp = t.closest(p).unwrap();
+            assert!(!fp.on_boundary, "{deg}");
+            assert!(
+                (fp.point - p).length() < 1e-9,
+                "{deg}: {}",
+                (fp.point - p).length()
+            );
         }
     }
 
