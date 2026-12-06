@@ -379,6 +379,14 @@ impl NurbsCurve {
                 best = (u, d);
             }
         }
+        // A closed curve (a full circle) has its two ends at one point: the
+        // nearest sample there may be either end, and Newton from it must go
+        // on through the seam rather than stop at the clamp.
+        let size = self
+            .points
+            .iter()
+            .fold(0.0f64, |m, p| m.max((*p - self.points[0]).length()));
+        let closed = (self.point(a) - self.point(b)).length() <= 1e-9 * size.max(f64::MIN_POSITIVE);
         let mut u = best.0;
         for _ in 0..40 {
             let (c, d1, d2) = self.eval(u);
@@ -388,7 +396,14 @@ impl NurbsCurve {
             if df <= 0.0 || !df.is_finite() {
                 break;
             }
-            let next = (u - f / df).clamp(a, b);
+            let step = u - f / df;
+            let next = if closed && step < a {
+                step + (b - a)
+            } else if closed && step > b {
+                step - (b - a)
+            } else {
+                step.clamp(a, b)
+            };
             if (next - u).abs() <= 1e-15 * (b - a).abs().max(1.0) {
                 u = next;
                 break;
@@ -405,7 +420,7 @@ impl NurbsCurve {
             point,
             tangent,
             parameter: u,
-            at_end: u <= a + tol || u >= b - tol,
+            at_end: !closed && (u <= a + tol || u >= b - tol),
         }
     }
 
@@ -566,6 +581,31 @@ impl NurbsSurface {
                 }
             }
         }
+        // A surface closed in u or v (a swept circle, a revolved profile)
+        // has its seam where both ends of that parameter meet: Newton goes
+        // on through the seam rather than stop at the clamp.
+        let size = self
+            .points
+            .iter()
+            .fold(0.0f64, |m, p| m.max((*p - self.points[0]).length()))
+            .max(f64::MIN_POSITIVE);
+        let closed_u = [0.0, 0.5, 1.0].iter().all(|f| {
+            let v = v0 + (v1 - v0) * f;
+            (self.eval(u0, v)[0] - self.eval(u1, v)[0]).length() <= 1e-9 * size
+        });
+        let closed_v = [0.0, 0.5, 1.0].iter().all(|f| {
+            let u = u0 + (u1 - u0) * f;
+            (self.eval(u, v0)[0] - self.eval(u, v1)[0]).length() <= 1e-9 * size
+        });
+        let step = |x: f64, lo: f64, hi: f64, closed: bool| {
+            if closed && x < lo {
+                x + (hi - lo)
+            } else if closed && x > hi {
+                x - (hi - lo)
+            } else {
+                x.clamp(lo, hi)
+            }
+        };
         let (mut u, mut v) = (best.0, best.1);
         for _ in 0..50 {
             let [s, su, sv, suu, suv, svv] = self.eval(u, v);
@@ -586,8 +626,12 @@ impl NurbsSurface {
                 }
                 ((c * f - b * g) / det, (a * g - b * f) / det)
             };
-            let (nu, nv) = ((u - du).clamp(u0, u1), (v - dv).clamp(v0, v1));
-            let moved = (nu - u).abs() + (nv - v).abs();
+            let (nu, nv) = (
+                step(u - du, u0, u1, closed_u),
+                step(v - dv, v0, v1, closed_v),
+            );
+            let moved =
+                wrapped(nu - u, u1 - u0, closed_u).abs() + wrapped(nv - v, v1 - v0, closed_v).abs();
             u = nu;
             v = nv;
             if moved <= 1e-15 * ((u1 - u0).abs() + (v1 - v0).abs()).max(1.0) {
@@ -608,6 +652,16 @@ impl NurbsSurface {
             points: self.points.iter().map(|p| m.point(*p)).collect(),
             ..self.clone()
         }
+    }
+}
+
+/// A parameter change `d`, taken the short way round when the parameter
+/// wraps with `period`.
+fn wrapped(d: f64, period: f64, closed: bool) -> f64 {
+    if closed && d.abs() > 0.5 * period {
+        d - period.copysign(d)
+    } else {
+        d
     }
 }
 
@@ -937,7 +991,95 @@ mod tests {
         assert!(cp.at_end && (cp.point - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-14);
     }
 
-    /// Invariant: a bicubic B-spline surface reproduces the plane it was
+    /// Invariant: the closest point of a closed curve (a full circle as four
+    /// rational quarters, seam at angle 0) is the foot of the query also
+    /// just before the seam, and a closed curve has no ends. Clamping the
+    /// Newton step at the domain made every point within one sample of
+    /// the seam on the far side project onto the seam (2.8 mm off on a
+    /// 43 mm liner); the quarter-circle test above has no seam to cross.
+    #[test]
+    fn closest_point_crosses_the_seam_of_a_closed_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 0.043;
+        let pts = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let c = NurbsCurve::new(
+            2,
+            pts.iter()
+                .map(|&(x, y)| Vec3::new(r * x, r * y, -0.01))
+                .collect(),
+            vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        )
+        .unwrap();
+        for deg in [-10.0f64, -3.7, -0.5, 0.5, 3.7, 10.0, 179.0] {
+            let a = deg.to_radians();
+            let q = Vec3::new(0.05 * a.cos(), 0.05 * a.sin(), -0.008);
+            let cp = c.closest(q);
+            let foot = Vec3::new(r * a.cos(), r * a.sin(), -0.01);
+            assert!((cp.point - foot).length() < 1e-12, "{deg}: {:?}", cp.point);
+            assert!(!cp.at_end);
+        }
+    }
+
+    /// Invariant: on a B-spline tube closed in u (a swept full circle, seam
+    /// at u = 0 and u = 4), the closest point of a point just before the
+    /// seam is its foot also when the start (a hint, as a trimmed face
+    /// passes its nearest sample) lies on the other side of the seam.
+    /// Clamping the Newton step at the domain stopped it on the seam.
+    #[test]
+    fn closest_point_crosses_the_seam_of_a_closed_surface() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let xy = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (i, &(x, y)) in xy.iter().enumerate() {
+            for z in [0.0, 1.0] {
+                points.push(Vec3::new(x, y, z));
+                weights.push(if i % 2 == 1 { w } else { 1.0 });
+            }
+        }
+        let tube = NurbsSurface::new(
+            2,
+            1,
+            9,
+            2,
+            points,
+            weights,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .unwrap();
+        for (deg, hint) in [(-2.0f64, 0.0), (-0.5, 0.0), (2.0, 4.0), (0.5, 4.0)] {
+            let a = deg.to_radians();
+            let q = Vec3::new(1.3 * a.cos(), 1.3 * a.sin(), 0.4);
+            let (p, _, _) = tube.closest(q, Some((hint, 0.4))).unwrap();
+            assert!(
+                (p - Vec3::new(a.cos(), a.sin(), 0.4)).length() < 1e-12,
+                "{deg}: {p:?}"
+            );
+        }
+    }
+
+    /// Invariant: a bicubic B-spline surface reproduces    /// Invariant: a bicubic B-spline surface reproduces the plane it was
     /// built on exactly, the closest point of a point above it is its foot
     /// with the plane's normal, and second derivatives vanish; a rational
     /// biquadratic cylinder patch keeps its points at the radius and finds
