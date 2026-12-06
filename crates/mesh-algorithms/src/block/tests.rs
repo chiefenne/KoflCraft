@@ -1248,6 +1248,96 @@ mod variational {
         assert_conforming(&g);
     }
 
+    /// Invariant (B3): with the whole pipe O-grid held on the meridian
+    /// planes of the pipe axis, every node keeps its TFI azimuth about the
+    /// axis to rounding (nodes on the axis stay on it), every ring of
+    /// nodes (one meridian position at all azimuths) keeps one radius and
+    /// axial position (the ring's nodes move together), wall nodes stay on
+    /// the cylinder, and the grid still smooths (in the planes) without a
+    /// fold; without
+    /// the hold the floating core corners and wall nodes move round the
+    /// axis and the rings lose their shape. A hold that adds the plane but drops a node's wall, or a
+    /// projection that leaves the plane, breaks it; no other test holds
+    /// nodes on planes through an axis.
+    #[test]
+    fn meridian_holds_keep_every_azimuth() {
+        use super::super::attach::Revolution;
+        let t = pipe_ogrid(0.05, 0.2, 0.55, [8, 10, 6], Some(0.0005)).unwrap();
+        let tfi = build(&t.topology).unwrap();
+        let all: Vec<usize> = (0..tfi.points.len()).collect();
+        let held = VariationalOptions {
+            revolutions: vec![Revolution {
+                point: Vec3::new(0.0, 0.0, 0.0),
+                axis: Vec3::new(1.0, 0.0, 0.0),
+                nodes: all,
+            }],
+            ..options(&t.topology)
+        };
+        let off_azimuth = |g: &BlockGrid| {
+            g.points
+                .iter()
+                .zip(&tfi.points)
+                .map(|(p, q)| {
+                    let (r0, r1) = (Vec3::new(0.0, q.y, q.z), Vec3::new(0.0, p.y, p.z));
+                    if r0.length() < 1e-12 {
+                        r1.length()
+                    } else {
+                        r1.cross(r0 / r0.length()).length()
+                    }
+                })
+                .fold(0.0f64, f64::max)
+        };
+        let mut g = tfi.clone();
+        let r = smooth_variational(&mut g, &held).unwrap();
+        assert!(r.converged && r.meridian_nodes > 1000, "{r:?}");
+        assert!(r.tied_rings > 50 && r.untied_rings == 0, "{r:?}");
+        // every ring (one TFI meridian position at all azimuths) keeps one
+        // radius and one axial position
+        let spread = |g: &BlockGrid| {
+            let mut worst = 0.0f64;
+            for ring in super::super::attach::rings(&tfi.points, &held.revolutions[0]) {
+                let rho: Vec<f64> = ring
+                    .iter()
+                    .map(|&v| (g.points[v].y.powi(2) + g.points[v].z.powi(2)).sqrt())
+                    .collect();
+                let x: Vec<f64> = ring.iter().map(|&v| g.points[v].x).collect();
+                for vals in [rho, x] {
+                    let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                    let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    worst = worst.max(hi - lo);
+                }
+            }
+            worst
+        };
+        assert!(spread(&g) < 1e-12, "{} tfi {}", spread(&g), spread(&tfi));
+        let (q, _) = measure(&g);
+        assert_eq!(q.folded_corners, 0);
+        assert!(off_azimuth(&g) < 1e-13, "{}", off_azimuth(&g));
+        let walls = patches(&t.topology, "walls");
+        for &(quad, p, _) in &g.boundary {
+            for v in quad {
+                let x = g.points[v];
+                if walls.contains(&p) {
+                    let r = (x.y * x.y + x.z * x.z).sqrt();
+                    assert!((r - 0.05).abs() < 1e-12 * 0.05, "{x:?}");
+                }
+            }
+        }
+        let moved = g
+            .points
+            .iter()
+            .zip(&tfi.points)
+            .map(|(p, q)| (*p - *q).length())
+            .fold(0.0f64, f64::max);
+        assert!(moved > 1e-5, "the held grid did not smooth ({moved})");
+        let mut free = tfi.clone();
+        smooth_variational(&mut free, &options(&t.topology)).unwrap();
+        assert!(off_azimuth(&free) > 1e-5, "{}", off_azimuth(&free));
+        // the pipe is nearly symmetric anyway; untied, its rings still part
+        // far above rounding (9e-7 here)
+        assert!(spread(&free) > 1e-9, "{}", spread(&free));
+    }
+
     /// Invariant (B2): on an extruded C-grid the airfoil wall nodes slide
     /// along the section (the Phong-smoothed TFI wall), the grid stays 2D
     /// to the bit, the closed trailing edge (a crease inside the wall

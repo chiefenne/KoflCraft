@@ -1220,6 +1220,8 @@ pub fn optimized(
     let mut out = TopologyFile::from_topology(&t, file.reference.clone());
     out.patches = file.patches.clone();
     out.interfaces = file.interfaces.clone();
+    // the optimiser moves vertices; the blocks stay as they were
+    out.revolutions = file.revolutions.clone();
     Ok((out, report))
 }
 
@@ -1230,6 +1232,11 @@ pub fn optimize_layout(
     file: &TopologyFile,
     splits: bool,
 ) -> Result<(TopologyFile, serde_json::Value), EngineError> {
+    if splits && !file.revolutions.is_empty() {
+        return Err(refused(
+            "the topology has revolutions (blocks held on meridian planes); splits renumber blocks, so optimise without splits or remove the revolutions first",
+        ));
+    }
     // a topology that is not extruded along z (or has T-junctions) gets the
     // 3D trigger without a layout optimisation (BS-20)
     let two_d = if file.junctions.is_empty() {
@@ -1278,6 +1285,9 @@ fn optimize_layout_3d(
         "tet_splits": {"kept": i.kept_tets, "skipped": i.skipped_tets},
     });
     let mut out = i.file;
+    if out.blocks.len() == file.blocks.len() {
+        out.revolutions = file.revolutions.clone();
+    }
     if let Some(r) = out.reference.as_mut() {
         r.layout = Some(layout.clone());
     }
@@ -1504,6 +1514,7 @@ pub(crate) mod tests {
             },
         ];
         TopologyFile {
+            revolutions: Vec::new(),
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_FORMAT_VERSION.into(),
             vertices,

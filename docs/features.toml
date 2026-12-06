@@ -646,6 +646,21 @@ commands = ["python3 tools/checks/block_edges.py"]
 gaps = "A relaxed sliver between two kept edges is not collapsed: a block corner at one end of it leaves the kept edge at its other end without a block edge (warned, not fixed); grid crease nodes on no kept edge stay where TFI put them instead of sliding; STL creases have no faces, so no narrow-face rule and no face groups there; no deviation limit refuses a relaxed edge (the report gives the cost); no viewer shows the classes yet (JSON only)"
 
 [[feature]]
+id = "block-engine-head-template"
+title = "Hand-made block template of a 4-valve pent-roof engine head (B3, part 1): scripted head fixture (STEP + STL), chamber and valve blocks on the exact faces, valve and seat grids held rotationally symmetric (revolutions)"
+requirements = ["BS-03", "BS-07", "BS-09"]
+grade = "partial"
+how = "test-fixtures/engine-head/ holds a scripted head of round numbers (bore 86 mm, two intake and two exhaust valves in a pent roof, seat recesses, spark plug pocket, valves open at a fixed lift; Gmsh's OpenCASCADE kernel as a separate process writes head.step and head.stl, 76 named faces) and make_template.py, which writes the template: 617 blocks, 97,552 cells at 3 mm, six uneven sectors per valve with spokes to the region corners. A topology's `revolutions` (name, point, axis, blocks) holds those blocks rotationally symmetric: the variational grid keeps each of their nodes in its meridian plane (a constraint: free nodes move in the plane, wall nodes along the meridian curve, nodes on circles and on the axis stay), and the nodes that share a meridian position after TFI move as one ring (shared radial and axial coordinates, energy summed, steps scaled by one over the ring size). The report gives per revolution the ring spread and the distance off the meridians; block edits renumber revolutions, splits into triangles or tets of a held block are refused, the elliptic grid refuses revolutions. On the head: min scaled Jacobian 0.20 (TFI) -> 0.47, worst wall angle 57.3 -> 49.4 deg, 2,072 tied rings, ring spread 0.3 um (as TFI; holds alone opened it to 2.5 mm), nodes within 1e-17 m of their planes and 4e-10 m of the exact faces, 6.6 min on 4 cores (research/engine-head-template.md)"
+tests = [
+  "crates/mesh-algorithms/src/block/tests.rs::meridian_holds_keep_every_azimuth",
+  "crates/mesh-algorithms/src/block/variational.rs::gradient_of_tied_rings_matches_differences",
+  "crates/mesh-engine/src/block.rs::revolutions_hold_the_grid_on_meridian_planes",
+  "crates/mesh-engine/src/block_edit.rs::revolutions_follow_block_edits",
+]
+commands = ["python3 tools/checks/block_head.py"]
+gaps = "Ports are not blocked yet (the siamese Y-junction, divider nose and stem bosses are the next PR), nor the mapping of the template onto another head (the PR after); the recesses do not cut into the liner edge; the layer down to the piston is not held (the piston plane is not normal to the valve axes); the template is written by a script, not by block.* tools; no viewer"
+
+[[feature]]
 id = "block-mb1e-edit-tools"
 title = "Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)"
 requirements = ["BS-04", "BS-05"]

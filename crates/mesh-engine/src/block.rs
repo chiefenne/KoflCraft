@@ -284,6 +284,11 @@ pub struct TopologyFile {
     /// whose grids need not match; KoflCraft joins them into polyhedra.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interfaces: Vec<InterfaceFile>,
+    /// Blocks whose grid nodes keep their azimuth about an axis (a valve
+    /// and its seat): the variational grid holds each node on its meridian
+    /// plane; the report gives the azimuthal deviation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revolutions: Vec<RevolutionFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Reference>,
     /// The facets read for the STL surfaces (name, vertices, triangles),
@@ -295,6 +300,17 @@ pub struct TopologyFile {
     /// points. Not part of the file.
     #[serde(skip)]
     pub exact: Vec<(String, Exact)>,
+}
+
+/// Blocks of the file whose grid is rotationally symmetric about an axis
+/// (through `point` along `axis`): their nodes stay on meridian planes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RevolutionFile {
+    pub name: String,
+    pub point: [f64; 3],
+    pub axis: [f64; 3],
+    pub blocks: Vec<usize>,
 }
 
 /// A non-conformal interface in the file: `coarse` names the patch that is
@@ -560,6 +576,49 @@ fn a3(p: Vec3) -> [f64; 3] {
 }
 
 impl TopologyFile {
+    /// The revolutions name existing blocks, each once, about an axis of
+    /// non-zero length, under names of their own.
+    fn check_revolutions(&self) -> Result<(), EngineError> {
+        let mut names = std::collections::HashSet::new();
+        for r in &self.revolutions {
+            if r.name.is_empty() || !names.insert(r.name.as_str()) {
+                return Err(invalid(format!(
+                    "revolution {:?}: every revolution needs a name of its own",
+                    r.name
+                )));
+            }
+            if !r.point.iter().chain(&r.axis).all(|x| x.is_finite()) || v3(r.axis).length() <= 0.0 {
+                return Err(invalid(format!(
+                    "revolution {:?}: the point and the axis must be finite, the axis not zero",
+                    r.name
+                )));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for &b in &r.blocks {
+                if b >= self.blocks.len() || !seen.insert(b) {
+                    return Err(invalid(format!(
+                        "revolution {:?}: block {b} is not a block of the topology or is named twice",
+                        r.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The grid nodes of every revolution's blocks, as the smoother's
+    /// meridian holds.
+    pub fn revolutions(&self, grid: &BlockGrid) -> Vec<algo::attach::Revolution> {
+        self.revolutions
+            .iter()
+            .map(|r| algo::attach::Revolution {
+                point: v3(r.point),
+                axis: v3(r.axis),
+                nodes: revolution_nodes(grid, &r.blocks),
+            })
+            .collect()
+    }
+
     /// The in-memory topology; format, version and edge laws are checked.
     pub fn topology(&self) -> Result<BlockTopology, EngineError> {
         if self.format != TOPOLOGY_FORMAT {
@@ -574,6 +633,7 @@ impl TopologyFile {
                 ),
             ));
         }
+        self.check_revolutions()?;
         let edges = self
             .edges
             .iter()
@@ -869,6 +929,7 @@ impl TopologyFile {
 
     pub(crate) fn from_topology(t: &BlockTopology, reference: Option<Reference>) -> Self {
         Self {
+            revolutions: Vec::new(),
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_FORMAT_VERSION.into(),
             vertices: t.vertices.iter().copied().map(a3).collect(),
@@ -1478,12 +1539,15 @@ pub fn generate_with(
     dir: &MeshDirectory,
     name: &OsStr,
 ) -> Result<Value, EngineError> {
-    let (grid, smoothing) = grid(file, algorithm)?;
+    let (grid, smoothing, tfi) = grid_with_tfi(file, algorithm)?;
     let (mut report, handoff, structure) = validate(file, &grid)?;
     report["volume_algorithm"] = json!(algorithm);
     report["algorithm"] = json!(algorithm_name(algorithm));
     report["smoothing"] = smoothing;
     report["surface_deviation"] = surface_deviation(file, &grid);
+    if !file.revolutions.is_empty() {
+        report["revolutions"] = revolution_deviation(file, &grid, &tfi);
+    }
     let json_report = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
     let fail = crate::handoff::stream_error;
@@ -1586,15 +1650,123 @@ fn role_patches(file: &TopologyFile, role: PatchRole) -> Vec<usize> {
 
 /// The grid of a topology with the chosen volume algorithm, and what the
 /// smoother did (for TFI: the wall angles of the TFI grid).
+/// The grid nodes of `blocks`, each once, in order.
+fn revolution_nodes(grid: &BlockGrid, blocks: &[usize]) -> Vec<usize> {
+    let mut nodes = Vec::new();
+    for &b in blocks {
+        let Some(r) = grid.blocks.get(b) else {
+            continue;
+        };
+        let [ni, nj, nk] = r.cells;
+        for k in 0..=nk {
+            for j in 0..=nj {
+                for i in 0..=ni {
+                    nodes.push(grid.block_corner(b, i, j, k));
+                }
+            }
+        }
+    }
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
+/// How far the grid of each revolution is from rotational symmetry: its
+/// nodes in rings (the nodes that share a meridian position in the TFI
+/// grid `tfi`, at every azimuth), the largest spread of a ring's radius
+/// and axial position after the grid algorithm, and the largest distance
+/// of a node from its TFI meridian plane (from the axis for a node on
+/// it). In metres.
+pub fn revolution_deviation(file: &TopologyFile, grid: &BlockGrid, tfi: &[Vec3]) -> Value {
+    let mut out = Vec::new();
+    for (spec, r) in file.revolutions.iter().zip(file.revolutions(grid)) {
+        let Some(a) = algo::attach::unit(r.axis) else {
+            continue;
+        };
+        let reach = r
+            .nodes
+            .iter()
+            .map(|&v| (tfi[v] - r.point).length())
+            .fold(0.0f64, f64::max)
+            .max(f64::MIN_POSITIVE);
+        let (mut off_max, mut off_at) = (0.0f64, None);
+        for &v in &r.nodes {
+            let d0 = tfi[v] - r.point;
+            let radial0 = d0 - a * d0.dot(a);
+            let d = grid.points[v] - r.point;
+            let off = match algo::attach::unit(radial0) {
+                Some(e) if radial0.length() > 1e-9 * reach => d.dot(a.cross(e)).abs(),
+                _ => (d - a * d.dot(a)).length(),
+            };
+            if off > off_max {
+                off_max = off;
+                off_at = Some(a3(grid.points[v]));
+            }
+        }
+        let rings = algo::attach::rings(tfi, &r);
+        let (mut rho_spread, mut s_spread, mut ringed) = (0.0f64, 0.0f64, 0);
+        let mut spread_at = None;
+        let mut count = 0;
+        for nodes in &rings {
+            count += 1;
+            ringed += nodes.len();
+            let (mut rlo, mut rhi, mut slo, mut shi) = (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for &v in nodes {
+                let d = grid.points[v] - r.point;
+                let s = d.dot(a);
+                let rho = (d - a * s).length();
+                (rlo, rhi, slo, shi) = (rlo.min(rho), rhi.max(rho), slo.min(s), shi.max(s));
+            }
+            if (rhi - rlo).max(shi - slo) > rho_spread.max(s_spread) {
+                spread_at = Some(a3(grid.points[nodes[0]]));
+            }
+            rho_spread = rho_spread.max(rhi - rlo);
+            s_spread = s_spread.max(shi - slo);
+        }
+        out.push(json!({
+            "name": spec.name, "nodes": r.nodes.len(), "rings": count, "nodes_in_rings": ringed,
+            "off_meridian": {"max": off_max, "at": off_at},
+            "ring_spread": {"radius": rho_spread, "axial": s_spread, "at": spread_at},
+        }));
+    }
+    Value::Array(out)
+}
+
 pub fn grid(
     file: &TopologyFile,
     algorithm: &VolumeAlgorithm,
 ) -> Result<(BlockGrid, Value), EngineError> {
+    grid_with_tfi(file, algorithm).map(|(g, s, _)| (g, s))
+}
+
+/// [`grid`], and the TFI grid's points when the topology has revolutions
+/// (for [`revolution_deviation`]; empty otherwise).
+pub fn grid_with_tfi(
+    file: &TopologyFile,
+    algorithm: &VolumeAlgorithm,
+) -> Result<(BlockGrid, Value, Vec<Vec3>), EngineError> {
     let t = file.topology()?;
     let mut grid = algo::build(&t).map_err(issues_error)?;
+    let tfi = if file.revolutions.is_empty() {
+        Vec::new()
+    } else {
+        grid.points.clone()
+    };
     let walls = wall_patches(file);
     if let VolumeAlgorithm::Variational { .. } = algorithm {
-        return variational_grid(file, grid, walls, algorithm);
+        return variational_grid(file, grid, walls, algorithm).map(|(g, s)| (g, s, tfi));
+    }
+    if matches!(algorithm, VolumeAlgorithm::Elliptic { .. }) && !file.revolutions.is_empty() {
+        // BS-12: a request the algorithm cannot honour is refused
+        return Err(EngineError::new(
+            ErrorCode::InvalidArguments,
+            "the elliptic grid does not hold nodes on the meridian planes of the topology's revolutions; use {\"kind\": \"variational\"} (the default) or {\"kind\": \"tfi\"}",
+        ));
     }
     let mut options = SmoothOptions {
         wall_patches: walls.clone(),
@@ -1673,7 +1845,7 @@ pub fn grid(
         "contour_nodes": s.contour_nodes,
         "contour_slide_max": s.contour_slide_max,
     });
-    Ok((grid, report))
+    Ok((grid, report, tfi))
 }
 
 /// How far the grid's nodes on each surface of the topology are from it
@@ -1852,6 +2024,7 @@ fn variational_grid(
         } else {
             Vec::new()
         },
+        revolutions: file.revolutions(&grid),
         ..VariationalOptions::default()
     };
     if let Some(l) = volume_weight {
@@ -1884,7 +2057,11 @@ fn variational_grid(
         "epsilon": s.epsilon,
         "nodes": {"free": s.free_nodes, "in_plane": s.plane_nodes, "on_line": s.line_nodes,
                   "fixed": s.fixed_nodes, "on_curved_walls": s.curved_nodes,
-                  "on_creases": s.crease_nodes, "held_on_creases": s.crease_held},
+                  "on_creases": s.crease_nodes, "held_on_creases": s.crease_held,
+                  "on_meridians": s.meridian_nodes, "held_on_meridians": s.meridian_held,
+                  "in_tied_rings": s.tied_nodes},
+        "tied_rings": s.tied_rings,
+        "untied_rings": s.untied_rings,
         "curved_pieces": s.curved_pieces,
         "curved_pieces_on_fine_faces": s.fine_pieces,
         "wall_lines": s.wall_lines,
@@ -2284,6 +2461,81 @@ mod tests {
         let e = super::grid(&file, &asked).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidArguments);
         super::grid(&file, &variational).unwrap();
+    }
+
+    /// Invariant (B3): a topology's revolution (here the whole pipe O-grid
+    /// about its axis) holds the variational grid on the meridian planes:
+    /// the report finds no node off its TFI meridian and rings of equal
+    /// radius and axial position; the counts name the held nodes. The file
+    /// keeps revolutions through a round trip; a revolution naming a
+    /// missing block, a zero axis or a name twice is refused, and the
+    /// elliptic grid, which cannot hold them, refuses the topology.
+    /// Breaks when the engine drops the revolutions on the way to the
+    /// smoother or the report loses its rings.
+    #[test]
+    fn revolutions_hold_the_grid_on_meridian_planes() {
+        let mut file = template(&TemplateConfig::PipeOgrid {
+            radius: 0.5,
+            length: 1.0,
+            core_fraction: None,
+            core_cells: 6,
+            radial_cells: 6,
+            axial_cells: 3,
+            wall_spacing: Some(0.01),
+        })
+        .unwrap();
+        file.revolutions = vec![RevolutionFile {
+            name: "pipe".into(),
+            point: [0.0, 0.0, 0.0],
+            axis: [2.0, 0.0, 0.0],
+            blocks: (0..file.blocks.len()).collect(),
+        }];
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<TopologyFile>(&text).unwrap(), file);
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let (grid, s, tfi) = grid_with_tfi(&file, &variational).unwrap();
+        assert!(s["nodes"]["on_meridians"].as_u64().unwrap() > 100, "{s}");
+        let moved = grid
+            .points
+            .iter()
+            .zip(&tfi)
+            .map(|(p, q)| (*p - *q).length())
+            .fold(0.0f64, f64::max);
+        assert!(moved > 1e-4, "{moved}");
+        let r = &revolution_deviation(&file, &grid, &tfi)[0];
+        assert_eq!(r["nodes"].as_u64().unwrap() as usize, grid.points.len());
+        assert!(r["off_meridian"]["max"].as_f64().unwrap() < 1e-12, "{r}");
+        // the O-grid's rings (not its square core) share radius and axial
+        // position at every azimuth
+        assert!(r["rings"].as_u64().unwrap() > 20, "{r}");
+        assert!(r["ring_spread"]["radius"].as_f64().unwrap() < 0.05, "{r}");
+        let elliptic: VolumeAlgorithm = serde_json::from_str(r#"{"kind": "elliptic"}"#).unwrap();
+        assert_eq!(
+            super::grid(&file, &elliptic).unwrap_err().code,
+            ErrorCode::InvalidArguments
+        );
+        for bad in [
+            RevolutionFile {
+                blocks: vec![file.blocks.len()],
+                ..file.revolutions[0].clone()
+            },
+            RevolutionFile {
+                blocks: vec![0, 0],
+                ..file.revolutions[0].clone()
+            },
+            RevolutionFile {
+                axis: [0.0; 3],
+                ..file.revolutions[0].clone()
+            },
+        ] {
+            let mut f = file.clone();
+            f.revolutions = vec![bad];
+            assert!(f.topology().is_err());
+        }
+        let mut twice = file.clone();
+        twice.revolutions.push(file.revolutions[0].clone());
+        assert!(twice.topology().is_err());
     }
 
     /// An ASCII STL of a closed cylinder along x from 0 to `length`:

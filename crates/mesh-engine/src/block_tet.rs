@@ -626,6 +626,7 @@ pub(crate) mod tests {
         };
         let faces: Vec<[usize; 4]> = (0..6).map(|f| face_vertices(&block.vertices, f)).collect();
         TopologyFile {
+            revolutions: Vec::new(),
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_FORMAT_VERSION.into(),
             vertices,

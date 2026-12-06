@@ -266,6 +266,68 @@ top). Kept by the engineer, the chamfer's top edge holds the 31 grid nodes
 on it (held in place before); the grid's faces are 5 mm off the chamfer
 where they cut across it.
 
+## Rotationally symmetric blocks
+
+A valve, its seat and the port throat above it are surfaces of revolution
+about the valve axis, and their grid should be too: the same grid in every
+meridian plane, so that the flow around the valve does not see the blocks'
+corners. A topology names such blocks in `revolutions`:
+
+```json
+"revolutions": [{"name": "valve_in1", "point": [-0.0175, -0.019, 0.0133],
+                 "axis": [-0.342, 0.0, 0.94], "blocks": [12, 13, 14]}]
+```
+
+The blocks' grid must be symmetric already after TFI: the same lattice of
+meridian positions (radius and axial position) at every azimuth, with
+spokes straight in their meridian planes. The sectors between spokes may
+have different angles (and different cell counts around). The variational
+grid then keeps every node of those blocks in its meridian plane, the plane
+through the axis and its TFI position, as a constraint and not as a weight.
+A node on the axis stays on the axis. Inside the blocks a node moves in its
+plane. On a wall it moves along the meridian curve of the wall. A node on a
+circle of the walls (a valve's edge), or on two walls, stays where it is.
+The planes alone keep every azimuth but not the rings: each node would find
+its own radius. So the nodes that share a meridian position after TFI form a
+ring, and a ring moves as one: one radius and one axial position for all of
+its nodes, the energy summed over the ring. A ring with a fixed node stays
+fixed. The descent scales a ring's steps by one over its node count, so
+the ties cost no extra time (the engine head below: 35 minutes without that
+scaling, 6.6 minutes with it, on 4 cores).
+One ring of blocks around the symmetric ones takes the asymmetry between
+the valve and the rest of the chamber. The elliptic grid cannot hold the
+planes and refuses a topology with revolutions.
+
+The mesh report gives, per revolution under `revolutions`, how symmetric
+the grid came out. Its fields:
+
+- `rings`: the nodes that share a meridian position in the TFI grid, ring by ring.
+- `nodes_in_rings`: how many nodes are in a ring.
+- `ring_spread`: the largest spread of a ring's radius and axial position
+  after the grid algorithm.
+- `off_meridian`: the largest distance of a node from its meridian plane.
+
+All lengths are in metres. In `smoothing.nodes`, `on_meridians` counts the
+nodes held on their planes, `held_on_meridians` the nodes the hold fixes and
+`in_tied_rings` the nodes that move with a ring. `smoothing.tied_rings`
+counts the rings, `smoothing.untied_rings` the rings whose nodes could not
+move alike (one on a wall, one inside) and so move on their own.
+
+Block edits keep a revolution. A removed block leaves it, and the other
+blocks keep their numbers there. A split block's new half joins it. A
+triangle or tet split of one of its blocks is refused, because its pieces do
+not follow the meridian lattice. `block.optimize_layout` with splits is
+refused too.
+
+Example: the hand-made template of the 4-valve pent-roof head
+(`test-fixtures/engine-head/`, B3) holds each valve's bands, recess and
+seat-to-throat channel, from the first level below the valve down to the
+roof. It does not hold the layer down to the piston, because the piston
+plane is not normal to the valve axes. With 3 mm cells (97,552 cells) the
+variational grid keeps every ring within 0.3 µm, as TFI made it, and every
+node within 1e-17 m of its meridian plane; the minimum scaled Jacobian goes
+from 0.20 (TFI) to 0.47. Details: `research/engine-head-template.md`.
+
 ## Editing a topology
 
 Each edit tool reads a topology and writes a new, checked one, or refuses
