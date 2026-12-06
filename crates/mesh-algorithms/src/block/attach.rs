@@ -47,7 +47,7 @@
 
 use std::collections::HashMap;
 
-use mesh_core::block::Surface;
+use mesh_core::block::{Exact, Surface};
 use mesh_core::geometry::Vec3;
 
 use super::feature::{FeatureCurve, feature_chains};
@@ -98,6 +98,9 @@ pub struct TriSurface {
     triangles: Vec<[usize; 3]>,
     nodes: Vec<BvhNode>,
     order: Vec<usize>,
+    /// Exact geometry (trimmed STEP faces) that stands in for the
+    /// triangles: closest points and creases come from it.
+    exact: Option<Exact>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,12 +193,25 @@ impl TriSurface {
             order: (0..triangles.len()).collect(),
             triangles,
             nodes: Vec::new(),
+            exact: None,
         };
         if !s.triangles.is_empty() {
             let n = s.triangles.len();
             s.build(0, n);
         }
         s
+    }
+
+    /// A surface on exact geometry (no triangles).
+    pub fn from_exact(exact: Exact) -> Self {
+        let mut s = Self::with_corner_normals(Vec::new(), Vec::new(), Vec::new());
+        s.exact = Some(exact);
+        s
+    }
+
+    /// Whether it stands for exact geometry.
+    pub fn is_exact(&self) -> bool {
+        self.exact.is_some()
     }
 
     fn centroid(&self, t: usize) -> Vec3 {
@@ -292,6 +308,9 @@ impl TriSurface {
 
     /// The distance of `p` from the flat triangles.
     pub fn flat_distance(&self, p: Vec3) -> Option<f64> {
+        if let Some(e) = &self.exact {
+            return e.0.closest(p).map(|(q, _)| (q - p).length());
+        }
         let (t, w) = self.closest_flat(p)?;
         let v = self.triangles[t].map(|i| self.vertices[i]);
         Some((p - (v[0] * w[0] + v[1] * w[1] + v[2] * w[2])).length())
@@ -300,6 +319,14 @@ impl TriSurface {
     /// The feature curves of the triangles: their creases sharper than
     /// `sharp_deg`, chained between corners ([`feature_chains`]).
     pub fn feature_curves(&self, sharp_deg: f64) -> Vec<FeatureCurve> {
+        if let Some(e) = &self.exact {
+            return e
+                .0
+                .creases(sharp_deg)
+                .into_iter()
+                .filter_map(FeatureCurve::exact)
+                .collect();
+        }
         feature_chains(&self.vertices, &self.triangles, sharp_deg)
             .into_iter()
             .filter_map(|(chain, closed)| {
@@ -312,6 +339,9 @@ impl TriSurface {
     /// The Phong point and the interpolated unit normal at the closest
     /// point of the flat triangles to `p`.
     pub fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+        if let Some(e) = &self.exact {
+            return e.0.closest(p);
+        }
         let (t, w) = self.closest_flat(p)?;
         let tri = self.triangles[t];
         let v = tri.map(|i| self.vertices[i]);

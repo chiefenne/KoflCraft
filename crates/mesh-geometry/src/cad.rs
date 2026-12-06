@@ -772,6 +772,119 @@ impl CadSurface {
     }
 }
 
+/// Surface parameters (STP-07). Every surface has a right-handed
+/// parameterisation, S_u × S_v along the normal [`CadSurface::closest`]
+/// returns: (x, y) of the frame for the plane; (angle about z, z) for the
+/// cylinder; (angle, distance along the generator from the reference
+/// circle) for the cone; (longitude, latitude) for the sphere; (angle
+/// about z, angle about the tube circle) for the torus; (u, v) for a NURBS.
+impl CadSurface {
+    /// The period of each parameter (2π for the angles), `None` where open.
+    pub fn periods(&self) -> [Option<f64>; 2] {
+        let tau = std::f64::consts::TAU;
+        match self {
+            Self::Plane { .. } | Self::Nurbs(_) => [None, None],
+            Self::Cylinder { .. } | Self::Cone { .. } | Self::Sphere { .. } => [Some(tau), None],
+            Self::Torus { .. } => [Some(tau), Some(tau)],
+        }
+    }
+
+    /// The point and unit normal at parameters (u, v).
+    pub fn at(&self, u: f64, v: f64) -> Option<(Vec3, Vec3)> {
+        let (cu, su) = (u.cos(), u.sin());
+        match self {
+            Self::Plane { frame } => Some((frame.global(Vec3::new(u, v, 0.0)), frame.z)),
+            Self::Cylinder { frame, radius } => Some((
+                frame.global(Vec3::new(radius * cu, radius * su, v)),
+                frame.direction(Vec3::new(cu, su, 0.0)),
+            )),
+            Self::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                let (ca, sa) = (semi_angle.cos(), semi_angle.sin());
+                let r = radius + v * sa;
+                Some((
+                    frame.global(Vec3::new(r * cu, r * su, v * ca)),
+                    frame.direction(Vec3::new(ca * cu, ca * su, -sa)),
+                ))
+            }
+            Self::Sphere { frame, radius } => {
+                let (cv, sv) = (v.cos(), v.sin());
+                let n = frame.direction(Vec3::new(cv * cu, cv * su, sv));
+                Some((frame.origin + n * *radius, n))
+            }
+            Self::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let (cv, sv) = (v.cos(), v.sin());
+                let r = major + minor * cv;
+                Some((
+                    frame.global(Vec3::new(r * cu, r * su, minor * sv)),
+                    frame.direction(Vec3::new(cv * cu, cv * su, sv)),
+                ))
+            }
+            Self::Nurbs(s) => {
+                let [p, du, dv, ..] = s.eval(u, v);
+                Some((p, unit(du.cross(dv))?))
+            }
+        }
+    }
+
+    /// The closest point, its unit normal and its parameters; `hint`
+    /// (parameters near the answer) only speeds up a NURBS. Angles are in
+    /// (−π, π]; a point on an axis (or a pole) takes angle 0.
+    pub fn locate(&self, p: Vec3, hint: Option<(f64, f64)>) -> Option<(Vec3, Vec3, (f64, f64))> {
+        let angle = |x: f64, y: f64| {
+            if x == 0.0 && y == 0.0 {
+                0.0
+            } else {
+                y.atan2(x)
+            }
+        };
+        let uv = match self {
+            Self::Nurbs(s) => return s.closest(p, hint),
+            Self::Plane { frame } => {
+                let l = frame.local(p);
+                (l.x, l.y)
+            }
+            Self::Cylinder { frame, .. } => {
+                let l = frame.local(p);
+                (angle(l.x, l.y), l.z)
+            }
+            Self::Cone {
+                frame,
+                radius,
+                semi_angle,
+            } => {
+                let l = frame.local(p);
+                let (ca, sa) = (semi_angle.cos(), semi_angle.sin());
+                let rho = l.x.hypot(l.y);
+                let t = (l.z * ca + (rho - radius) * sa).max(if sa > 0.0 {
+                    -radius / sa
+                } else {
+                    f64::NEG_INFINITY
+                });
+                (angle(l.x, l.y), t)
+            }
+            Self::Sphere { frame, .. } => {
+                let l = frame.local(p);
+                (angle(l.x, l.y), angle(l.x.hypot(l.y), l.z))
+            }
+            Self::Torus { frame, major, .. } => {
+                let l = frame.local(p);
+                let rho = l.x.hypot(l.y);
+                (angle(l.x, l.y), angle(rho - major, l.z))
+            }
+        };
+        let (q, n) = self.at(uv.0, uv.1)?;
+        Some((q, n, uv))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,6 +1059,55 @@ mod tests {
                 let placed = s.placed(&m);
                 let (qp, _) = placed.closest(m.point(p)).unwrap();
                 assert!((qp - m.point(q)).length() < 1e-14, "{}", s.kind());
+            }
+        }
+    }
+
+    /// Invariant: `locate` agrees with `closest` (same foot and normal),
+    /// `at` at the located parameters gives that foot back, and every
+    /// parameterisation is right-handed: S_u × S_v (central differences)
+    /// points along the returned normal. A left-handed one would turn every
+    /// trimming loop inside out.
+    #[test]
+    fn surface_parameters_are_right_handed() {
+        let frame = Frame::from_axes(
+            Vec3::new(0.3, -0.2, 0.1),
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let surfaces = [
+            CadSurface::Plane { frame },
+            CadSurface::Cylinder { frame, radius: 0.7 },
+            CadSurface::Cone {
+                frame,
+                radius: 0.5,
+                semi_angle: 20f64.to_radians(),
+            },
+            CadSurface::Sphere { frame, radius: 0.9 },
+            CadSurface::Torus {
+                frame,
+                major: 1.0,
+                minor: 0.25,
+            },
+        ];
+        for s in &surfaces {
+            for k in 0..30 {
+                let t = k as f64 * 0.37;
+                let p = Vec3::new(1.2 * t.cos(), 1.1 * t.sin(), 0.4 * (t * 0.7).sin());
+                let (q, n, (u, v)) = s.locate(p, None).unwrap();
+                let (q2, n2) = s.closest(p).unwrap();
+                assert!(
+                    (q - q2).length() < 1e-12 && (n - n2).length() < 1e-12,
+                    "{}",
+                    s.kind()
+                );
+                let (q3, _) = s.at(u, v).unwrap();
+                assert!((q3 - q).length() < 1e-12, "{} {k}", s.kind());
+                let h = 1e-6;
+                let su = s.at(u + h, v).unwrap().0 - s.at(u - h, v).unwrap().0;
+                let sv = s.at(u, v + h).unwrap().0 - s.at(u, v - h).unwrap().0;
+                assert!(su.cross(sv).dot(n) > 0.0, "{} {k}", s.kind());
             }
         }
     }

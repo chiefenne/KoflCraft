@@ -608,7 +608,26 @@ tests = [
   "crates/mesh-geometry/src/cad.rs::analytic_feet_are_normal_projections",
 ]
 commands = ["cargo test --release -p mesh-geometry --lib -- step:: cad:: --nocapture"]
-gaps = "Not reachable from kofl yet: block surfaces of kind step, trimmed-face classification, CAD edges as curve entities and a step.inspect tool are step 2; keep/relax classification of edges is step 3 (maintainer card 2026-12-06); no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
+gaps = "Reached from kofl through block surfaces of kind step (feature block-step-faces); keep/relax classification of edges is step 3 (maintainer card 2026-12-06); no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
+
+[[feature]]
+id = "block-step-faces"
+title = "Block grids on trimmed STEP faces: surfaces of kind step, sharp CAD edges as creases, step.inspect (B2, step 2 of block grids on CAD)"
+requirements = ["BS-07", "STP-07", "STP-10"]
+grade = "partial"
+how = "A surfaces entry {kind: step, file, bodies, faces} (also block.set_surface) puts block faces on exact STEP faces; step.inspect lists bodies and numbered faces (kind, size, a point, box). mesh_geometry::trimmed classifies points in each face's parameter plane: loops read as the face runs them, closed edges started where the loop meets them, angles unwrapped, loops that wrap a periodic direction (seamless bands, caps, torus segments, closed B-spline fillets) handled by signed ray crossings (Hormann and Agathos 2001) with the winding number at the ray's end read off the extreme loop point; right-handed parameterisations (tested) give the face's side from same_sense. Closest point = foot inside the loops, else nearest boundary curve; nearest face of the set. Edges between two faces of the set sharper than 30 degrees are chained into exact feature curves: nodes slide along them, straight block edges with both ends on one follow it (follows cad_edge), others are projected (cad_surface). The faces stand in for an STL surface behind TriSurface (mesh_core::block::ExactSurface), so TFI, the variational smoother, the check and the report (surface_deviation kind step) work unchanged. Elbow on elbow.step (mm, seamless faces): TFI identical to the analytic elbow (1e-12 m), variational 13.6 degrees as analytic, wall nodes 1e-16 m off; barrel chamber (6 faces, 12 sharp edges, two circular arcs): 28.6 -> 13.1 degrees, 124 nodes slide on the sharp edges, 9e-15 m off; every heat-exchanger face holds exactly one side of each edge (research/step-cad-surfaces.md)"
+tests = [
+  "crates/mesh-geometry/src/trimmed.rs::a_square_with_a_hole_holds_its_ring",
+  "crates/mesh-geometry/src/trimmed.rs::wrapping_loops_bound_bands_caps_and_segments",
+  "crates/mesh-geometry/src/trimmed.rs::heat_exchanger_faces_hold_one_side_of_each_edge",
+  "crates/mesh-geometry/src/trimmed.rs::the_elbow_faces_are_the_elbow",
+  "crates/mesh-geometry/src/trimmed.rs::the_barrel_chamber_has_twelve_sharp_edges",
+  "crates/mesh-geometry/src/cad.rs::surface_parameters_are_right_handed",
+  "crates/mesh-engine/src/block.rs::step_walls_grid_like_their_analytic_elbow",
+  "crates/mesh-engine/src/block.rs::step_creases_follow_the_barrel_roof",
+]
+commands = ["python3 tools/checks/block_step.py", "BENCH_METHODS=tfi,variational cargo run --release -p mesh-engine --example block_smoother_benchmark -- barrel_chamber"]
+gaps = "Keep/relax classification of edges (virtual topology) is step 3; a face whose loops wrap both periodic directions (a full torus) is refused; poles and apexes keep the previous angle (no special loop handling at a pole); the blocking itself is by hand (no automatic topology on STEP yet, B3/B4); the heat exchanger has no block topology yet; NURBS point inversion clamps at a closed B-spline's seam (restarted from samples for loop points only)"
 
 [[feature]]
 id = "block-mb1e-edit-tools"

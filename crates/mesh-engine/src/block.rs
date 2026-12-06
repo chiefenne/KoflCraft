@@ -15,8 +15,8 @@ use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
 };
 use mesh_core::block::{
-    BlockSpec, BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec, JunctionSpec, MeshSurface,
-    PatchSpec, Surface, SurfaceSpec,
+    BlockSpec, BlockTopology, CadSelection, Curve, Distribution, EdgeEnd, EdgeSpec, Exact,
+    JunctionSpec, MeshSurface, PatchSpec, Surface, SurfaceSpec,
 };
 use mesh_core::geometry::Vec3;
 use mesh_io::handoff::{PatchRole, patches_from_names};
@@ -163,7 +163,8 @@ pub struct PatchFile {
     pub faces: Vec<[usize; 4]>,
 }
 
-/// A surface in the file: analytic, or the facets of STL patches.
+/// A surface in the file: analytic, the facets of STL patches, or the
+/// exact faces of a STEP model.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SurfaceShape {
@@ -178,6 +179,17 @@ pub enum SurfaceShape {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         patches: Vec<String>,
     },
+    /// The exact faces of a STEP file (B2, STP-07): those of the named
+    /// `bodies` (all bodies when empty) and of them the faces numbered
+    /// `faces` in the file's reading order (all when empty; `step.inspect`
+    /// lists them). `file` is read relative to the topology file's folder.
+    Step {
+        file: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bodies: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<usize>,
+    },
     Cylinder {
         point: [f64; 3],
         axis: [f64; 3],
@@ -189,6 +201,24 @@ pub enum SurfaceShape {
         major: f64,
         minor: f64,
     },
+}
+
+impl SurfaceShape {
+    /// The files the surface reads (relative to the topology's folder).
+    pub fn files(&self) -> Vec<&String> {
+        match self {
+            Self::Stl {
+                file, patch_map, ..
+            } => std::iter::once(file).chain(patch_map).collect(),
+            Self::Step { file, .. } => vec![file],
+            _ => Vec::new(),
+        }
+    }
+
+    /// An STL or a STEP surface (one of the topology's `meshes`).
+    pub fn is_mesh(&self) -> bool {
+        matches!(self, Self::Stl { .. } | Self::Step { .. })
+    }
 }
 
 /// A surface and the boundary block faces projected onto it (BS-07).
@@ -238,6 +268,11 @@ pub struct TopologyFile {
     /// by [`TopologyFile::load_meshes`]; not part of the file.
     #[serde(skip)]
     pub meshes: Vec<(String, Vec<Vec3>, Vec<[usize; 3]>)>,
+    /// The exact faces read for the STEP surfaces (name, geometry), by
+    /// [`TopologyFile::load_meshes`]; their `meshes` entries hold sample
+    /// points. Not part of the file.
+    #[serde(skip)]
+    pub exact: Vec<(String, Exact)>,
 }
 
 /// A non-conformal interface in the file: `coarse` names the patch that is
@@ -586,7 +621,7 @@ impl TopologyFile {
                 .map(|s| SurfaceSpec {
                     name: s.name.clone(),
                     surface: match s.shape {
-                        SurfaceShape::Stl { .. } => Surface::Mesh {
+                        SurfaceShape::Stl { .. } | SurfaceShape::Step { .. } => Surface::Mesh {
                             index: self.mesh_index(&s.name),
                         },
                         SurfaceShape::Cylinder {
@@ -637,6 +672,29 @@ impl TopologyFile {
                             patches: patches.clone(),
                             vertices: read.map(|m| m.1.clone()).unwrap_or_default(),
                             triangles: read.map(|m| m.2.clone()).unwrap_or_default(),
+                            cad: None,
+                            exact: None,
+                        })
+                    }
+                    SurfaceShape::Step {
+                        file,
+                        bodies,
+                        faces,
+                    } => {
+                        let read = self.meshes.iter().find(|m| m.0 == s.name);
+                        Some(MeshSurface {
+                            file: file.clone(),
+                            vertices: read.map(|m| m.1.clone()).unwrap_or_default(),
+                            cad: Some(CadSelection {
+                                bodies: bodies.clone(),
+                                faces: faces.clone(),
+                            }),
+                            exact: self
+                                .exact
+                                .iter()
+                                .find(|m| m.0 == s.name)
+                                .map(|m| m.1.clone()),
+                            ..MeshSurface::default()
                         })
                     }
                     _ => None,
@@ -645,18 +703,20 @@ impl TopologyFile {
         })
     }
 
-    /// The index of STL surface `name` among the file's STL surfaces.
+    /// The index of STL or STEP surface `name` among the file's STL and
+    /// STEP surfaces.
     fn mesh_index(&self, name: &str) -> usize {
         self.surfaces
             .iter()
-            .filter(|s| matches!(s.shape, SurfaceShape::Stl { .. }))
+            .filter(|s| s.shape.is_mesh())
             .position(|s| s.name == name)
             .unwrap_or(usize::MAX)
     }
 
-    /// Read the facets of every STL surface from `files` (the bytes of each
-    /// file by the path the topology names it with). Without this the
-    /// build refuses the STL surfaces as not read.
+    /// Read the facets of every STL surface and the faces of every STEP
+    /// surface from `files` (the bytes of each file by the path the
+    /// topology names it with). Without this the build refuses those
+    /// surfaces as not read.
     pub fn load_meshes(&mut self, files: &BTreeMap<String, Vec<u8>>) -> Result<(), EngineError> {
         let read = |name: &str| {
             files
@@ -665,7 +725,34 @@ impl TopologyFile {
                 .ok_or_else(|| invalid(format!("{name} was not read")))
         };
         let mut loaded = Vec::new();
+        let mut exact = Vec::new();
+        let mut breps: HashMap<String, mesh_geometry::step::StepBrep> = HashMap::new();
         for s in &self.surfaces {
+            if let SurfaceShape::Step {
+                file,
+                bodies,
+                faces,
+            } = &s.shape
+            {
+                if !breps.contains_key(file) {
+                    let brep = mesh_geometry::step::read_step(&read(file)?)
+                        .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
+                    breps.insert(file.clone(), brep);
+                }
+                let brep = &breps[file];
+                let chosen = step_faces(brep, bodies, faces)
+                    .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
+                let set = mesh_geometry::trimmed::FaceSet::new(brep, &chosen);
+                if let Some((f, why)) = set.warnings.first() {
+                    return Err(invalid(format!(
+                        "surface {}: {file}: face {f} cannot be trimmed: {why}",
+                        s.name
+                    )));
+                }
+                loaded.push((s.name.clone(), set.sample_points(), Vec::new()));
+                exact.push((s.name.clone(), Exact(std::sync::Arc::new(set))));
+                continue;
+            }
             let SurfaceShape::Stl {
                 file,
                 patch_map,
@@ -750,6 +837,7 @@ impl TopologyFile {
             loaded.push((s.name.clone(), vertices, triangles));
         }
         self.meshes = loaded;
+        self.exact = exact;
         Ok(())
     }
 
@@ -830,10 +918,17 @@ impl TopologyFile {
                         },
                         Surface::Mesh { index } => {
                             let m = t.meshes.get(index).cloned().unwrap_or_default();
-                            SurfaceShape::Stl {
-                                file: m.file,
-                                patch_map: m.patch_map,
-                                patches: m.patches,
+                            match m.cad {
+                                Some(sel) => SurfaceShape::Step {
+                                    file: m.file,
+                                    bodies: sel.bodies,
+                                    faces: sel.faces,
+                                },
+                                None => SurfaceShape::Stl {
+                                    file: m.file,
+                                    patch_map: m.patch_map,
+                                    patches: m.patches,
+                                },
                             }
                         }
                     },
@@ -861,8 +956,141 @@ impl TopologyFile {
                     _ => None,
                 })
                 .collect(),
+            exact: t
+                .surfaces
+                .iter()
+                .filter_map(|s| match s.surface {
+                    Surface::Mesh { index } => t
+                        .meshes
+                        .get(index)
+                        .and_then(|m| m.exact.clone())
+                        .map(|e| (s.name.clone(), e)),
+                    _ => None,
+                })
+                .collect(),
         }
     }
+}
+
+/// What a STEP file holds for block surfaces (`step.inspect`): its unit
+/// and precision, its bodies with their face numbers, and every face with
+/// its surface kind and size, a point on it and its box (metres), so the
+/// faces of a `step` surface can be chosen. Faces whose loops cannot be
+/// trimmed say why.
+pub fn inspect_step(bytes: &[u8]) -> Result<Value, EngineError> {
+    use mesh_geometry::cad::CadSurface;
+    let brep = mesh_geometry::step::read_step(bytes).map_err(invalid)?;
+    let all: Vec<usize> = (0..brep.faces.len()).collect();
+    let set = mesh_geometry::trimmed::FaceSet::new(&brep, &all);
+    let a3 = |v: Vec3| [v.x, v.y, v.z];
+    let faces: Vec<Value> = brep
+        .faces
+        .iter()
+        .zip(&set.faces)
+        .enumerate()
+        .map(|(n, (f, t))| {
+            let size = match &f.surface {
+                CadSurface::Plane { frame } => json!({"normal": a3(frame.z)}),
+                CadSurface::Cylinder { frame, radius } => {
+                    json!({"radius": radius, "axis": a3(frame.z), "point": a3(frame.origin)})
+                }
+                CadSurface::Cone {
+                    frame,
+                    radius,
+                    semi_angle,
+                } => json!({"radius": radius, "semi_angle_deg": semi_angle.to_degrees(),
+                             "axis": a3(frame.z), "point": a3(frame.origin)}),
+                CadSurface::Sphere { frame, radius } => {
+                    json!({"radius": radius, "centre": a3(frame.origin)})
+                }
+                CadSurface::Torus {
+                    frame,
+                    major,
+                    minor,
+                } => json!({"major": major, "minor": minor, "axis": a3(frame.z),
+                             "centre": a3(frame.origin)}),
+                CadSurface::Nurbs(b) => json!({"degrees": [b.degree_u, b.degree_v],
+                                                "control_points": [b.count_u, b.count_v]}),
+            };
+            let mut entry = json!({
+                "number": n,
+                "name": f.name,
+                "body": brep.bodies[f.body].name,
+                "kind": f.surface.kind(),
+                "surface": size,
+                "loops": f.loops.len(),
+                "edges": f.edges.len(),
+                "box": {"min": a3(t.min), "max": a3(t.max)},
+            });
+            if let Some(p) = t.inside_point() {
+                entry["point"] = json!(a3(p));
+            }
+            if let Some((_, why)) = set.warnings.iter().find(|w| w.0 == n) {
+                entry["not_trimmed"] = json!(why);
+            }
+            entry
+        })
+        .collect();
+    Ok(json!({
+        "unit": brep.unit,
+        "to_metre": brep.to_metre,
+        "precision": brep.precision,
+        "originating_system": brep.system,
+        "bodies": brep.bodies.iter().map(|b| json!({
+            "name": b.name, "part": b.part, "solid": b.solid, "faces": b.faces,
+        })).collect::<Vec<_>>(),
+        "faces": faces,
+        "skipped": brep.skipped,
+    }))
+}
+
+/// The file numbers of the faces a STEP surface selects: those of the
+/// named bodies (all when none is named), of them those numbered (all
+/// when none is).
+pub fn step_faces(
+    brep: &mesh_geometry::step::StepBrep,
+    bodies: &[String],
+    faces: &[usize],
+) -> Result<Vec<usize>, String> {
+    let mut chosen: Vec<usize> = Vec::new();
+    if bodies.is_empty() {
+        chosen.extend(0..brep.faces.len());
+    } else {
+        for name in bodies {
+            let Some(b) = brep.body(name) else {
+                return Err(format!(
+                    "has no body {name} (it has {})",
+                    brep.bodies
+                        .iter()
+                        .map(|b| b.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            };
+            chosen.extend(&brep.bodies[b].faces);
+        }
+    }
+    if !faces.is_empty() {
+        for f in faces {
+            if !chosen.contains(f) {
+                return Err(format!(
+                    "has no face {f}{}",
+                    if bodies.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" in the bodies {}", bodies.join(", "))
+                    }
+                ));
+            }
+        }
+        chosen = faces.to_vec();
+    }
+    chosen.sort_unstable();
+    chosen.dedup();
+    if chosen.is_empty() {
+        return Err("selects no face".into());
+    }
+    Ok(chosen)
 }
 
 /// Write the topology of a template (`block.template`).
@@ -1383,6 +1611,14 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
                 let Some(tri) = grid.meshes.get(*index) else {
                     continue;
                 };
+                if tri.is_exact() {
+                    let (max, mean) = stats(&|p| tri.closest(p).map(|(q, _)| (q - p).length()));
+                    out.push(
+                        json!({"name": spec.name, "kind": "step", "nodes": nodes.len(),
+                                    "from_exact_faces": {"max": max, "mean": mean}}),
+                    );
+                    continue;
+                }
                 let diagonal = file.meshes.get(*index).map_or(0.0, |(_, vs, _)| {
                     let Some(&first) = vs.first() else { return 0.0 };
                     let (mut lo, mut hi) = (first, first);
@@ -1610,11 +1846,13 @@ pub(crate) fn validate(
                 "first_spacing": e.first_spacing, "last_spacing": e.last_spacing,
                 "max_growth": e.max_growth,
             });
-            // a straight edge put on an STL surface (B2 part 3)
+            // a straight edge put on an STL or STEP surface (B2 part 3)
             if let Some(f) = e.follows {
                 entry["follows"] = json!(match f {
                     EdgeFollows::FeatureCurve => "stl_crease",
                     EdgeFollows::Surface => "stl_surface",
+                    EdgeFollows::CadEdge => "cad_edge",
+                    EdgeFollows::CadSurface => "cad_surface",
                 });
             }
             entry
@@ -2064,6 +2302,206 @@ mod tests {
     /// in x, the ridge a straight block edge from (1, 0) to (1, 1) at
     /// z = h + s (the roof rises `a` above it in the middle), the roof on
     /// the STL, every other face planar.
+    /// The elbow benchmark's topology with its walls on the exact faces of
+    /// `test-fixtures/block-bench/elbow.step` (one `step` surface of the
+    /// three lateral faces) instead of the analytic cylinders and torus.
+    fn step_elbow(analytic: &TopologyFile) -> TopologyFile {
+        let mut file = analytic.clone();
+        let faces: Vec<[usize; 4]> = file
+            .surfaces
+            .iter()
+            .flat_map(|s| s.faces.iter().copied())
+            .collect();
+        file.surfaces = vec![SurfaceFile {
+            name: "wall".into(),
+            shape: SurfaceShape::Step {
+                file: "elbow.step".into(),
+                bodies: vec!["elbow".into()],
+                faces: vec![0, 1, 2],
+            },
+            faces,
+        }];
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/elbow.step"
+        );
+        let files: BTreeMap<String, Vec<u8>> =
+            [("elbow.step".to_string(), std::fs::read(path).unwrap())].into();
+        file.load_meshes(&files).unwrap();
+        file
+    }
+
+    /// Invariant (B2, STEP faces): the elbow on its STEP faces grids like
+    /// the elbow on its analytic surfaces: TFI node for node (1e-12 m),
+    /// the variational grid with every wall node on the exact faces (1e-12
+    /// m, reported per surface as kind `step`) and the same quality to 1°;
+    /// the file round-trips with its `step` surface; an unknown body and a
+    /// face outside the body are refused with what the file has. A wrong
+    /// loop direction, unit or seam handling puts wall nodes on the wrong
+    /// piece of the elbow or off it; no other test reads a STEP surface
+    /// through the topology.
+    #[test]
+    fn step_walls_grid_like_their_analytic_elbow() {
+        let analytic = template(&TemplateConfig::Elbow {
+            radius: 0.05,
+            bend_radius: 0.15,
+            angle: 90.0,
+            inlet_length: 0.15,
+            outlet_length: 0.15,
+            core_fraction: None,
+            core_cells: 6,
+            radial_cells: 8,
+            axial_cells: 24,
+            wall_spacing: Some(0.0005),
+        })
+        .unwrap();
+        let file = step_elbow(&analytic);
+        let text = serde_json::to_string(&file).unwrap();
+        assert!(text.contains(r#""kind":"step""#), "{text}");
+        let back: TopologyFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.surfaces, file.surfaces);
+        let topo = file.topology().unwrap();
+        let again = TopologyFile::from_topology(&topo, None);
+        assert_eq!(again.surfaces, file.surfaces);
+
+        let (ta, _) = super::grid(&analytic, &VolumeAlgorithm::Tfi).unwrap();
+        let (ts, _) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        let worst = ta
+            .points
+            .iter()
+            .zip(&ts.points)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-12, "TFI differs by {worst:e}");
+
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let (ga, _) = super::grid(&analytic, &variational).unwrap();
+        let (gs, report) = super::grid(&file, &variational).unwrap();
+        validate(&file, &gs).unwrap();
+        let dev = surface_deviation(&file, &gs);
+        assert_eq!(dev[0]["kind"], "step", "{dev}");
+        let off = dev[0]["from_exact_faces"]["max"].as_f64().unwrap();
+        assert!(off < 1e-12, "{dev}");
+        let (qa, _) = mesh_algorithms::block::quality3d::measure(&ga);
+        let (qs, _) = mesh_algorithms::block::quality3d::measure(&gs);
+        eprintln!(
+            "elbow: analytic {:.2} deg, STEP {:.2} deg, off {off:.1e} m; {}",
+            qa.max_deg, qs.max_deg, report["nodes"]
+        );
+        assert!((qa.max_deg - qs.max_deg).abs() < 1.0, "{qa:?} {qs:?}");
+
+        let mut wrong = file.clone();
+        wrong.surfaces[0].shape = SurfaceShape::Step {
+            file: "elbow.step".into(),
+            bodies: vec!["pipe".into()],
+            faces: Vec::new(),
+        };
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/elbow.step"
+        );
+        let files: BTreeMap<String, Vec<u8>> =
+            [("elbow.step".to_string(), std::fs::read(path).unwrap())].into();
+        let e = wrong.load_meshes(&files).unwrap_err().to_string();
+        assert!(e.contains("has no body pipe (it has elbow)"), "{e}");
+        wrong.surfaces[0].shape = SurfaceShape::Step {
+            file: "elbow.step".into(),
+            bodies: vec!["elbow".into()],
+            faces: vec![7],
+        };
+        let e = wrong.load_meshes(&files).unwrap_err().to_string();
+        assert!(e.contains("has no face 7 in the bodies elbow"), "{e}");
+    }
+
+    /// Invariant (B2, STEP creases): in the barrel chamber
+    /// (`test-fixtures/block-bench/barrel_chamber.step`, every wall one
+    /// `step` surface of six faces) the sharp CAD edges are creases. The
+    /// straight block edges under the two roof arcs follow the arcs (and
+    /// those on the box's other edges their straight CAD edges), the ones
+    /// across the faces at x = 1 are put on the faces; TFI's roof is on the roof; the
+    /// variational grid slides the nodes on the sharp edges along them and
+    /// keeps every wall node on the exact faces (1e-12 m), with a lower
+    /// largest non-orthogonality than TFI. Without creases the end-wall
+    /// arcs would pull their nodes onto one face or hold them; no other
+    /// test has a curved sharp CAD edge.
+    #[test]
+    fn step_creases_follow_the_barrel_roof() {
+        let (h, a) = (0.6, 0.15);
+        let text = format!(
+            r#"{{"format": "koflcraft.block-topology", "format_version": "1.0",
+            "vertices": [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,{h}],[1,0,{h}],[1,1,{h}],[0,1,{h}],
+                         [2,0,0],[2,1,0],[2,0,{h}],[2,1,{h}]],
+            "edges": [],
+            "blocks": [{{"vertices": [0,1,2,3,4,5,6,7], "cells": [8,10,8]}},
+                       {{"vertices": [1,8,9,2,5,10,11,6], "cells": [8,10,8]}}],
+            "patches": [{{"name": "walls", "faces": [[4,5,6,7],[5,10,11,6],[0,1,2,3],[1,8,9,2],
+                                                    [0,3,7,4],[8,9,11,10],[0,1,5,4],[1,8,10,5],
+                                                    [3,2,6,7],[2,9,11,6]]}}],
+            "surfaces": [{{"name": "chamber", "shape": {{"kind": "step", "file": "barrel_chamber.step"}},
+                          "faces": [[4,5,6,7],[5,10,11,6],[0,1,2,3],[1,8,9,2],[0,3,7,4],[8,9,11,10],
+                                    [0,1,5,4],[1,8,10,5],[3,2,6,7],[2,9,11,6]]}}]}}"#
+        );
+        let mut file: TopologyFile = serde_json::from_str(&text).unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/barrel_chamber.step"
+        );
+        let files: BTreeMap<String, Vec<u8>> = [(
+            "barrel_chamber.step".to_string(),
+            std::fs::read(path).unwrap(),
+        )]
+        .into();
+        file.load_meshes(&files).unwrap();
+        let r = (0.25 + a * a) / (2.0 * a);
+        let zc = h + a - r;
+        let roof_z = |y: f64| zc + (r * r - (y - 0.5) * (y - 0.5)).sqrt();
+        let (tfi, _) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        let follows =
+            |how: EdgeFollows| tfi.edges.iter().filter(|e| e.follows == Some(how)).count();
+        // the edges on the box's sharp edges (eaves and floor edges in two
+        // halves) follow them; the four at x = 1 across the floor, the
+        // sides and the roof are put on their faces
+        assert_eq!(follows(EdgeFollows::CadEdge), 16, "{:?}", tfi.edges);
+        assert_eq!(follows(EdgeFollows::CadSurface), 4, "{:?}", tfi.edges);
+        // wall nodes above the eaves: on the roof, or on an end wall below it
+        let roof_off = |g: &BlockGrid| {
+            let mut worst: f64 = 0.0;
+            for &(q, _, _) in &g.boundary {
+                for v in q {
+                    let p = g.points[v];
+                    if p.z <= h + 1e-9 {
+                        continue;
+                    }
+                    let on_end = p.x.abs() < 1e-9 || (p.x - 2.0).abs() < 1e-9;
+                    let d = p.z - roof_z(p.y);
+                    worst = worst.max(if on_end { d.max(0.0) } else { d.abs() });
+                }
+            }
+            worst
+        };
+        assert!(roof_off(&tfi) < 1e-12, "TFI roof {:e}", roof_off(&tfi));
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let (g, report) = super::grid(&file, &variational).unwrap();
+        validate(&file, &g).unwrap();
+        let dev = surface_deviation(&file, &g);
+        let off = dev[0]["from_exact_faces"]["max"].as_f64().unwrap();
+        assert!(off < 1e-12, "{dev}");
+        assert!(roof_off(&g) < 1e-12, "roof {:e}", roof_off(&g));
+        let (q, _) = mesh_algorithms::block::quality3d::measure(&g);
+        let (qt, _) = mesh_algorithms::block::quality3d::measure(&tfi);
+        eprintln!(
+            "barrel: TFI {:.2} deg, variational {:.2} deg, off {off:.1e} m; {}",
+            qt.max_deg, q.max_deg, report["nodes"]
+        );
+        assert!(
+            report["nodes"]["on_creases"].as_u64().unwrap() > 50,
+            "{report}"
+        );
+        assert!(q.max_deg < qt.max_deg, "{q:?} {qt:?}");
+    }
+
     fn roof_chamber(h: f64, s: f64, cells: [usize; 3]) -> TopologyFile {
         let text = format!(
             r#"{{"format": "koflcraft.block-topology", "format_version": "1.0",

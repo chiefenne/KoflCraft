@@ -72,6 +72,11 @@ pub struct StepFace {
     pub same_sense: bool,
     /// The edges of its boundary loops.
     pub edges: Vec<usize>,
+    /// Its boundary loops as the face runs them: each edge with `true`
+    /// where the loop runs it from its start to its end (the oriented
+    /// edge's flag, reversed for a reversed bound). Seen from the side the
+    /// face's outward normal points to, the face lies left of its loops.
+    pub loops: Vec<Vec<(usize, bool)>>,
 }
 
 /// One edge: an exact curve between two vertices, and the faces it bounds.
@@ -214,8 +219,11 @@ impl<'m> Reader<'m> {
             };
             let f = self.out.faces.len();
             let mut edges = Vec::new();
+            let mut loops = Vec::new();
             for bound in face.bounds() {
-                for edge in bound.edges() {
+                let flip = !matches!(bound.orientation(), step_io::Orientation::Forward);
+                let mut run = Vec::new();
+                for (edge, sense) in bound.oriented_edges() {
                     let key = (self.instance, edge.key());
                     let e = match self.edges.get(&key) {
                         Some(&e) => e,
@@ -257,6 +265,13 @@ impl<'m> Reader<'m> {
                     if !edges.contains(&e) {
                         edges.push(e);
                     }
+                    run.push((e, matches!(sense, step_io::Orientation::Forward) != flip));
+                }
+                if flip {
+                    run.reverse();
+                }
+                if !run.is_empty() {
+                    loops.push(run);
                 }
             }
             self.out.faces.push(StepFace {
@@ -265,6 +280,7 @@ impl<'m> Reader<'m> {
                 surface: surface.placed(place),
                 same_sense: matches!(face.orientation(), step_io::Orientation::Forward),
                 edges,
+                loops,
             });
             self.out.bodies[body].faces.push(f);
         }

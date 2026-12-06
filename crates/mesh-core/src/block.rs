@@ -10,6 +10,8 @@
 //! (0,0,0), (1,0,0), (1,1,0), (0,1,0), (0,0,1), (1,0,1), (1,1,1), (0,1,1).
 //! A block must be right-handed: (e_i × e_j) · e_k > 0 at every corner.
 
+use std::sync::Arc;
+
 use crate::geometry::Vec3;
 
 /// The shape of a block edge between its two vertices.
@@ -101,8 +103,53 @@ pub enum Surface {
     Mesh { index: usize },
 }
 
+/// An exact curve of a CAD model (an edge of a STEP B-rep), as the
+/// smoothers and the grid builder need it.
+pub trait ExactCurve: Send + Sync + std::fmt::Debug {
+    /// The parameter domain.
+    fn domain(&self) -> (f64, f64);
+    /// The point and the first derivative at `t`.
+    fn eval(&self, t: f64) -> (Vec3, Vec3);
+    /// The parameter of the closest point to `p`.
+    fn closest(&self, p: Vec3) -> f64;
+}
+
+/// A chain of exact curves: each with `true` where the chain runs it from
+/// the start of its domain to its end; and whether the chain is closed.
+pub type ExactChain = (Vec<(Arc<dyn ExactCurve>, bool)>, bool);
+
+/// The exact geometry a [`Surface::Mesh`] can stand for instead of
+/// triangles: the trimmed faces of a CAD model (B2, STEP faces).
+pub trait ExactSurface: Send + Sync + std::fmt::Debug {
+    /// The closest point and the unit outward normal there.
+    fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)>;
+    /// The edges where faces of the set meet at more than `sharp_deg`,
+    /// chained between corners (feature curves).
+    fn creases(&self, sharp_deg: f64) -> Vec<ExactChain>;
+}
+
+/// A shared handle on exact geometry; equal when it is the same geometry.
+#[derive(Clone, Debug)]
+pub struct Exact(pub Arc<dyn ExactSurface>);
+
+impl PartialEq for Exact {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The faces of a STEP file a [`MeshSurface`] stands for: those of the
+/// named bodies (all bodies when empty), and of them the faces numbered
+/// `faces` in the file's reading order (all when empty).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CadSelection {
+    pub bodies: Vec<String>,
+    pub faces: Vec<usize>,
+}
+
 /// The triangles of the facets of an STL or surface file that a
-/// [`Surface::Mesh`] stands for, and where they came from (B2, BS-07).
+/// [`Surface::Mesh`] stands for, and where they came from (B2, BS-07);
+/// or, with `cad`, the exact faces of a STEP file.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct MeshSurface {
     /// The file as the topology names it.
@@ -115,6 +162,11 @@ pub struct MeshSurface {
     /// The facets read from the file; empty until a loader has read it.
     pub vertices: Vec<Vec3>,
     pub triangles: Vec<[usize; 3]>,
+    /// The STEP faces it stands for; `None` for an STL or surface file.
+    pub cad: Option<CadSelection>,
+    /// The exact geometry read for `cad` (then `vertices` are samples of
+    /// it and `triangles` are empty); `None` until a loader has read it.
+    pub exact: Option<Exact>,
 }
 
 impl MeshSurface {

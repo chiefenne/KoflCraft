@@ -1515,6 +1515,7 @@ pub(crate) mod tests {
             interfaces: Vec::new(),
             reference: None,
             meshes: Vec::new(),
+            exact: Vec::new(),
         }
     }
 

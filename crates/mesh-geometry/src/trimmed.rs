@@ -1,0 +1,1126 @@
+//! Trimmed CAD faces and sets of them: the exact geometry block grid nodes
+//! attach to on a STEP model (B2, BS-07, STP-07).
+//!
+//! **A trimmed face** is a piece of an exact surface ([`CadSurface`])
+//! bounded by loops of exact edge curves. Its closest point to a point is
+//! the foot on the surface when the foot lies inside the loops, else the
+//! closest point of its boundary curves.
+//!
+//! **Inside the loops** is decided in the surface's parameter plane, as CAD
+//! kernels classify points on faces: the loops are sampled, their points
+//! put on the surface's parameters, and the angles of periodic directions
+//! unwrapped along each loop. A loop then either closes in the parameter
+//! plane or wraps once around a periodic direction (a seamless cylinder
+//! band, the circle that bounds a sphere cap, a tube circle of a torus
+//! segment). The point is classified by the signed crossings of a ray along
+//! the other direction (the winding number of Hormann and Agathos, *The
+//! point in polygon problem for arbitrary polygons*, CGTA 20(3), 2001,
+//! written for loops that wrap): every surface parameterisation here is
+//! right-handed with respect to its normal, so the face lies left of its
+//! loops when its outward normal is the surface's (STEP `same_sense`), and
+//! right of them otherwise. The winding number at the end of the ray (a
+//! pole, or the cut of a periodic direction) is read off the loop at the
+//! extreme point.
+//!
+//! **A face set** is the faces a `surfaces` entry names; its closest point
+//! is that of the nearest face (boxes prune the search), and its creases
+//! are the edges between two of its faces that meet at more than a sharp
+//! angle, chained between corners like the creases of an STL
+//! (`block::feature` in `mesh-algorithms`).
+//!
+//! Written from the cited paper, the STEP schema (ISO 10303-42) and
+//! textbook geometry (clean room, LIC-03).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mesh_core::block::{ExactChain, ExactCurve, ExactSurface};
+use mesh_core::geometry::Vec3;
+
+use crate::cad::{CadSurface, NurbsCurve};
+use crate::step::StepBrep;
+
+fn vmin(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z))
+}
+
+fn vmax(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z))
+}
+
+fn box_sq(q: Vec3, min: Vec3, max: Vec3) -> f64 {
+    let d = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
+    let (x, y, z) = (
+        d(q.x, min.x, max.x),
+        d(q.y, min.y, max.y),
+        d(q.z, min.z, max.z),
+    );
+    x * x + y * y + z * z
+}
+
+/// Points sampled along a curve: a few per knot span and degree, so a
+/// polygon of them follows a circle to 1e-3 of its radius.
+fn curve_samples(c: &NurbsCurve) -> usize {
+    let spans = c.knots.windows(2).filter(|w| w[1] > w[0]).count().max(1);
+    (spans * c.degree * 12).clamp(16, 2048)
+}
+
+impl ExactCurve for NurbsCurve {
+    fn domain(&self) -> (f64, f64) {
+        NurbsCurve::domain(self)
+    }
+
+    fn eval(&self, t: f64) -> (Vec3, Vec3) {
+        let (p, d, _) = NurbsCurve::eval(self, t);
+        (p, d)
+    }
+
+    fn closest(&self, p: Vec3) -> f64 {
+        NurbsCurve::closest(self, p).parameter
+    }
+}
+
+/// The closest point of a face: the point, the outward unit normal, and
+/// whether it is on the face's boundary (the foot fell outside its loops).
+#[derive(Clone, Copy, Debug)]
+pub struct FacePoint {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub on_boundary: bool,
+}
+
+/// A face of an exact surface bounded by loops of exact curves.
+#[derive(Clone, Debug)]
+pub struct TrimmedFace {
+    pub surface: CadSurface,
+    /// +1 where the outward normal is the surface's, −1 where it is reversed.
+    pub sign: f64,
+    /// The boundary curves (each once).
+    pub boundary: Vec<NurbsCurve>,
+    /// The loops in the parameter plane, unwrapped, closed (last = first,
+    /// shifted by a period where the loop wraps), in the direction with
+    /// the face on their left.
+    loops: Vec<Vec<[f64; 2]>>,
+    periods: [Option<f64>; 2],
+    /// The parameter the classifying ray runs along (0 = u, 1 = v).
+    ray: usize,
+    /// The winding number at the end of the ray.
+    beyond: i32,
+    /// For a periodic ray direction: where its window starts.
+    cut: f64,
+    /// A shift of the query across the ray, far below any useful length
+    /// (1e-9 of the loops' extent): a ray through a loop vertex exactly
+    /// (a point on a seam at ±π) would cross both segments there or none,
+    /// and an ulp-slanted seam would count as a crossing.
+    nudge: f64,
+    /// False where the loops could not be classified: the whole surface
+    /// within the box counts.
+    trimmed: bool,
+    pub min: Vec3,
+    pub max: Vec3,
+    /// Parameters and points inside the face, to start a NURBS inversion.
+    samples: Vec<([f64; 2], Vec3)>,
+}
+
+/// Wrap `d` into (−p/2, p/2].
+fn wrap(d: f64, p: f64) -> f64 {
+    d - p * (d / p).round()
+}
+
+impl TrimmedFace {
+    /// A face on `surface` (outward normal the surface's when `same_sense`)
+    /// bounded by `loops`: each the curves in order, with `true` where the
+    /// loop runs a curve from its start to its end. Also returns why the
+    /// loops could not be used, when they could not (the face then counts
+    /// as its whole surface inside the box of its boundary).
+    pub fn new(
+        surface: CadSurface,
+        same_sense: bool,
+        loops: &[Vec<(&NurbsCurve, bool)>],
+    ) -> (Self, Option<String>) {
+        let sign = if same_sense { 1.0 } else { -1.0 };
+        let periods = Self::periods_of(&surface);
+        let mut boundary: Vec<NurbsCurve> = Vec::new();
+        let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut uv_loops = Vec::new();
+        let mut problem = None;
+        let mut wraps = Vec::new();
+        for lp in loops {
+            let mut pts: Vec<Vec3> = Vec::new();
+            // a closed curve (a full circle) need not start at its vertex
+            // (STEP converts it from the curve's parameter origin): run it
+            // from where the loop meets it, the end of the curve before
+            let closed = |c: &NurbsCurve| {
+                let (a, b) = c.domain();
+                let (p, q) = (c.point(a), c.point(b));
+                let size = (c.point(0.5 * (a + b)) - p).length();
+                (p - q).length() <= 1e-9 * size.max(f64::MIN_POSITIVE)
+            };
+            let open_end = lp.iter().rev().find(|(c, _)| !closed(c)).map(|(c, fw)| {
+                let (a, b) = c.domain();
+                c.point(if *fw { b } else { a })
+            });
+            for (c, forward) in lp {
+                if !boundary.iter().any(|b| b == *c) {
+                    boundary.push((*c).clone());
+                }
+                let (a, b) = c.domain();
+                let ring = closed(c);
+                let phase = if ring {
+                    pts.last()
+                        .copied()
+                        .or(open_end)
+                        .map_or(0.0, |p| c.closest(p).parameter - a)
+                } else {
+                    0.0
+                };
+                let n = curve_samples(c);
+                for k in 0..=n {
+                    if k == 0 && !pts.is_empty() {
+                        continue;
+                    }
+                    let f = k as f64 / n as f64;
+                    let t = match (ring, *forward) {
+                        (true, true) => a + (phase + (b - a) * f).rem_euclid(b - a),
+                        (true, false) => a + (phase - (b - a) * f).rem_euclid(b - a),
+                        (false, true) => a + (b - a) * f,
+                        (false, false) => b - (b - a) * f,
+                    };
+                    let p = c.point(t);
+                    min = vmin(min, p);
+                    max = vmax(max, p);
+                    pts.push(p);
+                }
+            }
+            if pts.len() < 3 {
+                continue;
+            }
+            let span = (max - min).length().max(f64::MIN_POSITIVE);
+            if (pts[0] - pts[pts.len() - 1]).length() > 1e-4 * span {
+                problem = Some("a boundary loop does not close".to_string());
+                continue;
+            }
+            let uv = Self::unwrap(&surface, &pts, periods);
+            let d = [
+                uv[uv.len() - 1][0] - uv[0][0],
+                uv[uv.len() - 1][1] - uv[0][1],
+            ];
+            let w: [i64; 2] = std::array::from_fn(|i| match periods[i] {
+                Some(p) => (d[i] / p).round() as i64,
+                None => 0,
+            });
+            wraps.push(w);
+            uv_loops.push(uv);
+        }
+        let wrap_u = wraps.iter().any(|w| w[0] != 0);
+        let wrap_v = wraps.iter().any(|w| w[1] != 0);
+        if wrap_u && wrap_v {
+            problem = Some("its loops wrap around both directions of the surface".to_string());
+        }
+        // the ray runs along the direction the loops do not wrap around
+        let ray = if wrap_v { 0 } else { 1 };
+        let mut face = Self {
+            surface,
+            sign,
+            boundary,
+            loops: uv_loops,
+            periods,
+            ray,
+            beyond: 0,
+            cut: 0.0,
+            nudge: 0.0,
+            trimmed: problem.is_none(),
+            min,
+            max,
+            samples: Vec::new(),
+        };
+        if face.loops.is_empty() {
+            face.trimmed = false;
+            problem.get_or_insert_with(|| "it has no boundary loop".to_string());
+        }
+        if face.trimmed {
+            face.place_loops();
+        }
+        face.sample_inside();
+        (face, problem)
+    }
+
+    /// The periods of the surface's parameters; a NURBS that closes on
+    /// itself along a direction (a B-spline cylinder) is periodic there.
+    fn periods_of(s: &CadSurface) -> [Option<f64>; 2] {
+        let CadSurface::Nurbs(n) = s else {
+            return s.periods();
+        };
+        let ((u0, u1), (v0, v1)) = n.domain();
+        let scale = {
+            let (a, b) = (n.eval(u0, v0)[0], n.eval(u1, v1)[0]);
+            let c = n.eval(0.5 * (u0 + u1), 0.5 * (v0 + v1))[0];
+            (a - c)
+                .length()
+                .max((b - c).length())
+                .max(f64::MIN_POSITIVE)
+        };
+        let closes = |along_u: bool| {
+            (0..=8).all(|k| {
+                let f = k as f64 / 8.0;
+                let (p, q) = if along_u {
+                    let v = v0 + (v1 - v0) * f;
+                    (n.eval(u0, v)[0], n.eval(u1, v)[0])
+                } else {
+                    let u = u0 + (u1 - u0) * f;
+                    (n.eval(u, v0)[0], n.eval(u, v1)[0])
+                };
+                (p - q).length() <= 1e-9 * scale
+            })
+        };
+        [
+            closes(true).then_some(u1 - u0),
+            closes(false).then_some(v1 - v0),
+        ]
+    }
+
+    /// The parameters of loop points, unwrapped along the loop; at a
+    /// point where a parameter does not move the surface (a pole, a cone's
+    /// apex) the angle of the previous point is kept.
+    fn unwrap(s: &CadSurface, pts: &[Vec3], periods: [Option<f64>; 2]) -> Vec<[f64; 2]> {
+        let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
+        let mut hint = None;
+        let size = pts
+            .iter()
+            .map(|p| (*p - pts[0]).length())
+            .fold(0.0, f64::max);
+        for &p in pts {
+            // a loop point lies on the surface: a start from the previous
+            // point that ends off it (Newton stopped at the end of a
+            // B-spline's domain across its seam) starts again from samples
+            let found = s
+                .locate(p, hint)
+                .filter(|(q, ..)| hint.is_none() || (*q - p).length() <= 1e-6 * size)
+                .or_else(|| s.locate(p, None));
+            let Some((q, _, (u, v))) = found else {
+                continue;
+            };
+            hint = Some((u, v));
+            let mut uv = [u, v];
+            let scale = (p - q).length().max(1e-9 * p.length().max(1.0));
+            for i in 0..2 {
+                let Some(per) = periods[i] else { continue };
+                let h = 1e-3 * per;
+                let moved = if i == 0 {
+                    s.at(u + h, v).map(|(r, _)| (r - q).length())
+                } else {
+                    s.at(u, v + h).map(|(r, _)| (r - q).length())
+                };
+                let singular = moved.is_some_and(|m| m <= scale * 1e-3);
+                if let Some(prev) = out.last() {
+                    uv[i] = if singular {
+                        prev[i]
+                    } else {
+                        prev[i] + wrap(uv[i] - prev[i], per)
+                    };
+                }
+            }
+            out.push(uv);
+        }
+        out
+    }
+
+    /// Shift loops along a periodic ray direction into one window, and
+    /// read the winding number at the end of the ray.
+    fn place_loops(&mut self) {
+        let a = self.ray;
+        let b = 1 - a;
+        if let Some(per) = self.periods[a] {
+            let low = |l: &Vec<[f64; 2]>| l.iter().map(|p| p[a]).fold(f64::INFINITY, f64::min);
+            let start = low(&self.loops[0]);
+            for l in &mut self.loops {
+                let shift = per * ((low(l) - start) / per).floor();
+                for p in l.iter_mut() {
+                    p[a] -= shift;
+                }
+            }
+            self.cut = start;
+        }
+        // the extreme point: the highest along the ray (the end of an open
+        // direction) or the lowest (a periodic one, its window's end lies
+        // just below it)
+        let periodic = self.periods[a].is_some();
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (li, l) in self.loops.iter().enumerate() {
+            for (k, p) in l.iter().enumerate() {
+                let key = if periodic { -p[a] } else { p[a] };
+                if best.is_none_or(|x| key > x.2) {
+                    best = Some((li, k, key));
+                }
+            }
+        }
+        let (lo, hi) = self
+            .loops
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[b]), hi.max(p[b]))
+            });
+        self.nudge = 1.234_567e-9 * self.periods[b].unwrap_or(0.0).max(hi - lo);
+        let Some((li, k, _)) = best else { return };
+        let l = &self.loops[li];
+        let n = l.len() - 1; // closed: l[n] is l[0] (maybe shifted)
+        let at = |i: usize| l[i.min(n)];
+        let (prev, next) = if k == 0 || k == n {
+            (l[n - 1][b] - (l[n][b] - l[0][b]), l[1][b])
+        } else {
+            (at(k - 1)[b], at(k + 1)[b])
+        };
+        let db = (next - prev) * self.sign;
+        // the face lies left of a loop (for sign +1): beyond the highest
+        // point along v it lies where the loop runs +u there; along u where
+        // it runs −v; below the lowest point the opposite
+        let inside = match (a, periodic) {
+            (1, false) => db > 0.0,
+            (0, false) => db < 0.0,
+            (1, true) => db < 0.0,
+            _ => db > 0.0,
+        };
+        self.beyond = i32::from(inside);
+    }
+
+    /// Whether parameters (u, v) lie inside the loops.
+    pub fn contains(&self, u: f64, v: f64) -> bool {
+        if !self.trimmed {
+            return true;
+        }
+        let a = self.ray;
+        let b = 1 - a;
+        let mut q = [u, v];
+        q[b] += self.nudge;
+        let qa = match self.periods[a] {
+            Some(per) => self.cut + (q[a] - self.cut).rem_euclid(per),
+            None => q[a],
+        };
+        let mut w = self.beyond;
+        for l in &self.loops {
+            for s in l.windows(2) {
+                let (b0, b1) = (s[0][b], s[1][b]);
+                if b0 == b1 {
+                    continue;
+                }
+                let qb = match self.periods[b] {
+                    Some(per) => q[b] + per * ((b0.min(b1) - q[b]) / per).ceil(),
+                    None => q[b],
+                };
+                if !((b0 <= qb && qb < b1) || (b1 <= qb && qb < b0)) {
+                    continue;
+                }
+                let (a0, a1) = (s[0][a], s[1][a]);
+                let ac = a0 + (a1 - a0) * (qb - b0) / (b1 - b0);
+                if ac <= qa {
+                    continue;
+                }
+                let db = (b1 - b0) * self.sign;
+                // entering the face when moving back from the end of the
+                // ray across the loop
+                let enter = if a == 1 { db < 0.0 } else { db > 0.0 };
+                w += if enter { 1 } else { -1 };
+            }
+        }
+        w > 0
+    }
+
+    /// Fill the box and the start samples from points inside the loops.
+    fn sample_inside(&mut self) {
+        let n = 24;
+        let (lo, hi) = if self.loops.is_empty() {
+            return;
+        } else {
+            let mut lo = [f64::INFINITY; 2];
+            let mut hi = [f64::NEG_INFINITY; 2];
+            for l in &self.loops {
+                for p in l {
+                    for i in 0..2 {
+                        lo[i] = lo[i].min(p[i]);
+                        hi[i] = hi[i].max(p[i]);
+                    }
+                }
+            }
+            (lo, hi)
+        };
+        for i in 0..=n {
+            for j in 0..=n {
+                let u = lo[0] + (hi[0] - lo[0]) * i as f64 / n as f64;
+                let v = lo[1] + (hi[1] - lo[1]) * j as f64 / n as f64;
+                if !self.contains(u, v) {
+                    continue;
+                }
+                if let Some((p, _)) = self.surface.at(u, v) {
+                    self.min = vmin(self.min, p);
+                    self.max = vmax(self.max, p);
+                    self.samples.push(([u, v], p));
+                }
+            }
+        }
+        // the sag of the surface between samples
+        let pad = 0.05 * (self.max - self.min).length();
+        let pad = Vec3::new(pad, pad, pad);
+        self.min = self.min - pad;
+        self.max = self.max + pad;
+    }
+
+    /// A point inside the face (on its surface), if its loops hold one of
+    /// the samples.
+    pub fn inside_point(&self) -> Option<Vec3> {
+        self.samples.get(self.samples.len() / 2).map(|s| s.1)
+    }
+
+    /// The squared distance from `p` to the face's box.
+    pub fn box_distance_sq(&self, p: Vec3) -> f64 {
+        box_sq(p, self.min, self.max)
+    }
+
+    /// The closest point of the face to `p`.
+    pub fn closest(&self, p: Vec3) -> Option<FacePoint> {
+        let hint = if matches!(self.surface, CadSurface::Nurbs(_)) {
+            self.samples
+                .iter()
+                .min_by(|x, y| (x.1 - p).length().total_cmp(&(y.1 - p).length()))
+                .map(|s| (s.0[0], s.0[1]))
+        } else {
+            None
+        };
+        let (q, n, (u, v)) = self.surface.locate(p, hint)?;
+        if self.contains(u, v) {
+            return Some(FacePoint {
+                point: q,
+                normal: n * self.sign,
+                on_boundary: false,
+            });
+        }
+        let mut best: Option<(Vec3, f64)> = None;
+        for c in &self.boundary {
+            let e = c.closest(p).point;
+            let d = (e - p).length();
+            if best.is_none_or(|b| d < b.1) {
+                best = Some((e, d));
+            }
+        }
+        let (e, _) = best?;
+        let (_, n, _) = self.surface.locate(e, Some((u, v)))?;
+        Some(FacePoint {
+            point: e,
+            normal: n * self.sign,
+            on_boundary: true,
+        })
+    }
+}
+
+/// The faces of a `surfaces` entry on a STEP model, with the edges
+/// between them.
+#[derive(Debug)]
+pub struct FaceSet {
+    pub faces: Vec<TrimmedFace>,
+    /// The file's numbers of the faces.
+    pub numbers: Vec<usize>,
+    /// Edges bounding two faces of the set: the curve and the two faces
+    /// (positions in `faces`).
+    inner_edges: Vec<(Arc<NurbsCurve>, [usize; 2])>,
+    /// Why some faces' loops were not used (face number, reason).
+    pub warnings: Vec<(usize, String)>,
+}
+
+impl FaceSet {
+    /// The faces numbered `faces` of a B-rep.
+    pub fn new(brep: &StepBrep, faces: &[usize]) -> Self {
+        let mut out = Self {
+            faces: Vec::new(),
+            numbers: Vec::new(),
+            inner_edges: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let mut position = HashMap::new();
+        for &f in faces {
+            let Some(face) = brep.faces.get(f) else {
+                continue;
+            };
+            let loops: Vec<Vec<(&NurbsCurve, bool)>> = face
+                .loops
+                .iter()
+                .map(|l| {
+                    l.iter()
+                        .map(|&(e, fw)| (&brep.edges[e].curve, fw))
+                        .collect()
+                })
+                .collect();
+            let (t, problem) = TrimmedFace::new(face.surface.clone(), face.same_sense, &loops);
+            if let Some(why) = problem {
+                out.warnings.push((f, why));
+            }
+            position.insert(f, out.faces.len());
+            out.faces.push(t);
+            out.numbers.push(f);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for &f in faces {
+            let Some(face) = brep.faces.get(f) else {
+                continue;
+            };
+            for &e in &face.edges {
+                if !seen.insert(e) {
+                    continue;
+                }
+                let on: Vec<usize> = brep.edges[e]
+                    .faces
+                    .iter()
+                    .filter_map(|g| position.get(g).copied())
+                    .collect();
+                if let [a, b] = on[..] {
+                    out.inner_edges
+                        .push((Arc::new(brep.edges[e].curve.clone()), [a, b]));
+                }
+            }
+        }
+        out
+    }
+
+    /// The closest point of the set to `p`.
+    pub fn closest_point(&self, p: Vec3) -> Option<FacePoint> {
+        let mut order: Vec<(f64, usize)> = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.box_distance_sq(p), i))
+            .collect();
+        order.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut best: Option<(FacePoint, f64)> = None;
+        for (d2, i) in order {
+            if best.is_some_and(|b| d2 >= b.1 * b.1) {
+                break;
+            }
+            if let Some(fp) = self.faces[i].closest(p) {
+                let d = (fp.point - p).length();
+                if best.as_ref().is_none_or(|b| d < b.1) {
+                    best = Some((fp, d));
+                }
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// A few points of every face (for boxes and scales).
+    pub fn sample_points(&self) -> Vec<Vec3> {
+        let mut out = Vec::new();
+        for f in &self.faces {
+            out.extend(f.samples.iter().map(|s| s.1));
+            for c in &f.boundary {
+                let (a, b) = c.domain();
+                out.extend((0..=8).map(|k| c.point(a + (b - a) * k as f64 / 8.0)));
+            }
+        }
+        out
+    }
+
+    /// The largest angle between the two faces' outward normals along an
+    /// inner edge (degrees), from points along it.
+    fn dihedral(&self, e: usize) -> f64 {
+        let (c, [f, g]) = &self.inner_edges[e];
+        let (a, b) = c.domain();
+        let mut worst: f64 = 0.0;
+        for k in 1..8 {
+            let p = c.point(a + (b - a) * k as f64 / 8.0);
+            let n = |i: usize| {
+                let t = &self.faces[i];
+                t.surface.locate(p, None).map(|(_, n, _)| n * t.sign)
+            };
+            if let (Some(m), Some(n)) = (n(*f), n(*g)) {
+                worst = worst.max(m.dot(n).clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+        worst
+    }
+}
+
+impl ExactSurface for FaceSet {
+    fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+        self.closest_point(p).map(|f| (f.point, f.normal))
+    }
+
+    fn creases(&self, sharp_deg: f64) -> Vec<ExactChain> {
+        let sharp: Vec<usize> = (0..self.inner_edges.len())
+            .filter(|&e| self.dihedral(e) > sharp_deg)
+            .collect();
+        // vertices: curve ends merged within a small fraction of the edges
+        let ends = |e: usize| {
+            let c = &self.inner_edges[e].0;
+            let (a, b) = c.domain();
+            [c.point(a), c.point(b)]
+        };
+        let scale = sharp
+            .iter()
+            .map(|&e| {
+                let [p, q] = ends(e);
+                (p - q).length()
+            })
+            .fold(0.0, f64::max);
+        let tol = 1e-6 * scale.max(f64::MIN_POSITIVE);
+        let mut vertices: Vec<Vec3> = Vec::new();
+        let mut vertex = |p: Vec3| {
+            if let Some(i) = vertices.iter().position(|v| (*v - p).length() <= tol) {
+                return i;
+            }
+            vertices.push(p);
+            vertices.len() - 1
+        };
+        let edge_ends: Vec<[usize; 2]> = sharp.iter().map(|&e| ends(e).map(&mut vertex)).collect();
+        let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (k, ev) in edge_ends.iter().enumerate() {
+            for &v in ev {
+                at.entry(v).or_default().push(k);
+            }
+        }
+        let through = |v: usize| at.get(&v).is_some_and(|l| l.len() == 2);
+        let mut used = vec![false; sharp.len()];
+        let mut chains = Vec::new();
+        // open chains start at a vertex that is not a pass-through; closed
+        // ones are what is left
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        for (k, ev) in edge_ends.iter().enumerate() {
+            for (side, &v) in ev.iter().enumerate() {
+                if !through(v) {
+                    starts.push((k, side));
+                }
+            }
+        }
+        starts.extend((0..sharp.len()).map(|k| (k, 0)));
+        for (k0, side0) in starts {
+            if used[k0] {
+                continue;
+            }
+            let mut chain: Vec<(Arc<dyn ExactCurve>, bool)> = Vec::new();
+            let (mut k, mut forward) = (k0, side0 == 0);
+            let first = edge_ends[k0][side0];
+            let closed = loop {
+                used[k] = true;
+                chain.push((
+                    self.inner_edges[sharp[k]].0.clone() as Arc<dyn ExactCurve>,
+                    forward,
+                ));
+                let end = edge_ends[k][usize::from(forward)];
+                if end == first {
+                    break true;
+                }
+                if !through(end) {
+                    break false;
+                }
+                let Some(&next) = at[&end].iter().find(|&&j| j != k && !used[j]) else {
+                    break false;
+                };
+                forward = edge_ends[next][0] == end;
+                k = next;
+            };
+            chains.push((chain, closed));
+        }
+        chains
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cad::Frame;
+    use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+    /// The full circle of `radius` about `frame.z` at height `z`, as a
+    /// rational quadratic with four quarter arcs, run counter-clockwise
+    /// about z.
+    fn circle(frame: &Frame, radius: f64, z: f64) -> NurbsCurve {
+        let w = FRAC_1_SQRT_2;
+        let xy = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let points = xy
+            .iter()
+            .map(|&(x, y)| frame.global(Vec3::new(radius * x, radius * y, z)))
+            .collect();
+        let weights = (0..9).map(|k| if k % 2 == 1 { w } else { 1.0 }).collect();
+        let knots = vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        NurbsCurve::new(2, points, weights, knots).unwrap()
+    }
+
+    fn line(a: Vec3, b: Vec3) -> NurbsCurve {
+        NurbsCurve::new(1, vec![a, b], vec![1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]).unwrap()
+    }
+
+    fn frame() -> Frame {
+        Frame::from_axes(
+            Vec3::new(0.3, -0.2, 0.1),
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// Invariant: a planar square with a round hole holds the points
+    /// between its rim and the hole and none in the hole or outside the
+    /// square, whichever side its normal faces (the loops of a reversed
+    /// face run the other way); a point above the hole goes to the hole's
+    /// rim, flagged as boundary.
+    #[test]
+    fn a_square_with_a_hole_holds_its_ring() {
+        let f = frame();
+        let g = |x: f64, y: f64| f.global(Vec3::new(x, y, 0.0));
+        let square = [
+            line(g(-1.0, -1.0), g(1.0, -1.0)),
+            line(g(1.0, -1.0), g(1.0, 1.0)),
+            line(g(1.0, 1.0), g(-1.0, 1.0)),
+            line(g(-1.0, 1.0), g(-1.0, -1.0)),
+        ];
+        let hole = circle(&f, 0.5, 0.0);
+        for same_sense in [true, false] {
+            // seen from the outward normal: outer loop counter-clockwise,
+            // the hole clockwise
+            let fw = same_sense;
+            let mut outer: Vec<(&NurbsCurve, bool)> = square.iter().map(|c| (c, fw)).collect();
+            if !fw {
+                outer.reverse();
+            }
+            let inner = vec![(&hole, !fw)];
+            let surface = CadSurface::Plane {
+                frame: if same_sense {
+                    f
+                } else {
+                    // a reversed face on the same plane
+                    f
+                },
+            };
+            let (t, problem) = TrimmedFace::new(surface, same_sense, &[outer, inner]);
+            assert!(problem.is_none(), "{problem:?}");
+            for (x, y, inside) in [
+                (0.75, 0.0, true),
+                (0.0, -0.8, true),
+                (-0.9, 0.9, true),
+                (0.0, 0.0, false),
+                (0.3, 0.2, false),
+                (1.2, 0.0, false),
+                (0.0, -1.5, false),
+            ] {
+                assert_eq!(t.contains(x, y), inside, "{same_sense} ({x}, {y})");
+            }
+            let above_hole = f.global(Vec3::new(0.1, 0.0, 0.3));
+            let fp = t.closest(above_hole).unwrap();
+            assert!(fp.on_boundary);
+            assert!((fp.point - g(0.5, 0.0)).length() < 1e-9);
+        }
+    }
+
+    /// Invariant: a seamless cylinder band (two full circles, no seam
+    /// edge) holds the band and nothing above or below it, at every angle
+    /// across the seam at ±π; a sphere cap bounded by one circle holds its
+    /// pole side only; a torus segment between two tube circles holds the
+    /// angles between them, not the rest of the ring. These are the loops
+    /// that wrap around a periodic direction.
+    #[test]
+    fn wrapping_loops_bound_bands_caps_and_segments() {
+        let f = frame();
+        let z0 = |z: f64| circle(&f, 0.7, z);
+        let (bottom, top) = (z0(-0.5), z0(0.5));
+        let band = TrimmedFace::new(
+            CadSurface::Cylinder {
+                frame: f,
+                radius: 0.7,
+            },
+            true,
+            // the face left of its loops seen from outside: the bottom
+            // circle runs +u, the top one −u
+            &[vec![(&bottom, true)], vec![(&top, false)]],
+        );
+        assert!(band.1.is_none(), "{:?}", band.1);
+        for u in [-PI + 1e-3, -1.0, 0.0, 2.0, PI - 1e-3, 5.0] {
+            assert!(band.0.contains(u, 0.0), "{u}");
+            assert!(band.0.contains(u, 0.49), "{u}");
+            assert!(!band.0.contains(u, 0.6), "{u}");
+            assert!(!band.0.contains(u, -0.7), "{u}");
+        }
+        // sphere cap above latitude 30°: the circle at that latitude, +u
+        let lat = 30f64.to_radians();
+        let r = 0.9 * lat.cos();
+        let rim = circle(&f, r, 0.9 * lat.sin());
+        let cap = TrimmedFace::new(
+            CadSurface::Sphere {
+                frame: f,
+                radius: 0.9,
+            },
+            true,
+            &[vec![(&rim, true)]],
+        );
+        assert!(cap.1.is_none());
+        assert!(cap.0.contains(1.0, 1.2) && cap.0.contains(-3.0, 0.6));
+        assert!(!cap.0.contains(1.0, 0.4) && !cap.0.contains(2.0, -1.0));
+        // its complement: the same circle run the other way
+        let rest = TrimmedFace::new(
+            CadSurface::Sphere {
+                frame: f,
+                radius: 0.9,
+            },
+            true,
+            &[vec![(&rim, false)]],
+        );
+        assert!(!rest.0.contains(1.0, 1.2) && rest.0.contains(2.0, -1.0));
+        // torus segment between the tube circles at u = 0 and u = π/2
+        let (major, minor) = (1.0, 0.25);
+        let tube = |u: f64| {
+            let fr = Frame::from_axes(
+                f.global(Vec3::new(major * u.cos(), major * u.sin(), 0.0)),
+                f.direction(Vec3::new(-u.sin(), u.cos(), 0.0)),
+                f.direction(Vec3::new(u.cos(), u.sin(), 0.0)),
+            )
+            .unwrap();
+            circle(&fr, minor, 0.0)
+        };
+        let (c0, c1) = (tube(0.0), tube(0.5 * PI));
+        let surface = CadSurface::Torus {
+            frame: f,
+            major,
+            minor,
+        };
+        // which way each tube circle runs in v decides the side; try both
+        // pairings and keep the one that holds u = π/4
+        let mut held = None;
+        for (s0, s1) in [(true, false), (false, true)] {
+            let t = TrimmedFace::new(surface.clone(), true, &[vec![(&c0, s0)], vec![(&c1, s1)]]);
+            assert!(t.1.is_none(), "{:?}", t.1);
+            if t.0.contains(0.25 * PI, 0.3) {
+                held = Some(t.0);
+            }
+        }
+        let seg = held.expect("one pairing holds the segment");
+        for v in [-3.0, -1.0, 0.0, 1.5, 3.1] {
+            assert!(seg.contains(0.1, v) && seg.contains(1.4, v), "{v}");
+            assert!(!seg.contains(2.0, v) && !seg.contains(-1.0, v), "{v}");
+            assert!(!seg.contains(TAU - 0.2, v), "{v}");
+        }
+    }
+
+    /// Invariant: on the heat-exchanger STEP, every face holds the side of
+    /// each of its edges that it lies on and not the other: a point just off
+    /// the middle of an edge, across it within the face's surface, is
+    /// inside the face on exactly one side. No face's loops are refused.
+    #[test]
+    fn heat_exchanger_faces_hold_one_side_of_each_edge() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/heat-exchanger/SHELL_TUBE_HX.step"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            panic!("fixture {path} missing");
+        };
+        let brep = crate::step::read_step(&bytes).unwrap();
+        let all: Vec<usize> = (0..brep.faces.len()).collect();
+        let set = FaceSet::new(&brep, &all);
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        let mut checked = 0;
+        for (i, t) in set.faces.iter().enumerate() {
+            let number = set.numbers[i];
+            for &e in &brep.faces[number].edges {
+                // seams bound the same face on both sides
+                let uses = brep.faces[number]
+                    .loops
+                    .iter()
+                    .flatten()
+                    .filter(|x| x.0 == e)
+                    .count();
+                if uses != 1 {
+                    continue;
+                }
+                let c = &brep.edges[e].curve;
+                let (a, b) = c.domain();
+                let (m, d, _) = c.eval(0.5 * (a + b));
+                let Some((_, n, _)) = t.surface.locate(m, None) else {
+                    continue;
+                };
+                let Some(across) = n.cross(d).length().gt(&0.0).then(|| {
+                    let x = n.cross(d);
+                    x / x.length()
+                }) else {
+                    continue;
+                };
+                let step = 1e-3 * (t.max - t.min).length();
+                // the side off the face, and whether the surface goes on
+                // there (a B-spline's domain may end at the edge)
+                let side = |s: f64| {
+                    let p = m + across * (s * step);
+                    let (q, _, (u, v)) = t.surface.locate(p, None).unwrap();
+                    ((q - p).length() < 0.5 * step).then(|| t.contains(u, v))
+                };
+                let (plus, minus) = (side(1.0), side(-1.0));
+                if plus.is_none() || minus.is_none() {
+                    assert!(
+                        plus.unwrap_or(true) && minus.unwrap_or(true),
+                        "face {number} edge {e}"
+                    );
+                    checked += 1;
+                    continue;
+                }
+                assert!(
+                    plus != minus,
+                    "face {number} ({}) edge {e}: {:?} {:?}",
+                    t.surface.kind(),
+                    plus,
+                    minus
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 300, "{checked}");
+    }
+
+    /// Invariant: the elbow benchmark's STEP solid (seamless cylinders and
+    /// torus, in millimetres) reads as one body of five faces, and the
+    /// closest point of its three lateral faces is the elbow's own: on the
+    /// inlet cylinder before x = 0, on the torus in the bend, on the outlet
+    /// cylinder past y = 0.15, at radius 0.05 m from the pipe's axis to
+    /// 1e-12 m, with the outward normal. A wrong loop direction or a wrong
+    /// unit puts points on the wrong piece or off by a factor of 1000.
+    #[test]
+    fn the_elbow_faces_are_the_elbow() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/elbow.step"
+        );
+        let brep = crate::step::read_step(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(brep.bodies.len(), 1);
+        assert_eq!(brep.faces.len(), 5);
+        let set = FaceSet::new(&brep, &[0, 1, 2]);
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        let creases = set.creases(30.0);
+        assert!(creases.is_empty(), "the seams are smooth");
+        // the pipe's axis point nearest to p and its direction
+        let axis = |p: Vec3| -> (Vec3, Vec3) {
+            if p.x <= 0.0 {
+                (Vec3::new(p.x, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+            } else if p.y >= 0.15 {
+                (Vec3::new(0.15, p.y, 0.0), Vec3::new(0.0, 1.0, 0.0))
+            } else {
+                let d = Vec3::new(p.x, p.y - 0.15, 0.0);
+                let d = d / d.length();
+                (
+                    Vec3::new(0.0, 0.15, 0.0) + d * 0.15,
+                    Vec3::new(-d.y, d.x, 0.0),
+                )
+            }
+        };
+        for k in 0..200 {
+            let t = k as f64 * 0.1;
+            // along the pipe: inlet leg, bend, outlet leg
+            let s = -0.12 + 0.47 * (k as f64 / 199.0);
+            let centre = if s <= 0.0 {
+                Vec3::new(s, 0.0, 0.0)
+            } else if s <= 0.15 * std::f64::consts::FRAC_PI_2 {
+                let a = s / 0.15 - std::f64::consts::FRAC_PI_2;
+                Vec3::new(0.15 * a.cos(), 0.15 + 0.15 * a.sin(), 0.0)
+            } else {
+                Vec3::new(0.15, 0.15 + s - 0.15 * std::f64::consts::FRAC_PI_2, 0.0)
+            };
+            let off = Vec3::new(0.0, 0.0, 1.0) * (0.03 * t.cos())
+                + Vec3::new(1.0, 1.0, 0.0) * (0.02 * t.sin());
+            let p = centre + off;
+            let fp = set.closest_point(p).unwrap();
+            let (c, dir) = axis(fp.point);
+            let radial = fp.point - c;
+            assert!(radial.dot(dir).abs() < 1e-12, "{k} {p:?}");
+            assert!(
+                (radial.length() - 0.05).abs() < 1e-12,
+                "{k} {p:?} {:?}",
+                fp.point
+            );
+            assert!(
+                (fp.normal - radial / radial.length()).length() < 1e-9,
+                "{k}"
+            );
+            assert!(!fp.on_boundary, "{k}");
+        }
+    }
+
+    /// Invariant: the barrel chamber's six faces (a cylinder roof over a
+    /// box, in metres) have twelve sharp edges, each its own crease
+    /// between two corners (three edges meet at every corner); the arcs
+    /// where the roof meets the end walls are exact circles; a point inside
+    /// the chamber goes to the nearest wall, never to a plane or the
+    /// cylinder beyond its face. A loop run the wrong way holds the outside
+    /// of its face and sends points past the edges.
+    #[test]
+    fn the_barrel_chamber_has_twelve_sharp_edges() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/barrel_chamber.step"
+        );
+        let brep = crate::step::read_step(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(brep.faces.len(), 6);
+        let set = FaceSet::new(&brep, &[0, 1, 2, 3, 4, 5]);
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        let creases = set.creases(30.0);
+        assert_eq!(creases.len(), 12);
+        assert!(creases.iter().all(|c| c.0.len() == 1 && !c.1));
+        let (h, a) = (0.6, 0.15);
+        let r = (0.25 + a * a) / (2.0 * a);
+        let zc = h + a - r;
+        let roof = |y: f64| zc + (r * r - (y - 0.5) * (y - 0.5)).sqrt();
+        let mut arcs = 0;
+        for (chain, _) in &creases {
+            let (c, _) = &chain[0];
+            let (t0, t1) = c.domain();
+            let p0 = c.eval(t0).0;
+            let p1 = c.eval(t1).0;
+            if (p0.z - h).abs() < 1e-12 && (p1.z - h).abs() < 1e-12 && (p0.x - p1.x).abs() < 1e-12 {
+                arcs += 1;
+                for k in 0..=10 {
+                    let q = c.eval(t0 + (t1 - t0) * k as f64 / 10.0).0;
+                    assert!((q.z - roof(q.y)).abs() < 1e-12, "{q:?}");
+                }
+            }
+        }
+        assert_eq!(arcs, 2);
+        for k in 0..300 {
+            let t = k as f64;
+            let p = Vec3::new(
+                1.0 + 0.95 * (0.37 * t).sin(),
+                0.5 + 0.45 * (0.53 * t).cos(),
+                0.35 + 0.3 * (0.71 * t).sin(),
+            );
+            let fp = set.closest_point(p).unwrap();
+            // the nearest of the six walls by hand
+            let mut best = (f64::INFINITY, Vec3::ZERO);
+            let mut consider = |q: Vec3| {
+                let d = (q - p).length();
+                if d < best.0 {
+                    best = (d, q);
+                }
+            };
+            consider(Vec3::new(p.x, p.y, 0.0));
+            consider(Vec3::new(p.x, 0.0, p.z.min(h)));
+            consider(Vec3::new(p.x, 1.0, p.z.min(h)));
+            consider(Vec3::new(0.0, p.y, p.z.min(roof(p.y))));
+            consider(Vec3::new(2.0, p.y, p.z.min(roof(p.y))));
+            let (dy, dz) = (p.y - 0.5, p.z - zc);
+            let l = dy.hypot(dz);
+            let on = Vec3::new(p.x, 0.5 + r * dy / l, zc + r * dz / l);
+            if on.z >= h {
+                consider(on);
+            }
+            assert!(
+                (fp.point - best.1).length() < 1e-12,
+                "{k} {p:?} {:?} {:?}",
+                fp.point,
+                best.1
+            );
+        }
+    }
+}
