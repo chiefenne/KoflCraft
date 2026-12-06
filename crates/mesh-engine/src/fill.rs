@@ -223,6 +223,9 @@ pub fn fill_with(
         .collect();
     let stl_walls = ClosestSet::new(walls);
     let t2 = Instant::now();
+    // the sections' chord sag keeps to the wall deviation of the polyhedral
+    // wall (advanced.max_wall_deviation)
+    let max_dev = sizes.and_then(|c| c.max_wall_deviation);
     let run = |first: Option<f64>| -> (Vec<(usize, SweepMesh)>, Vec<Value>) {
         let mut sweeps = Vec::new();
         let mut skipped = Vec::new();
@@ -248,7 +251,12 @@ pub fn fill_with(
                 ..SweepOptions::default()
             };
             match sweep::fill(&a.mesh, &a.p, &region, &a.adjacent, &stl_walls, s) {
-                Ok(m) => sweeps.push((i, m)),
+                Ok(m) => sweeps.push((
+                    i,
+                    within_deviation(m, s, &stl_walls, max_dev, |s| {
+                        sweep::fill(&a.mesh, &a.p, &region, &a.adjacent, &stl_walls, s)
+                    }),
+                )),
                 Err(e) => skipped.push(json!({"region": i, "reason": e})),
             }
         }
@@ -379,6 +387,9 @@ pub fn fill_with(
             "stations": st.len(),
             "section": {
                 "cells_around": m.section[0],
+                // more than the settings' when the sections' chord sag
+                // would exceed advanced.max_wall_deviation
+                "cells_around_requested": opts.cells_around,
                 "rows": m.section[1],
                 "core_cells": m.section[2],
                 "corners": st[0].corners,
@@ -393,6 +404,7 @@ pub fn fill_with(
             "unblended_mitre_sides": m.unblended_mitres,
             "max_station_flatness": st.iter().map(|s| s.flatness).fold(0.0, f64::max),
             "min_scaled_jacobian": m.min_scaled_jacobian,
+            "max_wall_sag": m.wall_sag(&stl_walls),
             "volume": m.volume,
             "region_volume_between_ends": m.region_volume,
             "relative_volume_difference": if m.region_volume > 0.0 { m.volume / m.region_volume - 1.0 } else { 0.0 },
@@ -940,6 +952,47 @@ fn shell_mesh(
         "scaffold": built,
     });
     Ok((mesh, cap_ids, in_shell, ports, report))
+}
+
+/// Most cells around a section that [`within_deviation`] raises to.
+const MAX_CELLS_AROUND: usize = 128;
+
+/// The sweep `m` built with `s`, or, when the chord sag of its sections
+/// against the wall exceeds `max_dev`, the sweep rebuilt by `build` with
+/// more cells around (a multiple of 4, from sag ~ 1/n²) at the same axial
+/// spacing, until the sag is within `max_dev` or [`MAX_CELLS_AROUND`] is
+/// reached. A rebuild that fails keeps the last sweep. At 16 around a round
+/// pipe's polygon misses 2.5 % of its section and deviates r(1 - cos 11.25°)
+/// from the wall, 0.48 mm on the Manifold's 50 mm pipes, while the
+/// polyhedral wall keeps to `max_dev`.
+fn within_deviation(
+    mut m: SweepMesh,
+    s: SweepOptions,
+    stl: &ClosestSet,
+    max_dev: Option<f64>,
+    build: impl Fn(SweepOptions) -> Result<SweepMesh, String>,
+) -> SweepMesh {
+    let Some(dev) = max_dev.filter(|d| *d > 0.0) else {
+        return m;
+    };
+    let axial = s.axial_size.unwrap_or(m.axial);
+    loop {
+        let sag = m.wall_sag(stl);
+        let n = m.section[0];
+        if sag <= dev || n >= MAX_CELLS_AROUND {
+            return m;
+        }
+        let want = (n as f64 * (sag / dev).sqrt()).ceil() as usize;
+        let next = want.next_multiple_of(4).max(n + 4).min(MAX_CELLS_AROUND);
+        match build(SweepOptions {
+            cells_around: next,
+            axial_size: Some(axial),
+            ..s
+        }) {
+            Ok(r) => m = r,
+            Err(_) => return m,
+        }
+    }
 }
 
 /// Why a fill is not a whole mesh of the domain, if it is not: no sweep
