@@ -144,17 +144,77 @@ arcs where the roof meets the end walls) and the 8 box corners hold.
 On the heat exchanger every face holds exactly one side of each of its
 edges (a point just across the edge's middle, on the surface).
 
+## Step 3: keep or relax edges (virtual topology)
+
+The maintainer's idea (card, 2026-12-06: automatic proposal, the engineer
+confirms): some CAD edges must be kept exact, others matter little to the
+flow, and the grid may cross them. The sliver rule is the recommended option
+of a second card the same day (smaller than one cell there).
+
+- **Facts per edge** (`ExactSurface::edges`, `mesh_geometry::trimmed`):
+  the file's edge number, its two faces, the largest angle between their
+  outward normals at seven points along it, its length, whether both faces
+  lie on one surface (points of each on the other's untrimmed surface
+  within 1e-7 of its size, same kind), and the width of each face, 2 ×
+  area / perimeter. The area is the loops' area in the parameter plane by
+  Green's theorem (−∮ v du along a direction the loops wrap, so a seamless
+  band counts) times the mean area element |S_u × S_v| at the loop points
+  and samples; a periodic B-spline's unwrapped parameters are put back
+  into its domain first (the closed fillets of the heat exchanger read
+  3.8 mm wide, not 0). The width is exact for strips (the split chamber's
+  chamfer: 14.04 mm by formula and measured) and the radius for a disc.
+- **Rules** (`mesh_algorithms::block::edges::propose`), in order: seam,
+  split line, tangent (below 1°), shallow (up to 30°, the smoothers' sharp
+  angle) are relaxed; a sharper edge is relaxed when its chain of sharp
+  edges is shorter than the cell there (sliver) or a face beside it is
+  narrower than the cell (narrow face); otherwise kept. The cell is the
+  mean spacing of the nearest block face on the surface (edge chords over
+  their counts). STL creases (all sharper than 30° by construction) only
+  meet the sliver rule. Feature edges by dihedral angle: Hubeli and Gross,
+  *Multiresolution feature extraction for unstructured meshes*, IEEE Vis
+  2001. Treating faces across unresolvable edges as one surface is the
+  virtual topology of CAD meshers: Sheffer, Blacker, Bercovier, *Virtual
+  topology operators for meshing*, IJCGA 10(3), 2000 (read as a paper
+  only; the per-edge rules are our own).
+- **Engineer's choice**: the surface entry's `edges` `{keep, relax}`
+  (STEP edge numbers or STL crease numbers), written by `block.set_edges`
+  for edges or a face group (every edge between two of the faces);
+  `auto` removes the choice; the check refuses unknown numbers and an edge
+  in both lists; a new shape drops the lists.
+- **Effect**: the kept edges, chained through vertices where exactly two
+  meet, are the surface's feature curves. A straight block edge with both
+  ends on one follows it (as before); an arc or spline lying on one (7
+  points within the vertex tolerance) keeps its own nodes, put onto it.
+  The nodes of such block edges are recorded (`BlockGrid::curve_nodes`)
+  and slide only along the curve in the variational grid, also where the
+  edge is tangent and the grid does not bend (before, only nodes on a
+  bend of the grid found a crease). Relaxed edges are no feature curves:
+  nodes cross them. Nodes on a bend of the grid with no kept edge stay
+  where TFI put them (unchanged).
+- **Reports**: `block.check` `surface_edges` lists every edge (class,
+  set by, automatic class, reason, angle, length, faces, cell, a point,
+  the share of each kept chain that block edges run along) and warns
+  about kept edges block edges do not cover; the mesh report's
+  `surface_deviation.grid_faces` gives the quad-centre distance from the
+  surface overall and beside each relaxed edge with an angle.
+
+Numbers (split chamber, `test-fixtures/block-bench/split_chamber.step`,
+2 blocks, 6,144 cells): 21 edges, 14 kept, 7 relaxed (2 split lines, 3
+narrow face, 2 sliver), warnings for the two floor edges of the end walls
+(the block corners sit at the chamfer's top). Relaxed chamfer: grid faces
+5.0 mm off it (half its 10 mm), 39 crease nodes held; chamfer top kept by
+the engineer: 31 of them slide along it (held 8), the same quality
+(smallest scaled Jacobian 0.848). Elbow STEP with its tangent seams kept:
+the 40 ring nodes are curve nodes on the circles (1e-12 m), quality as
+before (the plane-across-seam rule held them there already). Barrel
+chamber and pent roof: classes keep every sharp edge; results unchanged.
+
+Open: a relaxed sliver between two kept edges is not collapsed (a block
+corner at its one end leaves the kept edge at its other end uncovered, as
+the split chamber's warnings show); no deviation limit refuses a relax.
+
 ## Next steps
 
 2. Block surfaces of kind `step`: built, see above.
-3. **Keep or relax edges** (maintainer card, 2026-12-06: automatic
-   proposal, engineer confirms). Every CAD edge and STL crease gets a class
-   from its dihedral angle and length:
-   - **keep:** exact; a block edge must lie on it, and nodes slide along it.
-   - **relax:** the two faces act as one surface and nodes cross the edge.
-     Typical cases are split lines on cylinders, tangent fillet borders and
-     sliver edges.
-
-   `block.check` lists each class with its reason, and a tool flips edges
-   or face groups (virtual topology).
+3. Keep or relax edges: built, see above.
 4. The 4-valve pent-roof head on STEP (B3 flagship).

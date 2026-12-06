@@ -636,6 +636,20 @@ pub(crate) fn block_set_surface() -> Value {
     )
 }
 
+pub(crate) fn block_set_edges() -> Value {
+    let ids = json!({"type": "array", "items": index(), "minItems": 1});
+    input(
+        json!({"topology": path(), "output": path(),
+               "surface": {"type": "string", "description": "The STL or STEP surface's name"},
+               "class": {"type": "string", "enum": ["keep", "relax", "auto"],
+                         "description": "keep: exact, block edges follow it; relax: the grid crosses it; auto: the proposal again"},
+               "edges": {"type": "array", "items": index(), "minItems": 1,
+                         "description": "STEP edge numbers or STL crease numbers, as block.check lists them under surface_edges"},
+               "faces": {"description": "STEP face numbers: every edge between two of them (a face group)", "allOf": [ids]}}),
+        &["edges", "faces"],
+    )
+}
+
 pub(crate) fn block_edit_result() -> Value {
     json!({"type": "object", "description": "`koflcraft.block-result` with the written file, its check and the `change` (blocks, edges, vertices, patches, reference_removed)"})
 }

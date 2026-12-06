@@ -787,6 +787,17 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_surface,
     },
     Tool {
+        id: "block.set_edges",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Keep or relax edges of an STL or STEP surface of a block topology (virtual topology, B2). Every edge where two faces of the surface meet (STEP edge numbers; STL crease numbers) has a class that `block.check` lists with its reason under `surface_edges`: proposed automatically (split lines, tangent fillet borders and edges up to 30° are relaxed; sharper ones kept, unless shorter than a grid cell there or beside a face narrower than one). A kept edge is exact: straight block edges whose ends lie on it follow it and the grid nodes on it slide only along it. A relaxed edge is crossed: its two faces act as one surface. `class` keep, relax or auto (back to the proposal) for the `edges` named, or for every edge between two of the STEP `faces` (a face group). Writes a new checked topology into the same folder and lists each edge's class before and after.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_edges,
+        output_schema: schemas::block_edit_result,
+        run: block::set_edges,
+    },
+    Tool {
         id: "step.inspect",
         version: 1,
         action: Action::Read,

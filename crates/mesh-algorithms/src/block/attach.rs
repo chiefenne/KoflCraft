@@ -50,6 +50,7 @@ use std::collections::HashMap;
 use mesh_core::block::{Exact, Surface};
 use mesh_core::geometry::Vec3;
 
+use super::edges::{self, ClassifiedEdge, EdgeClass};
 use super::feature::{FeatureCurve, feature_chains};
 use super::grid::{BlockGrid, FineFace, boundary_faces};
 
@@ -101,6 +102,20 @@ pub struct TriSurface {
     /// Exact geometry (trimmed STEP faces) that stands in for the
     /// triangles: closest points and creases come from it.
     exact: Option<Exact>,
+    /// The keep-or-relax class of every edge (STEP) or crease (STL), once
+    /// classified ([`TriSurface::classify_edges`]), the kept ones as
+    /// feature curves and the edge ids of each curve. Unclassified, every
+    /// crease sharper than the angle asked for is a feature curve.
+    classes: Option<Classes>,
+}
+
+#[derive(Clone, Debug)]
+struct Classes {
+    edges: Vec<ClassifiedEdge>,
+    curves: Vec<FeatureCurve>,
+    curve_ids: Vec<Vec<usize>>,
+    /// The vertex chain of each STL crease (empty for STEP).
+    chains: Vec<(Vec<usize>, bool)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +209,7 @@ impl TriSurface {
             triangles,
             nodes: Vec::new(),
             exact: None,
+            classes: None,
         };
         if !s.triangles.is_empty() {
             let n = s.triangles.len();
@@ -316,13 +332,103 @@ impl TriSurface {
         Some((p - (v[0] * w[0] + v[1] * w[1] + v[2] * w[2])).length())
     }
 
-    /// The feature curves of the triangles: their creases sharper than
-    /// `sharp_deg`, chained between corners ([`feature_chains`]).
-    pub fn feature_curves(&self, sharp_deg: f64) -> Vec<FeatureCurve> {
+    /// Give every edge (STEP) or crease (STL) its keep-or-relax class
+    /// ([`super::edges`]): proposed from its angle and size against the
+    /// grid's `cells` on the surface (centre, spacing), overridden by the
+    /// engineer's `keep` and `relax` lists. The kept ones become the
+    /// surface's feature curves.
+    pub fn classify_edges(&mut self, cells: &[(Vec3, f64)], keep: &[usize], relax: &[usize]) {
+        let mut stl_chains = Vec::new();
+        let (edges, curves, curve_ids) = if let Some(e) = &self.exact {
+            let cad = e.0.edges();
+            let runs = e.0.chains(&edges::sharp_ids(&cad));
+            let facts = edges::cad_facts(&cad, &runs);
+            let classified = edges::classify(&facts, cells, keep, relax);
+            let kept: Vec<usize> = classified
+                .iter()
+                .filter(|c| c.class == EdgeClass::Keep)
+                .map(|c| c.id)
+                .collect();
+            let mut curves = Vec::new();
+            let mut ids = Vec::new();
+            for chain in e.0.chains(&kept) {
+                let curve_chain: Option<Vec<_>> = chain
+                    .0
+                    .iter()
+                    .map(|&(id, fw)| e.0.curve(id).map(|c| (c, fw)))
+                    .collect();
+                if let Some(c) = curve_chain.and_then(|c| FeatureCurve::exact((c, chain.1))) {
+                    curves.push(c);
+                    ids.push(chain.0.iter().map(|x| x.0).collect());
+                }
+            }
+            (classified, curves, ids)
+        } else {
+            let chains = feature_chains(&self.vertices, &self.triangles, SHARP_DEG);
+            let facts = edges::stl_facts(&self.vertices, &self.triangles, &chains);
+            let classified = edges::classify(&facts, cells, keep, relax);
+            let mut curves = Vec::new();
+            let mut ids = Vec::new();
+            for (c, (chain, closed)) in classified.iter().zip(&chains) {
+                if c.class != EdgeClass::Keep {
+                    continue;
+                }
+                let pts: Vec<Vec3> = chain.iter().map(|&v| self.vertices[v]).collect();
+                if let Some(curve) = FeatureCurve::new(&pts, *closed) {
+                    curves.push(curve);
+                    ids.push(vec![c.id]);
+                }
+            }
+            stl_chains = chains;
+            (classified, curves, ids)
+        };
+        self.classes = Some(Classes {
+            edges,
+            curves,
+            curve_ids,
+            chains: stl_chains,
+        });
+    }
+
+    /// The curve of one edge (STEP edge number, or STL crease number), for
+    /// reports on edges whatever their class.
+    pub fn edge_curve(&self, id: usize) -> Option<FeatureCurve> {
         if let Some(e) = &self.exact {
+            return FeatureCurve::exact((vec![(e.0.curve(id)?, true)], false));
+        }
+        let (chain, closed) = self.classes.as_ref()?.chains.get(id)?;
+        let pts: Vec<Vec3> = chain.iter().map(|&v| self.vertices[v]).collect();
+        FeatureCurve::new(&pts, *closed)
+    }
+
+    /// The edges with their classes, once classified.
+    pub fn edge_classes(&self) -> Option<&[ClassifiedEdge]> {
+        self.classes.as_ref().map(|c| c.edges.as_slice())
+    }
+
+    /// The edge ids of each feature curve, once classified (same order as
+    /// [`TriSurface::feature_curves`]).
+    pub fn curve_ids(&self) -> Option<&[Vec<usize>]> {
+        self.classes.as_ref().map(|c| c.curve_ids.as_slice())
+    }
+
+    /// The feature curves: the kept edges once classified, else the
+    /// creases sharper than `sharp_deg`, chained between corners
+    /// ([`feature_chains`]).
+    pub fn feature_curves(&self, sharp_deg: f64) -> Vec<FeatureCurve> {
+        if let Some(c) = &self.classes {
+            return c.curves.clone();
+        }
+        if let Some(e) = &self.exact {
+            let ids: Vec<usize> =
+                e.0.edges()
+                    .iter()
+                    .filter(|x| x.angle_deg > sharp_deg && x.faces[0] != x.faces[1])
+                    .map(|x| x.id)
+                    .collect();
             return e
                 .0
-                .creases(sharp_deg)
+                .curve_chains(&ids)
                 .into_iter()
                 .filter_map(FeatureCurve::exact)
                 .collect();
@@ -886,6 +992,21 @@ fn on_crease(grid: &BlockGrid, quads: &[usize]) -> bool {
     ns.iter().any(|a| ns.iter().any(|b| a.dot(*b) < sharp))
 }
 
+/// The feature curves of surface `s` of the attachment (indices into
+/// `att.curves`), added on first use.
+fn surface_curves(att: &mut Attachment, cache: &mut CurveCache, s: usize) -> Vec<usize> {
+    cache
+        .of_surface
+        .entry(s)
+        .or_insert_with(|| {
+            let found = att.surfaces[s].feature_curves(SHARP_DEG);
+            let first = att.curves.len();
+            att.curves.extend(found);
+            (first..att.curves.len()).collect()
+        })
+        .clone()
+}
+
 /// The feature curves of the curved surfaces, found when a node first
 /// needs them, and the entity of each curve once a node is on it.
 #[derive(Default)]
@@ -944,14 +1065,8 @@ fn crease_curve(
     if d1.dot(*d2) > -sharp {
         return None;
     }
-    if let std::collections::hash_map::Entry::Vacant(slot) = cache.of_surface.entry(s) {
-        let found = att.surfaces[s].feature_curves(SHARP_DEG);
-        let first = att.curves.len();
-        att.curves.extend(found);
-        slot.insert((first..att.curves.len()).collect());
-    }
     let mut best: Option<(usize, f64)> = None;
-    for &c in &cache.of_surface[&s] {
+    for c in surface_curves(att, cache, s) {
         let Some(q) = att.curves[c].closest(x[v]) else {
             continue;
         };
@@ -982,6 +1097,8 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
     // entity of every boundary quad (None: the quad's nodes stay)
     let mut quad_entity: Vec<Option<usize>> = vec![None; grid.boundary.len()];
     let mut analytic: HashMap<usize, usize> = HashMap::new();
+    // mesh index -> its surface in `att.surfaces`
+    let mut mesh_surface: HashMap<usize, usize> = HashMap::new();
     let mut patch_quads: HashMap<usize, Vec<usize>> = HashMap::new();
     for (b, &(_, patch, _)) in grid.boundary.iter().enumerate() {
         match grid.boundary_surfaces.get(b).copied().flatten() {
@@ -992,6 +1109,7 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                             Surface::Mesh { index } => match grid.meshes.get(index) {
                                 Some(m) => {
                                     att.surfaces.push(m.clone());
+                                    mesh_surface.insert(index, att.surfaces.len() - 1);
                                     Entity::Mesh(att.surfaces.len() - 1)
                                 }
                                 // a surface without triangles: its nodes
@@ -1082,6 +1200,15 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
     }
     let sharp = SHARP_DEG.to_radians().cos();
     let mut curves = CurveCache::default();
+    // nodes of block edges that follow a kept edge: (surface, curve)
+    let mut on_kept: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (m, c, nodes) in &grid.curve_nodes {
+        if let Some(&s) = mesh_surface.get(m) {
+            for &v in nodes {
+                on_kept.insert(v, (s, *c));
+            }
+        }
+    }
     for v in 0..n {
         if node_quads[v].is_empty() {
             continue;
@@ -1098,6 +1225,22 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                 .any(|&o| o == e || same_plane(&att.entities[o], &att.entities[e]))
             {
                 ents.push(e);
+            }
+        }
+        // a node of a block edge along a kept edge slides only along it,
+        // whether or not the grid bends there (a kept tangent edge)
+        if let (Some(&(s, c)), [e]) = (on_kept.get(&v), ents.as_slice())
+            && matches!(att.entities[*e], Entity::Mesh(ms) if ms == s)
+        {
+            let first = surface_curves(&mut att, &mut curves, s);
+            if let Some(&index) = first.get(c) {
+                let entity = *curves.entity.entry(index).or_insert_with(|| {
+                    att.entities.push(Entity::Curve(index));
+                    att.entities.len() - 1
+                });
+                att.constraints[v] = vec![entity];
+                att.crease_nodes += 1;
+                continue;
             }
         }
         // a node on a crease inside a curved piece or STL patch slides

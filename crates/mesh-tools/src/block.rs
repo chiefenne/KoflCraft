@@ -302,6 +302,31 @@ pub(crate) fn set_surface(input: Value, ctx: &Context) -> Run {
     Ok(result)
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEdgesInput {
+    pub topology: String,
+    pub output: String,
+    pub surface: String,
+    pub class: mesh_engine::block_edit::EdgeChoice,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<usize>,
+}
+
+pub(crate) fn set_edges(input: Value, ctx: &Context) -> Run {
+    let i: SetEdgesInput = decode(input)?;
+    let file = topology(ctx, &i.topology)?;
+    let (mut new, change) = block_edit::set_edges(&file, &i.surface, i.class, &i.edges, &i.faces)
+        .map_err(|err| Diagnostic::from(err).with_path(&i.topology))?;
+    beside(&i.topology, &i.output, &new)?;
+    load_meshes(ctx, &i.topology, &mut new)?;
+    let mut result = write_topology(ctx, &i.output, &new)?;
+    result["change"] = change;
+    Ok(result)
+}
+
 pub(crate) fn add_vertex(input: Value, ctx: &Context) -> Run {
     let i: AddVertexInput = decode(input)?;
     edit(

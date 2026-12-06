@@ -189,7 +189,8 @@ and optionally the faces by number:
   writes the entry (`shape` `{"kind": "step", ...}`).
 - A node goes to the nearest point of the faces, inside their boundary
   loops (trimmed faces). Edges between two of the faces that meet at more
-  than 30° are creases, exactly as the CAD has them (lines, circles,
+  than 30° are kept by default (see [Keep or relax edges](#keep-or-relax-edges)),
+  exactly as the CAD has them (lines, circles,
   B-splines): a straight block edge whose ends lie on one follows it
   (report `follows: cad_edge`), the variational grid slides the nodes on
   it along it, and corners hold. Other straight edges on the faces are put
@@ -204,6 +205,66 @@ grids exactly like the elbow on its analytic cylinders and torus
 (13.6° largest non-orthogonality both, wall nodes 1e-16 m off the faces),
 and the chamber under the barrel roof of `barrel_chamber.step` goes from
 28.6° (TFI) to 13.1° with 124 nodes sliding along its sharp edges.
+
+## Keep or relax edges
+
+A CAD model has edges the flow does not care about: the split line of a
+cylinder that the CAD system cut in two halves, the border of a tangent
+fillet, a sliver edge or a chamfer narrower than a grid cell. A block grid
+that kept every one of them would need a block edge on each. So every edge
+where two faces of an STL or STEP surface meet has a class:
+
+- **keep**: the edge is exact. A block edge (straight, or an arc or spline
+  lying on it) whose ends lie on it follows it, and the grid nodes on it
+  slide only along it, also where the faces meet tangentially.
+- **relax**: its two faces act as one surface. Nodes go to the nearest
+  face and slide across the edge; the grid's faces cut across it.
+
+`block.check` proposes the classes and lists them under `surface_edges`,
+each with its reason, the angle the faces meet at, its length, its faces
+and the grid's cell size there:
+
+| Edge | Class | Reason |
+|---|---|---|
+| both sides one face | relax | `seam` |
+| tangent, both faces on one surface | relax | `split line` |
+| tangent, two surfaces | relax | `tangent` (fillet border, a pipe into its bend) |
+| up to 30° | relax | `shallow` |
+| sharper, its chain of sharp edges shorter than the cell there | relax | `sliver` |
+| sharper, beside a face narrower than the cell (2 × area / perimeter) | relax | `narrow face` |
+| sharper | keep | `sharp` |
+
+The cell there is the spacing of the nearest block face on the surface, so
+the proposal follows the grid when it is refined. A kept edge that no block
+edge runs along (in part or at all) is named in `warnings`: its nodes
+cannot stay on it.
+
+The engineer confirms or flips classes with `block.set_edges`:
+
+```json
+{"topology": "chamber.json", "output": "chamber-2.json", "surface": "chamber",
+ "class": "keep", "faces": [4, 5]}
+```
+
+`class` is `keep`, `relax` or `auto` (the proposal again); `edges` names
+edges by number (STEP edge numbers, STL crease numbers, as
+`block.check` lists them), `faces` takes every edge between two of the
+STEP faces named (a face group). The choices are stored in the surface's
+entry, `"edges": {"keep": [14], "relax": [...]}`; a changed shape drops
+them. The mesh report's `surface_deviation` gives `grid_faces`: how far
+the centres of the grid's boundary faces are from the surface, overall and
+beside each relaxed edge where the faces meet at an angle (what crossing
+it costs).
+
+Example: `test-fixtures/block-bench/split_chamber.step` is the barrel
+chamber with its roof and floor split at x = 1 and a 10 mm chamfer along a
+floor edge. `block.check` relaxes the two split lines, the chamfer's three
+edges along it (a face 14 mm wide beside 56 mm cells) and its two 14 mm
+end edges, keeps the 14 box edges, and warns that the end walls' floor
+edges have no block edge on them (the block corners sit at the chamfer's
+top). Kept by the engineer, the chamfer's top edge holds the 31 grid nodes
+on it (held in place before); the grid's faces are 5 mm off the chamfer
+where they cut across it.
 
 ## Editing a topology
 

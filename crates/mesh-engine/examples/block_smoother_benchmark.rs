@@ -77,6 +77,7 @@ fn on_step(mut file: TopologyFile, path: &str, faces: &[usize]) -> TopologyFile 
             faces: faces.to_vec(),
         },
         faces: all,
+        edges: Default::default(),
     }];
     let bytes = std::fs::read(format!("{root}{path}")).expect("step file");
     let files: BTreeMap<String, Vec<u8>> = [("model.step".to_string(), bytes)].into();

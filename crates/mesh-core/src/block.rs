@@ -118,14 +118,57 @@ pub trait ExactCurve: Send + Sync + std::fmt::Debug {
 /// the start of its domain to its end; and whether the chain is closed.
 pub type ExactChain = (Vec<(Arc<dyn ExactCurve>, bool)>, bool);
 
+/// An edge where two faces of an exact surface set meet, with what its
+/// keep-or-relax class is decided from (virtual topology, BS-07).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadEdge {
+    /// The file's number of the edge (reading order).
+    pub id: usize,
+    /// The file's numbers of its two faces.
+    pub faces: [usize; 2],
+    /// The largest angle between the two faces' outward normals along it
+    /// (degrees): 0 where they meet tangentially.
+    pub angle_deg: f64,
+    /// Its length.
+    pub length: f64,
+    /// Both faces lie on one surface (a split line of a cylinder).
+    pub same_surface: bool,
+    /// The width of each face, 2 × area / perimeter (the width of a strip).
+    pub widths: [f64; 2],
+    /// Its ends and its midpoint.
+    pub ends: [Vec3; 2],
+    pub mid: Vec3,
+}
+
+/// A chain of edges by number: each with `true` where the chain runs it
+/// from the start of its domain; and whether the chain is closed.
+pub type EdgeChain = (Vec<(usize, bool)>, bool);
+
 /// The exact geometry a [`Surface::Mesh`] can stand for instead of
 /// triangles: the trimmed faces of a CAD model (B2, STEP faces).
 pub trait ExactSurface: Send + Sync + std::fmt::Debug {
     /// The closest point and the unit outward normal there.
     fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)>;
-    /// The edges where faces of the set meet at more than `sharp_deg`,
-    /// chained between corners (feature curves).
-    fn creases(&self, sharp_deg: f64) -> Vec<ExactChain>;
+    /// The edges where two faces of the set meet.
+    fn edges(&self) -> Vec<CadEdge>;
+    /// The edges numbered `ids` chained through the vertices where exactly
+    /// two of them meet; other vertices end a chain (corners).
+    fn chains(&self, ids: &[usize]) -> Vec<EdgeChain>;
+    /// The curve of the edge numbered `id`.
+    fn curve(&self, id: usize) -> Option<Arc<dyn ExactCurve>>;
+    /// The chains of the edges `ids` as curves (feature curves).
+    fn curve_chains(&self, ids: &[usize]) -> Vec<ExactChain> {
+        self.chains(ids)
+            .into_iter()
+            .filter_map(|(edges, closed)| {
+                let curves: Option<Vec<_>> = edges
+                    .iter()
+                    .map(|&(id, fw)| self.curve(id).map(|c| (c, fw)))
+                    .collect();
+                curves.map(|c| (c, closed))
+            })
+            .collect()
+    }
 }
 
 /// A shared handle on exact geometry; equal when it is the same geometry.
@@ -167,6 +210,11 @@ pub struct MeshSurface {
     /// The exact geometry read for `cad` (then `vertices` are samples of
     /// it and `triangles` are empty); `None` until a loader has read it.
     pub exact: Option<Exact>,
+    /// The engineer's keep-or-relax choices (virtual topology): edges by
+    /// number (STEP) or creases by number (STL, as `block.check` lists
+    /// them); every other edge has its automatic class.
+    pub keep: Vec<usize>,
+    pub relax: Vec<usize>,
 }
 
 impl MeshSurface {

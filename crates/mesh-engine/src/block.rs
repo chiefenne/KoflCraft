@@ -228,6 +228,28 @@ pub struct SurfaceFile {
     pub name: String,
     pub shape: SurfaceShape,
     pub faces: Vec<[usize; 4]>,
+    /// The engineer's keep-or-relax choices for the edges of an STL or
+    /// STEP surface (virtual topology); every other edge has its automatic
+    /// class, which `block.check` lists with its reason.
+    #[serde(default, skip_serializing_if = "EdgeChoices::is_empty")]
+    pub edges: EdgeChoices,
+}
+
+/// Edges of a surface the engineer keeps exact or lets the grid cross:
+/// STEP edge numbers, or STL crease numbers as `block.check` lists them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeChoices {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relax: Vec<usize>,
+}
+
+impl EdgeChoices {
+    pub fn is_empty(&self) -> bool {
+        self.keep.is_empty() && self.relax.is_empty()
+    }
 }
 
 /// Where a topology came from and what its shape's analytic volume is.
@@ -674,6 +696,8 @@ impl TopologyFile {
                             triangles: read.map(|m| m.2.clone()).unwrap_or_default(),
                             cad: None,
                             exact: None,
+                            keep: s.edges.keep.clone(),
+                            relax: s.edges.relax.clone(),
                         })
                     }
                     SurfaceShape::Step {
@@ -694,6 +718,8 @@ impl TopologyFile {
                                 .iter()
                                 .find(|m| m.0 == s.name)
                                 .map(|m| m.1.clone()),
+                            keep: s.edges.keep.clone(),
+                            relax: s.edges.relax.clone(),
                             ..MeshSurface::default()
                         })
                     }
@@ -933,6 +959,17 @@ impl TopologyFile {
                         }
                     },
                     faces: s.faces.clone(),
+                    edges: match s.surface {
+                        Surface::Mesh { index } => t
+                            .meshes
+                            .get(index)
+                            .map(|m| EdgeChoices {
+                                keep: m.keep.clone(),
+                                relax: m.relax.clone(),
+                            })
+                            .unwrap_or_default(),
+                        _ => EdgeChoices::default(),
+                    },
                 })
                 .collect(),
             junctions: t
@@ -1338,7 +1375,68 @@ pub fn check(file: &TopologyFile) -> Result<Value, EngineError> {
                 "block": cv.block, "face": cv.corners, "sub_faces": cv.subs.len()
             })).collect::<Vec<_>>(),
         },
+        "surface_edges": surface_edges_json(&t),
     }))
+}
+
+/// The keep-or-relax class of every edge of the STL and STEP surfaces
+/// (virtual topology, B2 step 3), with the reason, and a warning for each
+/// kept edge that block edges do not run along.
+pub fn surface_edges_json(t: &mesh_core::block::BlockTopology) -> Value {
+    let mut out = Vec::new();
+    for s in algo::edges::report(t) {
+        let what = if s.step { "edge" } else { "crease" };
+        let mut warnings = Vec::new();
+        let edges: Vec<Value> = s
+            .edges
+            .iter()
+            .map(|e| {
+                let kept = e.class == algo::edges::EdgeClass::Keep;
+                let followed = kept.then(|| s.followed.get(&e.id).copied().unwrap_or(0.0));
+                if let Some(share) = followed.filter(|x| *x < 0.99) {
+                    warnings.push(format!(
+                        "{what} {} is kept, but block edges run along only {:.0}% of it: \
+                         the grid cannot stay on the rest; put block edges along it or \
+                         relax it (block.set_edges)",
+                        e.id,
+                        100.0 * share
+                    ));
+                }
+                let mut v = json!({
+                    "id": e.id,
+                    "class": e.class.word(),
+                    "set_by": if e.by_engineer { "engineer" } else { "auto" },
+                    "auto": e.auto.word(),
+                    "reason": e.reason,
+                    "angle_deg": e.angle_deg,
+                    "length": e.length,
+                    "at": a3(e.mid),
+                });
+                if let Some(f) = e.faces {
+                    v["faces"] = json!(f);
+                }
+                if let Some(h) = e.cell {
+                    v["cell"] = json!(h);
+                }
+                if let Some(share) = followed {
+                    v["followed_by_block_edges"] = json!(share);
+                }
+                v
+            })
+            .collect();
+        let count = |c: algo::edges::EdgeClass| s.edges.iter().filter(|e| e.class == c).count();
+        out.push(json!({
+            "surface": s.name,
+            "kind": if s.step { "step" } else { "stl" },
+            "ids_are": if s.step { "STEP edge numbers" } else { "crease numbers of the STL" },
+            "kept": count(algo::edges::EdgeClass::Keep),
+            "relaxed": count(algo::edges::EdgeClass::Relax),
+            "set_by_engineer": s.edges.iter().filter(|e| e.by_engineer).count(),
+            "warnings": warnings,
+            "edges": edges,
+        }));
+    }
+    Value::Array(out)
 }
 
 /// The cell count of a topology, for the estimate (AG-15).
@@ -1613,10 +1711,10 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
                 };
                 if tri.is_exact() {
                     let (max, mean) = stats(&|p| tri.closest(p).map(|(q, _)| (q - p).length()));
-                    out.push(
-                        json!({"name": spec.name, "kind": "step", "nodes": nodes.len(),
-                                    "from_exact_faces": {"max": max, "mean": mean}}),
-                    );
+                    let mut entry = json!({"name": spec.name, "kind": "step", "nodes": nodes.len(),
+                                           "from_exact_faces": {"max": max, "mean": mean}});
+                    entry["grid_faces"] = grid_face_deviation(grid, sn, tri);
+                    out.push(entry);
                     continue;
                 }
                 let diagonal = file.meshes.get(*index).map_or(0.0, |(_, vs, _)| {
@@ -1633,7 +1731,8 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
                 json!({"name": spec.name, "kind": "stl", "nodes": nodes.len(),
                        "from_facets": {"max": fmax, "mean": fmean,
                                        "max_of_diagonal": if diagonal > 0.0 { fmax / diagonal } else { 0.0 }},
-                       "from_smooth_surface": {"max": smax, "mean": smean}})
+                       "from_smooth_surface": {"max": smax, "mean": smean},
+                       "grid_faces": grid_face_deviation(grid, sn, tri)})
             }
             Some(surface) => {
                 let (max, mean) = stats(&|p| Some((surface.project(p) - p).length()));
@@ -1650,6 +1749,69 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
         out.push(entry);
     }
     Value::Array(out)
+}
+
+/// How far the grid's boundary faces on surface `sn` are from it: the
+/// distance of each quad's centre (the mean of its corners, where a face
+/// that cuts across an edge or a corner is farthest from the surface), the
+/// largest anywhere, and for each relaxed edge where the faces meet at an
+/// angle (keep or relax, B2 step 3) the largest among the quads whose
+/// centre is within one cell of it: what crossing the edge costs.
+fn grid_face_deviation(grid: &BlockGrid, sn: usize, tri: &algo::attach::TriSurface) -> Value {
+    let centres: Vec<(Vec3, f64)> = grid
+        .boundary
+        .iter()
+        .zip(&grid.boundary_surfaces)
+        .filter(|(_, s)| **s == Some(sn))
+        .map(|((q, _, _), _)| {
+            let p = q.map(|v| grid.points[v]);
+            let c = (p[0] + p[1] + p[2] + p[3]) * 0.25;
+            let size = ((p[2] - p[0]).length() + (p[3] - p[1]).length()) * 0.5;
+            (c, size)
+        })
+        .collect();
+    let dev: Vec<f64> = centres
+        .iter()
+        .map(|(c, _)| tri.closest(*c).map_or(0.0, |(q, _)| (q - *c).length()))
+        .collect();
+    let (mut max, mut at) = (0.0f64, Vec3::ZERO);
+    for (k, d) in dev.iter().enumerate() {
+        if *d > max {
+            max = *d;
+            at = centres[k].0;
+        }
+    }
+    let mean = if dev.is_empty() {
+        0.0
+    } else {
+        dev.iter().sum::<f64>() / dev.len() as f64
+    };
+    let mut relaxed = Vec::new();
+    for e in tri.edge_classes().unwrap_or_default() {
+        if e.class != algo::edges::EdgeClass::Relax || e.angle_deg < algo::edges::TANGENT_DEG {
+            continue;
+        }
+        let Some(curve) = tri.edge_curve(e.id) else {
+            continue;
+        };
+        let mut worst = 0.0f64;
+        let mut quads = 0usize;
+        for (k, (c, size)) in centres.iter().enumerate() {
+            if curve
+                .closest(*c)
+                .is_some_and(|q| (q.point - *c).length() <= *size)
+            {
+                worst = worst.max(dev[k]);
+                quads += 1;
+            }
+        }
+        relaxed.push(
+            json!({"id": e.id, "angle_deg": e.angle_deg, "reason": e.reason,
+                            "quads": quads, "max": worst}),
+        );
+    }
+    json!({"quad_centres": {"max": max, "mean": mean, "at": a3(at)},
+           "across_relaxed_edges": relaxed})
 }
 
 /// The grid of the variational smoother and its report.
@@ -2305,7 +2467,7 @@ mod tests {
     /// The elbow benchmark's topology with its walls on the exact faces of
     /// `test-fixtures/block-bench/elbow.step` (one `step` surface of the
     /// three lateral faces) instead of the analytic cylinders and torus.
-    fn step_elbow(analytic: &TopologyFile) -> TopologyFile {
+    pub(super) fn step_elbow(analytic: &TopologyFile) -> TopologyFile {
         let mut file = analytic.clone();
         let faces: Vec<[usize; 4]> = file
             .surfaces
@@ -2320,6 +2482,7 @@ mod tests {
                 faces: vec![0, 1, 2],
             },
             faces,
+            edges: EdgeChoices::default(),
         }];
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2612,5 +2775,242 @@ mod tests {
         );
         assert!(ridge_x < 1e-9 && ridge_nodes > 0, "{ridge_x:e}");
         assert_eq!(q.folded_corners, 0);
+    }
+
+    /// The split chamber fixture with its STEP file read.
+    fn split_chamber() -> TopologyFile {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/block-bench/"
+        );
+        let mut file: TopologyFile =
+            serde_json::from_slice(&std::fs::read(format!("{dir}split_chamber.json")).unwrap())
+                .unwrap();
+        let files: BTreeMap<String, Vec<u8>> = [(
+            "split_chamber.step".to_string(),
+            std::fs::read(format!("{dir}split_chamber.step")).unwrap(),
+        )]
+        .into();
+        file.load_meshes(&files).unwrap();
+        file
+    }
+
+    /// Invariant (keep or relax, B2 step 3): `block.check` gives every
+    /// edge of the split chamber its class with a reason: the two split
+    /// lines, the chamfer's three edges along it (a face 14 mm wide beside
+    /// cells of 56 mm) and its two 14 mm end edges are relaxed, the 14 box
+    /// edges kept; the two kept floor edges of the end walls, whose block
+    /// edges start at the chamfer's top instead, are named in warnings and
+    /// no other. The engineer keeps the chamfer's top edge through its face
+    /// group; `auto` gives it back; an unknown edge, faces on an STL and an
+    /// edge both kept and relaxed are refused. A rule set that kept every
+    /// sharp edge, or a coverage that ignored block edges, would show here
+    /// only.
+    #[test]
+    fn split_chamber_edges_have_classes_reasons_and_warnings() {
+        let file = split_chamber();
+        let c = check(&file).unwrap();
+        let s = &c["surface_edges"][0];
+        assert_eq!(s["kind"], "step");
+        assert_eq!(
+            (s["kept"].as_u64(), s["relaxed"].as_u64()),
+            (Some(14), Some(7)),
+            "{s}"
+        );
+        let reason = |id: u64| {
+            s["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == id)
+                .map(|e| {
+                    (
+                        e["class"].as_str().unwrap().to_string(),
+                        e["reason"].as_str().unwrap().to_string(),
+                    )
+                })
+                .unwrap()
+        };
+        let starts = |id: u64, class: &str, word: &str| {
+            let (c, r) = reason(id);
+            assert!(c == class && r.starts_with(word), "{id}: {c} {r}");
+        };
+        starts(1, "relax", "split line");
+        starts(9, "relax", "split line");
+        for id in [10, 13, 14] {
+            starts(id, "relax", "narrow face: face 4 is 14.043 mm wide");
+        }
+        starts(15, "relax", "sliver: 14.142 mm");
+        starts(16, "relax", "sliver: 14.142 mm");
+        starts(0, "keep", "sharp: the faces meet at 56.6°");
+        let warnings: Vec<&str> = s["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("edge 7 is kept") && warnings[1].starts_with("edge 12 is kept")
+        );
+
+        let (kept, change) = crate::block_edit::set_edges(
+            &file,
+            "chamber",
+            crate::block_edit::EdgeChoice::Keep,
+            &[],
+            &[4, 5],
+        )
+        .unwrap();
+        assert_eq!(kept.surfaces[0].edges.keep, vec![14]);
+        assert_eq!(change["edges"][0]["before"], "relax");
+        assert_eq!(change["edges"][0]["after"], "keep");
+        let c = check(&kept).unwrap();
+        let e14 = c["surface_edges"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == 14)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (e14["set_by"].as_str(), e14["auto"].as_str()),
+            (Some("engineer"), Some("relax"))
+        );
+        let share = e14["followed_by_block_edges"].as_f64().unwrap();
+        assert!((share - 1.0).abs() < 1e-9, "{e14}");
+        let text = serde_json::to_string(&kept).unwrap();
+        assert!(text.contains(r#""edges":{"keep":[14]}"#), "{text}");
+        let (back, _) = crate::block_edit::set_edges(
+            &kept,
+            "chamber",
+            crate::block_edit::EdgeChoice::Auto,
+            &[14],
+            &[],
+        )
+        .unwrap();
+        assert!(back.surfaces[0].edges.is_empty());
+
+        let refused = |r: Result<(TopologyFile, Value), EngineError>| r.unwrap_err().to_string();
+        let m = refused(crate::block_edit::set_edges(
+            &file,
+            "chamber",
+            crate::block_edit::EdgeChoice::Relax,
+            &[99],
+            &[],
+        ));
+        assert!(m.contains("no edge 99"), "{m}");
+        let mut both = kept.clone();
+        both.surfaces[0].edges.relax = vec![14];
+        let m = check(&both).unwrap_err().to_string();
+        assert!(m.contains("edge 14 is both kept and relaxed"), "{m}");
+    }
+
+    /// Invariant: the class changes the grid. Kept, the chamfer's top edge
+    /// holds the 31 nodes of the block edges along it (they slide along it
+    /// instead of staying where TFI put them); relaxed, the grid's faces cut
+    /// across the 45° chamfer and the report gives what that costs beside
+    /// each relaxed edge (5 mm, half the chamfer, never more than its 10
+    /// mm). On the elbow, the tangent seams kept by the engineer hold the
+    /// 40 nodes of their rings as curve nodes; auto they slide in the seam
+    /// plane. A grid that ignored the classes would give the same counts
+    /// both ways.
+    #[test]
+    fn kept_and_relaxed_edges_change_the_grid() {
+        let variational: VolumeAlgorithm =
+            serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
+        let file = split_chamber();
+        let (g, report) = super::grid(&file, &variational).unwrap();
+        validate(&file, &g).unwrap();
+        let dev = surface_deviation(&file, &g);
+        let across = dev[0]["grid_faces"]["across_relaxed_edges"]
+            .as_array()
+            .unwrap();
+        assert_eq!(across.len(), 5, "{dev}");
+        for e in across {
+            let max = e["max"].as_f64().unwrap();
+            assert!(max > 0.004 && max <= 0.01, "{e}");
+        }
+        assert!(dev[0]["from_exact_faces"]["max"].as_f64().unwrap() < 1e-12);
+        let (kept, _) = crate::block_edit::set_edges(
+            &file,
+            "chamber",
+            crate::block_edit::EdgeChoice::Keep,
+            &[14],
+            &[],
+        )
+        .unwrap();
+        let (gk, rk) = super::grid(&kept, &variational).unwrap();
+        validate(&kept, &gk).unwrap();
+        let held = |r: &Value| r["nodes"]["held_on_creases"].as_u64().unwrap();
+        let on = |r: &Value| r["nodes"]["on_creases"].as_u64().unwrap();
+        eprintln!(
+            "split chamber: relaxed {} / kept {}",
+            report["nodes"], rk["nodes"]
+        );
+        assert_eq!(
+            held(&report) - held(&rk),
+            31,
+            "{} {}",
+            report["nodes"],
+            rk["nodes"]
+        );
+        assert_eq!(on(&rk) - on(&report), 31);
+        // the kept edge's nodes stay on it: y = 0, z = 10 mm
+        let on_edge = gk
+            .points
+            .iter()
+            .filter(|p| p.y.abs() < 1e-12 && (p.z - 0.01).abs() < 1e-12)
+            .count();
+        assert_eq!(on_edge, 33);
+
+        let analytic = template(&TemplateConfig::Elbow {
+            radius: 0.05,
+            bend_radius: 0.15,
+            angle: 90.0,
+            inlet_length: 0.15,
+            outlet_length: 0.15,
+            core_fraction: None,
+            core_cells: 6,
+            radial_cells: 8,
+            axial_cells: 24,
+            wall_spacing: Some(0.0005),
+        })
+        .unwrap();
+        let elbow = step_elbow(&analytic);
+        let (_, auto) = super::grid(&elbow, &variational).unwrap();
+        let (seams, _) = crate::block_edit::set_edges(
+            &elbow,
+            "wall",
+            crate::block_edit::EdgeChoice::Keep,
+            &[1, 2],
+            &[],
+        )
+        .unwrap();
+        let c = check(&seams).unwrap();
+        assert_eq!(
+            c["surface_edges"][0]["warnings"].as_array().unwrap().len(),
+            0,
+            "{c}"
+        );
+        let (gs, rs) = super::grid(&seams, &variational).unwrap();
+        validate(&seams, &gs).unwrap();
+        assert_eq!(on(&auto), 0);
+        assert_eq!(on(&rs), 40, "{}", rs["nodes"]);
+        let curve_nodes: usize = gs.curve_nodes.iter().map(|c| c.2.len()).sum();
+        assert_eq!(curve_nodes, 40);
+        // on the seam circles: x = 0 (inlet) or y = 0.15 (outlet), radius 0.05
+        for (_, _, nodes) in &gs.curve_nodes {
+            for &v in nodes {
+                let p = gs.points[v];
+                let r = if p.x.abs() < 1e-12 {
+                    (p.y * p.y + p.z * p.z).sqrt()
+                } else {
+                    assert!((p.y - 0.15).abs() < 1e-12, "{p:?}");
+                    ((p.x - 0.15).powi(2) + p.z * p.z).sqrt()
+                };
+                assert!((r - 0.05).abs() < 1e-12, "{p:?}");
+            }
+        }
     }
 }
