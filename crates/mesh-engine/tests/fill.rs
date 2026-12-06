@@ -179,6 +179,32 @@ fn square_tee_and_fork_join() {
     }
 }
 
+/// Keep: the fork of `square_tee_and_fork_join`, shifted by a few
+/// centimetres, still joins. The shift changes only the last bits of the
+/// scaffold, as another machine does (the test failed on macOS only, with
+/// "inverted scaffold tetrahedron ... after wall offset"). At these three
+/// shifts an interior scaffold node near a box edge next to a cap moved
+/// with the full wall layers a few tetrahedra away while the layers next
+/// to it had yielded, and turned a sliver over that no squeeze of the
+/// walls repaired; such a node now takes a shorter share of its offset.
+#[test]
+fn shifted_fork_keeps_its_scaffold_valid() {
+    for shift in [0.0548, 0.0959, 0.4507] {
+        let mut d = ducts::fork();
+        for v in &mut d.vertices {
+            *v = *v + Vec3::new(shift, 0.7 * shift, 0.3 * shift);
+        }
+        let (stl, map) = ducts::files(&d);
+        let map: Value = serde_json::from_str(&map).unwrap();
+        let f = fill(&stl, &map, FillOptions::default()).unwrap();
+        let rem = &f.report["remainder"];
+        assert!(rem.get("error").is_none(), "shift {shift}: {rem}");
+        let v = &f.report["validity"];
+        assert_eq!(v["inverted_faces"], 0, "shift {shift}: {v}");
+        assert!(num(&v["max_relative_closure"]) < 1e-9, "shift {shift}: {v}");
+    }
+}
+
 /// Keep: a pipe between two boxes is swept from cut to cut and the two
 /// boxes behind the cuts are meshed as two shells and joined. Two fixes
 /// each fail here first: (1) every cut's band is marked before the sweep
