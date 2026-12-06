@@ -316,6 +316,21 @@ commands = ["python3 tools/checks/tangled_cells.py (builds kofl, runs the tests 
 gaps = "Only the split is built, as the maintainer chose on 2026-12-04 (cards: split the cells; refuse a mesh that keeps one): untangling by moving points (Garimella, Kim and Berndt 2013; Garanzha et al. 2021) and keeping the pieces of a bent face as several faces were not built. The split costs five to nine cells per tangled cell, so the meshes with the most tangled cells gain most (pipe with shells 5.7 % more cells, hex-core furnace 6.6 %), and it leaves small parts (the smallest core cell of the box with local sizes went from 0.0087 to 0.0024 in size). Measured on Linux x86_64 only; the ladder cases were built one by one with their scripts, the ladder itself (time and memory budgets) and the T-junction were not run, and a mesh that keeps a tangled cell after the splits is now refused where it was written before. The swept and block meshers have the check at the export and no repair (their gallery meshes of the ladder: 0 tangled). The Voronoi core was not measured. A contact without a crossing and a crossing shallower than the rounding allowance are not reported. FoehnCraft does not repeat the check. The engine chamber fixture is on the branch of stage KE2, not in this repository state; the chamber numbers were measured with it"
 
 [[feature]]
+id = "flat-wall-recovery"
+title = "Walls of surfaces of revolution in the scaffold: tie flips in the boundary recovery, flat wall tetrahedra (CORE-10)"
+requirements = ["CORE-10"]
+grade = "partial"
+how = "Every planar facet of a CAD surface of revolution has its corners on one circle, so both of its diagonals are Delaunay and the wall and the tetrahedralization may pick different ones (research/flat-wall-recovery.md). A pipe with a rod in it, 32 facets each, needed more than 50,000 recovery points before and needs none now (at least 100 flips, every rod triangle kept); a flat tetrahedron on two wall triangles of a planar square is left outside, the wall takes the other diagonal, the volume stays 1 and every wall face belongs to one inside tetrahedron; a recovery that cannot end still stops at its budget with a place. The engine chamber with a 45 degree seat meshes at lifts 2.0, 3.9 and 4.1 mm (main: two at the recovery budget, one with two negative pyramids) with no tangled cell and every cell volume above 1e-13. Lift scan 2.0 to 8.0 mm in 0.1 mm steps (Linux x86_64, 2026-12-05): 61 of 61 mesh, main 42; on the 42 both mesh 13.5 % fewer cells and a largest non-orthogonality of 88.6 against 89.9 degrees. The flat valve of the epoch planner at size.max 0.005 (lift 6.6 mm) meshes (12,011 cells; main fails in the recovery). Elbow (three levels), Manifold coarse, the cylinder fixture, the furnace and the T-junction give the same meshes as main (0 flips)"
+tests = [
+  "crates/mesh-algorithms/src/scaffold.rs::planar_strips_of_a_valve_stem_are_recovered_by_flips",
+  "crates/mesh-algorithms/src/scaffold.rs::a_flat_tetrahedron_on_a_planar_wall_quad_is_left_outside",
+  "crates/mesh-algorithms/src/scaffold.rs::recovery_stops_at_its_budget_with_a_place",
+  "crates/mesh-engine/tests/seat_chamber.rs::the_seat_chamber_meshes_where_the_flat_tetrahedra_broke_it",
+]
+commands = ["python3 tools/checks/seat_chamber.py (builds kofl, runs the tests above, meshes the seat chamber at 31 valve lifts and the flat valve of the epoch planner, and checks that the elbow and the furnace still mesh)"]
+gaps = "Only ties are flipped: a missing wall edge between two planar triangles that are not on one circle is still split (a synthetic annulus between a square and a 32-gon still cascades); flipping every pair that is not Delaunay in its plane (Lawson's full rule) broke the third wall layer of the furnace and was not kept. A constrained Delaunay recovery (Shewchuk 2002; Si and Gärtner 2005) is not built. The region proposal (regions.propose) keeps its scaffold as it was (`flat_walls` off): its sweep cuts follow the scaffold, and with the tie flips the header fill test failed on CI with an inverted tetrahedron after the wall offset (an interior point 0.03 from a duct edge), so a chamber like the seat chamber still cannot be proposed in regions at some sizes. A flat tetrahedron with no or one wall face, or whose centre lies closer than 0.15 spacings to the wall, stays (the solver rules then refuse the mesh). Measured on Linux x86_64 only. The cell counts of the seat chamber change (8 mm: 29,297 instead of 34,050, gallery row 140 redrawn); its worst face at rest is 86.4 instead of 88.0 degrees, so the motion limit raised to the stored mesh is 88.4 and no longer the cap of 89.9, and one mesh still carries the valve about 1.75 mm"
+
+[[feature]]
 id = "foehncraft-handoff"
 title = "FoehnCraft hand-off: MSH 4.1, single-file VTU or blocked VTKHDF, names, evidence (FC-01, FC-02, FC-04 to FC-06)"
 requirements = ["FC-01", "FC-02", "FC-04", "FC-05", "FC-06"]
@@ -786,6 +801,7 @@ tests = [
   "crates/mesh-algorithms/src/overlap.rs::layered_columns_hand_over_as_in_closed_form",
   "crates/mesh-algorithms/src/overlap.rs::a_cell_that_is_not_convex_keeps_its_shape",
   "crates/mesh-algorithms/src/overlap.rs::a_tangled_cell_hands_over_with_negative_pairs",
+  "crates/mesh-algorithms/src/overlap.rs::a_pair_with_pieces_of_both_signs_keeps_its_moment",
   "crates/mesh-io/src/motion.rs::a_negative_pair_volume_is_read_from_version_0_3_only",
   "crates/mesh-algorithms/src/predicates.rs::the_orientation_value_is_exact_near_zero",
   "crates/mesh-algorithms/src/predicates.rs::the_stack_determinants_are_the_heap_ones_bit_for_bit",

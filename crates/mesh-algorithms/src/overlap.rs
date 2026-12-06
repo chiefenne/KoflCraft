@@ -1065,6 +1065,7 @@ impl<'a> Worker<'a> {
             self.old_boxes
                 .extend(old_tets.clone().map(|t| old.tet_box(t)));
             let (mut volume, mut moment) = (0.0, Vec3::ZERO);
+            let mut signed = false;
             for (ta, box_a) in tets.clone().zip(&self.new_boxes) {
                 if !touch(box_a, &old.boxes[i]) {
                     continue;
@@ -1081,6 +1082,7 @@ impl<'a> Worker<'a> {
                             moment: m,
                         } => {
                             let s = f64::from(new.signs[ta] * old.signs[tb]);
+                            signed |= s < 0.0;
                             volume += s * v;
                             moment = moment + m * s;
                             stats.pieces += 1;
@@ -1096,12 +1098,20 @@ impl<'a> Worker<'a> {
             // negatively, and its neighbour counts it twice
             if volume != 0.0 && volume.abs() > drop * smaller {
                 // the centroid of an overlap lies in the boxes of both
-                // cells; the rounding of a sliver can put it outside
+                // cells; the rounding of a sliver can put it outside.
+                // With a piece taken off (a tetrahedron of a tangled
+                // cell turned over) the pieces have both signs, and the
+                // centroid of their sum lies anywhere: clamped, it would
+                // move the moment the pair hands over
                 let c = origin + moment * (1.0 / volume);
                 let (a, b) = (&bounds, &old.boxes[i]);
                 let within = |x: f64, k: usize| {
                     let (low, high) = (a[k].max(b[k]), a[k + 3].min(b[k + 3]));
-                    if low <= high { x.clamp(low, high) } else { x }
+                    if low <= high && !signed {
+                        x.clamp(low, high)
+                    } else {
+                        x
+                    }
                 };
                 pairs.push(Pair {
                     cell: i,
@@ -1492,6 +1502,27 @@ mod tests {
         worst
     }
 
+    /// The columns and moments of the closure (`closure`) alone, for a new
+    /// mesh that reaches beyond the old one.
+    fn columns_and_moments(old: &TetSoup, rows: &[Vec<Pair>]) -> [f64; 2] {
+        let mut handed = vec![0.0; old.cell_count()];
+        let mut moment = vec![Vec3::ZERO; old.cell_count()];
+        let mut worst = [0.0f64; 2];
+        for row in rows {
+            for pair in row {
+                handed[pair.cell] += pair.volume;
+                moment[pair.cell] = moment[pair.cell] + pair.centroid * pair.volume;
+            }
+        }
+        for i in 0..old.cell_count() {
+            let volume = old.volume(i);
+            worst[0] = worst[0].max((handed[i] - volume).abs() / volume);
+            let miss = (moment[i] - old.centroid(i) * volume).length();
+            worst[1] = worst[1].max(miss / (volume * volume.cbrt()));
+        }
+        worst
+    }
+
     fn all_rows(new: &TetSoup, old: &TetSoup, exact: bool) -> (Vec<Vec<Pair>>, Stats) {
         let rows: Vec<usize> = (0..new.cell_count()).collect();
         let options = Options {
@@ -1637,20 +1668,10 @@ mod tests {
         }
     }
 
-    /// Keep rule (SW-18). Invariant (MOT-15): a tangled cell is handed
-    /// over exactly, with signed pairs. Three prisms over the square
-    /// [−1, 1]²: an L (A), the square of its notch (N) and the L around
-    /// both (C). The two sides A shares with C are one bent face, as the
-    /// hand-off makes it when two sides lead to the same cell; its fan
-    /// centre (1/3, 1/3) lies in the notch, so the fan passes through the
-    /// sides A shares with N (the defect of `tangle`). There A counts
-    /// space negatively, C and N each once: together once, so the cubes
-    /// of a lattice still close, but only with the negative pairs of A.
-    /// Dropping them as rounding, as before format 0.3, opens the rows by
-    /// 0.11 and the columns by 0.016 (a moved valve mesh failed so at
-    /// 8e-7).
-    #[test]
-    fn a_tangled_cell_hands_over_with_negative_pairs() {
+    /// The three prisms of `a_tangled_cell_hands_over_with_negative_pairs`:
+    /// the tangled L (cell 0), its notch, and the L around both; and the
+    /// number of points of a section.
+    fn tangled_prisms() -> (Cells, usize) {
         let e = 0.25;
         let section = [
             (0., 0.),
@@ -1714,6 +1735,24 @@ mod tests {
             }
             old.cells.push(faces);
         }
+        (old, m)
+    }
+
+    /// Keep rule (SW-18). Invariant (MOT-15): a tangled cell is handed
+    /// over exactly, with signed pairs. Three prisms over the square
+    /// [−1, 1]²: an L (A), the square of its notch (N) and the L around
+    /// both (C). The two sides A shares with C are one bent face, as the
+    /// hand-off makes it when two sides lead to the same cell; its fan
+    /// centre (1/3, 1/3) lies in the notch, so the fan passes through the
+    /// sides A shares with N (the defect of `tangle`). There A counts
+    /// space negatively, C and N each once: together once, so the cubes
+    /// of a lattice still close, but only with the negative pairs of A.
+    /// Dropping them as rounding, as before format 0.3, opens the rows by
+    /// 0.11 and the columns by 0.016 (a moved valve mesh failed so at
+    /// 8e-7).
+    #[test]
+    fn a_tangled_cell_hands_over_with_negative_pairs() {
+        let (old, m) = tangled_prisms();
         // the cell A is tangled, and its volume is the L less 2/9
         let mut shell = crate::tangle::Shell::default();
         let rings: Vec<Vec<usize>> = old.cells[0]
@@ -1765,5 +1804,65 @@ mod tests {
             .collect();
         let open = closure(&new, &old, &kept);
         assert!(open[0] > 0.1 && open[1] > 0.016, "{open:?}");
+    }
+
+    /// Keep rule (SW-18). Invariant (MOT-15): a pair with pieces of both
+    /// signs hands over its moment. Lattices of cubes coarser than the one
+    /// above, some shifted, meet the tangled L of `tangled_prisms` with
+    /// cells that hold a positive piece of it and the sliver it counts
+    /// negatively. The centroid of such a pair lies outside the box of the
+    /// L; clamped into the boxes of the two cells, as a rounded sliver is,
+    /// it moved the moment the L hands over by 2e-3 of its size (and a
+    /// hand-over of the seat chamber, lift 2.6 to 2.2 mm, by 2e-9). No
+    /// other test has a pair with pieces of both signs.
+    #[test]
+    fn a_pair_with_pieces_of_both_signs_keeps_its_moment() {
+        let (old, _) = tangled_prisms();
+        let old = old.soup();
+        let mut outside = 0;
+        for (n, shift) in [
+            (2usize, 0.0),
+            (3, 0.0),
+            (5, 0.0),
+            (6, 0.0),
+            (2, 0.3),
+            (3, 0.17),
+            (4, 0.11),
+            (5, 0.07),
+        ] {
+            let h = 2.0 / n as f64;
+            let mut new = Cells::default();
+            for k in 0..n.div_ceil(2) + 1 {
+                for j in 0..n + 1 {
+                    for i in 0..n + 1 {
+                        let (x, y) = (-1.0 - shift + i as f64 * h, -1.0 - shift + j as f64 * h);
+                        let square = [(x, y), (x + h, y), (x + h, y + h), (x, y + h)];
+                        new.prism(&square, -shift + k as f64 * h, -shift + (k + 1) as f64 * h);
+                    }
+                }
+            }
+            let new = new.soup();
+            let (rows, stats) = all_rows(&new, &old, true);
+            assert_eq!(stats.inconsistent, 0);
+            let b = old.boxes[0];
+            outside += rows
+                .iter()
+                .flatten()
+                .filter(|p| p.cell == 0)
+                .filter(|p| {
+                    let c = [p.centroid.x, p.centroid.y, p.centroid.z];
+                    (0..3).any(|k| c[k] < b[k] || c[k] > b[k + 3])
+                })
+                .count();
+            let worst = columns_and_moments(&old, &rows);
+            assert!(
+                worst.iter().all(|w| *w < 1e-13),
+                "lattice {n}, shift {shift}: {worst:?}"
+            );
+        }
+        assert!(
+            outside > 0,
+            "no pair of the L has its centroid outside the L's box"
+        );
     }
 }

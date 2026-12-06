@@ -2569,6 +2569,8 @@ fn load_scaffold(
             "thickness_clamped": w.thickness_clamped,
             "surface_points": st.surface_points,
             "recovery_points": st.recovery_points,
+            "recovery_flips": st.recovery_flips,
+            "flat_wall_tetrahedra": st.flat_wall_tetrahedra,
             "interior_points": st.interior_points,
             "refused_points": st.refused,
             "tetrahedra": st.tetrahedra,

@@ -1,0 +1,114 @@
+# CORE-10: flat walls in the scaffold (boundary recovery and flat tetrahedra)
+
+Design note of ALG-16 (2026-12-05). Question: `kofl mesh` failed on the engine chamber with a 45 degree valve seat (`test-fixtures/engine-chamber`, `make_chamber.py --lift L`, `settings.json`) at 19 of 61 valve lifts between 2 and 8 mm. Two failures showed up. In the first, the wall recovery of the tetrahedral scaffold stopped at its budget or with edges of 10⁻⁸ m at the valve stem. In the second, one or two cells failed the solver rules with a negative face pyramid. The epoch planner of the motion line (KE2b) remeshes the moved surface at any valve lift, so every lift must mesh, and the fix must not be a fixture tweak. The outcome is built in [`scaffold.rs`](../crates/mesh-algorithms/src/scaffold.rs): flips of tied wall diagonals in the recovery, flat wall tetrahedra left outside, and a centre point for flat tetrahedra across a gap.
+
+## What was wrong
+
+All three causes have one root. Every facet of a CAD surface of revolution lies between two rings of the same point count, so it is a rectangle (on a cylinder) or an isosceles trapezoid (on a cone or a flat annulus). Both shapes have their four corners on one circle. In a plane, both diagonals of such a quadrilateral are Delaunay edges. The STL picks one diagonal, and the Delaunay tetrahedralization of the points picks one too. That second pick is a tie, and the rounding of the coordinates decides it. Exact predicates (Shewchuk 1997) make the decision consistent, but they cannot make it agree with the STL.
+
+1. **The recovery split the valve stem without end.** The stem (radius 4 mm, 32 facets) is a row of planar strips about 0.8 mm wide and 2 mm long. Where the tetrahedralization took the other diagonal of a strip, the wall edge was missing. The recovery split it at its midpoint (Murphy, Mount & Gable 2001; Cohen-Steiner, Colin de Verdière & Yvinec 2002). The halves again formed quadrilaterals with their corners on one circle, so the new edges were ties again. Edges halved in every pass until they reached 10⁻⁸ m or the 50,000-point budget (lifts 2.0 to 2.5, 4.1 to 4.4, 6.0 to 6.4 mm).
+2. **A flat tetrahedron sat on two wall triangles of one plane.** Its four corners are the corners of one planar wall facet. Its volume is rounding noise (mean ratio about 10⁻¹⁰), and the flood from the bounding box put it inside. Each of its corners then got a corner piece of zero volume in the median dual. A split cannot mend such a cell. That was the negative pyramid (lifts 3.9, 4.0, 5.0, 5.8 mm).
+3. **A flat tetrahedron sat across the valve–seat gap.** The valve and the seat are two parallel 45 degree cones with rings at the same angles. Two points of a valve ring and the two matching points of a seat ring lie on two parallel chords, so they too lie on one circle. The tetrahedron between them has four wall corners, no wall face and no volume. The sliver pass left it to edge removal, which could not remove it. This cause appeared once causes 1 and 2 were fixed (lifts 4.1, 4.25, 4.5 mm).
+
+The flat valve of the KE2b planner fails the same way at `size.max` 0.005 (lift 6.6 mm, edges of 8·10⁻⁹ after 63 passes).
+
+## Candidates
+
+**Graphics first (OBJ-19).**
+
+- *Edge flips in a plane, Lawson's algorithm.* Lawson (1977) makes a triangulation of points in a plane Delaunay by flipping the diagonal of every convex quadrilateral whose opposite angles add up to more than π. The intrinsic Delaunay triangulation of a surface does the same with intrinsic lengths. Fisher, Springborn, Schröder & Bobenko (2007) give the flip algorithm, and Sharp, Soliman & Crane (2019) give the data structure for flips on any triangle mesh. On a planar facet the intrinsic flip is the ordinary flip, and the wall keeps its exact shape. Dyer, Zhang & Möller (2007) flip the edges of a surface mesh to make it Delaunay before a volume mesher sees it. Botsch & Kobbelt (2004) use flips with splits and collapses in isotropic remeshing. Read: the papers; no source.
+- *Robust predicates and constructions* (Lévy 2016, the PCK of Geogram; Edelsbrunner & Mücke 1990, simulation of simplicity). They make every decision of the tetrahedralization consistent, ties included. They do not make it pick the diagonal the wall picked, which is the defect here. The scaffold already has exact signs.
+- *Envelope meshing* (TetWild, Hu et al. 2018; fTetWild, Hu et al. 2020). Robust on any input, but the wall moves inside a tolerance. Rejected: two meshes of the chamber must bound the same polyhedron to hand over exactly (MOT-14), so the wall must stay exact.
+
+**Classical (tetrahedral meshing).**
+
+- *Constrained Delaunay tetrahedralization* (Shewchuk 2002; Si & Gärtner 2005, the method of TetGen). Missing faces are recovered by re-triangulating cavities, with Steiner points only where the constrained triangulation does not exist. A missing edge that is only a tie is the simplest case: the triangulation already holds the other diagonal, and the wall facet may take it. The full method would also recover missing edges that are not ties. It is the larger change, and the path if the limits below ever matter. Read: the papers; TetGen's source is AGPL and was not read.
+- *Conforming recovery by splits only* (Murphy et al. 2001; Cohen-Steiner et al. 2002), as built before. Exact, but on ties it reproduces the tie (cause 1).
+- *Move the wall points off the circle.* This breaks the tie, but it changes the wall. Rejected for the same reason as the envelope.
+- *Flat tetrahedra* (Cheng, Dey, Edelsbrunner, Facello & Teng 2000, sliver exudation; Li & Teng 2001, random points near the circumcentre; Shewchuk 2002, edge removal). They are built for slivers with some volume inside the domain. A flat tetrahedron whose corners all lie on the wall needs either the wall changed, which is cause 2's fix, or a point inside its circumsphere, which is cause 3's fix.
+
+## The method
+
+1. **Tie flips in the recovery.** Before each pass of splits, take each missing wall edge that two wall triangles of one patch share (not a zero-thickness shell line, not the hex-core shell). Flip it when four conditions hold:
+   - the two triangles lie in one plane (sine of the normal angle at most 10⁻⁹);
+   - they form a strictly convex quadrilateral;
+   - the angles opposite the edge add up to π within 10⁻⁹, so the corners lie on one circle;
+   - the other diagonal is an edge of the tetrahedralization.
+   
+   The wall takes the tetrahedralization's pick, the edge is recovered without a point, and the wall keeps its exact shape. Up to 64 rounds run per pass. A flip only makes Delaunay edges, so the rounds end.
+2. **Flat wall tetrahedra left outside.** After the flood, check each inside tetrahedron with exactly two wall faces of one patch that lie in one plane. Its other two faces are the other diagonal of the same facet. They become the wall, turned to the same outward side, and the tetrahedron goes outside. Its volume is rounding noise, so the domain volume does not change.
+3. **A centre point for flat tetrahedra across a gap.** In the sliver pass, a tetrahedron whose four corners lie on the wall and whose mean ratio is below 10⁻⁶ gets its centroid, or a random point near it, as a candidate. Every sphere through a circle contains the disc of that circle, and the centroid lies in that disc, so the point removes the tetrahedron. It is inserted only when it lies at least 0.15 spacings from the wall, as for the other sliver points.
+
+The flips are limited to ties on purpose. Flipping every pair that is not Delaunay in its plane (Lawson's full rule) also meshed the chamber, but it moved triangles of the furnace tube next to the side walls. The third wall layer then collided (`MESH006`, "layer 3 front: surface collision between facets 2442 and 2450"). With ties only, the furnace is byte for byte the mesh of main.
+
+## Benchmark
+
+Linux x86_64, 4 cores, release build, 2026-12-05. Main is 20a1c20 (PR 140). Each lift was meshed with the fixture's `settings.json` (`size.max` 0.003, `feature_angle` 2), 4 runs at a time.
+
+**Lift scan, seat chamber.** The 31 lifts are the 0.25 mm grid from 2 to 8 mm without 6.25 mm, plus 3.9, 4.1, 5.8 and 6.1 to 6.4 mm (the lifts of the Mac check). The 61 lifts are 2.0 to 8.0 mm in 0.1 mm steps.
+
+| Variant | 31 lifts | 61 lifts | Failures left |
+|---|---|---|---|
+| Main | 18 | 42 | recovery at 2.0–2.5, 4.1–4.4, 6.0–6.4 mm; pyramids at 3.9, 4.0, 5.0, 5.8 mm |
+| Flips of every non-Delaunay pair | 24 | – | pyramids at 2.0, 3.0, 3.9, 4.0, 4.1, 4.25, 5.0 mm (cause 2 and 3) |
+| … and flat wall tetrahedra left outside | 28 | – | pyramids at 4.1, 4.25, 4.5 mm (cause 3) |
+| … and the centre point | 31 | 61 | none, but the furnace fails (see above) |
+| **Built: tie flips, flat wall tetrahedra outside, centre point** | **31** | **61** | **none** |
+
+On the 42 lifts that main meshes, the built variant has 13.5 % fewer cells (28,544 to 35,190 cells over the scan) because the stem gets no recovery points. Build time is 12.1 s against 14.7 s on average, with 4 runs at a time. Non-orthogonality, measured on the exported mesh with face fans from the node average and cell centroids:
+
+| | Main (42 lifts) | Built (same 42) | Built (all 61) |
+|---|---|---|---|
+| Largest over the scan | 89.90° | 88.59° | 89.52° |
+| Mean of the largest per lift | 87.42° | 86.26° | – |
+| Faces above 80°, mean per lift | 48.0 | 31.7 | – |
+| Faces above 70°, mean per lift | 286.8 | 207.3 | – |
+
+**Other meshes, main and built:**
+
+| Mesh | Main | Built |
+|---|---|---|
+| Elbow, levels coarse, medium, fine | 5,319, 8,959, 14,797 cells | the same meshes (0 flips) |
+| Manifold, level coarse | 59,580 | the same (0 flips) |
+| Cylinder of the motion fixture | 23,353 | the same (0 flips) |
+| Furnace, one tube | 16,917 | the same (0 flips) |
+| T-junction of the maintainer | 41,663 | 41,663 (0 flips) |
+| Seat chamber, lift 8 mm (`chamber.stl`) | 34,050 cells, 960 recovery points, largest non-orthogonality 88.0°, 11.1 s | 29,297 cells, 0 recovery points, 535 flips, 123 flat wall tetrahedra, 86.4°, 10.1 s |
+| Flat valve, lift 6 mm | 33,766 cells, 148 recovery points, 85.6° | 32,870 cells, 0 recovery points, 130 flips, 87.4° |
+| Flat valve of KE2b, lift 6.6 mm, `size.max` 0.005 | fails (recovery, edges of 8·10⁻⁹ after 63 passes) | 12,011 cells, 0 recovery points, 406 flips |
+| Pipe of radius 14 with a rod of radius 4, 32 facets each (unit test) | fails (36,118 points in 14 passes, budget 50,000) | 0 recovery points |
+
+The wall deviation from the STL is 2.5·10⁻¹⁶ both ways on main and on the branch.
+
+## A side effect: the region proposal keeps its old scaffold
+
+With the flips on in `regions.propose`, the loop test of the proposer called the furnace chamber a sweep instead of an obstacle, and after four levels per slab fixed that, the header fill test (`square_tubes_join_both_headers`) failed on CI, not on the development machine: the sweep cuts follow the region scaffold, so a scaffold with two flips moved the cuts, and the remainder behind them then had an interior point 0.03 from a duct edge that the wall offset turned inside out (determinant −6·10⁻⁵ of a tetrahedron of 2.5·10⁻⁵). That fragility of the layer offset is older than this change and is not fixed here. `ScaffoldOptions::flat_walls` (default on) switches the three steps off; the region proposal uses it off, so its scaffolds, cuts and fills are those of main, and the loop test is unchanged.
+
+## Limits
+
+- The region proposal (`regions.propose`) does not use these steps, so a surface like the seat chamber can still fail in it where the recovery blows up. Only ties are flipped. A missing wall edge between two planar triangles that are not on one circle is still split. A synthetic annulus between a square and a 32-gon still cascades. Lawson's full rule would fix it but broke the furnace layers; that collision needs a look first. The constrained Delaunay recovery (Shewchuk 2002; Si & Gärtner 2005) is the general answer.
+- A flat tetrahedron with no or one wall face, or one whose centroid lies closer than 0.15 spacings to the wall, stays. If its cells fail, the solver rules then refuse the mesh (`MESH006`).
+- Measured on Linux only. The flips depend on the same rounding as the tetrahedralization, so a lift that meshes here should mesh on the Mac. The Mac check runs the scan again.
+- The cell counts of the chamber meshes change. Gallery row 140 (`engine-chamber-valve`) now has 29,297 cells instead of 34,050. Its worst face at rest is 86.4 instead of 88.0 degrees, so the raised limit is 88.4 instead of the cap of 89.9. One mesh still carries the valve about 1.75 mm towards the seat: 1.75 mm passes and 2 mm breaks the limit at 88.42 degrees. Two chamber meshes (lift 8 and 7.6 mm) hand over to 10⁻¹⁴ in rows and columns and 6·10⁻¹³ in moments. Gallery entry 144 (the planner on the flat valve, `size.max` 0.003) was recorded with the mesher before this change; its meshes now have other cell counts.
+- A moved mesh tangles a few cells (more at small lifts: 22 to 34 at 2.6 to 2.2 mm, against 1 to 6 at 5 to 8 mm on main and here). Their hand-over needs the signed pairs of format 0.3 (PR 144) and a pair centroid that is not clamped when the pair has a negative piece (fixed here, `a_pair_with_pieces_of_both_signs_keeps_its_moment`); then the hand-overs from 2.6 to 2.2 mm up to 7.0 to 6.6 mm close to 3·10⁻¹² or better.
+
+## Sources
+
+- C. L. Lawson, *Software for C¹ surface interpolation*, in J. R. Rice (ed.), Mathematical Software III, Academic Press 1977, 161–194.
+- M. Fisher, B. Springborn, P. Schröder, A. I. Bobenko, *An algorithm for the construction of intrinsic Delaunay triangulations with applications to digital geometry processing*, Computing 81(2–3), 2007, [doi:10.1007/s00607-007-0249-8](https://doi.org/10.1007/s00607-007-0249-8).
+- N. Sharp, Y. Soliman, K. Crane, *Navigating intrinsic triangulations*, ACM Transactions on Graphics 38(4), 2019.
+- R. Dyer, H. Zhang, T. Möller, *Delaunay mesh construction*, Eurographics Symposium on Geometry Processing 2007, 273–282 ([digital library](https://diglib.eg.org/xmlui/handle/10.2312/SGP.SGP07.273-282)).
+- M. Botsch, L. Kobbelt, *A remeshing approach to multiresolution modeling*, Eurographics Symposium on Geometry Processing 2004.
+- B. Lévy, *Robustness and efficiency of geometric programs: the Predicate Construction Kit (PCK)*, Computer-Aided Design 72, 2016, 3–12.
+- H. Edelsbrunner, E. P. Mücke, *Simulation of simplicity*, ACM Transactions on Graphics 9(1), 1990, 66–104.
+- Y. Hu, Q. Zhou, X. Gao, A. Jacobson, D. Zorin, D. Panozzo, *Tetrahedral meshing in the wild*, ACM Transactions on Graphics 37(4), 2018; Y. Hu, T. Schneider, B. Wang, D. Zorin, D. Panozzo, *Fast tetrahedral meshing in the wild*, ACM Transactions on Graphics 39(4), 2020.
+- J. R. Shewchuk, *Constrained Delaunay tetrahedralizations and provably good boundary recovery*, Proceedings of the 11th International Meshing Roundtable, 2002.
+- J. R. Shewchuk, *Two discrete optimization algorithms for the topological improvement of tetrahedral meshes*, 2002.
+- H. Si, K. Gärtner, *Meshing piecewise linear complexes by constrained Delaunay tetrahedralizations*, Proceedings of the 14th International Meshing Roundtable, 2005, 147–163.
+- M. Murphy, D. M. Mount, C. W. Gable, *A point-placement strategy for conforming Delaunay tetrahedralization*, International Journal of Computational Geometry and Applications 11(6), 2001 ([pdf](https://www.cs.umd.edu/~mount/Papers/pcc.pdf)).
+- D. Cohen-Steiner, É. Colin de Verdière, M. Yvinec, *Conforming Delaunay triangulations in 3D*, Symposium on Computational Geometry 2002.
+- S.-W. Cheng, T. K. Dey, H. Edelsbrunner, M. A. Facello, S.-H. Teng, *Sliver exudation*, Journal of the ACM 47(5), 2000, 883–904.
+- X.-Y. Li, S.-H. Teng, *Generating well-shaped Delaunay meshes in 3D*, Symposium on Discrete Algorithms 2001, 28–37.
+- J. R. Shewchuk, *Adaptive precision floating-point arithmetic and fast robust geometric predicates*, Discrete & Computational Geometry 18, 1997.
+
+Only papers were used. No source code of any of these projects was read.

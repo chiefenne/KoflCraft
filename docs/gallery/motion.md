@@ -33,7 +33,7 @@ and the last lets KoflCraft choose the meshes of a cycle from an STL
 | 134b | [A valve in a pipe](#valve-in-pipe) | valve, lift table | 1 mesh, 3,776; with layers 7 meshes, 3,456 to 4,416 |
 | 136 | [A hand-over between two different meshes](#cylinder-alternate) | piston, crank-slider | 10 meshes with two cross-sections in turn, 312 to 2,376 |
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
-| 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 34,050 polyhedra |
+| 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 29,297 polyhedra |
 | 144 | [KoflCraft chooses the meshes of a valve cycle](#engine-planner) | valve, harmonic | 7 meshes from the STL, 33,135 to 35,826 polyhedra |
 
 Every bundle below was replayed by `kofl motion check` from its files:
@@ -205,7 +205,7 @@ engine geometry, and no flow has been computed on them yet.
 <a id="engine-chamber-valve"></a>
 ## 140. A valve that moves in a mesh of kofl mesh
 
-<img src="../figures/gallery/motion-engine-chamber-weights.png" alt="Top left: a cut through an engine chamber with a port, a valve stem and a valve head with a 45 degree seat, coloured by node weight: yellow at the valve, blending through green into dark blue at the head, the liner and the piston. Top right: a line chart over the crank angle; the worst face of the moved mesh stays near 88 degrees, below the dashed limit at 89.9 degrees that was raised to the stored mesh and far above the dotted asked limit of 75 degrees; a grey curve shows the valve travel down to 1.5 mm. Bottom: the polyhedral mesh with three thin wall layers around the valve, stored at 8 mm lift and moved 1.5 mm towards the seat; the layers keep their shape and the cells below the valve are squeezed." width="100%">
+<img src="../figures/gallery/motion-engine-chamber-weights.png" alt="Top left: a cut through an engine chamber with a port, a valve stem and a valve head with a 45 degree seat, coloured by node weight: yellow at the valve, blending through green into dark blue at the head, the liner and the piston. Top right: a line chart over the crank angle; the worst face of the moved mesh stays between 86 and 87.3 degrees, below the dashed limit at 88.4 degrees that was raised to the stored mesh and far above the dotted asked limit of 75 degrees; a grey curve shows the valve travel down to 1.5 mm. Bottom: the polyhedral mesh with three thin wall layers around the valve, stored at 8 mm lift and moved 1.5 mm towards the seat; the layers keep their shape and the cells below the valve are squeezed." width="100%">
 
 A motion bundle from a mesh file of any geometry: the engine chamber of
 [test-fixtures/engine-chamber](../../test-fixtures/engine-chamber/README.md)
@@ -226,12 +226,13 @@ as the file has it (`rest` 0, lift 8 mm), and the valve by its patches:
 law is harmonic with `amplitude` 1.5 mm, so the valve closes by 1.5 mm at
 180 degrees and comes back.
 
-Every node gets a weight by radial basis functions (the default, 5.8 s for
-285,571 points): 1 on the valve, 0 on the fixed walls, blending in
-between. The mesh has faces of 88.0 degrees at rest, on top of the wall
-layers at the valve rim, so the limit of 75 degrees is raised to the stored
-mesh: its worst value plus 2 degrees, capped at 89.9. Moved, the worst face
-reaches 88.5 degrees at 180 degrees. The report names that face and its
+Every node gets a weight by radial basis functions (the default, 5.3 s for
+248,251 points): 1 on the valve, 0 on the fixed walls, blending in
+between. The mesh has faces of 86.4 degrees at rest, on top of the wall
+layers, so the limit of 75 degrees is raised to the stored mesh: its worst
+value plus 2 degrees (88.4), capped at 89.9. Moved, the worst face reaches
+87.3 degrees at 180 degrees, a face of 82.1 degrees at rest near the edge
+of the seat. The report names that face and its
 position; `motion check` replays the bundle with every check passed.
 
 One mesh lets the valve close by about 1.75 mm before a face passes the
@@ -239,7 +240,7 @@ limit (it opens 8 mm, [research/motion-node-weights.md](../../research/motion-no
 a whole valve lift needs several meshes, each stored at its own angle, and
 the hand-over between them. Two meshes of this chamber from `kofl mesh`
 (lift 8 and 7.6 mm, stored at 0 and 180 degrees) hand over at both events
-to 1e-14 (336,460 overlaps each), and the bundle replays; that is a step
+to 1e-14 in rows and columns (about 297,000 overlaps each), and the bundle replays; that is a step
 of `python3 tools/checks/motion_weights.py`. Choosing those angles is the
 epoch planner of the next entry.
 
