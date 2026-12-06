@@ -596,6 +596,21 @@ tests = [
 commands = ["cargo test --release -p mesh-engine --lib -- crease_nodes_slide --nocapture", "cargo run --release -p mesh-engine --example block_smoother_benchmark -- pent_roof"]
 gaps = "STEP faces and STEP edges as entities wait for the maintainer's card on the STEP route; crease detection is by dihedral angle only (30 degrees), so a fillet sampled coarsely reads as a crease and a crease flatter than 30 degrees is smooth; edges that join an STL surface and a plane or a second surface are not put on their intersection by TFI (the variational grid slides them onto it); a straight block edge whose ends both lie on one feature curve is taken to run along it; the TFI and variational FoehnCraft read-back of the pent roof belongs to the full acceptance run, which was not run"
 [[feature]]
+id = "step-brep-reader"
+title = "STEP input, step 1: bodies, faces on exact surfaces and edges on exact curves, in metres (mesh_geometry::step, mesh_geometry::cad)"
+requirements = ["STP-01", "STP-02", "STP-03", "STP-04", "STP-07", "STP-08", "STP-10", "GEO-03"]
+grade = "partial"
+how = "read_step parses the file with the pinned step-io 0.4.0 (MIT OR Apache-2.0, public API only) and returns the project's own B-rep: the length unit and uncertainty in metres, the product structure flattened with composed occurrence placements, bodies (solids and surface models, names made unique), faces with their exact surface (plane, cylinder, cone, sphere, torus in STEP form, every other kind as a rational B-spline), sense and edges, edges as exact rational B-splines with their ends and faces; faces and edges without an exact form are listed, never dropped silently; files over 1 GiB are refused, assemblies deeper than 64 levels stop. Closest points: closed forms for the analytic surfaces (cone foot on the generator), Newton point inversion from sampled starts on NURBS curves and surfaces (Piegl and Tiller A2.1, A2.3, 6.1). The heat exchanger reads as its README lists it (mm, uncertainty 1e-5 m, 13 bodies, 117 faces: 41 planes, 64 cylinders, 4 cones, 4 tori, 4 B-spline faces; the closed file adds the 4 caps as surface bodies on their planes); every edge, at its ends and 7 points between, lies on its faces within the file's uncertainty (worst 5.9 micrometres) (research/step-cad-surfaces.md)"
+tests = [
+  "crates/mesh-geometry/src/step.rs::the_heat_exchanger_reads_as_listed",
+  "crates/mesh-geometry/src/cad.rs::a_rational_quarter_circle_is_exact",
+  "crates/mesh-geometry/src/cad.rs::nurbs_surfaces_find_their_feet",
+  "crates/mesh-geometry/src/cad.rs::analytic_feet_are_normal_projections",
+]
+commands = ["cargo test --release -p mesh-geometry --lib -- step:: cad:: --nocapture"]
+gaps = "Not reachable from kofl yet: block surfaces of kind step, trimmed-face classification, CAD edges as curve entities and a step.inspect tool are step 2; keep/relax classification of edges is step 3 (maintainer card 2026-12-06); no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
+
+[[feature]]
 id = "block-mb1e-edit-tools"
 title = "Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)"
 requirements = ["BS-04", "BS-05"]
