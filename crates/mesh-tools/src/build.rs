@@ -120,8 +120,9 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
         )
         .with_path(&i.geometry));
     }
-    let file: TopologyFile = serde_json::from_value(value)
+    let mut file: TopologyFile = serde_json::from_value(value)
         .map_err(|e| Diagnostic::new("invalid_json", e).with_path(&i.geometry))?;
+    crate::block::load_meshes(ctx, &i.geometry, &mut file)?;
     let counts = "its cell counts and spacings are set in the topology (kofl call block.set_count, block.set_distribution)";
     for (flag, given, why) in [
         (

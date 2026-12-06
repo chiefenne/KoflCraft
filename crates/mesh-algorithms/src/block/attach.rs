@@ -355,6 +355,8 @@ impl Attachment {
                         let radial = unit(d - a * d.dot(a))?;
                         unit(q - (centre + radial * major))?
                     }
+                    // mesh surfaces are entities of their own (Entity::Mesh)
+                    Surface::Mesh { .. } => return None,
                 };
                 Some(((p - q).dot(n), n))
             }
@@ -649,6 +651,53 @@ fn piece_surface(x: &[Vec3], piece: &[[usize; 4]]) -> TriSurface {
     TriSurface::with_corner_normals(vertices, normals, triangles)
 }
 
+/// A smooth surface of triangles (an STL patch set): the normal at a
+/// triangle corner sums, over the triangles at the vertex that meet this
+/// one at less than `sharp_deg`, the corner's e₁ × e₂ / (|e₁|² |e₂|²)
+/// (Max 1999), so sharp feature edges keep one normal per side; the
+/// triangles are curved by Phong tessellation. Triangles are oriented by
+/// their winding; a vertex whose neighbours face the other way (a
+/// non-manifold or flipped facet) takes only its own normal.
+pub fn smooth_triangles(
+    vertices: Vec<Vec3>,
+    triangles: Vec<[usize; 3]>,
+    sharp_deg: f64,
+) -> TriSurface {
+    let sharp = sharp_deg.to_radians().cos();
+    let x = &vertices;
+    let mut at: Vec<Vec<(Vec3, Vec3)>> = vec![Vec::new(); x.len()];
+    let own: Vec<Vec3> = triangles
+        .iter()
+        .map(|t| (x[t[1]] - x[t[0]]).cross(x[t[2]] - x[t[0]]))
+        .collect();
+    for (t, n) in triangles.iter().zip(&own) {
+        for k in 0..3 {
+            let o = x[t[k]];
+            let (e1, e2) = (x[t[(k + 1) % 3]] - o, x[t[(k + 2) % 3]] - o);
+            let w = e1.dot(e1) * e2.dot(e2);
+            let c = e1.cross(e2);
+            at[t[k]].push((*n, if w > 0.0 { c / w } else { Vec3::ZERO }));
+        }
+    }
+    let normals = triangles
+        .iter()
+        .zip(&own)
+        .map(|(t, n)| {
+            let mine = unit(*n).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+            t.map(|v| {
+                let mut sum = Vec3::ZERO;
+                for &(m, c) in &at[v] {
+                    if unit(m).is_some_and(|u| u.dot(mine) >= sharp) {
+                        sum = sum + c;
+                    }
+                }
+                unit(sum).unwrap_or(mine)
+            })
+        })
+        .collect();
+    TriSurface::with_corner_normals(vertices, normals, triangles)
+}
+
 /// The fine faces of a piece as outward-wound quads on welded points
 /// (nodes on an edge two faces share are one point), or `None` when a
 /// block face of the piece has no fine face or is shared with another
@@ -753,10 +802,22 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
             Some(s) => {
                 if options.curved {
                     let e = *analytic.entry(s).or_insert_with(|| {
-                        att.entities.push(Entity::Analytic(grid.surfaces[s]));
+                        let entity = match grid.surfaces[s] {
+                            Surface::Mesh { index } => match grid.meshes.get(index) {
+                                Some(m) => {
+                                    att.surfaces.push(m.clone());
+                                    Entity::Mesh(att.surfaces.len() - 1)
+                                }
+                                // a surface without triangles: its nodes
+                                // stay (the build refuses it first)
+                                None => return usize::MAX,
+                            },
+                            other => Entity::Analytic(other),
+                        };
+                        att.entities.push(entity);
                         att.entities.len() - 1
                     });
-                    quad_entity[b] = Some(e);
+                    quad_entity[b] = (e != usize::MAX).then_some(e);
                 }
             }
             None => patch_quads.entry(patch).or_default().push(b),

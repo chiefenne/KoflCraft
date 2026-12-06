@@ -471,7 +471,7 @@ fn misplaced_surfaces_are_refused() {
     }
     let issues = check(&bad).unwrap_err();
     assert!(issues.iter().all(|i| i.kind == "surface"));
-    assert!(issues[0].message.contains("not on the surface"));
+    assert!(issues[0].message.contains("off the surface"));
     // the core block's i = 0 face lies between the core and an outer block
     let core = t.blocks[0].vertices;
     t.surfaces[0].faces.push(face_vertices(&core, 0));
@@ -887,6 +887,7 @@ mod junctions {
                 .into_iter()
                 .map(|(edge, through)| JunctionSpec { edge, through })
                 .collect(),
+            meshes: Vec::new(),
         }
     }
 

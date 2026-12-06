@@ -606,6 +606,32 @@ pub(crate) fn block_set_patch() -> Value {
     )
 }
 
+pub(crate) fn block_surface_shape() -> Value {
+    let axis = point();
+    let near = json!({"type": "string", "minLength": 1,
+                      "description": "A file path relative to the topology file's folder"});
+    json!({"oneOf": [
+        input(json!({"kind": {"const": "stl"}, "file": near.clone(), "patch_map": near,
+                     "patches": {"type": "array", "items": {"type": "string"}}}),
+              &["patch_map", "patches"]),
+        input(json!({"kind": {"const": "cylinder"}, "point": point(), "axis": axis,
+                     "radius": {"type": "number", "exclusiveMinimum": 0}}), &[]),
+        input(json!({"kind": {"const": "torus"}, "centre": point(), "axis": point(),
+                     "major": {"type": "number", "exclusiveMinimum": 0},
+                     "minor": {"type": "number", "exclusiveMinimum": 0}}), &[]),
+    ]})
+}
+
+pub(crate) fn block_set_surface() -> Value {
+    let face = json!({"type": "array", "items": index(), "minItems": 4, "maxItems": 4});
+    input(
+        json!({"topology": path(), "output": path(), "name": {"type": "string"},
+               "shape": block_surface_shape(), "patch": {"type": "string"},
+               "faces": {"type": "array", "items": face, "minItems": 1}}),
+        &["shape", "patch", "faces"],
+    )
+}
+
 pub(crate) fn block_edit_result() -> Value {
     json!({"type": "object", "description": "`koflcraft.block-result` with the written file, its check and the `change` (blocks, edges, vertices, patches, reference_removed)"})
 }

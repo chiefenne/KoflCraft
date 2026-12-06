@@ -16,6 +16,23 @@ pub fn import_closed_stl(
     bytes: &[u8],
     options: StlOptions<'_>,
 ) -> Result<ClosedSurface, SurfaceError> {
+    let surface = read_stl(bytes, options)?;
+    ClosedSurface::new(surface.vertices, surface.triangles, surface.patch_names)
+}
+
+/// Vertices, triangles with their patch, and patch names of an STL.
+pub type StlFacets = (Vec<Vec3>, Vec<SurfaceTriangle>, Vec<String>);
+
+/// The facets of an STL, open or closed, welded and numbered exactly as
+/// [`import_closed_stl`] numbers them: vertices, triangles (with their
+/// patch) and patch names (the solid names). No closure is checked: a
+/// block face slides on one patch of a surface (B2), which need not close.
+pub fn import_stl_facets(bytes: &[u8], options: StlOptions<'_>) -> Result<StlFacets, SurfaceError> {
+    let surface = read_stl(bytes, options)?;
+    Ok((surface.vertices, surface.triangles, surface.patch_names))
+}
+
+fn read_stl(bytes: &[u8], options: StlOptions<'_>) -> Result<IndexedSurface, SurfaceError> {
     let mut surface = IndexedSurface::default();
     let binary_size = bytes
         .get(80..84)
@@ -49,7 +66,7 @@ pub fn import_closed_stl(
             names: names.len(),
         });
     }
-    ClosedSurface::new(surface.vertices, surface.triangles, surface.patch_names)
+    Ok(surface)
 }
 
 /// Build a closed shell from facets given as corner coordinates and a

@@ -1384,6 +1384,7 @@ mod tests {
                 patch("high", vec![[6, 7, 10, 9], [7, 8, 11, 10]]),
             ],
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         }
     }
 

@@ -94,6 +94,42 @@ pub enum Surface {
         major: f64,
         minor: f64,
     },
+    /// The triangles of an STL (or surface file) patch set: entry `index`
+    /// of [`BlockTopology::meshes`]. Closest points on it are computed in
+    /// `mesh-algorithms` (`block::attach`); [`Surface::project`] cannot and
+    /// returns the point unchanged.
+    Mesh { index: usize },
+}
+
+/// The triangles of the facets of an STL or surface file that a
+/// [`Surface::Mesh`] stands for, and where they came from (B2, BS-07).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MeshSurface {
+    /// The file as the topology names it.
+    pub file: String,
+    /// A patch map for the file, as the topology names it (patch names
+    /// from STL solids or the surface file when absent).
+    pub patch_map: Option<String>,
+    /// The patches whose facets the surface is; empty: every facet.
+    pub patches: Vec<String>,
+    /// The facets read from the file; empty until a loader has read it.
+    pub vertices: Vec<Vec3>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+impl MeshSurface {
+    /// The length of the diagonal of the triangles' bounding box.
+    pub fn diagonal(&self) -> f64 {
+        let Some(&first) = self.vertices.first() else {
+            return 0.0;
+        };
+        let (mut lo, mut hi) = (first, first);
+        for v in &self.vertices {
+            lo = Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z));
+            hi = Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z));
+        }
+        (hi - lo).length()
+    }
 }
 
 fn unit(v: Vec3) -> Option<Vec3> {
@@ -132,6 +168,7 @@ impl Surface {
                     return Some("a torus needs its minor radius below its major radius");
                 }
             }
+            Self::Mesh { .. } => {}
         }
         None
     }
@@ -141,6 +178,7 @@ impl Surface {
         match *self {
             Self::Cylinder { radius, .. } => radius,
             Self::Torus { minor, .. } => minor,
+            Self::Mesh { .. } => f64::INFINITY,
         }
     }
 
@@ -178,6 +216,7 @@ impl Surface {
                     None => p,
                 }
             }
+            Self::Mesh { .. } => p,
         }
     }
 }
@@ -213,6 +252,8 @@ pub struct BlockTopology {
     /// T-junctions on block edges; empty for a topology whose blocks share
     /// faces whole.
     pub junctions: Vec<JunctionSpec>,
+    /// The triangle surfaces that [`Surface::Mesh`] entries refer to.
+    pub meshes: Vec<MeshSurface>,
 }
 
 /// The corner (i, j, k) ∈ {0, 1}³ of the local block frame as a vertex slot.

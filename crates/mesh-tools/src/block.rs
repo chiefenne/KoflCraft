@@ -33,7 +33,41 @@ pub struct CheckInput {
 }
 
 pub(crate) fn topology(ctx: &Context, path: &str) -> Result<TopologyFile, Diagnostic> {
-    json_file(ctx, path)
+    let mut file: TopologyFile = json_file(ctx, path)?;
+    load_meshes(ctx, path, &mut file)?;
+    Ok(file)
+}
+
+/// Read the STL (or surface file) and patch map of every STL surface of a
+/// topology, relative to the topology file's folder (B2).
+pub(crate) fn load_meshes(
+    ctx: &Context,
+    path: &str,
+    file: &mut TopologyFile,
+) -> Result<(), Diagnostic> {
+    let folder = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let mut bytes: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
+    for s in &file.surfaces {
+        if let block::SurfaceShape::Stl {
+            file: stl,
+            patch_map,
+            ..
+        } = &s.shape
+        {
+            for name in std::iter::once(stl).chain(patch_map) {
+                if !bytes.contains_key(name) {
+                    let full = folder.join(name);
+                    let full = full.to_string_lossy();
+                    bytes.insert(name.clone(), ctx.read(&full)?);
+                }
+            }
+        }
+    }
+    file.load_meshes(&bytes)
+        .map_err(|e| Diagnostic::from(e).with_path(path))
 }
 
 pub(crate) fn template(input: Value, ctx: &Context) -> Run {
@@ -97,6 +131,7 @@ fn edit(ctx: &Context, topology_path: &str, output: &str, e: Edit) -> Run {
     let file = topology(ctx, topology_path)?;
     let (new, change) = block_edit::apply(&file, &e)
         .map_err(|err| Diagnostic::from(err).with_path(topology_path))?;
+    beside(topology_path, output, &new)?;
     let mut result = write_topology(ctx, output, &new)?;
     result["change"] = json!(change);
     Ok(result)
@@ -206,6 +241,56 @@ pub struct AddVertexInput {
     pub topology: String,
     pub output: String,
     pub point: [f64; 3],
+}
+
+/// An STL surface's files are named relative to the topology's folder, so
+/// an edited topology with one is written into the same folder.
+fn beside(topology_path: &str, output: &str, file: &TopologyFile) -> Result<(), Diagnostic> {
+    let folder = |p: &str| std::path::Path::new(p).parent().map(|q| q.to_path_buf());
+    let stl = file
+        .surfaces
+        .iter()
+        .any(|s| matches!(s.shape, block::SurfaceShape::Stl { .. }));
+    if stl && folder(topology_path) != folder(output) {
+        return Err(Diagnostic::new(
+            "invalid_input",
+            "the topology names STL files relative to its folder; write `output` into the same folder",
+        )
+        .with_path(output));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSurfaceInput {
+    pub topology: String,
+    pub output: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<block::SurfaceShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<Vec<[usize; 4]>>,
+}
+
+pub(crate) fn set_surface(input: Value, ctx: &Context) -> Run {
+    let i: SetSurfaceInput = decode(input)?;
+    let file = topology(ctx, &i.topology)?;
+    let (mut new, change) = block_edit::set_surface(
+        &file,
+        &i.name,
+        i.shape.as_ref(),
+        i.patch.as_deref(),
+        i.faces.as_deref(),
+    )
+    .map_err(|err| Diagnostic::from(err).with_path(&i.topology))?;
+    beside(&i.topology, &i.output, &new)?;
+    load_meshes(ctx, &i.topology, &mut new)?;
+    let mut result = write_topology(ctx, &i.output, &new)?;
+    result["change"] = json!(change);
+    Ok(result)
 }
 
 pub(crate) fn add_vertex(input: Value, ctx: &Context) -> Run {

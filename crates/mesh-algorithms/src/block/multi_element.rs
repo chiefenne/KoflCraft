@@ -1382,6 +1382,7 @@ pub fn multi_element_airfoil(
         blocks,
         patches,
         surfaces: Vec::new(),
+        meshes: Vec::new(),
     };
     let unoptimised = topology.clone();
     // the corners, shapes and spacings of the blocks off the rings move

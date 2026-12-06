@@ -240,6 +240,7 @@ pub fn triangle(
                 patch("symmetry_high", high),
             ],
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         },
         analytic_volume: area * span,
         layout: None,
@@ -278,6 +279,7 @@ pub fn tetrahedron(corners: [[f64; 3]; 4], cells: [usize; 4]) -> Result<Template
                 faces,
             }],
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         },
         analytic_volume: volume,
         layout: None,
@@ -410,6 +412,7 @@ mod tests {
                 faces,
             }],
             surfaces: Vec::new(),
+            meshes: Vec::new(),
         };
         let report = check(&t).unwrap();
         assert_eq!(report.block_faces_shared, 3 * 4 + 3);

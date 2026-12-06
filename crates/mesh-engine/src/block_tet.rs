@@ -653,6 +653,7 @@ pub(crate) mod tests {
             junctions: Vec::new(),
             interfaces: Vec::new(),
             reference: None,
+            meshes: Vec::new(),
         }
     }
 

@@ -472,6 +472,87 @@ fn block_tools_build_a_pipe_from_a_template() {
     );
 }
 
+/// Invariant (B2, BS-07): a block topology whose wall is an STL patch
+/// (`{"kind": "stl"}` surface, set with `block.set_surface`) reads the STL
+/// relative to its own folder, `kofl mesh` grids it with the default variational smoother without
+/// inverted faces, and a patch name the STL lacks is refused by
+/// `block.check` with the patches it has.
+#[test]
+fn block_stl_walls_mesh_from_the_command_line() {
+    let dir = fresh("block-stl");
+    std::fs::create_dir_all(dir.join("case")).unwrap();
+    let write = |name: &str, v: Value| std::fs::write(dir.join(name), v.to_string()).unwrap();
+    write(
+        "t.json",
+        serde_json::json!({"config": {"template": "pipe_ogrid", "radius": 0.05, "length": 0.2,
+            "core_cells": 4, "radial_cells": 3, "axial_cells": 6, "wall_spacing": 0.002},
+            "output": "pipe.json"}),
+    );
+    let (ok, e) = kofl_in(&dir, &["call", "block.template", "--input", "t.json"]);
+    assert!(ok, "{e}");
+    // the pipe wall as 64 x 8 facets in the solid `wall`
+    let (r, l, around, along) = (0.05, 0.2, 64, 8);
+    let p = |i: usize, j: usize| {
+        let a = std::f64::consts::TAU * (i % around) as f64 / around as f64;
+        [l * j as f64 / along as f64, r * a.cos(), r * a.sin()]
+    };
+    let mut stl = String::from("solid wall\n");
+    for j in 0..along {
+        for i in 0..around {
+            for t in [
+                [p(i, j), p(i + 1, j), p(i + 1, j + 1)],
+                [p(i, j), p(i + 1, j + 1), p(i, j + 1)],
+            ] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for v in t {
+                    stl.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+    }
+    stl.push_str("endsolid wall\n");
+    std::fs::write(dir.join("case/pipe.stl"), stl).unwrap();
+    std::fs::copy(dir.join("pipe.json"), dir.join("case/cyl.json")).unwrap();
+    let topo: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("pipe.json")).unwrap()).unwrap();
+    let name = topo["surfaces"][0]["name"].as_str().unwrap().to_string();
+    // block.set_surface: the wall patch's faces onto the STL's `wall`
+    let stl = serde_json::json!({"kind": "stl", "file": "pipe.stl", "patches": ["wall"]});
+    write(
+        "s.json",
+        serde_json::json!({"topology": "case/cyl.json", "output": "case/pipe.json",
+            "name": name, "shape": stl, "patch": "walls"}),
+    );
+    let (ok, e) = kofl_in(&dir, &["call", "block.set_surface", "--input", "s.json"]);
+    assert!(ok, "{e}");
+    let mut topo: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("case/pipe.json")).unwrap()).unwrap();
+    assert_eq!(topo["surfaces"].as_array().unwrap().len(), 1, "{topo}");
+    assert_eq!(topo["surfaces"][0]["shape"], stl);
+    // an output in another folder would lose the STL
+    write(
+        "s2.json",
+        serde_json::json!({"topology": "case/pipe.json", "output": "elsewhere.json",
+            "name": name, "patch": "walls"}),
+    );
+    let (ok, e) = kofl_in(&dir, &["call", "block.set_surface", "--input", "s2.json"]);
+    assert!(!ok && e.to_string().contains("same folder"), "{e}");
+    let (ok, e) = kofl_in(&dir, &["mesh", "case/pipe.json", "mesh"]);
+    assert!(ok, "{e}");
+    assert_eq!(e["report"]["algorithm"], "block_variational_v1");
+    assert_eq!(e["report"]["summary"]["inverted_faces"], 0);
+    for s in topo["surfaces"].as_array_mut().unwrap() {
+        s["shape"]["patches"] = serde_json::json!(["walls"]);
+    }
+    write("case/bad.json", topo);
+    write("c.json", serde_json::json!({"topology": "case/bad.json"}));
+    let (ok, e) = kofl_in(&dir, &["call", "block.check", "--input", "c.json"]);
+    assert!(!ok);
+    let m = e["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(m.contains("no patch walls") && m.contains("wall"), "{e}");
+}
+
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
 /// the command line with a journal: list, set a chain count, a law and a
 /// patch role, refuse a move that turns a block inside out (no file

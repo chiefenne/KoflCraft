@@ -21,9 +21,10 @@
 
 use std::collections::HashMap;
 
-use mesh_core::block::{BLOCK_FACES, BlockTopology, corner_slot, face_key};
+use mesh_core::block::{BLOCK_FACES, BlockTopology, Surface, corner_slot, face_key};
 use mesh_core::geometry::Vec3;
 
+use super::attach::{SHARP_DEG, TriSurface, smooth_triangles};
 use super::distribution::{Evaluator, fractions};
 use super::{
     Checked, DEFAULT_EDGE, Issue, check, corner_edges, edge_key, edge_slots, face_vertices,
@@ -81,6 +82,9 @@ pub struct BlockGrid {
     /// the one its block face is listed under.
     pub surfaces: Vec<mesh_core::block::Surface>,
     pub boundary_surfaces: Vec<Option<usize>>,
+    /// The smooth triangle surfaces of the topology's `meshes` (STL
+    /// patches), index as in [`mesh_core::block::Surface::Mesh`].
+    pub meshes: Vec<TriSurface>,
     /// For each block, which of its six faces meets other blocks at a
     /// T-junction (a coarse face or a sub-face, BS-21).
     pub junction_faces: Vec<[bool; 6]>,
@@ -225,6 +229,7 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         reports: Vec::new(),
     };
     coarse_faces(&mut g).map_err(fail)?;
+    let meshes = mesh_surfaces(t);
     let mut hexes = Vec::with_capacity(checked.cells);
     let mut blocks = Vec::with_capacity(t.blocks.len());
     let mut boundary = Vec::new();
@@ -320,15 +325,17 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
                 let top = side(&local, &mut (0..=m1).map(|i| (i, m2)));
                 let left = side(&local, &mut (0..=m2).map(|j| (0, j)));
                 let right = side(&local, &mut (0..=m2).map(|j| (m1, j)));
-                let project = surface_of.get(&key).map(|&sn| t.surfaces[sn].surface);
-                let ids = tfi_face(
-                    &mut g.points,
-                    &bottom,
-                    &top,
-                    &left,
-                    &right,
-                    project.as_ref(),
-                );
+                let surface = surface_of.get(&key).map(|&sn| t.surfaces[sn].surface);
+                let onto = |p: Vec3| match surface {
+                    Some(Surface::Mesh { index }) => meshes
+                        .get(index)
+                        .and_then(|m| m.closest(p))
+                        .map_or(p, |(q, _)| q),
+                    Some(s) => s.project(p),
+                    None => p,
+                };
+                let project: Option<&dyn Fn(Vec3) -> Vec3> = surface.is_some().then_some(&onto);
+                let ids = tfi_face(&mut g.points, &bottom, &top, &left, &right, project);
                 for j in 0..=m2 {
                     for i in 0..=m1 {
                         local[pos(i, j)] = ids[i + (m1 + 1) * j];
@@ -416,8 +423,17 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         face_patches,
         surfaces: t.surfaces.iter().map(|s| s.surface).collect(),
         boundary_surfaces,
+        meshes,
         junction_faces,
     })
+}
+
+/// The smooth triangle surfaces of a topology's meshes (STL patches).
+pub fn mesh_surfaces(t: &BlockTopology) -> Vec<TriSurface> {
+    t.meshes
+        .iter()
+        .map(|m| smooth_triangles(m.vertices.clone(), m.triangles.clone(), SHARP_DEG))
+        .collect()
 }
 
 /// The nodes of a face by 2D transfinite interpolation of its four sides
@@ -430,7 +446,7 @@ fn tfi_face(
     top: &[usize],
     left: &[usize],
     right: &[usize],
-    project: Option<&mesh_core::block::Surface>,
+    project: Option<&dyn Fn(Vec3) -> Vec3>,
 ) -> Vec<usize> {
     let (m1, m2) = (bottom.len() - 1, left.len() - 1);
     let get = |ids: &[usize]| ids.iter().map(|&v| points[v]).collect::<Vec<Vec3>>();
@@ -464,7 +480,7 @@ fn tfi_face(
                     + p01 * ((1.0 - u) * v));
             ids[i + (m1 + 1) * j] = points.len();
             points.push(match project {
-                Some(s) => s.project(p),
+                Some(f) => f(p),
                 None => p,
             });
         }

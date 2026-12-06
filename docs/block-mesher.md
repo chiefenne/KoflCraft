@@ -126,6 +126,35 @@ The acceptance run (`cargo m1 --require-foehn`) builds the pipe, the elbow
 and the airfoil with each of them and fails if smoothing raises FoehnCraft's
 largest non-orthogonality above the TFI grid's.
 
+## Walls on an STL
+
+A block face can lie on an STL instead of an analytic cylinder or torus
+(B2): the topology's `surfaces` list names the STL and the patches whose
+facets the faces follow.
+
+```json
+{"name": "port_wall",
+ "shape": {"kind": "stl", "file": "port.stl", "patches": ["port_wall"]},
+ "faces": [[0, 1, 5, 4], [1, 2, 6, 5]]}
+```
+
+- `file` (and an optional `patch_map`) are read relative to the topology
+  file's folder. Without `patches` every facet counts. The STL need not be
+  closed: one wall patch is enough. A MurmelCraft surface file works too.
+- `kofl call block.set_surface` writes the entry for you: `name`, `shape`
+  and `patch` (all faces of a block patch) or `faces`. With `name` alone it
+  removes the surface. Write `output` into the same folder as the topology.
+- TFI projects the faces' grids onto the facets (curved by Phong
+  tessellation, sharp edges above 30° kept), and the variational grid
+  slides the wall nodes on them.
+- Every face corner must lie on the STL, within 1e-4 of its bounding-box
+  diagonal; `block.check` names a vertex that is off and how far, and
+  `block.move_vertex` puts it on. A patch the STL lacks is refused with the
+  patches it has.
+
+The elliptic grid's `wall_sliding` does not slide on STL walls (use the
+variational grid, the default).
+
 ## Editing a topology
 
 Each edit tool reads a topology and writes a new, checked one, or refuses
@@ -142,6 +171,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.split_block` | split a block (and its chain) along an axis after `at` cells |
 | `block.split_triangle` | turn a block with a flat corner into three around a centre |
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
+| `block.set_surface` | put a patch's faces on an STL, cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role |
 
 For example, split the core block of a pipe halfway along its axis:

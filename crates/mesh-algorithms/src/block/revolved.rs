@@ -348,6 +348,7 @@ pub fn ring_stack(
             patches,
             surfaces: Vec::new(),
             junctions: Vec::new(),
+            meshes: Vec::new(),
         },
         block_zone,
         block_band,

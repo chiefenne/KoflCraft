@@ -185,12 +185,46 @@ at the auto-manifold check of the sweep fill (0.57 % unmeshed against
   the variational grid, FoehnCraft reads it back, and it may not raise
   FoehnCraft's largest non-orthogonality above TFI's.
 
-## 5. Next (B2 part 2 and leftovers)
+## 5. Part 2: STL patches (2026-12-06)
 
-- STL patches and STEP faces as entities (TriSurface already takes
-  triangles with corner normals), feature curves from dihedral angles and
-  STEP edges as curve entities (then creases slide too), and the deviation
-  from the input reported per patch (BS-07).
+The maintainer chose, on a card, a `surfaces` entry of kind `stl` next to
+cylinder and torus: `{"kind": "stl", "file": ..., "patches": [...]}` with
+an optional `patch_map`, files relative to the topology. Nothing else in
+the block model changes: a surface is still a set of boundary faces and a
+shape, so the check, TFI and the smoother see one more shape.
+
+- Reading. The STL's facets are read without the closed-shell check (a
+  wall patch alone is open); a patch map still needs the closed shell,
+  whose facet order it names. The named patches' facets are welded and
+  kept as a mesh surface of the topology (`BlockTopology::meshes`).
+- Shape. The facets become the same `TriSurface` as the curved pieces of
+  part 1: Phong tessellation with α = 1/2 on vertex normals with Max's
+  weights, split into corner normals at edges sharper than 30°, so a
+  faceted cylinder is followed to second order between its facets.
+- TFI projects every grid node of a face on the surface onto it (closest
+  point on the Phong surface); the variational grid gives the faces the
+  entity `Mesh` and slides their nodes in the tangent frame with the same
+  least-norm Newton projection as on analytic surfaces.
+- Check. A block vertex may lie 1e-4 of the STL's bounding-box diagonal
+  off the facets (STL coordinates are single precision); the message
+  gives the distance and points to `block.move_vertex`. An unread STL, an
+  STL without facets in the patches, and a missing patch (with the
+  patches the STL has) are refused before any grid.
+- Tool. `block.set_surface` sets a surface's shape and puts a block
+  patch's faces (or given faces) on it, taking them off any other surface.
+
+Result. The pipe O-grid (6 + 6 cells around a radius of 0.5) on a 64 × 8
+facet STL of its cylinder: max non-orthogonality 11.09°, the same as on
+the analytic cylinder; wall nodes 1e-6 off the true radius where the
+facet sag is 6e-4, because the Phong surface of a regular polygon prism
+is the circle to second order.
+
+## 6. Next
+
+- STEP faces as entities, feature curves from dihedral angles and STEP
+  edges as curve entities (then creases inside a patch slide too), and
+  the deviation from the input reported per patch (BS-07).
+- The 4-valve pent-roof head fixture on STL patches (B3 flagship).
 - Coarse-to-fine schedule and a growth term (B1 leftovers); fine faces for
   topologies with T-junctions.
 - Meridian-plane constraints for revolved valve and seat grids (plan
