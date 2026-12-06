@@ -18,7 +18,7 @@ STEP file's own uncertainty. The heat exchanger (MD-18) has 41 planes,
 64 cylinders, 4 cones, 4 tori and 4 B-spline faces, and every one of
 them has an exact closest point.
 
-## Step 1: reader and exact geometry (this change)
+## Step 1: reader and exact geometry (PR 153)
 
 - **`mesh_geometry::step`**, the project-owned B-rep interface (OPEN-13). It
   reads a STEP file through `step-io` (pinned `=0.4.0`) and returns
@@ -64,7 +64,8 @@ schemas. Papers do not cover it, and OPEN-13 decided on a permissive Rust
 reader as a dependency. To call it, the following was read: its README;
 the signatures and doc comments of the public `scene` API (`Scene`,
 `ProductDef`, `Occurrence`, `Transform::matrix`, `Solid`, `SurfaceModel`,
-`Face`, `Bound`, `Edge`, `Surface::kind`/`to_nurbs`, `Edge::to_nurbs`,
+`Face`, `Bound` (with `orientation` and `oriented_edges`, read for step
+2), `Edge`, `Surface::kind`/`to_nurbs`, `Edge::to_nurbs`,
 `units`); the `SurfaceKind` and `CurveKind` enums; the field names of the
 generated entity structs (`Plane`, `CylindricalSurface`, `ConicalSurface`,
 `SphericalSurface`, `ToroidalSurface`, `Axis2Placement3d`,
@@ -74,18 +75,78 @@ translated. Its conversion of edges and B-spline kinds to NURBS is called
 as a library function. Evaluation, closest points and placements are our
 own, from the book above.
 
+## Step 2: block grids on trimmed STEP faces
+
+A `surfaces` entry of kind `step` puts block faces on the exact faces of a
+STEP file:
+
+```json
+{"name": "wall", "shape": {"kind": "step", "file": "elbow.step",
+                           "bodies": ["elbow"], "faces": [0, 1, 2]},
+ "faces": [[...block face...], ...]}
+```
+
+`bodies` and `faces` are optional (all bodies, all their faces); `faces`
+are the file's face numbers in reading order, which `step.inspect` lists
+with kind, size, a point on each face and its box. `block.set_surface`
+takes the same shape. The file is read relative to the topology's folder,
+like an STL.
+
+- **Trimmed faces** (`mesh_geometry::trimmed`). A face is its surface
+  inside its loops. The loops come from the file as the face runs them
+  (`oriented_edges` and the bound's flag), sampled and put on the
+  surface's parameters, angles unwrapped along each loop. A closed edge (a
+  full circle) starts where the loop meets it, not at its curve's
+  parameter origin. A loop either closes in the parameter plane or wraps
+  once around a periodic direction (seamless cylinder bands, sphere caps,
+  torus segments between tube circles, the closed B-spline fillets of the
+  heat exchanger). A point is classified by the signed crossings of a ray
+  along the direction its loops do not wrap around (the winding number of
+  Hormann and Agathos, CGTA 2001, written for wrapping loops), with the
+  winding number at the ray's end read from the loop at the extreme point.
+  Every parameterisation is right-handed about the surface normal
+  (`cad::CadSurface::at`, tested), so the face is left of its loops for
+  `same_sense` faces and right of them otherwise. A ray through a loop
+  vertex (a point on a seam at ±π) is shifted by 1e-9 of the loop extent.
+- **Closest point.** The foot on the surface when it is inside the
+  loops, else the nearest point of the face's boundary curves; over a set,
+  the nearest face (boxes prune). A B-spline face starts its inversion at
+  the nearest of its inside samples, and a loop point whose start ends off
+  the surface (across a closed B-spline's seam) starts again from the
+  full sample grid.
+- **Creases.** Edges between two faces of the set whose outward normals
+  differ by more than 30° (`attach::SHARP_DEG`) at any of 7 points are
+  chained between corners. Each chain is a feature curve of exact edges
+  (`FeatureCurve::exact`: segment i is edge i), so nodes slide along the
+  exact CAD edge and a straight block edge with both ends on it follows it
+  (report: `follows: cad_edge`; a straight edge on a face is projected,
+  `cad_surface`).
+- **In the grid.** The exact faces stand in for the triangles of an STL
+  surface (`mesh_core::block::ExactSurface` behind `TriSurface`), so TFI,
+  the variational smoother's sliding, the crease handling and the check
+  work unchanged. The mesh report gives `surface_deviation` of kind `step`
+  (`from_exact_faces`).
+- **Refusals.** An unknown body, a face outside the named bodies and a
+  face whose loops cannot be classified (a loop that does not close, loops
+  wrapping both directions) are refused with what the file has.
+
+Results (fixtures written by `test-fixtures/block-bench/make_step_cases.py`):
+
+| Case | Grid | max non-ortho ° | wall nodes off the exact faces | time |
+|---|---|---:|---:|---:|
+| elbow, analytic cylinders and torus | TFI / variational | 28.3 / 13.6 | 0 (analytic) | 15.1 s |
+| elbow on `elbow.step` (mm, seamless faces) | TFI / variational | 28.3 / 13.6 | 1e-16 m | 16.0 s |
+| barrel chamber on `barrel_chamber.step` (6 faces, 12 sharp edges) | TFI / variational | 28.6 / 13.1 | 9e-15 m | 3.6 s |
+
+The elbow's TFI grid is the analytic one node for node (1e-12 m). In the
+barrel chamber 124 nodes slide along the sharp edges (two of them circular
+arcs where the roof meets the end walls) and the 8 box corners hold.
+On the heat exchanger every face holds exactly one side of each of its
+edges (a point just across the edge's middle, on the surface).
+
 ## Next steps
 
-2. **Block surfaces of kind `step`.** A `surfaces` entry
-   `{"kind": "step", "file": ..., "bodies": [...], "faces": [...]}` puts
-   block faces on CAD faces. A node goes to the closest **trimmed** face:
-   the face's loops are classified in its surface's parameter space,
-   periodic where the surface is. CAD edges become exact curve entities,
-   as STL creases did in part 3. TFI projects onto the faces, straight
-   block edges follow the CAD edge through their ends, and `block.check`
-   and the mesh report give the deviation per surface. A `step.inspect`
-   tool lists bodies, faces (id, name, kind, area) and edges, so an
-   engineer can pick them.
+2. Block surfaces of kind `step`: built, see above.
 3. **Keep or relax edges** (maintainer card, 2026-12-06: automatic
    proposal, engineer confirms). Every CAD edge and STL crease gets a class
    from its dihedral angle and length:

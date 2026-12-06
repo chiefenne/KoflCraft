@@ -55,13 +55,16 @@ pub struct EdgeReport {
     pub follows: Option<EdgeFollows>,
 }
 
-/// How a straight block edge whose boundary faces all lie on one STL
-/// surface is put on it (B2 part 3, BS-07): along the feature curve both
-/// its vertices lie on (a crease), else projected onto the smooth surface.
+/// How a straight block edge whose boundary faces all lie on one STL or
+/// STEP surface is put on it (B2 part 3, BS-07): along the feature curve
+/// both its vertices lie on (a crease; on STEP a chain of sharp CAD
+/// edges), else projected onto the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeFollows {
     FeatureCurve,
     Surface,
+    CadEdge,
+    CadSurface,
 }
 
 /// Samples per curve segment of the path an edge's nodes are spaced on.
@@ -269,7 +272,13 @@ impl Builder<'_> {
                         .into_iter()
                         .map(|p| curve.closest(p).map_or(p, |q| q.point))
                         .collect();
-                    (pts, length, Some(EdgeFollows::FeatureCurve))
+                    let exact = self.meshes[along.unwrap_or(0)].is_exact();
+                    let how = if exact {
+                        EdgeFollows::CadEdge
+                    } else {
+                        EdgeFollows::FeatureCurve
+                    };
+                    (pts, length, Some(how))
                 }
                 None => {
                     let s = fractions(law, n, ev.length())?;
@@ -281,7 +290,11 @@ impl Builder<'_> {
                                 *p = q;
                             }
                         }
-                        follows = Some(EdgeFollows::Surface);
+                        follows = Some(if self.meshes[m].is_exact() {
+                            EdgeFollows::CadSurface
+                        } else {
+                            EdgeFollows::Surface
+                        });
                     }
                     (pts, ev.length(), follows)
                 }
@@ -623,11 +636,15 @@ fn edges_on_meshes(t: &BlockTopology) -> HashMap<(usize, usize), usize> {
         .collect()
 }
 
-/// The smooth triangle surfaces of a topology's meshes (STL patches).
+/// The smooth triangle surfaces of a topology's meshes (STL patches), or
+/// their exact geometry (STEP faces).
 pub fn mesh_surfaces(t: &BlockTopology) -> Vec<TriSurface> {
     t.meshes
         .iter()
-        .map(|m| smooth_triangles(m.vertices.clone(), m.triangles.clone(), SHARP_DEG))
+        .map(|m| match &m.exact {
+            Some(e) => TriSurface::from_exact(e.clone()),
+            None => smooth_triangles(m.vertices.clone(), m.triangles.clone(), SHARP_DEG),
+        })
         .collect()
 }
 

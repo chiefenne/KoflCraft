@@ -480,7 +480,19 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
         // MESH_VERTEX_TOLERANCE of their bounding box diagonal
         let mesh = match spec.surface {
             Surface::Mesh { index } => match (t.meshes.get(index), meshes.get(index)) {
-                (Some(m), Some(tri)) if !m.triangles.is_empty() => Some((m, tri)),
+                (Some(m), Some(tri)) if !m.triangles.is_empty() || m.exact.is_some() => {
+                    Some((m, tri))
+                }
+                (Some(m), _) if m.cad.is_some() => {
+                    issues.push(issue(
+                        "surface",
+                        format!(
+                            "surface {}: the faces of {} were not read",
+                            spec.name, m.file
+                        ),
+                    ));
+                    continue;
+                }
                 (Some(m), _) => {
                     issues.push(issue(
                         "surface",

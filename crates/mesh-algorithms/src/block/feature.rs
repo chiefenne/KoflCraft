@@ -35,7 +35,9 @@
 //! unstructured meshes*), built clean room (LIC-03).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use mesh_core::block::{ExactChain, ExactCurve};
 use mesh_core::geometry::Vec3;
 
 use super::attach::unit;
@@ -46,11 +48,15 @@ const SAMPLES: usize = 8;
 /// Newton steps of a closest point on one segment at most.
 const NEWTON_STEPS: usize = 12;
 
-/// A smooth curve through points: cubic segments between them.
+/// A smooth curve through points: cubic segments between them; or a chain
+/// of exact CAD edges, one segment each.
 #[derive(Clone, Debug)]
 pub struct FeatureCurve {
     /// The Bézier control points of each segment.
     segments: Vec<[Vec3; 4]>,
+    /// The exact edges, each with `true` where the curve runs it from the
+    /// start of its domain; empty for a curve through points.
+    exact: Vec<(Arc<dyn ExactCurve>, bool)>,
     /// The box of each segment's control points.
     boxes: Vec<(Vec3, Vec3)>,
     pub closed: bool,
@@ -163,9 +169,75 @@ impl FeatureCurve {
         }
         Some(Self {
             segments,
+            exact: Vec::new(),
             boxes,
             closed,
         })
+    }
+
+    /// The curve of a chain of exact edges (CAD edges of a STEP model):
+    /// its segment i is edge i, parameter u ∈ [i, i + 1] mapped linearly
+    /// onto the edge's domain in the chain's direction.
+    pub fn exact(chain: ExactChain) -> Option<Self> {
+        let (edges, closed) = chain;
+        if edges.is_empty() {
+            return None;
+        }
+        let mut boxes = Vec::with_capacity(edges.len());
+        for (c, _) in &edges {
+            let (a, b) = c.domain();
+            let first = c.eval(a).0;
+            let (mut lo, mut hi) = (first, first);
+            for k in 1..=32 {
+                let q = c.eval(a + (b - a) * k as f64 / 32.0).0;
+                lo = vmin(lo, q);
+                hi = vmax(hi, q);
+            }
+            // the bulge of the curve between the samples
+            let pad = 0.05 * (hi - lo).length();
+            let pad = Vec3::new(pad, pad, pad);
+            boxes.push((lo - pad, hi + pad));
+        }
+        Some(Self {
+            segments: Vec::new(),
+            exact: edges,
+            boxes,
+            closed,
+        })
+    }
+
+    /// The point and first derivative (by the local parameter) of segment
+    /// `i` at local parameter t ∈ [0, 1].
+    fn segment_eval(&self, i: usize, t: f64) -> (Vec3, Vec3) {
+        match self.exact.get(i) {
+            Some((c, forward)) => {
+                let (a, b) = c.domain();
+                let (x, dx) = if *forward {
+                    c.eval(a + (b - a) * t)
+                } else {
+                    c.eval(b - (b - a) * t)
+                };
+                (x, dx * if *forward { b - a } else { a - b })
+            }
+            None => {
+                let (x, d, _) = Self::eval(&self.segments[i], t);
+                (x, d)
+            }
+        }
+    }
+
+    /// The closest point of segment `i`: (local parameter, squared distance).
+    fn segment_closest(&self, i: usize, p: Vec3) -> (f64, f64) {
+        match self.exact.get(i) {
+            Some((c, forward)) => {
+                let (a, b) = c.domain();
+                let s = ((c.closest(p) - a) / (b - a)).clamp(0.0, 1.0);
+                let t = if *forward { s } else { 1.0 - s };
+                let d = (self.segment_eval(i, t).0 - p).length();
+                (t, d * d)
+            }
+            None => Self::closest_on(&self.segments[i], p),
+        }
     }
 
     fn eval(s: &[Vec3; 4], t: f64) -> (Vec3, Vec3, Vec3) {
@@ -216,20 +288,21 @@ impl FeatureCurve {
     /// The closest point of the curve to `p`.
     pub fn closest(&self, p: Vec3) -> Option<CurvePoint> {
         let mut best: Option<(usize, f64, f64)> = None;
-        for (i, s) in self.segments.iter().enumerate() {
+        for i in 0..self.segment_count() {
             let (lo, hi) = self.boxes[i];
             if best.is_some_and(|b| box_sq(p, lo, hi) >= b.2) {
                 continue;
             }
-            let (t, d) = Self::closest_on(s, p);
+            let (t, d) = self.segment_closest(i, p);
             if best.is_none_or(|b| d < b.2) {
                 best = Some((i, t, d));
             }
         }
         let (i, t, _) = best?;
-        let (point, d, _) = Self::eval(&self.segments[i], t);
-        let tangent = unit(d).or_else(|| unit(self.segments[i][3] - self.segments[i][0]))?;
-        let last = self.segments.len() - 1;
+        let (point, d) = self.segment_eval(i, t);
+        let tangent =
+            unit(d).or_else(|| unit(self.segment_eval(i, 1.0).0 - self.segment_eval(i, 0.0).0))?;
+        let last = self.segment_count() - 1;
         let at_end = !self.closed && ((i == 0 && t <= 0.0) || (i == last && t >= 1.0));
         Some(CurvePoint {
             point,
@@ -240,19 +313,23 @@ impl FeatureCurve {
 
     /// The number of cubic segments.
     pub fn segment_count(&self) -> usize {
-        self.segments.len()
+        if self.exact.is_empty() {
+            self.segments.len()
+        } else {
+            self.exact.len()
+        }
     }
 
     /// The parameter u (segment index plus the local parameter) of the
     /// closest point to `p`, and its distance.
     pub fn locate(&self, p: Vec3) -> Option<(f64, f64)> {
         let mut best: Option<(usize, f64, f64)> = None;
-        for (i, s) in self.segments.iter().enumerate() {
+        for i in 0..self.segment_count() {
             let (lo, hi) = self.boxes[i];
             if best.is_some_and(|b| box_sq(p, lo, hi) >= b.2) {
                 continue;
             }
-            let (t, d) = Self::closest_on(s, p);
+            let (t, d) = self.segment_closest(i, p);
             if best.is_none_or(|b| d < b.2) {
                 best = Some((i, t, d));
             }
@@ -263,14 +340,14 @@ impl FeatureCurve {
     /// The point at parameter `u` (wrapped on a closed curve, clamped on
     /// an open one).
     pub fn at(&self, u: f64) -> Vec3 {
-        let n = self.segments.len();
+        let n = self.segment_count();
         let u = if self.closed {
             u.rem_euclid(n as f64)
         } else {
             u.clamp(0.0, n as f64)
         };
         let i = (u.floor() as usize).min(n - 1);
-        Self::eval(&self.segments[i], u - i as f64).0
+        self.segment_eval(i, u - i as f64).0
     }
 
     /// Points along the curve from parameter `u0` to `u1`, `per_segment`
@@ -278,7 +355,7 @@ impl FeatureCurve {
     /// closed curve either way round, on an open one the way that joins
     /// them).
     pub fn path(&self, u0: f64, u1: f64, forward: bool, per_segment: usize) -> Vec<Vec3> {
-        let n = self.segments.len() as f64;
+        let n = self.segment_count() as f64;
         let span = if self.closed {
             if forward {
                 (u1 - u0).rem_euclid(n)

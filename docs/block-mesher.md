@@ -168,6 +168,43 @@ facets the faces follow.
 The elliptic grid's `wall_sliding` does not slide on STL walls (use the
 variational grid, the default).
 
+## Walls on STEP faces
+
+A block face can also lie on the exact faces of a STEP file (B2): no
+facets, no sag. The `surfaces` entry names the file, optionally bodies,
+and optionally the faces by number:
+
+```json
+{"name": "wall",
+ "shape": {"kind": "step", "file": "elbow.step", "bodies": ["elbow"], "faces": [0, 1, 2]},
+ "faces": [[0, 1, 5, 4], [1, 2, 6, 5]]}
+```
+
+- Find the numbers with `kofl call step.inspect` (input `{"file":
+  "elbow.step"}`): every body with its faces, every face with its kind
+  (plane, cylinder, cone, sphere, torus, bspline), size, a point on it and
+  its box, in metres. Without `faces` every face of the named bodies
+  counts; without `bodies` every face of the file.
+- `file` is read relative to the topology's folder; `block.set_surface`
+  writes the entry (`shape` `{"kind": "step", ...}`).
+- A node goes to the nearest point of the faces, inside their boundary
+  loops (trimmed faces). Edges between two of the faces that meet at more
+  than 30° are creases, exactly as the CAD has them (lines, circles,
+  B-splines): a straight block edge whose ends lie on one follows it
+  (report `follows: cad_edge`), the variational grid slides the nodes on
+  it along it, and corners hold. Other straight edges on the faces are put
+  on them (`cad_surface`).
+- The report's `surface_deviation` gives kind `step` and
+  `from_exact_faces` (largest and mean distance of the grid's nodes).
+- A body or face the file lacks is refused with what it has; so is a face
+  whose loops cannot be used (a loop that does not close).
+
+Example: the benchmark's elbow on `test-fixtures/block-bench/elbow.step`
+grids exactly like the elbow on its analytic cylinders and torus
+(13.6° largest non-orthogonality both, wall nodes 1e-16 m off the faces),
+and the chamber under the barrel roof of `barrel_chamber.step` goes from
+28.6° (TFI) to 13.1° with 124 nodes sliding along its sharp edges.
+
 ## Editing a topology
 
 Each edit tool reads a topology and writes a new, checked one, or refuses
@@ -184,7 +221,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.split_block` | split a block (and its chain) along an axis after `at` cells |
 | `block.split_triangle` | turn a block with a flat corner into three around a centre |
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
-| `block.set_surface` | put a patch's faces on an STL, cylinder or torus; remove a surface |
+| `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role |
 
 For example, split the core block of a pipe halfway along its axis:

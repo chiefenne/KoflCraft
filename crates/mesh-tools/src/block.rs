@@ -38,8 +38,9 @@ pub(crate) fn topology(ctx: &Context, path: &str) -> Result<TopologyFile, Diagno
     Ok(file)
 }
 
-/// Read the STL (or surface file) and patch map of every STL surface of a
-/// topology, relative to the topology file's folder (B2).
+/// Read the STL (or surface file) and patch map of every STL surface and
+/// the STEP file of every STEP surface of a topology, relative to the
+/// topology file's folder (B2).
 pub(crate) fn load_meshes(
     ctx: &Context,
     path: &str,
@@ -51,18 +52,11 @@ pub(crate) fn load_meshes(
         .unwrap_or_default();
     let mut bytes: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
     for s in &file.surfaces {
-        if let block::SurfaceShape::Stl {
-            file: stl,
-            patch_map,
-            ..
-        } = &s.shape
-        {
-            for name in std::iter::once(stl).chain(patch_map) {
-                if !bytes.contains_key(name) {
-                    let full = folder.join(name);
-                    let full = full.to_string_lossy();
-                    bytes.insert(name.clone(), ctx.read(&full)?);
-                }
+        for name in s.shape.files() {
+            if !bytes.contains_key(name) {
+                let full = folder.join(name);
+                let full = full.to_string_lossy();
+                bytes.insert(name.clone(), ctx.read(&full)?);
             }
         }
     }
@@ -80,6 +74,24 @@ pub(crate) fn template(input: Value, ctx: &Context) -> Run {
     }
     let file = block::template_with(&i.config, &texts)?;
     write_topology(ctx, &i.output, &file)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepInspectInput {
+    pub file: String,
+}
+
+/// List a STEP file's bodies and faces for `step` block surfaces.
+pub(crate) fn step_inspect(input: Value, ctx: &Context) -> Run {
+    let i: StepInspectInput = decode(input)?;
+    let bytes = ctx.read(&i.file)?;
+    let mut out =
+        block::inspect_step(&bytes).map_err(|e| Diagnostic::from(e).with_path(&i.file))?;
+    out["format"] = json!("koflcraft.step-result");
+    out["format_version"] = json!(crate::FORMAT_VERSION);
+    out["file"] = json!(i.file);
+    Ok(out)
 }
 
 pub(crate) fn check(input: Value, ctx: &Context) -> Run {
@@ -243,18 +255,15 @@ pub struct AddVertexInput {
     pub point: [f64; 3],
 }
 
-/// An STL surface's files are named relative to the topology's folder, so
-/// an edited topology with one is written into the same folder.
+/// An STL or STEP surface's files are named relative to the topology's
+/// folder, so an edited topology with one is written into the same folder.
 fn beside(topology_path: &str, output: &str, file: &TopologyFile) -> Result<(), Diagnostic> {
     let folder = |p: &str| std::path::Path::new(p).parent().map(|q| q.to_path_buf());
-    let stl = file
-        .surfaces
-        .iter()
-        .any(|s| matches!(s.shape, block::SurfaceShape::Stl { .. }));
+    let stl = file.surfaces.iter().any(|s| s.shape.is_mesh());
     if stl && folder(topology_path) != folder(output) {
         return Err(Diagnostic::new(
             "invalid_input",
-            "the topology names STL files relative to its folder; write `output` into the same folder",
+            "the topology names STL or STEP files relative to its folder; write `output` into the same folder",
         )
         .with_path(output));
     }

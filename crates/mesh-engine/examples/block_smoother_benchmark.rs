@@ -21,7 +21,8 @@ use mesh_algorithms::block::grid::{BlockGrid, boundary_faces, fine_faces};
 use mesh_algorithms::block::quality3d::measure;
 use mesh_algorithms::block::variational::wall_angles;
 use mesh_engine::block::{
-    SurfaceShape, TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall, template,
+    SurfaceFile, SurfaceShape, TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall,
+    template,
 };
 use mesh_io::handoff::PatchRole;
 use serde_json::{Value, json};
@@ -42,20 +43,44 @@ fn from_file(path: &str) -> TopologyFile {
     let full = format!("{root}{path}");
     let text = std::fs::read_to_string(&full).expect("topology file");
     let mut file: TopologyFile = serde_json::from_str(&text).expect("topology json");
-    // STL surfaces, relative to the topology's folder
+    // STL and STEP surfaces, relative to the topology's folder
     let dir = std::path::Path::new(&full).parent().expect("folder");
     let mut stls: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for s in &file.surfaces {
-        if let SurfaceShape::Stl { file: name, .. } = &s.shape {
+        for name in s.shape.files() {
             stls.insert(
                 name.clone(),
-                std::fs::read(dir.join(name)).expect("stl file"),
+                std::fs::read(dir.join(name)).expect("surface file"),
             );
         }
     }
     if !stls.is_empty() {
-        file.load_meshes(&stls).expect("stl surfaces");
+        file.load_meshes(&stls).expect("stl and step surfaces");
     }
+    file
+}
+
+/// A topology with all its surfaces replaced by one STEP surface: the
+/// faces `faces` of the STEP file `path` (B2, exact CAD faces).
+fn on_step(mut file: TopologyFile, path: &str, faces: &[usize]) -> TopologyFile {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+    let all: Vec<[usize; 4]> = file
+        .surfaces
+        .iter()
+        .flat_map(|s| s.faces.iter().copied())
+        .collect();
+    file.surfaces = vec![SurfaceFile {
+        name: "wall".into(),
+        shape: SurfaceShape::Step {
+            file: "model.step".into(),
+            bodies: Vec::new(),
+            faces: faces.to_vec(),
+        },
+        faces: all,
+    }];
+    let bytes = std::fs::read(format!("{root}{path}")).expect("step file");
+    let files: BTreeMap<String, Vec<u8>> = [("model.step".to_string(), bytes)].into();
+    file.load_meshes(&files).expect("step surface");
     file
 }
 
@@ -120,6 +145,19 @@ fn cases() -> Vec<Case> {
             ),
         },
         Case {
+            name: "elbow_step",
+            what: "the elbow on its exact STEP faces (3D)",
+            file: on_step(
+                from_template(
+                    r#"{"template": "elbow", "radius": 0.05, "bend_radius": 0.15, "angle": 90,
+                    "inlet_length": 0.15, "outlet_length": 0.15, "core_cells": 10,
+                    "radial_cells": 18, "axial_cells": 48, "wall_spacing": 0.0002}"#,
+                ),
+                "test-fixtures/block-bench/elbow.step",
+                &[0, 1, 2],
+            ),
+        },
+        Case {
             name: "tee",
             what: "round T-junction, branch r/R = 0.7 (3D)",
             file: from_file("test-fixtures/block-bench/tee.json"),
@@ -138,6 +176,11 @@ fn cases() -> Vec<Case> {
             name: "pent_roof",
             what: "chamber under an STL pent roof, bowed ridge crease (3D)",
             file: from_file("test-fixtures/block-bench/pent_roof.json"),
+        },
+        Case {
+            name: "barrel_chamber",
+            what: "chamber under a STEP barrel roof, curved sharp CAD edges (3D)",
+            file: from_file("test-fixtures/block-bench/barrel_chamber.json"),
         },
     ]
 }

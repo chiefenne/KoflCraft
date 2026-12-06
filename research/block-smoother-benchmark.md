@@ -30,6 +30,8 @@ because no template makes them.
 | `square_to_round` | **new**: square duct of side 1 into a round pipe of diameter 1, O-grid, four sections | 20 | 47,424 |
 | `cylinder_duct` | **new**: cylinder of diameter 1 between two duct walls, O-ring of four blocks inside an H-grid of eight, one span cell | 12 | 5,480 |
 | `pent_roof` | added with B2 part 3 (2026-12-06): chamber under an STL pent roof whose ridge, a crease inside the roof surface, bows 0.08 above its straight block edge; results in [block-geometry-attachment.md](block-geometry-attachment.md) section 6 | 2 | 15,360 |
+| `elbow_step` | added with STEP faces (2026-12-06): the `elbow` case with its walls on the exact faces of `elbow.step` (mm, seamless); same grid as `elbow` (13.6° variational), 16.0 s vs 15.1 s; [step-cad-surfaces.md](step-cad-surfaces.md) | 15 | 39,360 |
+| `barrel_chamber` | added with STEP faces (2026-12-06): box chamber under a STEP barrel roof, every wall on one `step` surface of six faces, curved sharp CAD edges; TFI 28.6°, variational 13.1° | 2 | 6,144 |
 
 The prism and tet pieces stand for the voids that field-based rough
 blocking (B2) will fill with template pieces before falling back to

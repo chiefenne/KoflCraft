@@ -286,9 +286,11 @@ to 1e-6.
 
 ## 7. Next
 
-- STEP faces and STEP edges as entities, on the route the maintainer picks
-  (card of 2026-12-06: exact CAD surfaces through a STEP reader, STEP
-  tessellated onto the Phong path, or STL export from CAD).
+- STEP faces and STEP edges as entities: built on the route the maintainer
+  picked (card of 2026-12-06: exact CAD surfaces), see
+  [step-cad-surfaces.md](step-cad-surfaces.md) (reader PR 153; surfaces of
+  kind `step` with trimmed faces and sharp CAD edges as creases next);
+  keep/relax edge classes (virtual topology) after that.
 - The 4-valve pent-roof head fixture on STL patches (B3 flagship).
 - Coarse-to-fine schedule and a growth term (B1 leftovers); fine faces for
   topologies with T-junctions.

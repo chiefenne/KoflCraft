@@ -4,6 +4,7 @@ pub mod cad;
 pub mod patches;
 pub mod step;
 mod stl;
+pub mod trimmed;
 
 pub use patches::FacetGeometry;
 pub use stl::{
