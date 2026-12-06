@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::block::{
-    BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, SurfaceFile, SurfaceShape,
-    TopologyFile, check,
+    BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, PatchFile, SurfaceFile,
+    SurfaceShape, TopologyFile, check,
 };
 use crate::{EngineError, ErrorCode};
 
@@ -1171,6 +1171,7 @@ pub fn set_surface(
                 name: name.to_string(),
                 shape: sh.clone(),
                 faces: Vec::new(),
+                edges: EdgeChoices::default(),
             });
             out.surfaces.len() - 1
         }
@@ -1181,6 +1182,10 @@ pub fn set_surface(
         }
     };
     if let Some(sh) = shape {
+        // edge numbers belong to the old file
+        if out.surfaces[i].shape != *sh {
+            out.surfaces[i].edges = EdgeChoices::default();
+        }
         out.surfaces[i].shape = sh.clone();
     }
     if let Some(chosen) = chosen {
@@ -1199,6 +1204,126 @@ pub fn set_surface(
     change.reference_removed = file.reference.is_some();
     out.reference = None;
     Ok((out, change))
+}
+
+/// The class an engineer gives edges of a surface (virtual topology).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeChoice {
+    /// Exact: block edges follow it, nodes slide only along it.
+    Keep,
+    /// The grid crosses it: its two faces act as one surface.
+    Relax,
+    /// Back to the automatic proposal.
+    Auto,
+}
+
+/// Keep, relax or give back to the automatic proposal the edges `edges`
+/// of the STL or STEP surface `surface` (STEP edge numbers, STL crease
+/// numbers as `block.check` lists them), or every edge between two of the
+/// STEP faces `faces` (a face group the grid treats as one surface when
+/// relaxed). The topology's surfaces must have been read. Returns the new
+/// file and, for each edge, its class before and after.
+pub fn set_edges(
+    file: &TopologyFile,
+    surface: &str,
+    choice: EdgeChoice,
+    edges: &[usize],
+    faces: &[usize],
+) -> Result<(TopologyFile, Value), EngineError> {
+    check(file)?;
+    let Some(at) = file.surfaces.iter().position(|s| s.name == surface) else {
+        let known: Vec<&str> = file
+            .surfaces
+            .iter()
+            .filter(|s| s.shape.is_mesh())
+            .map(|s| s.name.as_str())
+            .collect();
+        return Err(refused(format!(
+            "no surface `{surface}` (STL and STEP surfaces: {})",
+            known.join(", ")
+        )));
+    };
+    if !file.surfaces[at].shape.is_mesh() {
+        return Err(refused(format!(
+            "surface `{surface}` is analytic: only STL and STEP surfaces have edges to keep or relax"
+        )));
+    }
+    if edges.is_empty() && faces.is_empty() {
+        return Err(refused("give `edges` or `faces`"));
+    }
+    let t = file.topology()?;
+    let report = algo::edges::report(&t);
+    let Some(found) = report.iter().find(|r| r.name == surface) else {
+        return Err(refused(format!("surface `{surface}` was not read")));
+    };
+    let step = found.step;
+    let what = if step { "edge" } else { "crease" };
+    for id in edges {
+        if !found.edges.iter().any(|e| e.id == *id) {
+            return Err(refused(format!(
+                "surface `{surface}` has no {what} {id} between two of its faces (block.check lists them)"
+            )));
+        }
+    }
+    let mut chosen: Vec<usize> = edges.to_vec();
+    if !faces.is_empty() {
+        if !step {
+            return Err(refused(
+                "an STL surface has no faces to group: name its creases in `edges`",
+            ));
+        }
+        let inside: Vec<usize> = found
+            .edges
+            .iter()
+            .filter(|e| {
+                e.faces
+                    .is_some_and(|f| faces.contains(&f[0]) && faces.contains(&f[1]))
+            })
+            .map(|e| e.id)
+            .collect();
+        if inside.is_empty() {
+            return Err(refused(format!(
+                "no edge of surface `{surface}` lies between two of the faces {faces:?}"
+            )));
+        }
+        chosen.extend(inside);
+    }
+    chosen.sort_unstable();
+    chosen.dedup();
+    let mut out = file.clone();
+    let lists = &mut out.surfaces[at].edges;
+    lists.keep.retain(|x| !chosen.contains(x));
+    lists.relax.retain(|x| !chosen.contains(x));
+    match choice {
+        EdgeChoice::Keep => lists.keep.extend(&chosen),
+        EdgeChoice::Relax => lists.relax.extend(&chosen),
+        EdgeChoice::Auto => {}
+    }
+    lists.keep.sort_unstable();
+    lists.relax.sort_unstable();
+    let new_t = out.topology()?;
+    let after = algo::edges::report(&new_t);
+    let after = after.iter().find(|r| r.name == surface);
+    let changed: Vec<Value> = chosen
+        .iter()
+        .map(|id| {
+            let before = found.edges.iter().find(|e| e.id == *id);
+            let now = after.and_then(|a| a.edges.iter().find(|e| e.id == *id));
+            json!({
+                "id": id,
+                "before": before.map(|e| e.class.word()),
+                "after": now.map(|e| e.class.word()),
+                "auto": before.map(|e| e.auto.word()),
+                "reason": before.map(|e| e.reason.clone()),
+            })
+        })
+        .collect();
+    Ok((
+        out,
+        json!({"surface": surface, "ids_are": if step { "STEP edge numbers" } else { "crease numbers of the STL" },
+               "edges": changed}),
+    ))
 }
 
 /// The contents of a topology for `block.list`: vertices, blocks, edges

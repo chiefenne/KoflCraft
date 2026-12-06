@@ -8,6 +8,7 @@
 pub mod attach;
 pub mod counts;
 pub mod distribution;
+pub mod edges;
 pub mod feature;
 pub mod grid;
 pub mod junction;
@@ -519,6 +520,36 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
             },
             _ => None,
         };
+        // the engineer's keep and relax choices name edges the surface has
+        if let Some((m, tri)) = mesh {
+            let known: Vec<usize> = tri
+                .edge_classes()
+                .map(|c| c.iter().map(|e| e.id).collect())
+                .unwrap_or_default();
+            let what = if m.cad.is_some() { "edge" } else { "crease" };
+            for id in m.keep.iter().chain(&m.relax) {
+                if !known.contains(id) {
+                    issues.push(issue(
+                        "surface",
+                        format!(
+                            "surface {}: no {what} {id} between two of its faces (block.check lists them)",
+                            spec.name
+                        ),
+                    ));
+                }
+            }
+            for id in &m.keep {
+                if m.relax.contains(id) {
+                    issues.push(issue(
+                        "surface",
+                        format!(
+                            "surface {}: {what} {id} is both kept and relaxed",
+                            spec.name
+                        ),
+                    ));
+                }
+            }
+        }
         let tol = match mesh {
             Some((m, _)) => MESH_VERTEX_TOLERANCE * m.diagonal(),
             None => 1e-6 * spec.surface.scale(),

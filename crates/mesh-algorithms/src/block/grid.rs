@@ -106,6 +106,11 @@ pub struct BlockGrid {
     /// For each block, which of its six faces meets other blocks at a
     /// T-junction (a coarse face or a sub-face, BS-21).
     pub junction_faces: Vec<[bool; 6]>,
+    /// The interior nodes of block edges that follow a kept feature curve
+    /// (mesh index, curve index in [`TriSurface::feature_curves`], nodes):
+    /// they slide only along it, also where the edge is tangent and the
+    /// grid has no crease there (keep or relax, B2 step 3).
+    pub curve_nodes: Vec<(usize, usize, Vec<usize>)>,
 }
 
 /// Outward faces of a hexahedron in local node slots.
@@ -139,49 +144,24 @@ struct Builder<'a> {
     on_mesh: HashMap<(usize, usize), usize>,
     /// The feature curves of each mesh, found on first use.
     curves: HashMap<usize, Vec<FeatureCurve>>,
+    curve_nodes: Vec<(usize, usize, Vec<usize>)>,
 }
 
 impl Builder<'_> {
     /// The feature curve of mesh `m` that joins vertices `from` and `to`
-    /// (both within the mesh tolerance of it), and the path between them
-    /// along it: the way round whose midpoint is nearest the chord's,
-    /// within three quarters of the chord, and at most three chords long.
+    /// and the path between them along it ([`feature_path`]).
     fn feature_path(&mut self, m: usize, from: usize, to: usize) -> Option<(usize, Vec<Vec3>)> {
         let meshes = self.meshes;
         let curves = self
             .curves
             .entry(m)
             .or_insert_with(|| meshes[m].feature_curves(SHARP_DEG));
-        let (a, b) = (self.t.vertices[from], self.t.vertices[to]);
-        let tol = self.mesh_tolerance[m];
-        let chord = (b - a).length();
-        let mid = (a + b) * 0.5;
-        let mut best: Option<(usize, Vec<Vec3>, f64)> = None;
-        for (c, curve) in curves.iter().enumerate() {
-            let (Some((ua, da)), Some((ub, db))) = (curve.locate(a), curve.locate(b)) else {
-                continue;
-            };
-            if da > tol || db > tol || (ua - ub).abs() < 1e-9 {
-                continue;
-            }
-            let ways: &[bool] = if curve.closed {
-                &[true, false]
-            } else {
-                &[ub > ua]
-            };
-            for &forward in ways {
-                let path = curve.path(ua, ub, forward, PATH_SAMPLES);
-                let (len, at_half) = half_way(&path);
-                let off = (at_half - mid).length();
-                if off > 0.75 * chord || len > 3.0 * chord {
-                    continue;
-                }
-                if best.as_ref().is_none_or(|b| off < b.2) {
-                    best = Some((c, path, off));
-                }
-            }
-        }
-        best.map(|(c, path, _)| (c, path))
+        feature_path(
+            curves,
+            self.t.vertices[from],
+            self.t.vertices[to],
+            self.mesh_tolerance[m],
+        )
     }
 
     /// The interior nodes of an edge of `n` cells along a path, spaced by
@@ -264,40 +244,79 @@ impl Builder<'_> {
                 _ => None,
             };
             let feature = along.and_then(|m| self.feature_path(m, from, to));
-            let (interior, length, follows) = match feature {
-                Some((c, path)) => {
-                    let (pts, length) = self.on_path(&path, law, n)?;
-                    let curve = &self.curves[&along.unwrap_or(0)][c];
-                    let pts = pts
-                        .into_iter()
-                        .map(|p| curve.closest(p).map_or(p, |q| q.point))
+            // a curved edge (arc, spline) that lies on a kept edge keeps its
+            // own nodes, put on the kept edge, and they slide along it
+            let curved = match (&curve, self.on_mesh.get(&key).copied()) {
+                (Curve::Line, _) | (_, None) => None,
+                (_, Some(m)) => self.feature_path(m, from, to).and_then(|(c, _)| {
+                    let tol = self.mesh_tolerance[m];
+                    let kept = &self.curves[&m][c];
+                    (1..8)
+                        .all(|k| {
+                            let p = ev.at(k as f64 / 8.0);
+                            kept.closest(p)
+                                .is_some_and(|q| (q.point - p).length() <= tol)
+                        })
+                        .then_some((m, c))
+                }),
+            };
+            let on_curve = feature
+                .as_ref()
+                .map(|f| (along.unwrap_or(0), f.0))
+                .or(curved);
+            let (interior, length, follows) = match (curved, feature) {
+                (Some((m, c)), _) => {
+                    let s = fractions(law, n, ev.length())?;
+                    let kept = &self.curves[&m][c];
+                    let pts: Vec<Vec3> = s[1..n]
+                        .iter()
+                        .map(|&f| {
+                            let p = ev.at(f);
+                            kept.closest(p).map_or(p, |q| q.point)
+                        })
                         .collect();
-                    let exact = self.meshes[along.unwrap_or(0)].is_exact();
-                    let how = if exact {
+                    let how = if self.meshes[m].is_exact() {
                         EdgeFollows::CadEdge
                     } else {
                         EdgeFollows::FeatureCurve
                     };
-                    (pts, length, Some(how))
+                    (pts, ev.length(), Some(how))
                 }
-                None => {
-                    let s = fractions(law, n, ev.length())?;
-                    let mut pts: Vec<Vec3> = s[1..n].iter().map(|&f| ev.at(f)).collect();
-                    let mut follows = None;
-                    if let Some(m) = along {
-                        for p in &mut pts {
-                            if let Some((q, _)) = self.meshes[m].closest(*p) {
-                                *p = q;
-                            }
-                        }
-                        follows = Some(if self.meshes[m].is_exact() {
-                            EdgeFollows::CadSurface
+                (None, feature) => match feature {
+                    Some((c, path)) => {
+                        let (pts, length) = self.on_path(&path, law, n)?;
+                        let curve = &self.curves[&along.unwrap_or(0)][c];
+                        let pts = pts
+                            .into_iter()
+                            .map(|p| curve.closest(p).map_or(p, |q| q.point))
+                            .collect();
+                        let exact = self.meshes[along.unwrap_or(0)].is_exact();
+                        let how = if exact {
+                            EdgeFollows::CadEdge
                         } else {
-                            EdgeFollows::Surface
-                        });
+                            EdgeFollows::FeatureCurve
+                        };
+                        (pts, length, Some(how))
                     }
-                    (pts, ev.length(), follows)
-                }
+                    None => {
+                        let s = fractions(law, n, ev.length())?;
+                        let mut pts: Vec<Vec3> = s[1..n].iter().map(|&f| ev.at(f)).collect();
+                        let mut follows = None;
+                        if let Some(m) = along {
+                            for p in &mut pts {
+                                if let Some((q, _)) = self.meshes[m].closest(*p) {
+                                    *p = q;
+                                }
+                            }
+                            follows = Some(if self.meshes[m].is_exact() {
+                                EdgeFollows::CadSurface
+                            } else {
+                                EdgeFollows::Surface
+                            });
+                        }
+                        (pts, ev.length(), follows)
+                    }
+                },
             };
             let mut ids = Vec::with_capacity(n + 1);
             ids.push(from);
@@ -306,6 +325,9 @@ impl Builder<'_> {
                 self.points.push(p);
             }
             ids.push(to);
+            if let Some((m, c)) = on_curve {
+                self.curve_nodes.push((m, c, ids[1..n].to_vec()));
+            }
             let lengths: Vec<f64> = ids
                 .windows(2)
                 .map(|w| (self.points[w[1]] - self.points[w[0]]).length())
@@ -365,6 +387,46 @@ fn chord_fractions(p: &[Vec3]) -> Vec<f64> {
     s
 }
 
+/// The feature curve that joins points `a` and `b` (both within `tol` of
+/// it), and the path between them along it: the way round whose midpoint
+/// is nearest the chord's, within three quarters of the chord, and at
+/// most three chords long.
+pub fn feature_path(
+    curves: &[FeatureCurve],
+    a: Vec3,
+    b: Vec3,
+    tol: f64,
+) -> Option<(usize, Vec<Vec3>)> {
+    let chord = (b - a).length();
+    let mid = (a + b) * 0.5;
+    let mut best: Option<(usize, Vec<Vec3>, f64)> = None;
+    for (c, curve) in curves.iter().enumerate() {
+        let (Some((ua, da)), Some((ub, db))) = (curve.locate(a), curve.locate(b)) else {
+            continue;
+        };
+        if da > tol || db > tol || (ua - ub).abs() < 1e-9 {
+            continue;
+        }
+        let ways: &[bool] = if curve.closed {
+            &[true, false]
+        } else {
+            &[ub > ua]
+        };
+        for &forward in ways {
+            let path = curve.path(ua, ub, forward, PATH_SAMPLES);
+            let (len, at_half) = half_way(&path);
+            let off = (at_half - mid).length();
+            if off > 0.75 * chord || len > 3.0 * chord {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| off < b.2) {
+                best = Some((c, path, off));
+            }
+        }
+    }
+    best.map(|(c, path, _)| (c, path))
+}
+
 /// Build the grid of a topology: check, then grid edges, faces, blocks.
 pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
     let checked = check(t)?;
@@ -391,6 +453,7 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
             .collect(),
         on_mesh,
         curves: HashMap::new(),
+        curve_nodes: Vec::new(),
     };
     coarse_faces(&mut g).map_err(fail)?;
     let mut hexes = Vec::with_capacity(checked.cells);
@@ -576,6 +639,7 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
             checked.points
         )));
     }
+    let curve_nodes = std::mem::take(&mut g.curve_nodes);
     Ok(BlockGrid {
         points: g.points,
         hexes,
@@ -588,12 +652,13 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         boundary_surfaces,
         meshes,
         junction_faces,
+        curve_nodes,
     })
 }
 
 /// The edges of boundary block faces whose boundary faces all lie on one
 /// mesh surface (STL patches), with the mesh's index.
-fn edges_on_meshes(t: &BlockTopology) -> HashMap<(usize, usize), usize> {
+pub(crate) fn edges_on_meshes(t: &BlockTopology) -> HashMap<(usize, usize), usize> {
     let mut mesh_of: HashMap<[usize; 4], usize> = HashMap::new();
     for spec in &t.surfaces {
         if let Surface::Mesh { index } = spec.surface {
@@ -638,12 +703,20 @@ fn edges_on_meshes(t: &BlockTopology) -> HashMap<(usize, usize), usize> {
 
 /// The smooth triangle surfaces of a topology's meshes (STL patches), or
 /// their exact geometry (STEP faces).
+/// Every edge of them has its keep-or-relax class (`block::edges`) against
+/// the topology's block faces on it and the engineer's choices.
 pub fn mesh_surfaces(t: &BlockTopology) -> Vec<TriSurface> {
+    let cells = super::edges::mesh_cells(t);
     t.meshes
         .iter()
-        .map(|m| match &m.exact {
-            Some(e) => TriSurface::from_exact(e.clone()),
-            None => smooth_triangles(m.vertices.clone(), m.triangles.clone(), SHARP_DEG),
+        .enumerate()
+        .map(|(i, m)| {
+            let mut s = match &m.exact {
+                Some(e) => TriSurface::from_exact(e.clone()),
+                None => smooth_triangles(m.vertices.clone(), m.triangles.clone(), SHARP_DEG),
+            };
+            s.classify_edges(&cells[i], &m.keep, &m.relax);
+            s
         })
         .collect()
 }

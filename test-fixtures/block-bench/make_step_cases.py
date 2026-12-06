@@ -27,7 +27,21 @@ the box edges are straight sharp edges. In metres.
 barrel_chamber.json is the benchmark's block topology on it: two blocks,
 every wall face on one `step` surface of all six faces.
 
-Run: python3 make_step_cases.py (writes the three files beside this script).
+**split_chamber.step.** The box chamber under the barrel roof again, with
+the edges a CAD model adds that the flow does not care about (keep or
+relax, B2 step 3): the roof is two cylinder faces split at x = 1 (as
+Fusion splits cylinders), the floor two plane faces split at x = 1, and
+the edge between the floor and the side y = 0 is a 45 degree chamfer 10 mm
+high and deep (a face 14 mm wide, narrower than the grid's 62.5 mm cells).
+Faces 0 roof x < 1, 1 roof x > 1, 2 floor x < 1, 3 floor x > 1, 4
+chamfer, 5 side y = 0, 6 side y = 1, 7 end x = 0, 8 end x = 2; 21 edges:
+two split lines, the chamfer's five edges (three along it, two 14 mm
+slivers at its ends) and fourteen sharp box edges. In metres.
+
+split_chamber.json: the barrel topology on it, its bottom corners at the
+chamfer's top edge (y = 0, z = 10 mm).
+
+Run: python3 make_step_cases.py (writes the five files beside this script).
 """
 
 import json
@@ -209,6 +223,83 @@ def barrel_chamber():
     write(s, faces, "chamber", "barrel_chamber.step", "box chamber under a barrel roof", "$")
 
 
+def split_chamber():
+    s = Step()
+    L, W, h, a, c = 2.0, 1.0, 0.6, 0.15, 0.01
+    R = (0.25 * W * W + a * a) / (2 * a)
+    zc = h + a - R
+    P = {}
+    for i, x in enumerate((0.0, 1.0, 2.0)):
+        P["P%d" % i] = (x, c, 0.0)  # floor meets chamfer
+        P["D%d" % i] = (x, W, 0.0)  # floor meets side y = 1
+        P["E%d" % i] = (x, 0.0, h)  # eaves y = 0
+        P["H%d" % i] = (x, W, h)  # eaves y = 1
+    for i in (0, 2):
+        P["Q%d" % i] = (float(i), 0.0, c)  # chamfer meets side
+    v = {k: s.vertex(p) for k, p in sorted(P.items())}
+    edges = {}
+
+    def line(x, y):
+        edges[(x, y)] = s.line_edge(P[x], P[y], v[x], v[y])
+
+    def arc(x, y, at):
+        # from y = 0 to y = 1, counter-clockwise about -x (as the barrel)
+        edges[(x, y)] = s.arc_edge(
+            s.placement((at, 0.5 * W, zc), (-1, 0, 0), (0, 0, 1)), R, v[x], v[y]
+        )
+
+    for x, y in [("P0", "P1"), ("P1", "P2"), ("D0", "D1"), ("D1", "D2"), ("E0", "E1"),
+                 ("E1", "E2"), ("H0", "H1"), ("H1", "H2"), ("P1", "D1"), ("Q0", "Q2"),
+                 ("P0", "Q0"), ("Q0", "E0"), ("H0", "D0"), ("D0", "P0"),
+                 ("P2", "Q2"), ("Q2", "E2"), ("H2", "D2"), ("D2", "P2")]:
+        line(x, y)
+    arc("E0", "H0", 0.0)
+    arc("E1", "H1", 1.0)
+    arc("E2", "H2", 2.0)
+
+    def loop(names):
+        """A face bound through the vertices `names` in order (closed)."""
+        out = []
+        for x, y in zip(names, names[1:] + names[:1]):
+            if (x, y) in edges:
+                out.append((edges[(x, y)], True))
+            else:
+                out.append((edges[(y, x)], False))
+        return s.loop(out)
+
+    def plane(origin, normal, ref):
+        return s.add("PLANE('',%s);" % s.placement(origin, normal, ref))
+
+    def roof():
+        return s.add(
+            "CYLINDRICAL_SURFACE('',%s,%s);"
+            % (s.placement((0, 0.5 * W, zc), (1, 0, 0), (0, 0, 1)), num(R))
+        )
+
+    k = 0.5 ** 0.5
+    # every loop counter-clockwise seen from outside (the face's normal)
+    faces = [
+        s.face("roof_a", [loop(["E0", "E1", "H1", "H0"])], roof()),
+        s.face("roof_b", [loop(["E1", "E2", "H2", "H1"])], roof()),
+        s.face("floor_a", [loop(["P0", "D0", "D1", "P1"])],
+               plane((0, 0, 0), (0, 0, -1), (1, 0, 0))),
+        s.face("floor_b", [loop(["P1", "D1", "D2", "P2"])],
+               plane((0, 0, 0), (0, 0, -1), (1, 0, 0))),
+        s.face("chamfer", [loop(["Q2", "Q0", "P0", "P1", "P2"])],
+               plane((0, 0, c), (0, -k, -k), (1, 0, 0))),
+        s.face("side_y0", [loop(["Q0", "Q2", "E2", "E1", "E0"])],
+               plane((0, 0, 0), (0, -1, 0), (1, 0, 0))),
+        s.face("side_y1", [loop(["D2", "D1", "D0", "H0", "H1", "H2"])],
+               plane((0, W, 0), (0, 1, 0), (1, 0, 0))),
+        s.face("end_x0", [loop(["P0", "Q0", "E0", "H0", "D0"])],
+               plane((0, 0, 0), (-1, 0, 0), (0, 1, 0))),
+        s.face("end_x2", [loop(["P2", "D2", "H2", "E2", "Q2"])],
+               plane((L, 0, 0), (1, 0, 0), (0, 1, 0))),
+    ]
+    write(s, faces, "chamber", "split_chamber.step",
+          "box chamber under a split barrel roof with a narrow chamfer", "$")
+
+
 def write(s, faces, name, file_name, description, prefix):
     shell = s.add("CLOSED_SHELL('',(%s));" % ",".join(faces))
     solid = s.add("MANIFOLD_SOLID_BREP('%s',%s);" % (name, shell))
@@ -286,7 +377,23 @@ def barrel_topology():
         f.write("\n")
 
 
+def split_topology():
+    """split_chamber.json: the barrel topology on split_chamber.step, its
+    bottom corners on the chamfer's top edge (y = 0, z = 10 mm)."""
+    with open(os.path.join(HERE, "barrel_chamber.json")) as f:
+        topology = json.load(f)
+    for p in topology["vertices"]:
+        if p[1] == 0 and p[2] == 0:
+            p[2] = 0.01
+    topology["surfaces"][0]["shape"]["file"] = "split_chamber.step"
+    with open(os.path.join(HERE, "split_chamber.json"), "w") as f:
+        json.dump(topology, f, indent=1)
+        f.write("\n")
+
+
 if __name__ == "__main__":
     elbow()
     barrel_chamber()
     barrel_topology()
+    split_chamber()
+    split_topology()

@@ -23,10 +23,12 @@
 //! extreme point.
 //!
 //! **A face set** is the faces a `surfaces` entry names; its closest point
-//! is that of the nearest face (boxes prune the search), and its creases
-//! are the edges between two of its faces that meet at more than a sharp
-//! angle, chained between corners like the creases of an STL
-//! (`block::feature` in `mesh-algorithms`).
+//! is that of the nearest face (boxes prune the search). Its edges are
+//! those between two of its faces, each with the angle the faces meet at,
+//! its length and the widths of its faces, from which `block::edges` in
+//! `mesh-algorithms` decides whether the grid keeps it exact or crosses it
+//! (virtual topology). Kept edges are chained between corners like the
+//! creases of an STL (`block::feature`).
 //!
 //! Written from the cited paper, the STEP schema (ISO 10303-42) and
 //! textbook geometry (clean room, LIC-03).
@@ -34,7 +36,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mesh_core::block::{ExactChain, ExactCurve, ExactSurface};
+use mesh_core::block::{CadEdge, EdgeChain, ExactCurve, ExactSurface};
 use mesh_core::geometry::Vec3;
 
 use crate::cad::{CadSurface, NurbsCurve};
@@ -466,6 +468,91 @@ impl TrimmedFace {
         self.max = self.max + pad;
     }
 
+    /// The width of the face, 2 × area / perimeter: the width of a strip
+    /// (a narrow chamfer or fillet), the radius of a disc. The area is
+    /// the loops' area in the parameter plane (Green's theorem, written for
+    /// loops that wrap: ∮ −v du along a wrapping u) times the mean area
+    /// element |S_u × S_v| at the loop points and samples; the perimeter is
+    /// the length of the boundary curves. A face whose loops were not used
+    /// counts as wide (its box diagonal).
+    pub fn width(&self) -> f64 {
+        let diagonal = (self.max - self.min).length();
+        if !self.trimmed || self.loops.is_empty() {
+            return diagonal;
+        }
+        let wrap_u = self
+            .loops
+            .iter()
+            .any(|l| (l[l.len() - 1][0] - l[0][0]).abs() > 1e-9);
+        let mut area_uv = 0.0;
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for l in &self.loops {
+            for w in l.windows(2) {
+                area_uv += if wrap_u {
+                    -0.5 * (w[0][1] + w[1][1]) * (w[1][0] - w[0][0])
+                } else {
+                    0.5 * (w[0][0] + w[1][0]) * (w[1][1] - w[0][1])
+                };
+            }
+            for q in l {
+                for i in 0..2 {
+                    lo[i] = lo[i].min(q[i]);
+                    hi[i] = hi[i].max(q[i]);
+                }
+            }
+        }
+        let h: [f64; 2] = std::array::from_fn(|i| 1e-6 * (hi[i] - lo[i]).max(1e-12));
+        // unwrapped loop parameters run past a periodic B-spline's domain:
+        // put them back into it
+        let element = |u: f64, v: f64| -> Option<f64> {
+            if let CadSurface::Nurbs(n) = &self.surface {
+                let ((u0, u1), (v0, v1)) = n.domain();
+                let back = |x: f64, a: f64, b: f64, per: Option<f64>| match per {
+                    Some(p) if p > 0.0 => a + (x - a).rem_euclid(p),
+                    _ => x.clamp(a, b),
+                };
+                let u = back(u, u0, u1, self.periods[0]);
+                let v = back(v, v0, v1, self.periods[1]);
+                let [_, du, dv, ..] = n.eval(u, v);
+                return Some(du.cross(dv).length());
+            }
+            let p = self.surface.at(u, v)?.0;
+            let su = self.surface.at(u + h[0], v)?.0 - p;
+            let sv = self.surface.at(u, v + h[1])?.0 - p;
+            Some(su.cross(sv).length() / (h[0] * h[1]))
+        };
+        let (mut sum, mut count) = (0.0, 0usize);
+        let points = self
+            .loops
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.samples.iter().map(|s| s.0));
+        for [u, v] in points {
+            if let Some(e) = element(u, v).filter(|e| e.is_finite()) {
+                sum += e;
+                count += 1;
+            }
+        }
+        let perimeter: f64 = self
+            .boundary
+            .iter()
+            .map(|c| {
+                let (a, b) = c.domain();
+                (0..64)
+                    .map(|k| {
+                        let t = |k: usize| a + (b - a) * k as f64 / 64.0;
+                        (c.point(t(k + 1)) - c.point(t(k))).length()
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        if count == 0 || perimeter <= 0.0 {
+            return diagonal;
+        }
+        2.0 * area_uv.abs() * (sum / count as f64) / perimeter
+    }
+
     /// A point inside the face (on its surface), if its loops hold one of
     /// the samples.
     pub fn inside_point(&self) -> Option<Vec3> {
@@ -520,9 +607,11 @@ pub struct FaceSet {
     pub faces: Vec<TrimmedFace>,
     /// The file's numbers of the faces.
     pub numbers: Vec<usize>,
-    /// Edges bounding two faces of the set: the curve and the two faces
-    /// (positions in `faces`).
-    inner_edges: Vec<(Arc<NurbsCurve>, [usize; 2])>,
+    /// Edges bounding two faces of the set: the file's number, the curve
+    /// and the two faces (positions in `faces`).
+    inner_edges: Vec<(usize, Arc<NurbsCurve>, [usize; 2])>,
+    /// The width of each face, 2 × area / perimeter.
+    widths: Vec<f64>,
     /// Why some faces' loops were not used (face number, reason).
     pub warnings: Vec<(usize, String)>,
 }
@@ -534,6 +623,7 @@ impl FaceSet {
             faces: Vec::new(),
             numbers: Vec::new(),
             inner_edges: Vec::new(),
+            widths: Vec::new(),
             warnings: Vec::new(),
         };
         let mut position = HashMap::new();
@@ -574,10 +664,11 @@ impl FaceSet {
                     .collect();
                 if let [a, b] = on[..] {
                     out.inner_edges
-                        .push((Arc::new(brep.edges[e].curve.clone()), [a, b]));
+                        .push((e, Arc::new(brep.edges[e].curve.clone()), [a, b]));
                 }
             }
         }
+        out.widths = out.faces.iter().map(TrimmedFace::width).collect();
         out
     }
 
@@ -618,10 +709,28 @@ impl FaceSet {
         out
     }
 
+    /// Whether faces `f` and `g` (positions) lie on one surface: points
+    /// of each lie on the other's untrimmed surface (a cylinder split in
+    /// two halves, a plane split by a line).
+    fn same_surface(&self, f: usize, g: usize) -> bool {
+        let on = |a: &TrimmedFace, b: &TrimmedFace| {
+            let size = (b.max - b.min).length().max(f64::MIN_POSITIVE);
+            let pts: Vec<Vec3> = b.samples.iter().step_by(7).map(|s| s.1).take(12).collect();
+            !pts.is_empty()
+                && pts.iter().all(|&p| {
+                    a.surface
+                        .locate(p, None)
+                        .is_some_and(|(q, ..)| (q - p).length() <= 1e-7 * size)
+                })
+        };
+        let (a, b) = (&self.faces[f], &self.faces[g]);
+        a.surface.kind() == b.surface.kind() && on(a, b) && on(b, a)
+    }
+
     /// The largest angle between the two faces' outward normals along an
     /// inner edge (degrees), from points along it.
     fn dihedral(&self, e: usize) -> f64 {
-        let (c, [f, g]) = &self.inner_edges[e];
+        let (_, c, [f, g]) = &self.inner_edges[e];
         let (a, b) = c.domain();
         let mut worst: f64 = 0.0;
         for k in 1..8 {
@@ -643,17 +752,47 @@ impl ExactSurface for FaceSet {
         self.closest_point(p).map(|f| (f.point, f.normal))
     }
 
-    fn creases(&self, sharp_deg: f64) -> Vec<ExactChain> {
-        let sharp: Vec<usize> = (0..self.inner_edges.len())
-            .filter(|&e| self.dihedral(e) > sharp_deg)
+    fn edges(&self) -> Vec<CadEdge> {
+        (0..self.inner_edges.len())
+            .map(|e| {
+                let (id, c, [f, g]) = &self.inner_edges[e];
+                let (a, b) = c.domain();
+                let pts: Vec<Vec3> = (0..=64)
+                    .map(|k| c.point(a + (b - a) * k as f64 / 64.0))
+                    .collect();
+                let length = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                CadEdge {
+                    id: *id,
+                    faces: [self.numbers[*f], self.numbers[*g]],
+                    angle_deg: self.dihedral(e),
+                    length,
+                    same_surface: self.same_surface(*f, *g),
+                    widths: [self.widths[*f], self.widths[*g]],
+                    ends: [pts[0], pts[64]],
+                    mid: pts[32],
+                }
+            })
+            .collect()
+    }
+
+    fn curve(&self, id: usize) -> Option<Arc<dyn ExactCurve>> {
+        self.inner_edges
+            .iter()
+            .find(|e| e.0 == id)
+            .map(|e| e.1.clone() as Arc<dyn ExactCurve>)
+    }
+
+    fn chains(&self, ids: &[usize]) -> Vec<EdgeChain> {
+        let chosen: Vec<usize> = (0..self.inner_edges.len())
+            .filter(|&e| ids.contains(&self.inner_edges[e].0))
             .collect();
         // vertices: curve ends merged within a small fraction of the edges
         let ends = |e: usize| {
-            let c = &self.inner_edges[e].0;
+            let c = &self.inner_edges[e].1;
             let (a, b) = c.domain();
             [c.point(a), c.point(b)]
         };
-        let scale = sharp
+        let scale = chosen
             .iter()
             .map(|&e| {
                 let [p, q] = ends(e);
@@ -669,7 +808,7 @@ impl ExactSurface for FaceSet {
             vertices.push(p);
             vertices.len() - 1
         };
-        let edge_ends: Vec<[usize; 2]> = sharp.iter().map(|&e| ends(e).map(&mut vertex)).collect();
+        let edge_ends: Vec<[usize; 2]> = chosen.iter().map(|&e| ends(e).map(&mut vertex)).collect();
         let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
         for (k, ev) in edge_ends.iter().enumerate() {
             for &v in ev {
@@ -677,7 +816,7 @@ impl ExactSurface for FaceSet {
             }
         }
         let through = |v: usize| at.get(&v).is_some_and(|l| l.len() == 2);
-        let mut used = vec![false; sharp.len()];
+        let mut used = vec![false; chosen.len()];
         let mut chains = Vec::new();
         // open chains start at a vertex that is not a pass-through; closed
         // ones are what is left
@@ -689,20 +828,17 @@ impl ExactSurface for FaceSet {
                 }
             }
         }
-        starts.extend((0..sharp.len()).map(|k| (k, 0)));
+        starts.extend((0..chosen.len()).map(|k| (k, 0)));
         for (k0, side0) in starts {
             if used[k0] {
                 continue;
             }
-            let mut chain: Vec<(Arc<dyn ExactCurve>, bool)> = Vec::new();
+            let mut chain: Vec<(usize, bool)> = Vec::new();
             let (mut k, mut forward) = (k0, side0 == 0);
             let first = edge_ends[k0][side0];
             let closed = loop {
                 used[k] = true;
-                chain.push((
-                    self.inner_edges[sharp[k]].0.clone() as Arc<dyn ExactCurve>,
-                    forward,
-                ));
+                chain.push((self.inner_edges[chosen[k]].0, forward));
                 let end = edge_ends[k][usize::from(forward)];
                 if end == first {
                     break true;
@@ -753,6 +889,17 @@ mod tests {
             0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
         ];
         NurbsCurve::new(2, points, weights, knots).unwrap()
+    }
+
+    /// The chains of the edges sharper than `deg`.
+    fn sharp_chains(set: &FaceSet, deg: f64) -> Vec<mesh_core::block::ExactChain> {
+        let ids: Vec<usize> = set
+            .edges()
+            .iter()
+            .filter(|e| e.angle_deg > deg)
+            .map(|e| e.id)
+            .collect();
+        set.curve_chains(&ids)
     }
 
     fn line(a: Vec3, b: Vec3) -> NurbsCurve {
@@ -1000,7 +1147,7 @@ mod tests {
         assert_eq!(brep.faces.len(), 5);
         let set = FaceSet::new(&brep, &[0, 1, 2]);
         assert!(set.warnings.is_empty(), "{:?}", set.warnings);
-        let creases = set.creases(30.0);
+        let creases = sharp_chains(&set, 30.0);
         assert!(creases.is_empty(), "the seams are smooth");
         // the pipe's axis point nearest to p and its direction
         let axis = |p: Vec3| -> (Vec3, Vec3) {
@@ -1066,7 +1213,7 @@ mod tests {
         assert_eq!(brep.faces.len(), 6);
         let set = FaceSet::new(&brep, &[0, 1, 2, 3, 4, 5]);
         assert!(set.warnings.is_empty(), "{:?}", set.warnings);
-        let creases = set.creases(30.0);
+        let creases = sharp_chains(&set, 30.0);
         assert_eq!(creases.len(), 12);
         assert!(creases.iter().all(|c| c.0.len() == 1 && !c.1));
         let (h, a) = (0.6, 0.15);
@@ -1122,5 +1269,73 @@ mod tests {
                 best.1
             );
         }
+    }
+
+    /// Invariant: the edges of a face set carry what their keep-or-relax
+    /// class is decided from. In the split chamber the roof's split line
+    /// (two cylinder faces) and the floor's (two planes) meet at 0° on one
+    /// surface; the chamfer is a face 10 mm × √2 wide (2 × area /
+    /// perimeter of a 14.14 mm × 2 m strip, 14.04 mm) with 45° edges along
+    /// it and two 14 mm edges at its ends; the box edges meet at 90°. The
+    /// elbow's seams meet at 0° but on a cylinder and a torus, not one
+    /// surface, and its cylinder legs are as wide as they are long (150
+    /// mm). A width from the parameter area without the metric, or a
+    /// same-surface test that only compares kinds, would call the elbow's
+    /// seams split lines or miss the narrow chamfer.
+    #[test]
+    fn edges_carry_angles_lengths_widths_and_split_lines() {
+        let read = |name: &str| {
+            let path = format!(
+                "{}/../../test-fixtures/block-bench/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            crate::step::read_step(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let brep = read("split_chamber.step");
+        let all: Vec<usize> = (0..brep.faces.len()).collect();
+        let set = FaceSet::new(&brep, &all);
+        assert!(set.warnings.is_empty(), "{:?}", set.warnings);
+        let edges = set.edges();
+        assert_eq!(edges.len(), 21);
+        let between = |f: usize, g: usize| {
+            edges
+                .iter()
+                .find(|e| e.faces == [f, g] || e.faces == [g, f])
+                .unwrap_or_else(|| panic!("no edge {f}-{g}"))
+        };
+        for (f, g) in [(0, 1), (2, 3)] {
+            let e = between(f, g);
+            assert!(e.angle_deg < 1e-6 && e.same_surface, "{e:?}");
+        }
+        let chamfer_width =
+            2.0 * (0.01 * 2f64.sqrt() * 2.0) / (2.0 * 2.0 + 2.0 * 0.01 * 2f64.sqrt());
+        for (f, g, angle, length) in [
+            (2, 4, 45.0, 1.0),
+            (4, 5, 45.0, 2.0),
+            (4, 7, 90.0, 0.01 * 2f64.sqrt()),
+        ] {
+            let e = between(f, g);
+            assert!((e.angle_deg - angle).abs() < 1e-6, "{e:?}");
+            assert!((e.length - length).abs() < 1e-6 * length.max(1.0), "{e:?}");
+            assert!(!e.same_surface);
+            let w = e.widths[usize::from(e.faces[1] == 4)];
+            assert!(
+                (w - chamfer_width).abs() < 1e-3 * chamfer_width,
+                "{w} {chamfer_width}"
+            );
+        }
+        assert!((between(5, 7).angle_deg - 90.0).abs() < 1e-6);
+        let brep = read("elbow.step");
+        let set = FaceSet::new(&brep, &[0, 1, 2]);
+        let edges = set.edges();
+        assert_eq!(edges.len(), 2);
+        for e in &edges {
+            assert!(e.angle_deg < 1e-6 && !e.same_surface, "{e:?}");
+        }
+        assert!(
+            (set.faces[0].width() - 0.15).abs() < 1e-3,
+            "{}",
+            set.faces[0].width()
+        );
     }
 }

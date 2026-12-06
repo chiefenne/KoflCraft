@@ -608,7 +608,7 @@ tests = [
   "crates/mesh-geometry/src/cad.rs::analytic_feet_are_normal_projections",
 ]
 commands = ["cargo test --release -p mesh-geometry --lib -- step:: cad:: --nocapture"]
-gaps = "Reached from kofl through block surfaces of kind step (feature block-step-faces); keep/relax classification of edges is step 3 (maintainer card 2026-12-06); no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
+gaps = "Reached from kofl through block surfaces of kind step (feature block-step-faces); keep/relax classification of edges is feature block-edge-keep-relax; no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
 
 [[feature]]
 id = "block-step-faces"
@@ -627,7 +627,23 @@ tests = [
   "crates/mesh-engine/src/block.rs::step_creases_follow_the_barrel_roof",
 ]
 commands = ["python3 tools/checks/block_step.py", "BENCH_METHODS=tfi,variational cargo run --release -p mesh-engine --example block_smoother_benchmark -- barrel_chamber"]
-gaps = "Keep/relax classification of edges (virtual topology) is step 3; a face whose loops wrap both periodic directions (a full torus) is refused; poles and apexes keep the previous angle (no special loop handling at a pole); the blocking itself is by hand (no automatic topology on STEP yet, B3/B4); the heat exchanger has no block topology yet; NURBS point inversion clamps at a closed B-spline's seam (restarted from samples for loop points only)"
+gaps = "Keep/relax classification of edges (virtual topology) is feature block-edge-keep-relax; a face whose loops wrap both periodic directions (a full torus) is refused; poles and apexes keep the previous angle (no special loop handling at a pole); the blocking itself is by hand (no automatic topology on STEP yet, B3/B4); the heat exchanger has no block topology yet; NURBS point inversion clamps at a closed B-spline's seam (restarted from samples for loop points only)"
+
+[[feature]]
+id = "block-edge-keep-relax"
+title = "Keep or relax edges of STL and STEP block surfaces (virtual topology, B2 step 3 of block grids on CAD): automatic class with reason in block.check, block.set_edges to confirm or flip"
+requirements = ["BS-07", "STP-07", "BS-09"]
+grade = "partial"
+how = "Every edge between two faces of a STEP surface (and every crease of an STL surface) gets keep or relax from its angle and size (mesh_algorithms::block::edges): seams, split lines (both faces on one surface), tangent edges and edges up to 30 degrees are relaxed; sharper ones are kept unless their chain of sharp edges is shorter than the grid's cell there (sliver) or one of their faces is narrower than it (2 x area / perimeter: Green's theorem in the parameter plane times the mean area element); the cell is the spacing of the nearest block face on the surface. The engineer's keep/relax lists in the surface entry override (block.set_edges by edge numbers or by face group, auto to undo; unknown ids and both-lists are refused by the check). Kept edges are the feature curves: straight block edges with both ends on one follow it, arcs and splines lying on it keep their nodes on it, and their nodes slide only along it in the variational grid (BlockGrid::curve_nodes, also on tangent kept edges); relaxed edges are crossed. block.check lists every edge with class, reason, angle, length, faces, cell and the share block edges run along, with warnings for kept edges without block edges; the mesh report adds grid_faces (quad-centre distance overall and beside each relaxed edge). Split chamber (STEP: split roof and floor, 10 mm chamfer): 14 kept, 7 relaxed (2 split lines, 3 narrow face, 2 sliver), 2 warnings; keeping the chamfer's top edge moves 31 nodes from held to sliding (held 39 -> 8), faces 5 mm off across the relaxed chamfer; elbow seams kept by the engineer hold their 40 ring nodes on the circles to 1e-12 m (research/step-cad-surfaces.md)"
+tests = [
+  "crates/mesh-geometry/src/trimmed.rs::edges_carry_angles_lengths_widths_and_split_lines",
+  "crates/mesh-algorithms/src/block/edges.rs::rules_give_each_kind_of_edge_its_class",
+  "crates/mesh-algorithms/src/block/edges.rs::the_engineer_overrides_and_the_nearest_cell_counts",
+  "crates/mesh-engine/src/block.rs::split_chamber_edges_have_classes_reasons_and_warnings",
+  "crates/mesh-engine/src/block.rs::kept_and_relaxed_edges_change_the_grid",
+]
+commands = ["python3 tools/checks/block_edges.py"]
+gaps = "A relaxed sliver between two kept edges is not collapsed: a block corner at one end of it leaves the kept edge at its other end without a block edge (warned, not fixed); grid crease nodes on no kept edge stay where TFI put them instead of sliding; STL creases have no faces, so no narrow-face rule and no face groups there; no deviation limit refuses a relaxed edge (the report gives the cost); no viewer shows the classes yet (JSON only)"
 
 [[feature]]
 id = "block-mb1e-edit-tools"
