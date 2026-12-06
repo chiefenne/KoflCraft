@@ -1,6 +1,8 @@
 //! Import and validation of triangulated volume boundaries.
 
+pub mod cad;
 pub mod patches;
+pub mod step;
 mod stl;
 
 pub use patches::FacetGeometry;

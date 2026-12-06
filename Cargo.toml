@@ -28,6 +28,7 @@ serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 blake3 = "=1.8.7"
 sha2 = "=0.11.1"
 toml = "=1.2.1"
+step-io = "=0.4.0"
 
 [dependencies]
 mesh-core.workspace = true
