@@ -187,6 +187,8 @@ pub struct SweepMesh {
     /// Interior section nodes no root search within reach could put on
     /// their level set (left where the section template put them).
     pub unlifted: usize,
+    /// Axial cell length the stations were spaced at.
+    pub axial: f64,
 }
 
 /// A station candidate: wall loop, normal, centroid, area, flatness.
@@ -1597,6 +1599,7 @@ pub fn fill(
         volume,
         region_volume,
         unlifted,
+        axial,
     })
 }
 
@@ -1940,6 +1943,31 @@ impl SweepMesh {
     /// The nodes of station `k`: `points[k * per..(k + 1) * per]`.
     pub fn per_station(&self) -> usize {
         self.layout().count()
+    }
+
+    /// Largest distance from `stl` of the midpoint of a wall edge around a
+    /// section (between two wall nodes of one station): the chord sag of
+    /// the section polygon against the wall. Edges along the sweep are left
+    /// out; their sag is the axial spacing's, not the section's.
+    pub fn wall_sag(&self, stl: &ClosestSet) -> f64 {
+        let per = self.per_station();
+        let mut sag: f64 = 0.0;
+        for (q, side, _) in &self.boundary {
+            if *side != Side::Wall {
+                continue;
+            }
+            for k in 0..4 {
+                let (a, b) = (q[k], q[(k + 1) % 4]);
+                if a / per != b / per {
+                    continue;
+                }
+                let mid = (self.points[a] + self.points[b]) * 0.5;
+                if let Some((_, d)) = stl.closest(mid) {
+                    sag = sag.max(d);
+                }
+            }
+        }
+        sag
     }
 
     /// Prepare the cut at `end` (0 start, 1 end) for the polyhedral region

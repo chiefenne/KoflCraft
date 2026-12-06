@@ -560,6 +560,16 @@ fn manifold_box_takes_the_sizes_of_the_settings() {
             "{first}"
         );
     }
+    // the sections keep to the polyhedral wall's deviation: 16 around
+    // sag 0.48 mm on the 50 mm pipes and left 0.57 % of the domain
+    // unmeshed (acceptance, 2026-12-06)
+    let dev = w.advanced.max_wall_deviation.unwrap();
+    for sweep in f.report["sweeps"].as_array().unwrap() {
+        assert!(num(&sweep["max_wall_sag"]) <= dev, "{sweep}");
+        assert_eq!(sweep["section"]["cells_around_requested"], 16, "{sweep}");
+    }
+    let shares = &f.report["shares"];
+    assert!(num(&shares["not_meshed"]) < 5e-3, "{shares}");
     let v = &f.report["validity"];
     assert_eq!(v["inverted_faces"], 0, "{v}");
     assert!(num(&f.report["shares"]["polyhedral_cells"]) > 0.7);
