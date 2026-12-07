@@ -90,10 +90,14 @@ fn profile() -> Value {
 }
 
 fn mesh(name: &str, zones: Value) -> (bool, Value, std::path::PathBuf) {
+    mesh_stl(name, zones, tank_stl())
+}
+
+fn mesh_stl(name: &str, zones: Value, stl: String) -> (bool, Value, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("kofl-zones-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("tank.stl"), tank_stl()).unwrap();
+    std::fs::write(dir.join("tank.stl"), stl).unwrap();
     let settings = json!({
         "zones": zones,
         "advanced": {"max_relative_geometry_error": 0.01},
@@ -211,4 +215,129 @@ fn an_open_end_needs_a_patch_edge() {
     assert!(!ok);
     let message = result["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("split the boundary patch"), "{result:#}");
+}
+
+/// Shaft radius, the shaft's lower end and the top of the rotor zone in the
+/// tank with a shaft.
+const RS: f64 = 0.01;
+const ZS: f64 = 0.09;
+const ZT: f64 = 0.12;
+
+/// A cylinder tank with a shaft on the axis from z = ZS up through the
+/// liquid level: `vessel_wall`, `shaft_wall` (its side up to ZT and its end),
+/// `shaft_upper_wall` (its side above ZT) and the level `surface_symmetry`
+/// (an annulus round the shaft).
+fn shaft_tank_stl() -> String {
+    let n = 96;
+    let ring = |r: f64, z: f64| -> Vec<[f64; 3]> {
+        (0..n)
+            .map(|k| {
+                let a = TAU * k as f64 / n as f64;
+                [r * a.cos(), r * a.sin(), z]
+            })
+            .collect()
+    };
+    let band = |out: &mut Vec<[[f64; 3]; 3]>, a: &[[f64; 3]], b: &[[f64; 3]], flip: bool| {
+        for k in 0..n {
+            let k1 = (k + 1) % n;
+            for t in [[a[k], a[k1], b[k1]], [a[k], b[k1], b[k]]] {
+                out.push(if flip { [t[0], t[2], t[1]] } else { t });
+            }
+        }
+    };
+    let (mut vessel, mut shaft, mut upper, mut level) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for j in 0..12 {
+        let (lo, hi) = (
+            ring(R, H * j as f64 / 12.0),
+            ring(R, H * (j + 1) as f64 / 12.0),
+        );
+        band(&mut vessel, &lo, &hi, false);
+    }
+    let bottom: Vec<Vec<[f64; 3]>> = (1..=8).map(|i| ring(R * i as f64 / 8.0, 0.0)).collect();
+    for k in 0..n {
+        vessel.push([[0.0, 0.0, 0.0], bottom[0][(k + 1) % n], bottom[0][k]]);
+    }
+    for i in 0..7 {
+        band(&mut vessel, &bottom[i], &bottom[i + 1], false);
+    }
+    // the shaft's end faces +z (out of the fluid, into the shaft)
+    let end = ring(RS, ZS);
+    for k in 0..n {
+        shaft.push([[0.0, 0.0, ZS], end[k], end[(k + 1) % n]]);
+    }
+    // its side faces the axis; the rings include z = ZT, the patch edge
+    let zs: Vec<f64> = [ZS, 0.5 * (ZS + ZT), ZT]
+        .into_iter()
+        .chain((1..=8).map(|i| ZT + (H - ZT) * i as f64 / 8.0))
+        .collect();
+    for w in zs.windows(2) {
+        let out = if w[1] <= ZT + 1e-12 {
+            &mut shaft
+        } else {
+            &mut upper
+        };
+        band(out, &ring(RS, w[0]), &ring(RS, w[1]), true);
+    }
+    let rings: Vec<Vec<[f64; 3]>> = (0..=7)
+        .map(|i| ring(RS + (R - RS) * i as f64 / 7.0, H))
+        .collect();
+    for i in 0..7 {
+        band(&mut level, &rings[i], &rings[i + 1], true);
+    }
+    let mut s = String::new();
+    for (name, tris) in [
+        ("vessel_wall", &vessel),
+        ("shaft_wall", &shaft),
+        ("shaft_upper_wall", &upper),
+        ("surface_symmetry", &level),
+    ] {
+        s += &format!("solid {name}\n");
+        for t in tris {
+            s += "facet normal 0 0 0\n outer loop\n";
+            for p in t {
+                s += &format!("  vertex {:.9e} {:.9e} {:.9e}\n", p[0], p[1], p[2]);
+            }
+            s += " endloop\nendfacet\n";
+        }
+        s += &format!("endsolid {name}\n");
+    }
+    s
+}
+
+/// Invariant: a rotor profile closed on the axis whose top is crossed by a
+/// shaft is meshed with the interface stopped at the shaft, where the STL
+/// splits the shaft wall (the profile end moves out to that patch edge):
+/// two zones, a welded interface of equal sides, the rotor volume of the
+/// profile less the shaft in it. Without the move the interface disc runs
+/// through the solid shaft and the build fails; no other test has a wall
+/// crossing the interface.
+#[test]
+fn a_shaft_through_the_top_of_the_rotor() {
+    let (ok, result, dir) = mesh_stl(
+        "shaft",
+        json!({"rotors": [{"name": "rotor", "origin": [0, 0, 0], "axis": [0, 0, 1],
+                           "profile": [[0.0, 0.06], [0.07, 0.06], [0.07, ZT], [0.0, ZT]]}]}),
+        shaft_tank_stl(),
+    );
+    assert!(ok, "{result:#}");
+    let report = read(dir.join("out/report.json"));
+    let evidence = read(dir.join("out/mesh-evidence.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let i = &report["zones"]["interface"];
+    assert!(
+        i["relative_area_difference"].as_f64().unwrap() < 1e-9,
+        "{i}"
+    );
+    let s = &evidence["summary"];
+    assert_eq!(s["inverted_faces"], 0, "{s}");
+    assert_eq!(s["tangled_cells"], 0, "{s}");
+    let zones = s["zones"].as_array().unwrap();
+    let rotor = zones[1]["volume"].as_f64().unwrap();
+    let pi = std::f64::consts::PI;
+    let exact = pi * 0.07 * 0.07 * 0.06 - pi * RS * RS * (ZT - ZS);
+    assert!(
+        (rotor / exact - 1.0).abs() < 0.03,
+        "rotor {rotor} vs {exact}"
+    );
 }

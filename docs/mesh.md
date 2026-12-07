@@ -151,7 +151,7 @@ a sliding mesh. The rotor is a region of revolution: a meridian profile of
 "zones": {
   "rotors": [{ "name": "rotor", "origin": [0, 0, 0], "axis": [0, 0, 1],
                "profile": [[0, 0.0613], [0.06, 0.0613], [0.06, 0.1053],
-                           [0.012, 0.1053], [0.012, 0.25]],
+                           [0, 0.1053]],
                "size": 0.002 }],
   "stator": "stator",
   "interface": "internal"
@@ -180,10 +180,13 @@ a curved surface, so it is small but not zero (about 1e-3 on average); this
 is what FoehnCraft's MRF003 warning measures.
 
 An end of the profile that is not on the axis has to meet the boundary along
-a patch edge: the interface takes the wall's points there. A stirred tank
-whose rotor column reaches the liquid surface therefore splits the surface
-patch at the column's radius (`surface_symmetry` and
-`surface_rotor_symmetry` in the [stirred tank](applications.md#stirred-tank)).
+a patch edge: the interface takes the wall's points there. An end on the
+axis whose last piece is crossed by a wall, a shaft through the top of the
+rotor zone, moves out to where the piece meets a patch edge round the axis
+(the outermost one), so the interface stops at the shaft: the STL splits
+the shaft there, as the [stirred tank](applications.md#stirred-tank) does
+(`shaft_wall` and `shaft_upper_wall`). Without that edge the interface runs
+into the solid and the build fails.
 Zones need the median-dual core and refuse `layers.yield_on` and the layers
 of openings (`layers.openings.count` 0 when the model has inlets or outlets).
 The Gmsh viewer file (`--gmsh`) still has one volume group.

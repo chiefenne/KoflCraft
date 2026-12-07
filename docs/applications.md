@@ -20,7 +20,7 @@ cloud machine.
 | A1 | [Shell side of a shell-and-tube heat exchanger](#heat-exchanger) | polyhedral duct, from a STEP file | 179,946, 78 s |
 | A2 | [A seven-tube furnace](#furnace-7) | polyhedral duct, FoehnCraft's gallery 259 | 223,340, 80 s |
 | A3 | [A three-element airfoil](#airfoil) | block-structured hexahedra | 3,432, < 1 s |
-| A4 | [A stirred tank with a rotor zone](#stirred-tank) | polyhedral duct with rotor and stator zones | 264,991, 220 s |
+| A4 | [A stirred tank with a rotor zone](#stirred-tank) | polyhedral duct with rotor and stator zones | 221,294, 221 s |
 
 ---
 
@@ -135,7 +135,7 @@ before and after the optimiser).
 <a id="stirred-tank"></a>
 ## A4. A stirred tank with a rotor zone
 
-<img src="figures/applications/app_stirred_tank.jpg" alt="Left: a stirred tank cut through its axis, the stator cells light blue, the rotor zone orange: a disc round the four-blade impeller and a thin column round the shaft up to the liquid surface; the two baffles in the cut plane dark grey. Right: the same mesh cut at the impeller plane, seen from above: the orange rotor disc with the four blades and the hub, the light blue stator with the four flat baffles at the wall." width="800" height="400">
+<img src="figures/applications/app_stirred_tank.jpg" alt="Left: a stirred tank cut through its axis, the stator cells light blue, the rotor zone orange: a disc round the four-blade impeller, the shaft leaving it through its top into the stator; the two baffles in the cut plane dark grey. Right: the same mesh cut at the impeller plane, seen from above: the orange rotor disc with the four blades and the hub, the light blue stator with the four flat baffles at the wall." width="800" height="400">
 
 The 12 L tank of Lugo-Hinojosa et al. (2025), *Chem. Eng. Process.
 Process Intensif.* 216, 110466
@@ -143,11 +143,14 @@ Process Intensif.* 216, 110466
 CC BY 4.0): a flat-bottom vessel T = H = 0.25 m, four flat baffles T/10
 wide, and a four-blade 45° pitched-blade turbine of D = 83.3 mm at
 C = T/3 on a shaft to the liquid surface. The rotor zone is a disc of
-radius 0.06 m round the impeller and a column of radius 0.012 m round the
-shaft up to the surface, so the interface never crosses a wall
-([`zones`](mesh.md#rotor-and-stator-zones)); the liquid surface is split at
-the column's radius into `surface_symmetry` and `surface_rotor_symmetry`
-for that. `make_tank.py` builds the geometry with Gmsh from the paper's
+radius 0.06 m from C - 22 mm to C + 22 mm round the impeller, its profile
+closed on the axis ([`zones`](mesh.md#rotor-and-stator-zones)); the shaft
+leaves it through its top. The STL splits the shaft there into
+`shaft_wall` (in the rotor) and `shaft_upper_wall` (above it, in the
+stator), and the interface stops at that patch edge. FoehnCraft found the
+earlier zone, which ran up the shaft as a 12 mm column to the liquid
+surface, unstable where the interface met the surface next to the shaft
+(its commit 1f4b905). `make_tank.py` builds the geometry with Gmsh from the paper's
 dimensions (values the paper does not give, such as the blade thickness and
 the hub, are marked ASSUMED there) and also writes the tank with 4, 8 or 12
 tubular baffles (`--baffles tubes4`); `tubes4.json` adds a size source on
@@ -166,12 +169,16 @@ kofl mesh ../../../../out/tank_flat.stl ../../../../out/tank-flat --settings fla
 python3 picture.py ../../../../out/tank-flat/foehncraft.vtkhdf ../../../../out/tank.png   # pip install pyvista
 ```
 
-Check: 65,888 STL facets; 264,991 cells, 112,079 in the rotor and 152,912
+Check: 96,794 STL facets; 221,294 cells, 71,437 in the rotor and 149,857
 in the stator, three wall layers on the walls of both zones; no inverted
-face, no tangled cell; the interface 209,646 faces a side, the two sides
-equal in area to 1.9e-12, welded into interior faces. The interface faces
-are flat pieces of a curved surface: |S·(Ω×r)| / (|S| |Ω×r|) is 6.7e-5 on
-average and 0.062 at most, the size of what FoehnCraft's MRF003 warns
-about. Volume 12.160 L against 12.174 L of the STL (-0.12 %). The whole
+face, no tangled cell; the interface 119,088 faces a side, the two sides
+equal in area to 4e-14, welded into interior faces, and within 2e-5 of the
+area of the surface of revolution. The interface faces are flat pieces of
+a curved surface: |S·(Ω×r)| / (|S| |Ω×r|) is 4.4e-5 on average and 0.010
+at most, the size of what FoehnCraft's MRF003 warns about. Rotor 0.4874 L,
+the disc less hub, blades and shaft about 0.4867 L. Volume 12.163 L against
+12.174 L of the STL (-0.09 %). The shaft has 48 facets round it: on a
+24-gon its wall layers left the interface 0.15 % larger than the surface
+of revolution, over the 0.1 % check. The whole
 check, with the tests: `python3 tools/checks/rotor_zones.py`.
 

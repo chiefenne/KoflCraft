@@ -157,7 +157,7 @@ zone = "rotor"
 origin = [0.0, 0.0, 0.0]
 axis = [0.0, 0.0, 1.0]
 rpm = 500.0
-walls = ["impeller_wall", "shaft_wall"]
+walls = ["impeller_wall", "shaft_wall"]   # shaft_upper_wall is in the stator
 ```
 
 In `patches` mode the two sides are boundaries with role `interface`,

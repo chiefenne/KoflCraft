@@ -13,11 +13,12 @@ not give are named and marked ASSUMED there and here.
     python3 make_tank.py --baffles flat  out/tank_flat.stl
     python3 make_tank.py --baffles tubes4 out/tank_tubes4.stl
 
-Solids: impeller_wall (hub and blades), shaft_wall, vessel_wall (wall and
-bottom), baffles_wall, surface_symmetry (the liquid level) and
-surface_rotor_symmetry, the part of the liquid level inside the rotor
-column (r < R_COLUMN), so that the rotor zone's interface meets the level
-along a patch edge (docs/mesh.md, Zones). Gmsh runs here as a separate
+Solids: impeller_wall (hub and blades), shaft_wall (the shaft inside the
+rotor zone, up to its top at C + 22 mm), shaft_upper_wall (the shaft above
+it), vessel_wall (wall and bottom), baffles_wall and surface_symmetry (the
+liquid level). The shaft is split at the top of the rotor zone so that the
+zone's interface meets the shaft along a patch edge (docs/mesh.md, Rotor
+and stator zones). Gmsh runs here as a separate
 program to make a fixture; KoflCraft never links it. Lengths in m, z up
 from the bottom, the axis is z.
 """
@@ -49,7 +50,6 @@ BLADE_PHASE = 0.0
 # rotor zone (the settings' zones.rotors[0].profile must match)
 R_ZONE = 0.060
 Z0_ZONE, Z1_ZONE = C - 0.022, C + 0.022
-R_COLUMN = 0.012
 
 
 def blade(occ, angle):
@@ -91,15 +91,14 @@ def main():
     occ = gmsh.model.occ
     tank = [(3, occ.addCylinder(0, 0, 0, 0, 0, H, R))]
     hub = occ.addCylinder(0, 0, C - 0.5 * L_HUB, 0, 0, L_HUB, R_HUB)
-    shaft = occ.addCylinder(0, 0, C, 0, 0, H - C + 0.02, R_SHAFT)
+    # the shaft in two pieces, split at the zone's top: a patch edge there
+    shaft = occ.addCylinder(0, 0, C, 0, 0, Z1_ZONE - C, R_SHAFT)
+    upper = occ.addCylinder(0, 0, Z1_ZONE, 0, 0, H - Z1_ZONE + 0.02, R_SHAFT)
     blades = []
     for k in range(N_BLADES):
         blades += blade(occ, math.radians(BLADE_PHASE) + 2.0 * math.pi * k / N_BLADES)
     impeller, _ = occ.fuse([(3, hub)], blades + [(3, shaft)])
-    fluid, _ = occ.cut(tank, impeller + baffles(occ, a.baffles))
-    # the rotor column only splits the liquid level: fragment with a disc
-    disc = occ.addDisk(0, 0, H, R_COLUMN, R_COLUMN)
-    occ.fragment(fluid, [(2, disc)])
+    fluid, _ = occ.cut(tank, impeller + [(3, upper)] + baffles(occ, a.baffles))
     occ.synchronize()
     vols = gmsh.model.getEntities(3)
     if len(vols) != 1:
@@ -107,13 +106,16 @@ def main():
     v = vols[0][1]
     # sizes: the curvature of the tubes, shaft and hub, coarser elsewhere
     gmsh.option.setNumber("Mesh.MeshSizeMax", a.size)
-    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 24)
+    # 48 elements per circle: the 5 mm shaft crosses the rotor zone's top,
+    # and on a coarser polygon (24) its wall layers leave the interface
+    # 0.15 % larger than the surface of revolution (over the 0.1 % check)
+    gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 48)
     gmsh.option.setNumber("Mesh.MeshSizeMin", 0.0003)
     gmsh.model.mesh.generate(2)
     nodes, coords, _ = gmsh.model.mesh.getNodes()
     xyz = {int(t): coords[3 * i:3 * i + 3] for i, t in enumerate(nodes)}
-    groups = {n: [] for n in ("impeller_wall", "shaft_wall", "vessel_wall", "baffles_wall",
-                              "surface_symmetry", "surface_rotor_symmetry")}
+    groups = {n: [] for n in ("impeller_wall", "shaft_wall", "shaft_upper_wall", "vessel_wall",
+                              "baffles_wall", "surface_symmetry")}
     flip = {}
     for _, s in gmsh.model.getBoundary([(3, v)], oriented=False):
         s = abs(s)
@@ -124,11 +126,11 @@ def main():
         rs = [math.hypot(q[0], q[1]) for q in pts]
         zs = [q[2] for q in pts]
         if min(zs) > H - 1e-6:
-            name = "surface_rotor_symmetry" if max(rs) < 1.5 * R_COLUMN else "surface_symmetry"
+            name = "surface_symmetry"
         elif max(zs) < 1e-6 or min(rs) > R - 1e-4:
             name = "vessel_wall"
         elif max(rs) < 1.01 * R_SHAFT and min(zs) > C + 0.5 * L_HUB - 1e-6:
-            name = "shaft_wall"
+            name = "shaft_upper_wall" if min(zs) > Z1_ZONE - 1e-6 else "shaft_wall"
         elif max(rs) < 0.6 * D and max(zs) < C + 0.5 * L_HUB + 0.02:
             name = "impeller_wall"
         else:

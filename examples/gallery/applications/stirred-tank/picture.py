@@ -50,7 +50,7 @@ def main():
     a = ap.parse_args()
     b = blocks(a.mesh)
     cells = b["internal"]
-    walls = [b[n] for n in ("impeller_wall", "shaft_wall", "baffles_wall") if n in b]
+    walls = [b[n] for n in ("impeller_wall", "shaft_wall", "shaft_upper_wall", "baffles_wall") if n in b]
     p = pv.Plotter(off_screen=True, shape=(1, 2), window_size=(1800, 900), border=False)
     cmap = pv.LookupTable(ZONE_COLOURS)
     cmap.scalar_range = (0, 1)
