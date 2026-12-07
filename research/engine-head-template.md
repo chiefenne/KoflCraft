@@ -1,9 +1,9 @@
 # B3: a hand-made block template for a 4-valve engine head
 
-Status: first part (2026-12-06). The template covers the chamber, the
-spark plug pocket and the four valve stacks up to a cut in each throat.
-The ports, the mapping onto other heads and recesses that cut into the
-liner come in later steps. Plan: [block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
+Status: first part (2026-12-06), intake notches (2026-12-07). The template
+covers the chamber, the spark plug pocket, the four valve stacks up to a
+cut in each throat, and the notches the intake recesses cut into the
+liner. The ports and the mapping onto other heads come in later steps. Plan: [block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
 sections 9 and 10.
 
 ## 1. Fixture
@@ -11,16 +11,16 @@ sections 9 and 10.
 `test-fixtures/engine-head/` (README there) holds a 4-valve pent-roof head
 made from round numbers, built with the OpenCASCADE kernel of Gmsh, which
 runs only to prepare the fixture. Its parts: bore 86, roof at 20°, intake
-valves of radius 14 lifted 4 mm, exhaust valves of radius 13 lifted 3 mm,
+valves of radius 14 lifted 4 mm (at x = -19, y = ±21), exhaust valves of
+radius 13 lifted 3 mm,
 seat stacks revolved about each valve axis (recess, step, 45° seat cone,
 60° throat chamfer, throat), siamese ports with a divider, stem bosses and
 a plug pocket. It comes as STEP with named faces (76), as STL with a patch
 map, and with landmarks (axes, radii, heights) that a template maps by.
 
-The recesses stay at least 0.9 mm inside the bore. Where a recess cuts
-the liner edge (as in the reference picture), the roof strip between
-recess and liner vanishes, and the template needs a different block there
-(pocket card, recommended to drop for now).
+The recess solid reaches 2 mm below the roof plane. The intake recesses
+pass the bore, as in the reference picture, so each cuts a notch into the
+top of the liner (section 5). The exhaust recesses stay 3 mm inside.
 
 ## 2. Layout
 
@@ -94,7 +94,7 @@ gives the azimuthal deviation per valve.
   them, the largest spread of a ring's radius and axial position, and the
   largest distance of a node from its meridian plane.
 
-## 4. Results (3 mm cells, 617 blocks, 97,552 cells, 4 CPU cores)
+## 4. Results before the notches (3 mm cells, 617 blocks, 97,552 cells, 4 CPU cores)
 
 | | TFI | variational, holds only | holds and tied rings |
 |---|---:|---:|---:|
@@ -126,13 +126,100 @@ of a closed B-spline surface, and the pole test of a trimmed face's loops.
 They gave false deviations of up to 2.8 mm and pulled nodes onto seams.
 They are fixed in their own PR (#156; see docs/pitfalls.md).
 
-## 5. Next
+## 5. Notches in the liner
+
+Decision (maintainer card, 2026-12-07): block the notch exactly, as its
+own step before the ports.
+
+**Geometry.** The intake valves sit 1.5 mm further out than in part 1
+(x = -19, y = ±21). Each intake recess (radius 16) passes the bore, and
+the recess solid, which starts 2 mm below the roof plane, cuts a notch
+into the top of the liner. The notch is 0.91 mm deep at the roof and
+0.47 mm at its floor. The floor is a crescent in the plane 2 mm below the
+roof, between the liner and the recess circle. Its two tips are sharp:
+the circles cross at 16° on the floor and at 22° on the roof. The seam
+where the liner meets the recess wall runs from the floor tip up to the
+roof tip, turning 5.7° about the valve axis over its 2 mm.
+
+**Where the grid has to change.** Beside the notch, the roof strip
+between the recess rim and the liner ends in a tip. Over the notch the
+recess ring reaches the liner, and the pocket above the floor lies
+outside the bore. The floor's inner edge runs through the middle of the
+recess ring (at 15.5 mm of its 14.5 to 16 mm), so that ring cannot stay
+one round block there.
+
+**Layout** (plan view about the valve axis, `make_template.py`):
+
+- Six new spokes replace the liner split point of the valve's region:
+  the end of the roof strip before tip a (30° from it), tip a, a spoke
+  inside tip a, a spoke inside tip b, tip b, and the end of the strip
+  after it. A tip's spoke runs halfway between its floor tip and its roof
+  tip. A split point on the gap edge along y = 0 keeps both intake valves
+  at an even number of spokes (12), as the Y-split core needs.
+- Between the tips the recess ring goes straight to the liner, with no
+  transition or outer ring. The pocket stands on the floor up to the
+  recess step: two rows of blocks between the spokes inside the tips, and
+  one quad at each tip. A tip quad has three corners at the tip, on the
+  liner and on the recess wall. Its fourth corner is the pocket's middle
+  node on the inner spoke, moved 0.3 of the pocket's width away from the
+  tip, so three blocks meet there and no corner is flat.
+- In the sector from a strip end to its tip, the transition and outer
+  rings become one quad: the recess rim, the tip, the liner corner and
+  the transition node, moved 1 mm along the ring away from the tip.
+- At a tip the recess ring's node and the liner's node are the same at
+  every level. Below the floor the tip is a vertical line on the liner.
+  From the floor up to the roof the block edge follows the seam.
+- Holds: the core, the bands, the seat channel, the recess and the ring
+  below it stay held in their meridian planes, also over the notch,
+  because every notch spoke is a meridian line. Nodes over the notch
+  find no partner at their radius and height, so they form no tied ring
+  and are free in that plane. The new pocket and strip blocks are not
+  held. The exhaust valves are unchanged.
+
+**What the geometry fixes.** Three walls meet at a floor tip: the floor,
+the liner and the recess wall. Three others meet at a roof tip: the roof,
+the liner and the recess wall. The cell at such a corner has its three
+edges on the lines where those walls meet, so the geometry sets its
+scaled Jacobian: 0.11 at the floor tip and 0.10 at the roof tip. Any
+exact hexahedral grid has such a corner. The smoother cannot move it.
+
+**Results.** With 6 mm cells (an earlier version of this layout, 33,052
+cells) the descent took 3,600 steps; part 1's template needs about 500.
+With 3 mm cells (857 blocks, 144,904 cells, 4 CPU cores) the descent does
+not reach its tolerance in 4,000 steps: its gain per outer step levels off
+just above it. The check and the numbers below therefore cap it at 4,000
+steps (`mesher.block.max_iterations`); the grid is valid at that point.
+
+| | TFI | variational (4,000 steps) | part 1 (no notch) |
+|---|---|---|---|
+| min scaled Jacobian | 0.105 | 0.112 | 0.47 |
+| inverted faces | 0 | 0 | 0 |
+| worst / mean wall angle (wall lines) | 84.7° / 10.8° | 71.3° / 5.6° | 49.4° |
+| tied rings (untied) | | 2,334 (0) | |
+| ring spread, intake / exhaust | 2.4 µm / 0.3 µm | 2.4 µm / 0.29 µm | 0.3 µm |
+| off meridian plane | | 2.6e-17 m | 1e-17 m |
+| wall nodes off the faces | 0.05 mm | 0.03 µm recess, 0.08 µm liner | 4e-10 m |
+| run time | seconds | 37.8 min | 6.6 min |
+
+The lowest blocks are all pocket and strip blocks at the tips: 0.112 and
+0.132 in the pocket, 0.115 to 0.4 in the strips. Every other block
+reaches 0.37 (the intake core); the exhaust core is at 0.405 and the rest
+at 0.415 or more. The intake ring spread of 2.4 µm is the TFI's own: the
+notch spokes move the liner corners of those sectors, and the smoother
+keeps the spread where TFI put it.
+
+**Cost.** Every sector of a valve gets the same number of cells around,
+because the Y-split core joins the counts of all sectors. So 12 sectors
+give each intake valve twice the cells of 6, and the narrow tip sectors
+get thin cells. Thin cells and the fixed tip corners are why the descent
+needs about seven times more steps.
+
+## 6. Next
 
 - Ports: the Y-junction, the divider nose and the stem bosses (the plan's
   PR 2).
 - Mapping the template onto another head by patch names and landmarks
   (PR 3).
-- Recesses that cut into the liner edge.
-- A cell budget near 1 mm, and the run time of the variational grid on
-  exact faces: 6.6 min on 4 cores here, so a GPU or coarse-to-fine start
-  pays off (B6).
+- The run time of the variational grid: 38 minutes on 4 cores with the
+  notches, so a coarse-to-fine start or a GPU pays off (B6). A cell
+  budget near 1 mm waits for it.

@@ -41,9 +41,9 @@
    "name": "in1",
    "side": "intake",
    "centre": [
-    -0.0175,
     -0.019,
-    0.013281241
+    -0.021,
+    0.012735286
    ],
    "axis": [
     -0.3420201433256687,
@@ -54,16 +54,17 @@
    "recess_radius": 0.016,
    "throat_radius": 0.0115,
    "stem_radius": 0.0035,
+   "notch_depth": 0.002,
    "lift": 0.004,
-   "boss_s": 0.0322
+   "boss_s": 0.03235
   },
   {
    "name": "in2",
    "side": "intake",
    "centre": [
-    -0.0175,
-    0.019,
-    0.013281241
+    -0.019,
+    0.021,
+    0.012735286
    ],
    "axis": [
     -0.3420201433256687,
@@ -74,8 +75,9 @@
    "recess_radius": 0.016,
    "throat_radius": 0.0115,
    "stem_radius": 0.0035,
+   "notch_depth": 0.002,
    "lift": 0.004,
-   "boss_s": 0.0322
+   "boss_s": 0.03235
   },
   {
    "name": "ex1",
@@ -94,6 +96,7 @@
    "recess_radius": 0.015,
    "throat_radius": 0.0105,
    "stem_radius": 0.0035,
+   "notch_depth": 0.002,
    "lift": 0.003,
    "boss_s": 0.03155
   },
@@ -114,6 +117,7 @@
    "recess_radius": 0.015,
    "throat_radius": 0.0105,
    "stem_radius": 0.0035,
+   "notch_depth": 0.002,
    "lift": 0.003,
    "boss_s": 0.03155
   }

@@ -7,15 +7,17 @@ It builds the tests and kofl, and runs these steps:
 
 - the seam tests of the exact faces, the meridian hold and tied-ring tests
   of the smoother, and the revolution tests of mesh-engine;
-- `kofl call step.inspect` on the head's STEP file (76 named faces);
+- `kofl call step.inspect` on the head's STEP file (78 named faces);
 - `kofl call block.check` on the template;
 - `kofl mesh` of the template with TFI, then with the variational grid
-  (the default), with each valve held on its meridian planes.
+  (the default), with each valve held on its meridian planes, capped at
+  4,000 descent steps (with the intake notches the descent stalls just
+  above its stopping rule and would run to 20,000).
 
 It prints one line per step: PASS or FAIL and the numbers that matter. The
 whole output of a step is kept in target/block-head-check/NN-step.log. The
 last line says whether every step passed; the exit status is 0 only then.
-Needs Python 3 and cargo. The variational mesh takes about 7 minutes on 4
+Needs Python 3 and cargo. The variational mesh takes about 40 minutes on 4
 threads, less on more.
 """
 
@@ -32,6 +34,7 @@ WORK = REPO / "target" / "block-head-check"
 HEAD = REPO / "test-fixtures" / "engine-head"
 
 results = []
+TIP_BLOCKS = 16                 # pocket and strip blocks beside the notch tips: 8 per intake valve
 
 
 def step(name, command, judge):
@@ -71,13 +74,13 @@ def inspect(status, out, err):
     result = json.loads(out)["result"]
     faces = result["faces"]
     unnamed = [f for f in faces if not f.get("name")]
-    ok = status == 0 and len(faces) == 76 and not unnamed
+    ok = status == 0 and len(faces) == 78 and not unnamed
     return ok, f"{len(faces)} faces, {len(unnamed)} without a name"
 
 
 def check(status, out, err):
     c = json.loads(out)["result"]["check"]
-    ok = status == 0 and c["blocks"] == 617 and c["cells"] == 97552 and c["t_junctions"]["edges"] == 0
+    ok = status == 0 and c["blocks"] == 857 and c["cells"] == 144904 and c["t_junctions"]["edges"] == 0
     return ok, f"{c['blocks']} blocks, {c['cells']} cells, {c['points']} points"
 
 
@@ -96,8 +99,8 @@ def symmetry(r):
 def tfi(status, out, err):
     r = report("tfi")
     off, spread, faces = symmetry(r)
-    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.15
-          and off < 1e-12 and spread < 1e-6 and faces < 1e-4)
+    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.08
+          and off < 1e-12 and spread < 5e-6 and faces < 1e-4)
     return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f}, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces * 1e3:.3f} mm off the faces")
 
@@ -107,10 +110,15 @@ def variational(status, out, err):
     off, spread, faces = symmetry(r)
     s = r["smoothing"]
     wall = s["wall_angle_deg"]
-    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.4
-          and off < 1e-12 and spread < 1e-6 and faces < 1e-6 and s["tied_rings"] > 2000
+    # the notch tips fix one corner each near 0.11 (three walls meet
+    # there); the 16 pocket and strip blocks beside them are the lowest,
+    # every other block reaches 0.35
+    blocks = sorted(b["min_scaled_jacobian"] for b in r["blocks"])
+    rest = blocks[TIP_BLOCKS] if len(blocks) > TIP_BLOCKS else 1.0
+    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.08
+          and rest > 0.35 and off < 1e-12 and spread < 5e-6 and faces < 1e-6 and s["tied_rings"] > 2000
           and s["untied_rings"] == 0 and wall["max"] < wall["max_tfi"])
-    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f}, worst wall angle {wall['max_tfi']:.1f} -> "
+    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f} at the notch tips, {rest:.2f} elsewhere, worst wall angle {wall['max_tfi']:.1f} -> "
                 f"{wall['max']:.1f} deg, {s['tied_rings']} tied rings, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces:.1e} m off the faces")
 
@@ -119,7 +127,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 10 minutes after the build.\n")
+    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 45 minutes after the build.\n")
     test = ["cargo", "test", "--release", "--locked"]
     kofl = str(REPO / "target" / "release" / "kofl")
     template = str(HEAD / "head-template.json")
@@ -138,7 +146,11 @@ def main():
         settings.write_text(json.dumps({"format": "koflcraft.mesh-settings", "format_version": 1,
                                         "mesher": {"block": {"kind": "tfi"}}}))
         step("kofl mesh template, TFI", [kofl, "mesh", template, str(WORK / "tfi"), "--settings", str(settings)], tfi)
-        step("kofl mesh template, variational", [kofl, "mesh", template, str(WORK / "variational")], variational)
+        settings = WORK / "variational-settings.json"
+        settings.write_text(json.dumps({"format": "koflcraft.mesh-settings", "format_version": 1,
+                                        "mesher": {"block": {"kind": "variational", "max_iterations": 4000}}}))
+        step("kofl mesh template, variational", [kofl, "mesh", template, str(WORK / "variational"),
+                                                 "--settings", str(settings)], variational)
     failed = [name for name, passed, _ in results if not passed]
     print()
     if failed:
