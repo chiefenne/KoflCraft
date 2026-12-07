@@ -196,7 +196,8 @@ and optionally the faces by number:
   it along it, and corners hold. Other straight edges on the faces are put
   on them (`cad_surface`).
 - The report's `surface_deviation` gives kind `step` and
-  `from_exact_faces` (largest and mean distance of the grid's nodes).
+  `from_exact_faces` (largest and mean distance of the grid's nodes, and
+  `at`, the node farthest off).
 - A body or face the file lacks is refused with what it has; so is a face
   whose loops cannot be used (a loop that does not close).
 

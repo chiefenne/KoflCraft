@@ -1296,7 +1296,13 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
             continue;
         }
         // merge entities that meet tangentially at the node: the node
-        // stays on the first and in the plane across the seam
+        // stays on the first and in the plane across the seam. Exact faces
+        // carry outward normals, so two of them meet tangentially only
+        // where their normals agree; opposed normals are a narrow wedge (an
+        // acute edge, 29° where a stem boss leaves a port wall), whose node
+        // stays on both. Other normals may point either way.
+        let outward =
+            |e: usize| matches!(att.entities[e], Entity::Mesh(s) if att.surfaces[s].is_exact());
         let mut kept: Vec<usize> = Vec::new();
         let mut seams: Vec<Vec3> = Vec::new();
         for &e in &ents {
@@ -1305,8 +1311,14 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                 break;
             };
             let tangential = kept.iter().find(|&&k| {
-                att.distance(k, x[v])
-                    .is_some_and(|(_, nk)| nk.dot(ne).abs() >= sharp)
+                att.distance(k, x[v]).is_some_and(|(_, nk)| {
+                    let c = nk.dot(ne);
+                    if outward(k) && outward(e) {
+                        c >= sharp
+                    } else {
+                        c.abs() >= sharp
+                    }
+                })
             });
             match tangential {
                 None => kept.push(e),
@@ -1547,5 +1559,108 @@ mod tests {
             assert!(n.dot(Vec3::new(a.cos(), a.sin(), 0.0)) > 0.99);
         }
         assert!(worst < 0.1 * sag, "worst {worst:e} sag {sag:e}");
+    }
+
+    /// A plane face of exact geometry bounded by one line: the half of the
+    /// plane through `point` toward `inside`, with outward normal `normal`.
+    #[derive(Debug)]
+    struct HalfPlane {
+        point: Vec3,
+        normal: Vec3,
+        inside: Vec3,
+    }
+
+    impl mesh_core::block::ExactSurface for HalfPlane {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+            let mut q = p - self.normal * (p - self.point).dot(self.normal);
+            let past = (q - self.point).dot(self.inside);
+            if past < 0.0 {
+                q = q - self.inside * past;
+            }
+            Some((q, self.normal))
+        }
+        fn edges(&self) -> Vec<mesh_core::block::CadEdge> {
+            Vec::new()
+        }
+        fn chains(&self, _: &[usize]) -> Vec<mesh_core::block::EdgeChain> {
+            Vec::new()
+        }
+        fn curve(&self, _: usize) -> Option<std::sync::Arc<dyn mesh_core::block::ExactCurve>> {
+            None
+        }
+    }
+
+    /// Invariant: where two exact faces meet in a narrow wedge (29°, as
+    /// where a stem boss leaves a port wall), a node on both stays on both:
+    /// it gets the two faces as constraints, no seam plane, and projects
+    /// onto their edge. Their outward normals are opposed (cos 151° =
+    /// −0.87); compared without their sign they looked tangential (beyond
+    /// cos 30°), and the node kept one face and a plane across a seam that
+    /// is not there, 23 µm off the other face on the engine head.
+    #[test]
+    fn a_narrow_wedge_of_exact_faces_is_no_seam() {
+        let t = crate::block::templates::channel([1.0, 1.0, 1.0], [4, 4, 4], None).unwrap();
+        let mut g = crate::block::build(&t.topology).unwrap();
+        let wedge = 29f64.to_radians();
+        let original = g.points.clone();
+        // the inlet face x = 0 leans over the floor z = 0 by 29°
+        for p in &mut g.points {
+            p.x += p.z / wedge.tan();
+        }
+        let floor = HalfPlane {
+            point: Vec3::ZERO,
+            normal: Vec3::new(0.0, 0.0, -1.0),
+            inside: Vec3::new(1.0, 0.0, 0.0),
+        };
+        let side = HalfPlane {
+            point: Vec3::ZERO,
+            normal: Vec3::new(-wedge.sin(), 0.0, wedge.cos()),
+            inside: Vec3::new(wedge.cos(), 0.0, wedge.sin()),
+        };
+        g.surfaces = vec![Surface::Mesh { index: 0 }, Surface::Mesh { index: 1 }];
+        g.meshes = vec![
+            TriSurface::from_exact(Exact(std::sync::Arc::new(floor))),
+            TriSurface::from_exact(Exact(std::sync::Arc::new(side))),
+        ];
+        g.boundary_surfaces = g
+            .boundary
+            .iter()
+            .map(|(q, _, _)| {
+                if q.iter().all(|&v| original[v].z == 0.0) {
+                    Some(0)
+                } else if q.iter().all(|&v| original[v].x == 0.0) {
+                    Some(1)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let att = attach(
+            &g,
+            &AttachOptions {
+                curved: true,
+                ..AttachOptions::default()
+            },
+        );
+        assert_eq!(att.seam_nodes, 0);
+        let mut checked = 0;
+        for (v, &o) in original.iter().enumerate() {
+            // the edge between the faces, away from the walls at its ends
+            if o.x != 0.0 || o.z != 0.0 || o.y == 0.0 || o.y == 1.0 {
+                continue;
+            }
+            assert!(!att.fixed[v]);
+            let kinds: Vec<bool> = att.constraints[v]
+                .iter()
+                .map(|&e| matches!(att.entities[e], Entity::Mesh(_)))
+                .collect();
+            assert_eq!(kinds, [true, true], "node {v}");
+            let off = Vec3::new(0.01, 0.02, 0.004);
+            let q = att.project(v, g.points[v] + off, 0.25);
+            let on_edge = Vec3::new(0.0, q.y, 0.0);
+            assert!((q - on_edge).length() < 1e-12, "{q:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
     }
 }

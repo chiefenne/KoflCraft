@@ -1,6 +1,6 @@
 """Write the hand-made block template of the 4-valve head (B3): the
-chamber, the plug pocket and the four valve stacks up to a cut in each
-throat (the ports follow in a later step).
+chamber, the plug pocket, the four valve stacks up to a cut in each
+throat, and from there the ports to the inlet and outlet (port_blocks.py).
 
 Reads head.landmarks.json and head.step (beside this script) and writes
 head-template.json (koflcraft.block-topology 1.0, metres). Every wall face
@@ -30,10 +30,16 @@ Layout (research/engine-head-template.md):
   side, level by level, halfway between the outer rings of both sides.
 - Above the roof plane every valve has its channel (curtain, seat and
   throat between valve and seat, four meridian quads) and the recess
-  ring; the throat is cut 12 mm above the roof plane.
-- revolutions: each valve's bands, recess and channel from level 1 up hold
-  their nodes on meridian planes (the layer down to the piston does not:
-  the piston plane is not normal to the valve axis).
+  ring; the throat is cut 12 mm above the roof plane. The channel and the
+  band above the valve are split in three radial layers (stem to boss
+  radius, to halfway to the throat, to the throat), so at the cut the
+  stem collar and the port's core meet them node for node.
+- Ports (port_blocks.py): each branch a swept O-grid from the cut to the
+  trunk start, an O-grid insert round the stem collar and the boss, the
+  trunk with both D ends and the divider nose.
+- revolutions: each valve's bands, recess, channel and stem collar from
+  level 1 up hold their nodes on meridian planes (the layer down to the
+  piston does not: the piston plane is not normal to the valve axis).
 - Cell counts: every chain of opposite block edges gets its longest edge
   over --size (at least 2 cells).
 
@@ -47,9 +53,11 @@ import math
 import os
 import re
 
+import port_blocks as PB
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 MM = 1e-3
-SYMMETRIC_PARTS = ("band0", "band1", "recess", "recess ring", "channel")
+SYMMETRIC_PARTS = ("band0", "band1", "recess", "recess ring", "channel", "collar")
 MG = 0.8                        # transition ring width, mm
 RIDGE_SPLIT = 24.0              # vertex on the ridge between the plug and the liner, mm
 
@@ -114,6 +122,22 @@ def step_faces(path):
 
 # ---------------------------------------------------------------- topology
 
+HEX_FACES = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+
+def signed_volume(p):
+    """Volume of a hexahedron from its corners in the local order,
+    positive when right-handed (its faces split into triangles about their
+    centres)."""
+    vol = 0.0
+    for f in HEX_FACES:
+        q = [p[i] for i in f]
+        m = mul(add(add(q[0], q[1]), add(q[2], q[3])), 0.25)
+        for a in range(4):
+            vol += dot(q[a], cross(q[(a + 1) % 4], m)) / 6.0
+    return vol
+
+
 class Topology:
     def __init__(self):
         self.keys = {}
@@ -149,19 +173,49 @@ class Topology:
         """corners: 8 vertex keys in the local order (0,0,0) (1,0,0) (1,1,0)
         (0,1,0) then the same at k = 1. Flips i when left-handed."""
         idx = [self.i(k) for k in corners]
-        p = [self.points[i] for i in idx]
-        det = dot(cross(sub(p[1], p[0]), sub(p[3], p[0])), sub(p[4], p[0]))
-        if det < 0:
+        if signed_volume([self.points[i] for i in idx]) < 0:
             idx = [idx[1], idx[0], idx[3], idx[2], idx[5], idx[4], idx[7], idx[6]]
         self.blocks.append((idx, tag))
         return len(self.blocks) - 1
 
     def face(self, patch, keys, role="wall", surface=None):
-        f = [self.i(k) for k in keys]
-        self.patches.setdefault(patch, []).append(f)
+        self.faces_raw(patch, [self.i(k) for k in keys], role, surface)
+
+    def faces_raw(self, patch, f, role="wall", surface=None):
+        self.patches.setdefault(patch, []).append(list(f))
         self.roles[patch] = role
         if surface is not None:
-            self.surfaces.setdefault(surface, []).append(f)
+            self.surfaces.setdefault(surface, []).append(list(f))
+
+    def edge_raw(self, ia, ib, through):
+        if ia > ib:
+            ia, ib = ib, ia
+            through = list(reversed(through))
+        self.edges[(ia, ib)] = through
+
+    def compact(self):
+        """Drop the vertices no block uses (an O-grid insert leaves the
+        chain's inside behind) and the curves that are no block edge."""
+        used = sorted({i for idx, _ in self.blocks for i in idx})
+        new = {o: n for n, o in enumerate(used)}
+        self.points = [self.points[o] for o in used]
+        self.blocks = [([new[i] for i in idx], tag) for idx, tag in self.blocks]
+        self.keys = {k: new[i] for k, i in self.keys.items() if i in new}
+        pairs = set()
+        for idx, _ in self.blocks:
+            for a, b in ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                         (0, 4), (1, 5), (2, 6), (3, 7)):
+                pairs.add((min(idx[a], idx[b]), max(idx[a], idx[b])))
+        edges = {}
+        for (a, b), through in self.edges.items():
+            if a in new and b in new:
+                na, nb = new[a], new[b]
+                if (min(na, nb), max(na, nb)) in pairs:
+                    edges[(min(na, nb), max(na, nb))] = through if na < nb else list(reversed(through))
+        self.edges = edges
+        for d in (self.patches, self.surfaces):
+            for name in list(d):
+                d[name] = [[new[i] for i in f] for f in d[name]]
 
 
 # ---------------------------------------------------------------- the head
@@ -359,6 +413,9 @@ def build(lm, faces, n):
                 mid = 0.5 * (rho + plug_r)
                 t.edge(("q", a, k), ("q", b, k), [lift((m[0] * mid / rho, m[1] * mid / rho), k)])
 
+    # ---- ports: branches, stem collars, trunks
+    PB.build_ports(t, lm, s_cut)
+    t.compact()
     return t, {"D": D}
 
 
@@ -579,6 +636,24 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
         ("ch",): (rt, s_ch), ("T180",): tor(180.0), ("to",): (rt, s_cut), ("ti",): (stem, s_cut),
     }
 
+    # the channel's radial edges are split twice, so the cut has three
+    # layers like the port above it: the stem collar (stem to the boss
+    # radius), the O-grid round the boss and the port's ring. The split
+    # lines run down the channel into the valve gap (band1) and the layer
+    # below it to the piston; all on the meridian lattice (held).
+    radial = [(("r", k), ("S", k)) for k in (1, 2, 3, 4)] + \
+        [(("V3",), ("S15",)), (("T225",), ("cone",)), (("T180",), ("ch",)), (("ti",), ("to",))]
+    rb = v["boss_radius"] / MM
+    rm = 0.5 * (rb + rt)
+    cut_f = ((rb - stem) / (rt - stem), (rm - stem) / (rt - stem))
+    fr = {("ti",): cut_f, ("T180",): cut_f,
+          ("T225",): (0.5 * (cut_f[0] + 1 / 3), 0.5 * (cut_f[1] + 2 / 3))}
+    for A, B in radial:
+        fa, fb = fr.get(A, (1 / 3, 2 / 3))
+        (ra, sa), (rb_, sb) = mer[A], mer[B]
+        mer[("a",) + A] = (ra + fa * (rb_ - ra), sa + fa * (sb - sa))
+        mer[("b",) + A] = (ra + fb * (rb_ - ra), sa + fb * (sb - sa))
+
     def alias(key, target):
         t.keys[key] = t.i(target)
 
@@ -669,8 +744,12 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
     p = t.points[t.i(("v", name, ("o", 1)))]
     t.v(("v", name, ("o", 0)), [p[0], p[1], zp])
     # piston level below the rings: straight down
-    for ring_ in ("c", "r", "S", "R", "M"):
+    for ring_ in ("c", "r", "S", "R", "M", ("a", "r"), ("b", "r")):
         for j in range(nS):
+            if isinstance(ring_, tuple):
+                p = t.points[t.i(("v", name, ring_ + (1,), j))]
+                t.v(("v", name, ring_ + (0,), j), [p[0], p[1], zp])
+                continue
             if ring_ in ("R", "M") and kind[j] != "full":
                 if kind[j] == "tip":
                     alias(("v", name, (ring_, 0), j), ("q", region[j], 0))
@@ -834,8 +913,15 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
     for k0, k1 in ((0, 1), (1, 2)):
         core(k0, k1)
         ring("c", "r", k0, k1, "band0")
+    def layers(A, B):
+        return [A, ("a",) + A, ("b",) + A, B]
+
     for k0, k1 in ((0, 1), (1, 2), (2, 3), (3, 4)):
-        ring("r", "S", k0, k1, "band1")
+        lo, hi = layers(("r", k0), ("S", k0)), layers(("r", k1), ("S", k1))
+        for m in range(len(lo) - 1):
+            for j in range(nS):
+                t.block([V(lo[m], j), V(lo[m], j + 1), V(lo[m + 1], j + 1), V(lo[m + 1], j),
+                         V(hi[m], j), V(hi[m], j + 1), V(hi[m + 1], j + 1), V(hi[m + 1], j)], f"{name} band1")
         ring("S", "R", k0, k1, "recess ring", ("normal", "adj_a", "adj_b"))
         ring("R", "M", k0, k1, "transition", ("normal",))
         for j in range(nS):
@@ -864,9 +950,11 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
             (("T225",), ("cone",), ("ch",), ("T180",)),
             (("T180",), ("ch",), ("to",), ("ti",))]
     for q0, q1, q2, q3 in chan:
-        for j in range(nS):
-            t.block([V(q0, j), V(q0, j + 1), V(q1, j + 1), V(q1, j),
-                     V(q3, j), V(q3, j + 1), V(q2, j + 1), V(q2, j)], f"{name} channel")
+        lo, hi = layers(q0, q1), layers(q3, q2)
+        for m in range(len(lo) - 1):
+            for j in range(nS):
+                t.block([V(lo[m], j), V(lo[m], j + 1), V(lo[m + 1], j + 1), V(lo[m + 1], j),
+                         V(hi[m], j), V(hi[m], j + 1), V(hi[m + 1], j + 1), V(hi[m + 1], j)], f"{name} channel")
     for j in range(nS):
         if sector(j) in notch_secs:
             quad([("S", j), ("S", j + 1), ("L", j + 1), ("L", j)], 4, 15, "recess")
@@ -878,7 +966,6 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
 
     # walls
     roof_patch = "roof_" + v["side"]
-    throat_role = "inlet" if v["side"] == "intake" else "outlet"
     for k in (0, 2):
         patch = "piston" if k == 0 else f"valve_{name}"
         surf = None if k == 0 else f"valve_{name}"
@@ -893,8 +980,10 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
         jj = j + 1
         sec = sector(j)
         qj, qn = ("q", region[j]), ("q", region[jj % nS])
-        for inner, outer in (("c", "r"), ("r", "S")):
-            t.face("piston", [V((inner, 0), j), V((inner, 0), jj), V((outer, 0), jj), V((outer, 0), j)])
+        t.face("piston", [V(("c", 0), j), V(("c", 0), jj), V(("r", 0), jj), V(("r", 0), j)])
+        lo = layers(("r", 0), ("S", 0))
+        for m in range(len(lo) - 1):
+            t.face("piston", [V(lo[m], j), V(lo[m], jj), V(lo[m + 1], jj), V(lo[m + 1], j)])
         if sec == "normal":
             for inner, outer in (("S", "R"), ("R", "M")):
                 t.face("piston", [V((inner, 0), j), V((inner, 0), jj), V((outer, 0), jj), V((outer, 0), j)])
@@ -924,8 +1013,6 @@ def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
                surface=f"seat_chamfer_{name}")
         t.face(f"throat_wall_{name}", [V(("ch",), j), V(("ch",), jj), V(("to",), jj), V(("to",), j)],
                surface=f"throat_{name}")
-        t.face(f"throat_{name}", [V(("ti",), j), V(("ti",), jj), V(("to",), jj), V(("to",), j)],
-               role=throat_role)
         if sec in notch_secs:
             # recess step over the notch, the pocket's floor, its wall
             t.face(recess, [node("S", j, 15), node("S", jj, 15), node("L", jj, 15), node("L", j, 15)],
@@ -966,12 +1053,12 @@ SURFACE_FACES = {
 
 def surface_selection(surface, names):
     """STEP faces of a template surface, by patch name and kind."""
-    m = re.match(r"(valve|stem|seat_cone|seat_chamfer|throat|recess)_(\w+)$", surface)
-    if surface in ("liner", "plug", "roof_intake", "roof_exhaust"):
+    m = re.match(r"(valve|stem|seat_cone|seat_chamfer|throat|recess|boss)_(\w+)$", surface)
+    if surface in ("liner", "plug", "roof_intake", "roof_exhaust", "port_intake", "port_exhaust"):
         return [i for i, f in enumerate(names) if f[0] == surface]
     kind, v = m.group(1), m.group(2)
     side = "intake" if v.startswith("in") else "exhaust"
-    if kind in ("valve", "stem", "recess"):
+    if kind in ("valve", "stem", "recess", "boss"):
         return [i for i, f in enumerate(names) if f[0] == f"{kind}_{v}"]
     if kind == "seat_cone":
         return [i for i, f in enumerate(names) if f[0] == f"seat_{v}" and abs(f[2] - 45.0) < 1.0]
@@ -1052,8 +1139,10 @@ def write(t, lm, names, n, path, size):
     inv = {i: k for k, i in t.keys.items()}
 
     def on_piston(idx):
-        return any(isinstance(inv[i][2], tuple) and len(inv[i][2]) == 2 and inv[i][2][1] == 0
-                   for i in idx if inv[i][0] == "v")
+        def low(k):
+            return isinstance(k, tuple) and ((len(k) == 2 and k[1] == 0) or
+                                             (len(k) == 3 and k[0] in ("a", "b") and k[2] == 0))
+        return any(low(inv[i][2]) for i in idx if inv[i][0] == "v")
 
     revolutions = []
     for v in lm["valves"]:

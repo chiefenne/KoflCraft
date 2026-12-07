@@ -5,9 +5,10 @@
 
 It builds the tests and kofl, and runs these steps:
 
-- the seam tests of the exact faces, the meridian hold and tied-ring tests
-  of the smoother, and the revolution tests of mesh-engine;
-- `kofl call step.inspect` on the head's STEP file (102 named faces);
+- the tests of the exact faces (seams, the nearest face of a face set,
+  B-spline bases of any degree), the meridian hold, tied-ring and wedge
+  tests of the smoother, and the revolution tests of mesh-engine;
+- `kofl call step.inspect` on the head's STEP file (120 named faces);
 - `kofl call block.check` on the template;
 - `kofl mesh` of the template with TFI, then with the variational grid
   (the default), with each valve held on its meridian planes, capped at
@@ -74,13 +75,13 @@ def inspect(status, out, err):
     result = json.loads(out)["result"]
     faces = result["faces"]
     unnamed = [f for f in faces if not f.get("name")]
-    ok = status == 0 and len(faces) == 102 and not unnamed
+    ok = status == 0 and len(faces) == 120 and not unnamed
     return ok, f"{len(faces)} faces, {len(unnamed)} without a name"
 
 
 def check(status, out, err):
     c = json.loads(out)["result"]["check"]
-    ok = status == 0 and c["blocks"] == 857 and c["cells"] == 144904 and c["t_junctions"]["edges"] == 0
+    ok = status == 0 and c["blocks"] == 1920 and c["cells"] == 365996 and c["t_junctions"]["edges"] == 0
     return ok, f"{c['blocks']} blocks, {c['cells']} cells, {c['points']} points"
 
 
@@ -99,8 +100,11 @@ def symmetry(r):
 def tfi(status, out, err):
     r = report("tfi")
     off, spread, faces = symmetry(r)
-    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.08
-          and off < 1e-12 and spread < 5e-6 and faces < 1e-4)
+    # the lowest cells sit in the intake stem collars (0.036); TFI puts a
+    # few port wall nodes up to 0.13 mm off the faces, the smoother puts
+    # them on
+    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.03
+          and off < 1e-12 and spread < 6e-6 and faces < 2e-4)
     return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f}, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces * 1e3:.3f} mm off the faces")
 
@@ -133,8 +137,10 @@ def main():
     template = str(HEAD / "head-template.json")
     if step("build tests", test + ["--no-run", "-p", "mesh-geometry", "-p", "mesh-algorithms", "-p", "mesh-engine"], built) \
             and step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
-        step("seam tests of exact faces", test + ["-p", "mesh-geometry", "--lib", "--", "seam"], tests(3))
-        step("meridian holds and tied rings", test + ["-p", "mesh-algorithms", "--lib", "--", "meridian", "tied_rings"], tests(2))
+        step("tests of exact faces", test + ["-p", "mesh-geometry", "--lib", "--", "seam", "a_face_set_finds",
+                                              "bezier_lines"], tests(5))
+        step("meridians, tied rings, wedges", test + ["-p", "mesh-algorithms", "--lib", "--", "meridian", "tied_rings",
+                                                      "narrow_wedge"], tests(3))
         step("revolutions in topologies", test + ["-p", "mesh-engine", "--lib", "--", "revolutions"], tests(2))
         request = WORK / "inspect.json"
         request.write_text(json.dumps({"file": str(HEAD / "head.step")}))

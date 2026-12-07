@@ -192,80 +192,159 @@ fn find_span(n: usize, p: usize, u: f64, knots: &[f64]) -> usize {
     mid
 }
 
-/// The non-zero basis functions at `u` in span `i` and their derivatives
-/// up to order `d` (A2.3): `ders[k][j]` is the k-th derivative of
+/// Degrees whose basis functions are evaluated without heap memory.
+const STACK_DEGREE: usize = 15;
+
+/// The non-zero basis functions at a parameter and their first two
+/// derivatives ([`basis_ders`]): `at(k, j)` is the k-th derivative of
 /// N_{i−p+j,p}.
-fn basis_ders(i: usize, u: f64, p: usize, d: usize, knots: &[f64]) -> Vec<Vec<f64>> {
+struct Basis {
+    stride: usize,
+    values: BasisValues,
+}
+
+// the stack variant is the point: no heap memory per evaluation
+#[allow(clippy::large_enum_variant)]
+enum BasisValues {
+    Stack([f64; 3 * (STACK_DEGREE + 1)]),
+    Heap(Vec<f64>),
+}
+
+impl Basis {
+    #[inline]
+    fn at(&self, k: usize, j: usize) -> f64 {
+        match &self.values {
+            BasisValues::Stack(v) => v[k * self.stride + j],
+            BasisValues::Heap(v) => v[k * self.stride + j],
+        }
+    }
+}
+
+/// The non-zero basis functions at `u` in span `i` of degree `p` and their
+/// first two derivatives (A2.3); on the stack up to [`STACK_DEGREE`].
+fn basis_ders(i: usize, u: f64, p: usize, knots: &[f64]) -> Basis {
+    let n = p + 1;
+    if p <= STACK_DEGREE {
+        const M: usize = STACK_DEGREE + 1;
+        let mut ndu = [0.0; M * M];
+        let mut left = [0.0; M];
+        let mut right = [0.0; M];
+        let mut a = [0.0; 2 * M];
+        let mut ders = [0.0; 3 * M];
+        basis_ders_in(
+            i,
+            u,
+            p,
+            knots,
+            &mut ndu[..n * n],
+            &mut left[..n],
+            &mut right[..n],
+            &mut a[..2 * n],
+            &mut ders[..3 * n],
+        );
+        Basis {
+            stride: n,
+            values: BasisValues::Stack(ders),
+        }
+    } else {
+        let mut ndu = vec![0.0; n * n];
+        let mut left = vec![0.0; n];
+        let mut right = vec![0.0; n];
+        let mut a = vec![0.0; 2 * n];
+        let mut ders = vec![0.0; 3 * n];
+        basis_ders_in(
+            i, u, p, knots, &mut ndu, &mut left, &mut right, &mut a, &mut ders,
+        );
+        Basis {
+            stride: n,
+            values: BasisValues::Heap(ders),
+        }
+    }
+}
+
+/// [`basis_ders`] in buffers of `p + 1` columns (row-major): `ndu` p + 1
+/// rows, `a` two, `ders` three (cleared here).
+#[allow(clippy::too_many_arguments)]
+fn basis_ders_in(
+    i: usize,
+    u: f64,
+    p: usize,
+    knots: &[f64],
+    ndu: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+    a: &mut [f64],
+    ders: &mut [f64],
+) {
+    let w = p + 1;
     // derivatives above the degree vanish
-    let top = d;
-    let d = d.min(p);
-    let mut ndu = vec![vec![0.0; p + 1]; p + 1];
-    let mut left = vec![0.0; p + 1];
-    let mut right = vec![0.0; p + 1];
-    ndu[0][0] = 1.0;
+    let d = 2.min(p);
+    ders.fill(0.0);
+    ndu[0] = 1.0;
     for j in 1..=p {
         left[j] = u - knots[i + 1 - j];
         right[j] = knots[i + j] - u;
         let mut saved = 0.0;
         for r in 0..j {
-            ndu[j][r] = right[r + 1] + left[j - r];
-            let temp = if ndu[j][r] != 0.0 {
-                ndu[r][j - 1] / ndu[j][r]
+            ndu[j * w + r] = right[r + 1] + left[j - r];
+            let temp = if ndu[j * w + r] != 0.0 {
+                ndu[r * w + j - 1] / ndu[j * w + r]
             } else {
                 0.0
             };
-            ndu[r][j] = saved + right[r + 1] * temp;
+            ndu[r * w + j] = saved + right[r + 1] * temp;
             saved = left[j - r] * temp;
         }
-        ndu[j][j] = saved;
+        ndu[j * w + j] = saved;
     }
-    let mut ders = vec![vec![0.0; p + 1]; top + 1];
     for j in 0..=p {
-        ders[0][j] = ndu[j][p];
+        ders[j] = ndu[j * w + p];
     }
-    let mut a = vec![vec![0.0; p + 1]; 2];
     for r in 0..=p {
         let (mut s1, mut s2) = (0usize, 1usize);
-        a[0][0] = 1.0;
+        a[0] = 1.0;
         for k in 1..=d {
             let mut dd = 0.0;
             let rk = r as isize - k as isize;
             let pk = p as isize - k as isize;
             if r >= k {
-                let den = ndu[(pk + 1) as usize][rk as usize];
-                a[s2][0] = if den != 0.0 { a[s1][0] / den } else { 0.0 };
-                dd = a[s2][0] * ndu[rk as usize][pk as usize];
+                let den = ndu[(pk + 1) as usize * w + rk as usize];
+                a[s2 * w] = if den != 0.0 { a[s1 * w] / den } else { 0.0 };
+                dd = a[s2 * w] * ndu[rk as usize * w + pk as usize];
             }
             let j1 = if rk >= -1 { 1 } else { (-rk) as usize };
             let j2 = if (r as isize - 1) <= pk { k - 1 } else { p - r };
             for j in j1..=j2 {
                 let col = (rk + j as isize) as usize;
-                let den = ndu[(pk + 1) as usize][col];
-                a[s2][j] = if den != 0.0 {
-                    (a[s1][j] - a[s1][j - 1]) / den
+                let den = ndu[(pk + 1) as usize * w + col];
+                a[s2 * w + j] = if den != 0.0 {
+                    (a[s1 * w + j] - a[s1 * w + j - 1]) / den
                 } else {
                     0.0
                 };
-                dd += a[s2][j] * ndu[col][pk as usize];
+                dd += a[s2 * w + j] * ndu[col * w + pk as usize];
             }
             if r as isize <= pk {
-                let den = ndu[(pk + 1) as usize][r];
-                a[s2][k] = if den != 0.0 { -a[s1][k - 1] / den } else { 0.0 };
-                dd += a[s2][k] * ndu[r][pk as usize];
+                let den = ndu[(pk + 1) as usize * w + r];
+                a[s2 * w + k] = if den != 0.0 {
+                    -a[s1 * w + k - 1] / den
+                } else {
+                    0.0
+                };
+                dd += a[s2 * w + k] * ndu[r * w + pk as usize];
             }
-            ders[k][r] = dd;
+            ders[k * w + r] = dd;
             std::mem::swap(&mut s1, &mut s2);
         }
     }
-    // the derivatives carry the factors p, p(p − 1), … (A2.3)
+    // the derivatives carry the factors p, p(p − 1) (A2.3)
     let mut f = p as f64;
-    for (k, row) in ders.iter_mut().enumerate().skip(1).take(d) {
-        for v in row.iter_mut() {
+    for k in 1..=d {
+        for v in &mut ders[k * w..(k + 1) * w] {
             *v *= f;
         }
         f *= p as f64 - k as f64;
     }
-    ders
 }
 
 /// Homogeneous point (w x, w y, w z, w).
@@ -344,7 +423,7 @@ impl NurbsCurve {
         let (a, b) = self.domain();
         let u = u.clamp(a, b);
         let span = find_span(n, p, u, &self.knots);
-        let ders = basis_ders(span, u, p, 2, &self.knots);
+        let ders = basis_ders(span, u, p, &self.knots);
         let mut h = [H::default(); 3];
         for (k, hk) in h.iter_mut().enumerate() {
             for j in 0..=p {
@@ -355,7 +434,7 @@ impl NurbsCurve {
                         v: self.points[i] * w,
                         w,
                     },
-                    ders[k][j],
+                    ders.at(k, j),
                 );
             }
         }
@@ -457,6 +536,9 @@ pub struct NurbsSurface {
     pub weights: Vec<f64>,
     pub knots_u: Vec<f64>,
     pub knots_v: Vec<f64>,
+    /// Whether the surface closes in u and in v (both ends of the
+    /// parameter meet: a swept circle, a revolved profile), found once.
+    closed: [bool; 2],
 }
 
 impl NurbsSurface {
@@ -485,7 +567,10 @@ impl NurbsSurface {
             && knots_v.windows(2).all(|w| w[0] <= w[1])
             && knots_u[degree_u] < knots_u[count_u]
             && knots_v[degree_v] < knots_v[count_v];
-        ok.then_some(Self {
+        if !ok {
+            return None;
+        }
+        let mut out = Self {
             degree_u,
             degree_v,
             count_u,
@@ -494,7 +579,24 @@ impl NurbsSurface {
             weights,
             knots_u,
             knots_v,
-        })
+            closed: [false; 2],
+        };
+        let ((u0, u1), (v0, v1)) = out.domain();
+        let size = out
+            .points
+            .iter()
+            .fold(0.0f64, |m, p| m.max((*p - out.points[0]).length()))
+            .max(f64::MIN_POSITIVE);
+        let closed_u = [0.0, 0.5, 1.0].iter().all(|f| {
+            let v = v0 + (v1 - v0) * f;
+            (out.eval(u0, v)[0] - out.eval(u1, v)[0]).length() <= 1e-9 * size
+        });
+        let closed_v = [0.0, 0.5, 1.0].iter().all(|f| {
+            let u = u0 + (u1 - u0) * f;
+            (out.eval(u, v0)[0] - out.eval(u, v1)[0]).length() <= 1e-9 * size
+        });
+        out.closed = [closed_u, closed_v];
+        Some(out)
     }
 
     pub fn domain(&self) -> ((f64, f64), (f64, f64)) {
@@ -511,8 +613,8 @@ impl NurbsSurface {
         let (p, q) = (self.degree_u, self.degree_v);
         let su = find_span(self.count_u - 1, p, u, &self.knots_u);
         let sv = find_span(self.count_v - 1, q, v, &self.knots_v);
-        let nu = basis_ders(su, u, p, 2, &self.knots_u);
-        let nv = basis_ders(sv, v, q, 2, &self.knots_v);
+        let nu = basis_ders(su, u, p, &self.knots_u);
+        let nv = basis_ders(sv, v, q, &self.knots_v);
         // homogeneous derivatives (k, l) for k + l ≤ 2
         let mut h = [[H::default(); 3]; 3];
         for (k, row) in h.iter_mut().enumerate() {
@@ -528,7 +630,7 @@ impl NurbsSurface {
                                 v: self.points[idx] * w,
                                 w,
                             },
-                            nu[k][a] * nv[l][b],
+                            nu.at(k, a) * nv.at(l, b),
                         );
                     }
                 }
@@ -584,19 +686,7 @@ impl NurbsSurface {
         // A surface closed in u or v (a swept circle, a revolved profile)
         // has its seam where both ends of that parameter meet: Newton goes
         // on through the seam rather than stop at the clamp.
-        let size = self
-            .points
-            .iter()
-            .fold(0.0f64, |m, p| m.max((*p - self.points[0]).length()))
-            .max(f64::MIN_POSITIVE);
-        let closed_u = [0.0, 0.5, 1.0].iter().all(|f| {
-            let v = v0 + (v1 - v0) * f;
-            (self.eval(u0, v)[0] - self.eval(u1, v)[0]).length() <= 1e-9 * size
-        });
-        let closed_v = [0.0, 0.5, 1.0].iter().all(|f| {
-            let u = u0 + (u1 - u0) * f;
-            (self.eval(u, v0)[0] - self.eval(u, v1)[0]).length() <= 1e-9 * size
-        });
+        let [closed_u, closed_v] = self.closed;
         let step = |x: f64, lo: f64, hi: f64, closed: bool| {
             if closed && x < lo {
                 x + (hi - lo)
@@ -989,6 +1079,33 @@ mod tests {
         }
         let cp = c.closest(Vec3::new(3.0, -1.0, 0.0));
         assert!(cp.at_end && (cp.point - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-14);
+    }
+
+    /// Invariant: a Bézier curve with its control points evenly along a
+    /// line is that line at its parameter (linear precision), at degree 3
+    /// (basis functions on the stack) and at degree 17 (past
+    /// [`STACK_DEGREE`], on the heap), with the first derivative the line's
+    /// direction and the second zero. A buffer row length that is not the
+    /// degree's would mix the derivative rows.
+    #[test]
+    fn bezier_lines_are_lines_at_any_degree() {
+        let (a, b) = (Vec3::new(1.0, -2.0, 0.5), Vec3::new(4.0, 2.0, -1.5));
+        for p in [3usize, STACK_DEGREE + 2] {
+            let points: Vec<Vec3> = (0..=p)
+                .map(|k| a + (b - a) * (k as f64 / p as f64))
+                .collect();
+            let knots: Vec<f64> = (0..2 * (p + 1))
+                .map(|k| if k <= p { 0.0 } else { 1.0 })
+                .collect();
+            let c = NurbsCurve::new(p, points, vec![1.0; p + 1], knots).unwrap();
+            for k in 0..=20 {
+                let u = k as f64 / 20.0;
+                let (x, d1, d2) = c.eval(u);
+                assert!((x - (a + (b - a) * u)).length() < 1e-12, "{p} {u}");
+                assert!((d1 - (b - a)).length() < 1e-9, "{p} {u} {d1:?}");
+                assert!(d2.length() < 1e-6, "{p} {u} {d2:?}");
+            }
+        }
     }
 
     /// Invariant: the closest point of a closed curve (a full circle as four
