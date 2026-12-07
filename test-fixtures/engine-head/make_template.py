@@ -191,10 +191,27 @@ def build(lm, faces, n):
                "in1": ["S", "W", "LW", "Lin1", "LS", "PS"],
                "ex2": ["E", "LE", "Lex2", "LN", "PN", "N"],
                "ex1": ["PS", "LS", "Lex1", "LE", "E", "S"]}
+    notches = {}
     for v in lm["valves"]:
         reg = regions[v["name"]]
         k = reg.index("L" + v["name"])
-        Q["L" + v["name"]] = liner_split(v, Q[reg[k - 1]], Q[reg[k + 1]], R, roof)
+        notch = notch_of(v, R, roof)
+        if notch is None:
+            Q["L" + v["name"]] = liner_split(v, Q[reg[k - 1]], Q[reg[k + 1]], R, roof)
+        else:
+            # the recess cuts the liner: five liner corners in place of the
+            # split point (the two tips, a corner inside each tip, the middle)
+            reg[k:k + 1] = notch["corners"]
+            notches[v["name"]] = notch
+    # a notch puts four liner corners in place of one: the gap edge along
+    # y = 0 on the intake side gets a split point too, so both intake
+    # valves keep an even number of spokes (the core is a Y-split)
+    if notches:
+        if sorted(notches) != ["in1", "in2"]:
+            raise SystemExit(f"notches at {sorted(notches)}: only both intake valves are supported")
+        Q["WS"] = (-RIDGE_SPLIT, 0.0)
+        regions["in2"].insert(regions["in2"].index("W"), "WS")
+        regions["in1"].insert(regions["in1"].index("LW"), "WS")
     # depth below the roof of the shared vertices at levels 1..4
     depth = {1: 5.0, 2: 2.5, 3: 1.5, 4: 0.0}
 
@@ -308,13 +325,17 @@ def build(lm, faces, n):
 
     for a, b in (("LE", "Lex2"), ("Lex2", "LN"), ("LN", "Lin2"), ("Lin2", "LW"),
                  ("LW", "Lin1"), ("Lin1", "LS"), ("LS", "Lex1"), ("Lex1", "LE")):
+        if a not in Q or b not in Q:
+            continue                # a notched liner side: its valve draws it
         for k in range(5):
             t.edge(("q", a, k), ("q", b, k), liner_arc(a, b, k))
 
     # ---- valves
     s_cut = 12.0
+    t.notches = notches
     for v in lm["valves"]:
-        build_valve(t, v, lm, Q, regions[v["name"]], roof, s_cut)
+        build_valve(t, v, lm, Q, regions[v["name"]], roof, s_cut, notches.get(v["name"]),
+                    {"R": R, "depth": depth, "zp": zp})
 
     # ---- the diamond side that faces a valve bends toward the plug: a
     # straight side would cut the valve's outer ring (the valve ring comes
@@ -379,12 +400,106 @@ def liner_split(v, qa, qb, R, roof):
     return (R * math.cos(ang), R * math.sin(ang))
 
 
-def build_valve(t, v, lm, Q, region, roof, s_cut):
+def local(v, p):
+    """(rho, phi, s) of a point in the frame of valve v."""
+    c, a, e1, e2 = valve_frame(v)
+    d = sub(p, c)
+    s = dot(d, a)
+    return math.hypot(dot(d, e1), dot(d, e2)), math.atan2(dot(d, e2), dot(d, e1)), s
+
+
+def liner_rho(v, phi, s, R):
+    """Distance from the axis of valve v to the liner along the meridian
+    phi at height s."""
+    c, a, e1, e2 = valve_frame(v)
+    d = add(mul(e1, math.cos(phi)), mul(e2, math.sin(phi)))
+    base = add(c, mul(a, s))
+    lo, hi = 0.0, 3 * R
+    for _ in range(200):
+        m = 0.5 * (lo + hi)
+        p = add(base, mul(d, m))
+        if math.hypot(p[0], p[1]) < R:
+            lo = m
+        else:
+            hi = m
+    return lo
+
+
+def tip(v, s, R, inside, outside):
+    """Azimuth between `inside` (the liner cuts the recess circle) and
+    `outside` (it does not) where the recess circle at height s meets the
+    liner."""
+    rr = v["recess_radius"] / MM
+    for _ in range(100):
+        m = 0.5 * (inside + outside)
+        if liner_rho(v, m, s, R) < rr:
+            inside = m
+        else:
+            outside = m
+    return 0.5 * (inside + outside)
+
+
+NOTCH_INNER = 0.35              # corner inside a tip: share of the way from the floor tip to the middle
+STRIP_DEG = 30.0                # the strip of roof beside a tip ends this far (about the valve) from it
+
+
+def notch_of(v, R, roof):
+    """The notch where a recess cuts into the liner, or None. The recess
+    solid reaches `notch_depth` below the roof plane: where it passes the
+    bore, the liner has a notch with a crescent floor at that depth. Its
+    two tips at the floor and at the roof plane bound six new liner
+    corners of the valve's region, counter-clockwise about the valve: the
+    end of the roof strip before tip a (STRIP_DEG from it), tip a, a
+    corner inside it, a corner inside tip b, tip b and the end of the roof
+    strip after it."""
+    depth = v.get("notch_depth", 0.0) / MM
+    rr = v["recess_radius"] / MM
+    n = 1440
+    rho = [liner_rho(v, 2 * math.pi * i / n, 0.0, R) for i in range(n)]
+    deep = min(range(n), key=lambda i: rho[i])
+    if rho[deep] >= rr:
+        return None
+    mid = 2 * math.pi * deep / n
+    if depth <= 0.0 or liner_rho(v, mid, -depth, R) >= rr:
+        raise SystemExit(f"{v['name']}: the recess cuts the liner but its notch has no floor")
+    # the notch is one interval about its deepest azimuth: walk out to the tips
+    out_a = out_b = None
+    for i in range(1, n // 2):
+        if out_a is None and rho[(deep - i) % n] >= rr:
+            out_a = mid - 2 * math.pi * i / n
+        if out_b is None and rho[(deep + i) % n] >= rr:
+            out_b = mid + 2 * math.pi * i / n
+    a4, b4 = tip(v, 0.0, R, mid, out_a), tip(v, 0.0, R, mid, out_b)
+    a3, b3 = tip(v, -depth, R, mid, out_a), tip(v, -depth, R, mid, out_b)
+    mid = 0.5 * (a3 + b3)
+    base = "L" + v["name"]
+    names = [base + "a0", base + "a", base + "a1", base + "b1", base + "b", base + "b0"]
+    # a tip's spoke runs halfway between its tips at the floor and the roof
+    ta, tb = 0.5 * (a3 + a4), 0.5 * (b3 + b4)
+    strip = math.radians(STRIP_DEG)
+    phis = [ta - strip, ta, a3 + NOTCH_INNER * (mid - a3), b3 - NOTCH_INNER * (b3 - mid), tb, tb + strip]
+    return {"corners": names, "phi": dict(zip(names, phis)), "floor_phi": {names[1]: a3, names[-2]: b3},
+            "roof_phi": {names[1]: a4, names[-2]: b4}, "ends": [names[0], names[-1]], "s_floor": -depth}
+
+
+def build_valve(t, v, lm, Q, region, roof, s_cut, notch=None, chamber=None):
     """One valve: an O-grid about its axis whose spokes run straight (in
     the valve frame) to the corners of its region, so every ring sector
     has its own angle and no spoke is slanted; the symmetric part (core,
     rings at r, r + 0.5, the recess) has the same meridian lattice in every
-    sector."""
+    sector.
+
+    With a notch (the recess cuts into the liner): two spokes end at the
+    tips and two inside the notch. Between the tips the recess ring
+    reaches the liner (no transition and outer ring), and a pocket stands
+    on the crescent floor up to the recess step: two rows of blocks, and
+    one quad at each tip whose fourth corner (in the middle of its spoke
+    side) is the meeting point of three blocks. Beside each tip, the strip
+    of roof between recess and liner ends in one quad whose fourth corner
+    is the transition ring's node on the neighbour spoke, moved toward the
+    tip. The recess and the ring below it stay held in their meridian
+    planes (every notch spoke is a meridian line); their nodes over the
+    notch form no tied ring. The pocket and strip blocks are not held."""
     name = v["name"]
     c, a, e1, e2 = valve_frame(v)
     r = v["head_radius"] / MM
@@ -408,7 +523,8 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
     def tor(deg):
         return (tor_c[0] + rf * math.cos(math.radians(deg)), tor_c[1] + rf * math.sin(math.radians(deg)))
 
-    phis = [plan_angle(v, Q[q], roof) for q in region]
+    phis = [notch["phi"][q] if notch and q in notch["phi"] else plan_angle(v, Q[q], roof) for q in region]
+    phis = [wrap(p) for p in phis]
     for j in range(1, nS):
         while phis[j] <= phis[j - 1]:
             phis[j] += 2 * math.pi
@@ -422,6 +538,34 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
     def mid_phi(j):
         return 0.5 * (phis[j] + phis[(j + 1) % nS] + (2 * math.pi if j == nS - 1 else 0.0))
 
+    # spokes: "tip" (ends at a notch tip), "inner" (inside the notch) or
+    # "full" (the rings of a valve without a notch)
+    kind = ["full"] * nS
+    if notch:
+        names = notch["corners"][1:-1]
+        for j, q in enumerate(region):
+            if q in (names[0], names[-1]):
+                kind[j] = "tip"
+            elif q in names:
+                kind[j] = "inner"
+        if abs(s_m - notch["s_floor"]) > 1e-9:
+            raise SystemExit(f"{name}: the notch floor must lie at the top of the valve margin")
+
+    def sector(j):
+        """normal, adj_a (ends at tip a), tip_a, pocket, tip_b, adj_b."""
+        k0, k1 = kind[j], kind[(j + 1) % nS]
+        if k0 == "full" and k1 == "full":
+            return "normal"
+        if k0 == "full":
+            return "adj_a"
+        if k1 == "full":
+            return "adj_b"
+        if k0 == "tip":
+            return "tip_a"
+        if k1 == "tip":
+            return "tip_b"
+        return "pocket"
+
     rc = 0.5 * r                               # core corners
     mer = {
         ("c", 1): (rc, s_b), ("c", 2): (rc, s_f),
@@ -434,9 +578,92 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
         ("cone",): (r - 1.5, 3.5), ("T225",): tor(225.0),
         ("ch",): (rt, s_ch), ("T180",): tor(180.0), ("to",): (rt, s_cut), ("ti",): (stem, s_cut),
     }
+
+    def alias(key, target):
+        t.keys[key] = t.i(target)
+
+    def lev_s(k):
+        return {1: s_b, 2: s_f, 3: s_m, 4: 0.0}[k]
+
+    # liner corners of the notch: at the floor (level 3) and on the roof
+    # (level 4) on the corner's meridian (a tip: where the recess circle
+    # meets the liner); below the floor straight down the liner, as far
+    # below the floor as the valve's levels are
+    if notch:
+        Rb = chamber["R"]
+        for j in range(nS):
+            q = region[j]
+            if q in notch["ends"]:
+                # a strip end: a liner corner like the others, on the
+                # shared levels below the roof
+                p = P(liner_rho(v, phis[j], 0.0, Rb), phis[j], 0.0)
+                for k in range(5):
+                    t.v(("q", q, k), [p[0], p[1], zp] if k == 0 else [p[0], p[1], roof(p[0]) - chamber["depth"][k]])
+                continue
+            if kind[j] == "full":
+                continue
+            if kind[j] == "tip":
+                p4 = P(rr, notch["roof_phi"][q], 0.0)
+                p3 = P(rr, notch["floor_phi"][q], s_m)
+            else:
+                p4 = P(liner_rho(v, phis[j], 0.0, Rb), phis[j], 0.0)
+                p3 = P(liner_rho(v, phis[j], s_m, Rb), phis[j], s_m)
+            for p in (p3, p4):
+                if abs(math.hypot(p[0], p[1]) - Rb) > 1e-6:
+                    raise SystemExit(f"{name}: notch corner {q} is off the liner")
+            t.v(("q", q, 4), p4)
+            t.v(("q", q, 3), p3)
+            for k in (1, 2):
+                t.v(("q", q, k), [p3[0], p3[1], p3[2] - (s_m - lev_s(k)) / a[2]])
+            t.v(("q", q, 0), [p3[0], p3[1], zp])
+
+    # the transition ring's node on the spoke beside a tip moves away from
+    # it (MG * 1.25 along the ring), so the strip of roof ends in a quad
+    # with a corner there, not a flat one
+    def m_phi(j):
+        if notch and kind[j] == "full":
+            if kind[(j + 1) % nS] == "tip":
+                return phis[j] - 1.25 * MG / (rr + MG)
+            if kind[(j - 1) % nS] == "tip":
+                return phis[j] + 1.25 * MG / (rr + MG)
+        return phis[j]
+
     for key, (rho, s) in mer.items():
         for j in range(nS):
-            t.v(("v", name, key, j), P(rho, phis[j], s))
+            vk = ("v", name, key, j)
+            if key[0] in ("R", "M") and len(key) == 2 and kind[j] != "full":
+                if kind[j] == "tip":
+                    alias(vk, ("q", region[j], key[1]))
+                elif key[0] == "R" and key[1] in (3, 4):
+                    t.v(vk, P(rho, phis[j], s))
+                continue
+            if key == ("R15",) and kind[j] == "tip":
+                # the tip's column on the recess wall stands above the tip on the roof
+                t.v(vk, P(rho, notch["roof_phi"][region[j]], s))
+                continue
+            t.v(vk, P(rho, m_phi(j) if key[0] == "M" else phis[j], s))
+    if notch:
+        Rb = chamber["R"]
+        for j in range(nS):
+            if kind[j] == "full":
+                continue
+            if kind[j] == "tip":
+                alias(("v", name, ("L15",), j), ("v", name, ("R15",), j))
+                continue
+            rl4 = local(v, t.points[t.i(("q", region[j], 4))])[0]
+            rl3 = local(v, t.points[t.i(("q", region[j], 3))])[0]
+            t.v(("v", name, ("L15",), j), P(rl4, phis[j], 1.5))
+            # beside a tip the pocket's middle node moves away from the tip
+            # (0.3 of the pocket's width), so the tip's quad has a corner
+            # there and three blocks meet at it
+            toward = 0.0
+            if kind[(j - 1) % nS] == "tip":
+                toward = 1.0
+            elif kind[(j + 1) % nS] == "tip":
+                toward = -1.0
+            for key, rl, s in ((("P", 3), rl3, s_m), (("P", 4), rl4, 0.0), (("P15",), rl4, 1.5)):
+                rho = 0.5 * (rl + rr)
+                t.v(("v", name, key, j), P(rho, phis[j] + toward * 0.3 * (rr - rl) / rho, s))
     for k, s in ((1, s_b), (2, s_f)):
         t.v(("v", name, ("o", k)), P(0.0, 0.0, s))
     p = t.points[t.i(("v", name, ("o", 1)))]
@@ -444,31 +671,113 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
     # piston level below the rings: straight down
     for ring_ in ("c", "r", "S", "R", "M"):
         for j in range(nS):
+            if ring_ in ("R", "M") and kind[j] != "full":
+                if kind[j] == "tip":
+                    alias(("v", name, (ring_, 0), j), ("q", region[j], 0))
+                continue
             p = t.points[t.i(("v", name, (ring_, 1), j))]
             t.v(("v", name, (ring_, 0), j), [p[0], p[1], zp])
+
+    def V(key, j):
+        return ("v", name, key, j % nS)
+
+    def frame_edge(ka, kb, piston=False):
+        """An edge about the valve axis: through the middle in rho, phi and
+        s of its ends (an exact arc on a ring); `piston`: the edge one level
+        up, dropped onto the piston."""
+        ia, ib = t.i(ka), t.i(kb)
+        if ia == ib:
+            return
+        src = (ka, kb)
+        if piston:
+            src = tuple(("v", k[1], (k[2][0], 1), k[3]) for k in (ka, kb))
+        ra, fa, sa = local(v, t.points[t.i(src[0])])
+        rb, fb, sb = local(v, t.points[t.i(src[1])])
+        m = P(0.5 * (ra + rb), fa + 0.5 * wrap(fb - fa), 0.5 * (sa + sb))
+        if piston:
+            m = [m[0], m[1], zp]
+        t.edge(ka, kb, [m])
 
     # arcs about the valve axis between sector corners
     for key, (rho, s) in mer.items():
         if key[0] == "c":
             continue
         for j in range(nS):
-            t.edge(("v", name, key, j), ("v", name, key, (j + 1) % nS), [P(rho, mid_phi(j), s)])
-    for ring_ in ("r", "S", "R", "M"):
-        rho, s = mer[(ring_, 1)]
-        for j in range(nS):
-            p = P(rho, mid_phi(j), s)
-            t.edge(("v", name, (ring_, 0), j), ("v", name, (ring_, 0), (j + 1) % nS), [[p[0], p[1], zp]])
+            if key[0] in ("R", "M") and len(key) == 2:
+                continue
+            if notch and key == ("R15",):
+                frame_edge(V(key, j), V(key, j + 1))
+                continue
+            t.edge(V(key, j), V(key, j + 1), [P(rho, mid_phi(j), s)])
+    for j in range(nS):
+        sec = sector(j)
+        if sec in ("normal", "adj_a", "adj_b"):
+            for k in (1, 2, 3, 4):
+                frame_edge(V(("R", k), j), V(("R", k), j + 1))
+            frame_edge(V(("R", 0), j), V(("R", 0), j + 1), piston=True)
+        if sec == "normal":
+            for k in (0, 1, 2, 3, 4):
+                frame_edge(V(("M", k), j), V(("M", k), j + 1), piston=k == 0)
+        if sec in ("tip_a", "pocket", "tip_b"):
+            for key in (("R", 3), ("R", 4), ("P", 3), ("P", 4), ("L15",), ("P15",)):
+                ka, kb = V(key, j), V(key, j + 1)
+                if key[0] in ("P", "P15") and (kind[j] == "tip" or kind[(j + 1) % nS] == "tip"):
+                    continue
+                if key[0] == "R" and key[1] in (3, 4):
+                    if kind[j] == "tip":
+                        ka = ("q", region[j], key[1])
+                    if kind[(j + 1) % nS] == "tip":
+                        kb = ("q", region[(j + 1) % nS], key[1])
+                frame_edge(ka, kb)
     # meridian arcs along the valve back
     for j in range(nS):
         for k0, k1, d in ((("T180",), ("T225",), 202.5), (("T225",), ("V3",), 247.5)):
             rho, s = tor(d)
             t.edge(("v", name, k0, j), ("v", name, k1, j), [P(rho, phis[j], s)])
 
-    def V(key, j):
-        return ("v", name, key, j % nS)
-
-    def ring(inner, outer, k0, k1, tag):
+    if notch:
+        Rb = chamber["R"]
+        # liner arcs of the notched liner side: at the floor on the floor
+        # plane, on the roof on the roof, elsewhere straight in height
         for j in range(nS):
+            q0, q1 = region[j], region[(j + 1) % nS]
+            if q0 not in notch["corners"] and q1 not in notch["corners"]:
+                continue
+            for k in range(5):
+                pa, pb = t.points[t.i(("q", q0, k))], t.points[t.i(("q", q1, k))]
+                a0, a1 = math.atan2(pa[1], pa[0]), math.atan2(pb[1], pb[0])
+                d = wrap(a1 - a0)
+                pts = []
+                for f in (1 / 6, 2 / 6, 3 / 6, 4 / 6, 5 / 6):
+                    ang = a0 + f * d
+                    x, y = Rb * math.cos(ang), Rb * math.sin(ang)
+                    if k == 4:
+                        z = roof(x)
+                    elif k == 3 and kind[j] != "full" and kind[(j + 1) % nS] != "full":
+                        z = c[2] + (s_m - a[0] * (x - c[0]) - a[1] * (y - c[1])) / a[2]
+                    else:
+                        z = pa[2] + f * (pb[2] - pa[2])
+                    pts.append([x, y, z])
+                t.edge(("q", q0, k), ("q", q1, k), pts)
+        # the seam where the liner meets the recess wall, from the floor
+        # tip up to the roof
+        for j in range(nS):
+            if kind[j] != "tip":
+                continue
+            q = region[j]
+            f3, f4 = notch["floor_phi"][q], notch["roof_phi"][q]
+            pts = []
+            for f in (0.25, 0.5, 0.75):
+                # the tip at height s lies between the tips at the floor
+                # (inside the notch) and at the roof (outside it below)
+                s = s_m * (1.0 - f)
+                pts.append(P(rr, tip(v, s, Rb, f3, f4), s))
+            t.edge(("q", q, 3), ("q", q, 4), pts)
+
+    def ring(inner, outer, k0, k1, tag, sectors=None):
+        for j in range(nS):
+            if sectors is not None and sector(j) not in sectors:
+                continue
             t.block([V((inner, k0), j), V((inner, k0), j + 1), V((outer, k0), j + 1), V((outer, k0), j),
                      V((inner, k1), j), V((inner, k1), j + 1), V((outer, k1), j + 1), V((outer, k1), j)],
                     f"{name} {tag}")
@@ -488,18 +797,67 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
                      ("v", name, ("o", k1)), V(("c", k1), j0), V(("c", k1), j1), V(("c", k1), j2)],
                     f"{name} core")
 
+    def node(ring_, j, lev):
+        """A vertex of the notch's blocks: ring S, R, L (the liner, at
+        level 15 its continuation on the step) or P (the pocket's middle)
+        at spoke j and level 0..4 or 15 (the recess step)."""
+        j %= nS
+        if ring_ == "L":
+            return ("v", name, ("L15",), j) if lev == 15 else ("q", region[j], lev)
+        if lev == 15:
+            return ("v", name, (ring_ + "15",), j)
+        return ("v", name, (ring_, lev), j)
+
+    def quad(loop, lo, hi, tag):
+        t.block([node(g, j, lo) for g, j in loop] + [node(g, j, hi) for g, j in loop], f"{name} {tag}")
+
+    def pocket_loops(j):
+        sec = sector(j)
+        if sec == "tip_a":
+            return [[("L", j), ("L", j + 1), ("P", j + 1), ("R", j + 1)]]
+        if sec == "tip_b":
+            return [[("L", j), ("L", j + 1), ("R", j), ("P", j)]]
+        return [[("L", j), ("L", j + 1), ("P", j + 1), ("P", j)],
+                [("P", j), ("P", j + 1), ("R", j + 1), ("R", j)]]
+
+    def wall_side(j):
+        """The pocket's edge on the recess wall in sector j: (ring, spoke) pairs."""
+        sec = sector(j)
+        if sec == "tip_a":
+            return [("R", j + 1), ("L", j)]
+        if sec == "tip_b":
+            return [("R", j), ("L", j + 1)]
+        return [("R", j), ("R", j + 1)]
+
+    notch_secs = ("tip_a", "pocket", "tip_b")
     # columns from the piston to the valve face
     for k0, k1 in ((0, 1), (1, 2)):
         core(k0, k1)
         ring("c", "r", k0, k1, "band0")
     for k0, k1 in ((0, 1), (1, 2), (2, 3), (3, 4)):
         ring("r", "S", k0, k1, "band1")
-        ring("S", "R", k0, k1, "recess ring")
-        ring("R", "M", k0, k1, "transition")
+        ring("S", "R", k0, k1, "recess ring", ("normal", "adj_a", "adj_b"))
+        ring("R", "M", k0, k1, "transition", ("normal",))
         for j in range(nS):
-            t.block([V(("M", k0), j), V(("M", k0), j + 1), ("q", region[(j + 1) % nS], k0), ("q", region[j], k0),
-                     V(("M", k1), j), V(("M", k1), j + 1), ("q", region[(j + 1) % nS], k1), ("q", region[j], k1)],
-                    f"{name} outer")
+            sec = sector(j)
+            if sec == "normal":
+                t.block([V(("M", k0), j), V(("M", k0), j + 1), ("q", region[(j + 1) % nS], k0), ("q", region[j], k0),
+                         V(("M", k1), j), V(("M", k1), j + 1), ("q", region[(j + 1) % nS], k1), ("q", region[j], k1)],
+                        f"{name} outer")
+            elif sec == "adj_a":
+                # R(j) -> tip -> liner corner j -> M(j)
+                tq, qj = ("q", region[(j + 1) % nS]), ("q", region[j])
+                t.block([V(("R", k0), j), tq + (k0,), qj + (k0,), V(("M", k0), j),
+                         V(("R", k1), j), tq + (k1,), qj + (k1,), V(("M", k1), j)], f"{name} strip")
+            elif sec == "adj_b":
+                tq, qj = ("q", region[j]), ("q", region[(j + 1) % nS])
+                t.block([tq + (k0,), V(("R", k0), j + 1), V(("M", k0), j + 1), qj + (k0,),
+                         tq + (k1,), V(("R", k1), j + 1), V(("M", k1), j + 1), qj + (k1,)], f"{name} strip")
+            else:
+                quad([("S", j), ("S", j + 1), ("L", j + 1), ("L", j)], k0, k1, "recess ring")
+                if k0 == 3:
+                    for loop in pocket_loops(j):
+                        quad(loop, 3, 4, "pocket")
     # stack above the roof plane: channel quads and the recess ring
     chan = [(("r", 4), ("S", 4), ("S15",), ("V3",)),
             (("V3",), ("S15",), ("cone",), ("T225",)),
@@ -510,6 +868,11 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
             t.block([V(q0, j), V(q0, j + 1), V(q1, j + 1), V(q1, j),
                      V(q3, j), V(q3, j + 1), V(q2, j + 1), V(q2, j)], f"{name} channel")
     for j in range(nS):
+        if sector(j) in notch_secs:
+            quad([("S", j), ("S", j + 1), ("L", j + 1), ("L", j)], 4, 15, "recess")
+            for loop in pocket_loops(j):
+                quad(loop, 4, 15, "pocket")
+            continue
         t.block([V(("S", 4), j), V(("S", 4), j + 1), V(("R", 4), j + 1), V(("R", 4), j),
                  V(("S15",), j), V(("S15",), j + 1), V(("R15",), j + 1), V(("R15",), j)], f"{name} recess")
 
@@ -525,11 +888,25 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
             for j0, j1, j2 in core_quads:
                 t.face(patch, [("v", name, ("o", k)), V(("c", k), j0), V(("c", k), j1), V(("c", k), j2)],
                        surface=surf)
+    recess = f"recess_{name}"
     for j in range(nS):
         jj = j + 1
-        for inner, outer in (("c", "r"), ("r", "S"), ("S", "R"), ("R", "M")):
+        sec = sector(j)
+        qj, qn = ("q", region[j]), ("q", region[jj % nS])
+        for inner, outer in (("c", "r"), ("r", "S")):
             t.face("piston", [V((inner, 0), j), V((inner, 0), jj), V((outer, 0), jj), V((outer, 0), j)])
-        t.face("piston", [V(("M", 0), j), V(("M", 0), jj), ("q", region[jj % nS], 0), ("q", region[j], 0)])
+        if sec == "normal":
+            for inner, outer in (("S", "R"), ("R", "M")):
+                t.face("piston", [V((inner, 0), j), V((inner, 0), jj), V((outer, 0), jj), V((outer, 0), j)])
+            t.face("piston", [V(("M", 0), j), V(("M", 0), jj), qn + (0,), qj + (0,)])
+        elif sec == "adj_a":
+            t.face("piston", [V(("S", 0), j), V(("S", 0), jj), V(("R", 0), jj), V(("R", 0), j)])
+            t.face("piston", [V(("R", 0), j), qn + (0,), qj + (0,), V(("M", 0), j)])
+        elif sec == "adj_b":
+            t.face("piston", [V(("S", 0), j), V(("S", 0), jj), V(("R", 0), jj), V(("R", 0), j)])
+            t.face("piston", [qj + (0,), V(("R", 0), jj), V(("M", 0), jj), qn + (0,)])
+        else:
+            t.face("piston", [V(("S", 0), j), V(("S", 0), jj), qn + (0,), qj + (0,)])
         # valve: face, margin, seat face, back; stem
         t.face(f"valve_{name}", [V(("c", 2), j), V(("c", 2), jj), V(("r", 2), jj), V(("r", 2), j)],
                surface=f"valve_{name}")
@@ -549,24 +926,37 @@ def build_valve(t, v, lm, Q, region, roof, s_cut):
                surface=f"throat_{name}")
         t.face(f"throat_{name}", [V(("ti",), j), V(("ti",), jj), V(("to",), jj), V(("to",), j)],
                role=throat_role)
+        if sec in notch_secs:
+            # recess step over the notch, the pocket's floor, its wall
+            t.face(recess, [node("S", j, 15), node("S", jj, 15), node("L", jj, 15), node("L", j, 15)],
+                   surface=recess)
+            for loop in pocket_loops(j):
+                t.face(recess, [node(g, i, 15) for g, i in loop], surface=recess)
+                t.face(recess, [node(g, i, 3) for g, i in loop], surface=recess)
+            w0, w1 = wall_side(j)
+            for lo, hi in ((3, 4), (4, 15)):
+                t.face(recess, [node(*w0, lo), node(*w1, lo), node(*w1, hi), node(*w0, hi)], surface=recess)
+            for k in range(3):
+                t.face("liner", [qj + (k,), qn + (k,), qn + (k + 1,), qj + (k + 1,)], surface="liner")
+            continue
         # recess: step and wall
-        t.face(f"recess_{name}", [V(("S15",), j), V(("S15",), jj), V(("R15",), jj), V(("R15",), j)],
-               surface=f"recess_{name}")
-        t.face(f"recess_{name}", [V(("R", 4), j), V(("R", 4), jj), V(("R15",), jj), V(("R15",), j)],
-               surface=f"recess_{name}")
-        # roof: transition and outer ring tops
-        t.face(roof_patch, [V(("R", 4), j), V(("R", 4), jj), V(("M", 4), jj), V(("M", 4), j)],
-               surface=roof_patch)
-        t.face(roof_patch, [V(("M", 4), j), V(("M", 4), jj), ("q", region[jj % nS], 4), ("q", region[j], 4)],
-               surface=roof_patch)
+        t.face(recess, [V(("S15",), j), V(("S15",), jj), V(("R15",), jj), V(("R15",), j)], surface=recess)
+        t.face(recess, [V(("R", 4), j), V(("R", 4), jj), V(("R15",), jj), V(("R15",), j)], surface=recess)
+        # roof: transition and outer ring tops, or the strip beside a tip
+        if sec == "normal":
+            t.face(roof_patch, [V(("R", 4), j), V(("R", 4), jj), V(("M", 4), jj), V(("M", 4), j)],
+                   surface=roof_patch)
+            t.face(roof_patch, [V(("M", 4), j), V(("M", 4), jj), qn + (4,), qj + (4,)], surface=roof_patch)
+        elif sec == "adj_a":
+            t.face(roof_patch, [V(("R", 4), j), qn + (4,), qj + (4,), V(("M", 4), j)], surface=roof_patch)
+        else:
+            t.face(roof_patch, [qj + (4,), V(("R", 4), jj), V(("M", 4), jj), qn + (4,)], surface=roof_patch)
         # liner: outer ring faces between two liner corners
-        q0, q1 = region[j], region[jj % nS]
-        if q0.startswith("L") and q1.startswith("L"):
+        if region[j].startswith("L") and region[jj % nS].startswith("L"):
             for k in range(4):
-                t.face("liner", [("q", q0, k), ("q", q1, k), ("q", q1, k + 1), ("q", q0, k + 1)],
-                       surface="liner")
+                t.face("liner", [qj + (k,), qn + (k,), qn + (k + 1,), qj + (k + 1,)], surface="liner")
     t.valves = getattr(t, "valves", {})
-    t.valves[name] = {"phis": phis, "region": region}
+    t.valves[name] = {"phis": phis, "region": region, "notched": bool(notch)}
 
 
 SURFACE_FACES = {

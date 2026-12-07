@@ -323,10 +323,20 @@ Example: the hand-made template of the 4-valve pent-roof head
 (`test-fixtures/engine-head/`, B3) holds each valve's bands, recess and
 seat-to-throat channel, from the first level below the valve down to the
 roof. It does not hold the layer down to the piston, because the piston
-plane is not normal to the valve axes. With 3 mm cells (97,552 cells) the
-variational grid keeps every ring within 0.3 µm, as TFI made it, and every
-node within 1e-17 m of its meridian plane; the minimum scaled Jacobian goes
-from 0.20 (TFI) to 0.47. Details: `research/engine-head-template.md`.
+plane is not normal to the valve axes. Without the intake notches, with 3 mm
+cells (97,552 cells), the variational grid keeps every ring within 0.3 µm, as
+TFI made it, and every node within 1e-17 m of its meridian plane; the minimum
+scaled Jacobian goes from 0.20 (TFI) to 0.47 in 6.6 minutes on 4 cores.
+
+The intake recesses cut up to 0.9 mm into the liner top. There the template
+adds a pocket block on the crescent floor and strip blocks beside the two
+tips, outside the held rings (857 blocks, 144,904 cells). At a tip three
+walls meet, which fixes one cell's scaled Jacobian near 0.11 for any exact
+hex grid: the minimum is 0.112, every block away from the tips reaches 0.37,
+the rings stay within 2.4 µm (as TFI) and the wall nodes within 0.1 µm of
+the faces. The descent stalls just above its stopping rule there, so the
+check caps it at 4,000 steps (`mesher.block.max_iterations`, 38 minutes on
+4 cores). Details: `research/engine-head-template.md`.
 
 ## Editing a topology
 

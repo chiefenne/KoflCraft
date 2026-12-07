@@ -13,16 +13,19 @@ exhaust side (x > 0), y is the crank axis direction.
   the deck (z = 0) at x = -43 and x = 43 and the ridge (x = 0) at
   z = 4 + 43 tan 20.
 - Valves: axes normal to their roof plane (20 degrees from the bore axis).
-  Intake heads radius 14 at x = -17.5, y = +-19 in plan (where the axis
+  Intake heads radius 14 at x = -19, y = +-21 in plan (where the axis
   meets the roof), exhaust heads radius 13 at x = 19, y = +-17. Each valve
   sits in a seat stack revolved about its axis: a recess (counterbore) of
-  radius r + 2, 1.5 deep, cut into the roof (it stays at least 0.9 mm
-  inside the bore: a recess cut into the liner is a later step), a 1.5 mm
-  flat step, the 45 degree seat cone, a 60 degree throat
+  radius r + 2, 1.5 deep, cut into the roof, a 1.5 mm flat step, the 45 degree seat cone, a 60 degree throat
   chamfer, then the throat (port radius r - 2.5). The valve: face disc, a
   1 mm margin, the 45 degree seat face on the seat's cone, a quarter-round
   back (tulip) to the stem of radius 3.5. Valves are open: intake lift
   4 mm, exhaust 3 mm.
+- Notches: the recess solid starts 2 mm below the roof plane (NOTCH). The
+  intake recesses reach past the bore, so each cuts a notch into the top
+  of the liner: 0.91 mm deep at the roof, 0.47 mm at its floor, a
+  crescent 2 mm below the roof plane with two sharp tips. The exhaust
+  recesses stay 3 mm inside the bore.
 - Ports: each valve's branch leaves the throat along the valve axis (straight
   to 14 mm above the roof plane), bends
   outward (cubic Bezier) and rises 25 degrees above the horizontal; the two
@@ -73,6 +76,7 @@ BOSS_R = 7.0
 BOSS_DEPTH = 4.0
 PLUG_R = 6.0
 RECESS = 2.0                    # recess radius over the valve head radius
+NOTCH = 2.0                     # the recess solid starts this far below the roof plane
 STRAIGHT = 14.0                 # straight branch along the valve axis, to s = 14
 PLUG_DEPTH = 3.0
 PORT_RISE_DEG = 25.0
@@ -81,8 +85,8 @@ DIVIDER = 2.0
 
 VALVES = {
     # name: side (-1 intake, +1 exhaust), plan x, plan y, head radius
-    "in1": (-1, -17.5, -19.0, 14.0),
-    "in2": (-1, -17.5, 19.0, 14.0),
+    "in1": (-1, -19.0, -21.0, 14.0),
+    "in2": (-1, -19.0, 21.0, 14.0),
     "ex1": (1, 19.0, -17.0, 13.0),
     "ex2": (1, 19.0, 17.0, 13.0),
 }
@@ -143,7 +147,7 @@ def valve_frame(name, lift):
 def seat_profile(r):
     rt = r - 2.5
     s4 = 3.5 + (r - 1.5 - rt) * math.tan(math.radians(60.0))
-    return [(0.0, -2.0), (r + RECESS, -2.0), (r + RECESS, 1.5), (r + 0.5, 1.5),
+    return [(0.0, -NOTCH), (r + RECESS, -NOTCH), (r + RECESS, 1.5), (r + 0.5, 1.5),
             (r - 1.5, 3.5), (rt, s4), (rt, s4 + 0.5), (0.0, s4 + 0.5)], s4
 
 
@@ -373,8 +377,8 @@ def patch_of(pts, frames, info, trunks, tag):
             # The valve's surfaces lie on its profile; the seat cone is outside it.
             if all(on_valve(rho, s, r, lift, tol) for rho, s in loc):
                 return "valve_" + v
-        if all((abs(rho - (r + RECESS)) < tol and -2.0 - tol <= s <= 1.5 + tol)
-               or (abs(s + 2.0) < tol and rho <= r + RECESS + tol)
+        if all((abs(rho - (r + RECESS)) < tol and -NOTCH - tol <= s <= 1.5 + tol)
+               or (abs(s + NOTCH) < tol and rho <= r + RECESS + tol)
                or (abs(s - 1.5) < tol and r + 0.5 - tol <= rho <= r + RECESS + tol)
                for rho, s in loc):
             return "recess_" + v
@@ -554,6 +558,7 @@ def main():
             {"name": v, "side": f["side"], "centre": r6(f["centre"]), "axis": f["axis"],
              "head_radius": f["head_radius"] * 1e-3, "recess_radius": f["recess_radius"] * 1e-3,
              "throat_radius": f["throat_radius"] * 1e-3, "stem_radius": STEM_R * 1e-3,
+             "notch_depth": NOTCH * 1e-3,
              "lift": f["lift"] * 1e-3, "boss_s": round(info[v]["s_boss"] * 1e-3, 9)}
             for v, f in frames.items()],
         "ports": [
