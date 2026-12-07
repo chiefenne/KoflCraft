@@ -193,6 +193,86 @@ pub fn rim_points(
     Ok(points.into_iter().map(|p| (p, vertices[p])).collect())
 }
 
+/// A profile end on the axis whose last piece crosses a wall (a shaft
+/// through the top of the rotor zone) cannot be meshed to the axis: the part
+/// of the interface inside the solid is not fluid. Where that piece crosses
+/// a patch edge that goes round the axis (the STL splits the wall there),
+/// the end moves out to that circle, the outermost one, and the interface
+/// meets the wall there as an open end does. Returns the profile to mesh and
+/// the radius each end moved to.
+pub fn trim_axis_ends(
+    region: &RevolvedRegion,
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    group: &[usize],
+) -> Result<(RevolvedRegion, Vec<(usize, f64)>), String> {
+    let n = region.profile.len();
+    let scale = region
+        .profile
+        .iter()
+        .fold(0.0f64, |m, p| m.max(p[0]).max(p[1].abs()))
+        .max(1e-300);
+    let mut side: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (f, t) in triangles.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            side.entry((a.min(b), a.max(b))).or_default().push(f);
+        }
+    }
+    let mut on_edge: Vec<usize> = side
+        .iter()
+        .filter(|(_, fs)| fs.len() == 2 && group[fs[0]] != group[fs[1]])
+        .flat_map(|(&(a, b), _)| [a, b])
+        .collect();
+    on_edge.sort_unstable();
+    on_edge.dedup();
+    let mut profile = region.profile.clone();
+    let mut moved = Vec::new();
+    for (end, next) in [(0, 1), (n - 1, n - 2)] {
+        let (e, p) = (region.profile[end], region.profile[next]);
+        let (dr, dz) = (p[0] - e[0], p[1] - e[1]);
+        if e[0] > 0.0 || dr <= 0.0 {
+            continue;
+        }
+        let len2 = dr * dr + dz * dz;
+        // radii of patch-edge points on the piece, strictly between its ends
+        let mut radii: Vec<f64> = on_edge
+            .iter()
+            .filter_map(|&v| {
+                let (r, z, _) = region.frame.cylindrical(vertices[v]);
+                let s = ((r - e[0]) * dr + (z - e[1]) * dz) / len2;
+                let off = ((r - e[0]) * dz - (z - e[1]) * dr).abs() / len2.sqrt();
+                (s > 0.0 && s < 0.97 && r > 1e-9 * scale && off <= 1e-6 * scale + 1e-3 * r)
+                    .then_some(r)
+            })
+            .collect();
+        radii.sort_by(|a, b| b.total_cmp(a));
+        let mut clusters: Vec<Vec<f64>> = Vec::new();
+        for r in radii {
+            match clusters.last_mut() {
+                Some(c) if (c[0] - r) <= 0.02 * c[0] => c.push(r),
+                _ => clusters.push(vec![r]),
+            }
+        }
+        for c in clusters {
+            let r = c.iter().sum::<f64>() / c.len() as f64;
+            let z = e[1] + (r - e[0]) / dr * dz;
+            let mut trial = profile.clone();
+            trial[end] = [r, z];
+            let Ok(cut) = RevolvedRegion::new(region.frame.origin, region.frame.axis, trial) else {
+                continue;
+            };
+            if rim_points(&cut, r, z, vertices, triangles, group).is_ok() {
+                profile = cut.profile;
+                moved.push((end, r));
+                break;
+            }
+        }
+    }
+    let out = RevolvedRegion::new(region.frame.origin, region.frame.axis, profile)?;
+    Ok((out, moved))
+}
+
 /// The zone of every cell, and what the split did.
 pub struct Split {
     pub cell_zone: Vec<usize>,

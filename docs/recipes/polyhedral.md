@@ -137,6 +137,7 @@ FoehnCraft. `"interface": "patches"` keeps the two sides as the boundaries
 `stator_to_rotor` and `rotor_to_stator` for a sliding mesh. The report's
 `zones` section has the cells per zone and the interface area of each side.
 A profile end away from the axis must meet a patch edge of the STL (split
-the patch there). Application [A4](../applications.md#stirred-tank);
+the patch there). A shaft that leaves the zone through its top: split the
+shaft wall in the STL at the zone's top; the interface stops there. Application [A4](../applications.md#stirred-tank);
 settings in [mesh.md](../mesh.md#rotor-and-stator-zones).
 

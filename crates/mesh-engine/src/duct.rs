@@ -2475,6 +2475,19 @@ fn load_scaffold(
     if let Some((cfg, regions)) = zones {
         for (k, (rotor, region)) in cfg.rotors.iter().zip(regions).enumerate() {
             let fail = |e: String| invalid(&format!("rotor zone {:?}: {e}", rotor.name));
+            // a shaft through the zone's top: the interface stops at the shaft
+            let (trimmed, moved) =
+                crate::zones::trim_axis_ends(region, &wall.vertices, &wall.triangles, &wall.group)
+                    .map_err(fail)?;
+            let region = &trimmed;
+            if mesh_algorithms::trace_enabled() {
+                for (end, r) in &moved {
+                    eprintln!(
+                        "kofl trace: rotor interface {:?}: profile end {end} moved out from the axis to the patch edge at r = {r:.6e}",
+                        rotor.name
+                    );
+                }
+            }
             let mut rims: [Option<Vec<(usize, mesh_core::geometry::Vec3)>>; 2] = [None, None];
             for (end, r, z) in region.open_ends() {
                 rims[end] = Some(
