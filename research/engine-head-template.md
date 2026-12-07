@@ -1,6 +1,7 @@
 # B3: a hand-made block template for a 4-valve engine head
 
-Status: first part (2026-12-06), intake notches (2026-12-07). The template
+Status: first part (2026-12-06), intake notches and the port fixture
+(2026-12-07). The template
 covers the chamber, the spark plug pocket, the four valve stacks up to a
 cut in each throat, and the notches the intake recesses cut into the
 liner. The ports and the mapping onto other heads come in later steps. Plan: [block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
@@ -15,7 +16,8 @@ valves of radius 14 lifted 4 mm (at x = -19, y = ±21), exhaust valves of
 radius 13 lifted 3 mm,
 seat stacks revolved about each valve axis (recess, step, 45° seat cone,
 60° throat chamfer, throat), siamese ports with a divider, stem bosses and
-a plug pocket. It comes as STEP with named faces (76), as STL with a patch
+a plug pocket. It comes as STEP with named faces (102 since the port
+fixture of section 6), as STL with a patch
 map, and with landmarks (axes, radii, heights) that a template maps by.
 
 The recess solid reaches 2 mm below the roof plane. The intake recesses
@@ -214,7 +216,43 @@ give each intake valve twice the cells of 6, and the narrow tip sectors
 get thin cells. Thin cells and the fixed tip corners are why the descent
 needs about seven times more steps.
 
-## 6. Next
+## 6. Port fixture for the port blocks
+
+Two shapes of the first port fixture could not take a hex grid (maintainer
+cards, 2026-12-07):
+
+- The round branch ends met the trunk's straight sides at zero angle: four
+  cusps at the divider nose. Each branch now turns from round to D-shaped
+  over the last 0.4 of its bend (flat side toward the other branch, square
+  corners) and runs straight for 5 mm. The two D's and a flat 2 mm nose
+  fill the trunk start exactly; the trunk is extruded from their own faces
+  and edges, so the CAD union shares them.
+- The stem boss stood 4 mm into the port at its axis, so the port wall cut
+  its end face and its side ran out to zero height at two points. The boss
+  now ends 2 mm below the lowest point where its cylinder (radius 7) meets
+  the port wall: 28.9 mm above the roof plane on the intake axes, 27.2 on
+  the exhaust. Its end is a full ring; one acute edge (about 30°) stays on
+  the side where the port wall comes down to the boss.
+
+The first port blocks also showed that the branch bent too tightly: its
+centre line turned on a radius of 10.3 mm, less than the port radius
+(11.5), so the loft's sections crossed inside the port and the inner wall
+of the bend folded slightly. The trunk now starts at x = ±58, z = 48 (was
+±52, 42), and the Bezier's arms are 0.45 and 0.35 of its chord, the pair
+with the largest smallest bend radius: 19.3 mm on the intake (1.67 port
+radii), 21.0 on the exhaust (2.0).
+
+Each branch is one loft from inside the seat stack to the trunk. With two
+circles along the throat the loft bulged 0.27 mm off the throat cylinder;
+a circle every millimetre keeps it within 1 µm. The fixture has 102 named
+faces; the template is unchanged (857 blocks, 144,904 cells) and still
+cuts each throat 12 mm above the roof plane.
+
+The boss pierces the port roof where the branch already turns D-shaped
+(the bend's sections cross the boss cylinder well past the start of the
+D shape), so the stem's blocks reach into the D-shaped part.
+
+## 7. Next
 
 - Ports: the Y-junction, the divider nose and the stem bosses (the plan's
   PR 2).

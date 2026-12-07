@@ -7,7 +7,7 @@ It builds the tests and kofl, and runs these steps:
 
 - the seam tests of the exact faces, the meridian hold and tied-ring tests
   of the smoother, and the revolution tests of mesh-engine;
-- `kofl call step.inspect` on the head's STEP file (78 named faces);
+- `kofl call step.inspect` on the head's STEP file (102 named faces);
 - `kofl call block.check` on the template;
 - `kofl mesh` of the template with TFI, then with the variational grid
   (the default), with each valve held on its meridian planes, capped at
@@ -74,7 +74,7 @@ def inspect(status, out, err):
     result = json.loads(out)["result"]
     faces = result["faces"]
     unnamed = [f for f in faces if not f.get("name")]
-    ok = status == 0 and len(faces) == 78 and not unnamed
+    ok = status == 0 and len(faces) == 102 and not unnamed
     return ok, f"{len(faces)} faces, {len(unnamed)} without a name"
 
 
