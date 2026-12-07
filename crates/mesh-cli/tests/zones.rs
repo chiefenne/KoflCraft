@@ -94,14 +94,27 @@ fn mesh(name: &str, zones: Value) -> (bool, Value, std::path::PathBuf) {
 }
 
 fn mesh_stl(name: &str, zones: Value, stl: String) -> (bool, Value, std::path::PathBuf) {
+    mesh_layers(name, zones, stl, None)
+}
+
+/// As `mesh_stl`, with the wall layers of the settings (`None`: the default).
+fn mesh_layers(
+    name: &str,
+    zones: Value,
+    stl: String,
+    layers: Option<Value>,
+) -> (bool, Value, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("kofl-zones-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("tank.stl"), stl).unwrap();
-    let settings = json!({
+    let mut settings = json!({
         "zones": zones,
         "advanced": {"max_relative_geometry_error": 0.01},
     });
+    if let Some(layers) = layers {
+        settings["layers"] = layers;
+    }
     std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
         .current_dir(&dir)
@@ -314,11 +327,14 @@ fn shaft_tank_stl() -> String {
 /// crossing the interface.
 #[test]
 fn a_shaft_through_the_top_of_the_rotor() {
-    let (ok, result, dir) = mesh_stl(
+    // layers thin enough for the 10 mm shaft: the default stack collides
+    // with itself round it on some platforms
+    let (ok, result, dir) = mesh_layers(
         "shaft",
         json!({"rotors": [{"name": "rotor", "origin": [0, 0, 0], "axis": [0, 0, 1],
                            "profile": [[0.0, 0.06], [0.07, 0.06], [0.07, ZT], [0.0, ZT]]}]}),
         shaft_tank_stl(),
+        Some(json!({"count": 3, "first_height": 0.0002, "growth": 1.2})),
     );
     assert!(ok, "{result:#}");
     let report = read(dir.join("out/report.json"));
