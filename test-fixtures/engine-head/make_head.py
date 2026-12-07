@@ -27,14 +27,21 @@ exhaust side (x > 0), y is the crank axis direction.
   crescent 2 mm below the roof plane with two sharp tips. The exhaust
   recesses stay 3 mm inside the bore.
 - Ports: each valve's branch leaves the throat along the valve axis (straight
-  to 14 mm above the roof plane), bends
-  outward (cubic Bezier) and rises 25 degrees above the horizontal; the two
-  branches of a side end parallel, 2 mm apart (the divider), in the plane
-  where the port's trunk starts: a stadium (two half circles of the branch
-  radius joined by straight sides) extruded 40 mm to the inlet or outlet.
-  The divider's nose is the flat wall between the branch ends.
+  to 14 mm above the roof plane), bends outward (cubic Bezier) and rises
+  25 degrees above the horizontal; its trunk starts at x = +-58, z = 48.
+  The Bezier's arms (0.45 and 0.35 of its chord) keep the bend radius above
+  1.6 port radii, so the inner wall of the bend never folds. Past 0.6 of the bend its section turns
+  from round to D-shaped (flat side toward the other branch, square
+  corners), and the D runs straight for 5 mm to the plane where the port's
+  trunk starts. There the two branch ends lie 2 mm apart; with the flat
+  2 mm nose between them they fill the trunk's section (two D's and the
+  nose, a stadium with square corners at the nose), extruded 40 mm to the
+  inlet or outlet. Each branch is one loft (a circle every millimetre along
+  the throat, so the throat stays within 1 um of its cylinder), and the
+  trunk is built on the branch ends' own edges.
 - Stem bosses: the stem leaves the branch through the port roof; a boss of
-  radius 7 around it stands 4 mm into the port.
+  radius 7 around it ends 2 mm below the lowest point where its cylinder
+  meets the port wall, so its flat end is a full ring inside the port.
 - Spark plug: a pocket of radius 6 at the ridge, 3 mm above it.
 
 Patches (STL solids and STEP face names): piston, liner, roof_intake,
@@ -73,7 +80,7 @@ T = math.tan(math.radians(ROOF_DEG))
 RIDGE_Z = EDGE_Z + BORE_R * T
 STEM_R = 3.5
 BOSS_R = 7.0
-BOSS_DEPTH = 4.0
+BOSS_CLEAR = 2.0                # boss end face below the lowest port wall point at BOSS_R
 PLUG_R = 6.0
 RECESS = 2.0                    # recess radius over the valve head radius
 NOTCH = 2.0                     # the recess solid starts this far below the roof plane
@@ -82,6 +89,12 @@ PLUG_DEPTH = 3.0
 PORT_RISE_DEG = 25.0
 TRUNK_LEN = 40.0
 DIVIDER = 2.0
+D_LEN = 5.0                     # straight D-shaped end of a branch before the trunk
+TRUNK_X = 58.0                  # trunk start: plan distance from the bore axis
+TRUNK_Z = 48.0                  # trunk start: height
+ARMS = (0.45, 0.35)             # Bezier arms at the throat and at the D end, shares of the chord
+MORPH_FROM = 0.6                # Bezier parameter where the branch starts to turn D-shaped
+SECTIONS = 13                   # loft sections along the Bezier
 
 VALVES = {
     # name: side (-1 intake, +1 exhaust), plan x, plan y, head radius
@@ -148,7 +161,7 @@ def seat_profile(r):
     rt = r - 2.5
     s4 = 3.5 + (r - 1.5 - rt) * math.tan(math.radians(60.0))
     return [(0.0, -NOTCH), (r + RECESS, -NOTCH), (r + RECESS, 1.5), (r + 0.5, 1.5),
-            (r - 1.5, 3.5), (rt, s4), (rt, s4 + 0.5), (0.0, s4 + 0.5)], s4
+            (r - 1.5, 3.5), (rt, s4), (0.0, s4)], s4
 
 
 def valve_profile(r, lift, top):
@@ -208,15 +221,99 @@ def bezier_point(p, t):
 
 def branch_path(f, side, y_end, s0=3.0, s1=STRAIGHT):
     """Centre line of a branch: straight along the valve axis from s0 to s1,
-    then a cubic Bezier to the trunk plane, ending along the trunk axis."""
+    then a cubic Bezier that ends D_LEN before the trunk plane along the
+    trunk axis, then straight (the D-shaped end) to the trunk plane."""
     rise = math.radians(PORT_RISE_DEG)
     trunk_dir = [side * math.cos(rise), 0.0, math.sin(rise)]
     a = f["axis"]
     p0 = add(f["centre"], mul(a, s0))
     p1 = add(f["centre"], mul(a, s1))
-    end = [side * 52.0, y_end, 42.0]
-    ctrl = [p1, add(p1, mul(a, 14.0)), sub(end, mul(trunk_dir, 14.0)), end]
+    end = sub([side * TRUNK_X, y_end, TRUNK_Z], mul(trunk_dir, D_LEN))
+    chord = norm(sub(end, p1))
+    ctrl = [p1, add(p1, mul(a, ARMS[0] * chord)), sub(end, mul(trunk_dir, ARMS[1] * chord)), end]
     return p0, p1, ctrl, trunk_dir
+
+
+def bezier_tangent(p, t):
+    u = 1.0 - t
+    d = add(add(mul(sub(p[1], p[0]), 3 * u * u), mul(sub(p[2], p[1]), 6 * u * t)),
+            mul(sub(p[3], p[2]), 3 * t * t))
+    return unit(d)
+
+
+def section_frame(ctrl, t):
+    """Centre, normal (n, the projection of +y) and binormal of the branch
+    section at Bezier parameter t."""
+    c = bezier_point(ctrl, t)
+    tan = bezier_tangent(ctrl, t)
+    yv = [0.0, 1.0, 0.0]
+    n = unit(sub(yv, mul(tan, dot(yv, tan))))
+    return c, n, cross(tan, n)
+
+
+# Section corners (angles about the branch centre from +n, which points to
+# +y): the D-shaped end has its flat divider side toward the other branch.
+# The wire runs through six points; the D's divider corners are at 135 and
+# 225 degrees (toward -n) for a branch at y > 0, mirrored for y < 0.
+SECTION_DEG = (-45.0, 45.0, 90.0, 135.0, 225.0, 270.0)
+
+
+def d_point(rt, deg):
+    """The D section (divider toward -n) at the angle `deg`, matched to the
+    circle: the half circle n >= 0, the top and bottom sides and the flat
+    divider side at n = -rt."""
+    d = deg % 360.0
+    if d <= 90.0 or d >= 270.0:
+        return (rt * math.cos(math.radians(d)), rt * math.sin(math.radians(d)))
+    if d <= 135.0:
+        return (-rt * (d - 90.0) / 45.0, rt)
+    if d <= 225.0:
+        return (-rt, rt - 2.0 * rt * (d - 135.0) / 90.0)
+    return (-rt + rt * (d - 225.0) / 45.0, -rt)
+
+
+def morph(t):
+    """Share of the D shape at Bezier parameter t (smooth step)."""
+    x = min(1.0, max(0.0, (t - MORPH_FROM) / (1.0 - MORPH_FROM)))
+    return x * x * (3.0 - 2.0 * x)
+
+
+def section_point(rt, deg, w, flip):
+    cx, cy = rt * math.cos(math.radians(deg)), rt * math.sin(math.radians(deg))
+    dx, dy = d_point(rt, deg)
+    n, b = cx + w * (dx - cx), cy + w * (dy - cy)
+    return (-n if flip else n), b
+
+
+def section_wire(occ, ctrl, t, rt, flip, at=None, along=None):
+    """Closed wire of six curves of the branch section at t: exact arcs while
+    the section is round, arcs and lines at the D-shaped end (w = 1), B-splines
+    in between. `at`/`along`: the frame of a section moved off the Bezier."""
+    c, n, b = section_frame(ctrl, t)
+    if at is not None:
+        c = at
+    w = morph(t) if along is None else 1.0
+
+    def X(pn, pb):
+        return add(c, add(mul(n, pn), mul(b, pb)))
+
+    degs = list(SECTION_DEG)
+    pts = [occ.addPoint(*X(*section_point(rt, d, w, flip))) for d in degs]
+    centre = occ.addPoint(*c)
+    curves = []
+    for k in range(6):
+        d0, d1 = degs[k], degs[(k + 1) % 6] + (360.0 if k == 5 else 0.0)
+        a, z = pts[k], pts[(k + 1) % 6]
+        straight = w == 1.0 and 90.0 <= d0 % 360.0 < 270.0
+        if w == 0.0 or (w == 1.0 and not straight):
+            curves.append(occ.addCircleArc(a, centre, z))
+        elif straight:
+            curves.append(occ.addLine(a, z))
+        else:
+            mid = [occ.addPoint(*X(*section_point(rt, d0 + (d1 - d0) * i / 12.0, w, flip)))
+                   for i in range(1, 12)]
+            curves.append(occ.addBSpline([a] + mid + [z]))
+    return occ.addWire(curves), curves
 
 
 def axis_exit(f, ctrl, p1, radius):
@@ -230,6 +327,52 @@ def axis_exit(f, ctrl, p1, radius):
             return s
         s += 0.05
     raise SystemExit("valve axis never leaves its branch")
+
+
+def in_branch(q, inf, rt):
+    """Whether q lies inside the round part of a branch (closer than rt to
+    its centre line: the straight part, the Bezier before MORPH_FROM)."""
+    p0, p1 = inf["p0"], inf["p1"]
+    d = sub(p1, p0)
+    u = max(0.0, min(1.0, dot(sub(q, p0), d) / dot(d, d)))
+    if norm(sub(q, add(p0, mul(d, u)))) < rt:
+        return True
+    return any(norm(sub(q, c)) < rt for c in inf["curve"])
+
+
+def boss_level(f, inf):
+    """Height s of the boss end face: BOSS_CLEAR below the lowest point where
+    the cylinder of radius BOSS_R about the valve axis meets the port wall
+    (so the end face is a full ring inside the port)."""
+    rt = f["throat_radius"]
+    inf["curve"] = [bezier_point(inf["ctrl"], i / 1000.0) for i in range(1001)
+                    if i / 1000.0 <= MORPH_FROM]
+    a = f["axis"]
+    e2 = [0.0, 1.0, 0.0]
+    e1 = cross(e2, a)
+    low, where = 1e9, None
+    for k in range(144):
+        phi = 2.0 * math.pi * k / 144
+        d = add(mul(e1, math.cos(phi) * BOSS_R), mul(e2, math.sin(phi) * BOSS_R))
+        lo, hi = STRAIGHT, 120.0                    # inside at lo, outside at hi
+        s = STRAIGHT
+        while in_branch(add(add(f["centre"], mul(a, s)), d), inf, rt):
+            s += 0.25
+        lo, hi = s - 0.25, s
+        for _ in range(40):
+            m = 0.5 * (lo + hi)
+            if in_branch(add(add(f["centre"], mul(a, m)), d), inf, rt):
+                lo = m
+            else:
+                hi = m
+        if lo < low:
+            low, where = lo, add(add(f["centre"], mul(a, lo)), d)
+    # the lowest wall point must lie on the round part of the branch, well
+    # before the section turns D-shaped
+    t_near = min(range(len(inf["curve"])), key=lambda i: norm(sub(where, inf["curve"][i]))) / 1000.0
+    if t_near > MORPH_FROM - 0.1:
+        raise SystemExit(f"boss meets the wall at t = {t_near:.2f}, too close to the D-shaped part")
+    return low - BOSS_CLEAR
 
 
 def build(lifts):
@@ -261,42 +404,64 @@ def build(lifts):
         rt = f["throat_radius"]
         y_end = math.copysign(rt + DIVIDER / 2.0, y_plan)
         p0, p1, ctrl, trunk_dir = branch_path(f, side, y_end, s0=s4 - 1.0)
-        # Wire: line p0 -> p1, Bezier p1 -> end.
-        a = occ.addPoint(*p0)
-        b = occ.addPoint(*p1)
-        cp = [b] + [occ.addPoint(*c) for c in ctrl[1:]]
-        l1 = occ.addLine(a, b)
-        bz = occ.addBezier(cp)
-        wire = occ.addWire([l1, bz])
-        disk = occ.addDisk(*p0, rt, rt, zAxis=f["axis"], xAxis=[0, 1, 0])
-        pipe = occ.addPipe([(2, disk)], wire, "DiscreteTrihedron")
-        pieces += [t for t in pipe if t[0] == 3]
-        info[v] = {"s4": s4, "ctrl": ctrl, "p1": p1, "trunk_dir": trunk_dir, "y_end": y_end}
+        trunk_start = add(ctrl[3], mul(trunk_dir, D_LEN))
+        # One loft per branch: round along the valve axis from s4 - 1 (inside
+        # the seat stack) to STRAIGHT, round along the Bezier up to
+        # MORPH_FROM, then turning D-shaped (divider side toward y = 0), and
+        # the same D moved D_LEN along the trunk axis to the trunk plane.
+        # A circle every millimetre along the axis keeps the throat within
+        # 1 um of its cylinder (with two circles the loft bulged 0.27 mm);
+        # none at s4, where the chamfer meets the throat (the union fails).
+        flip = y_plan < 0.0
+        wires = []
+        circles = [s4 - 1.0, s4 - 0.5] + [s4 + 0.5 + i for i in range(int(STRAIGHT - s4 - 0.5))]
+        for s_ in circles:
+            wires.append(section_wire(occ, ctrl, 0.0, rt, flip, at=add(f["centre"], mul(f["axis"], s_)))[0])
+        wires += [section_wire(occ, ctrl, i / (SECTIONS - 1), rt, flip)[0] for i in range(SECTIONS)]
+        wires.append(section_wire(occ, ctrl, 1.0, rt, flip, at=trunk_start, along=True)[0])
+        loft = [t for t in occ.addThruSections(wires, makeSolid=True, makeRuled=False) if t[0] == 3]
+        pieces += loft
+        info[v] = {"s4": s4, "ctrl": ctrl, "p0": p0, "p1": p1, "trunk_dir": trunk_dir, "y_end": y_end,
+                   "trunk_start": trunk_start, "loft": loft[0][1], "flip": flip, "circles": circles}
+    occ.synchronize()
 
-    # Trunks: stadium sections in the plane through the branch ends.
+    # Trunks: the two D-shaped branch ends and the flat nose between them
+    # (built on the branch ends' own edges, so the faces match exactly),
+    # extruded TRUNK_LEN along the trunk axis: a stadium section.
     trunks = {}
     for side, name, vs in ((-1, "intake", ("in1", "in2")), (1, "exhaust", ("ex1", "ex2"))):
         rt = frames[vs[0]]["throat_radius"]
         yc = rt + DIVIDER / 2.0
         d = info[vs[0]]["trunk_dir"]
-        end = info[vs[0]]["ctrl"][3]
+        end = info[vs[0]]["trunk_start"]
         centre = [end[0], 0.0, end[2]]
-        # Stadium in the plane normal to d: y across, w = d x y up.
-        yv = [0.0, 1.0, 0.0]
-        w = unit(cross(d, yv))
-        if w[2] < 0:
-            w = mul(w, -1.0)
-        def P(py, pw):
-            return occ.addPoint(*add(add(centre, mul(yv, py)), mul(w, pw)))
-        c1 = P(-yc, 0.0)
-        c2 = P(yc, 0.0)
-        q = [P(-yc, -rt), P(yc, -rt), P(yc + rt, 0.0), P(yc, rt), P(-yc, rt), P(-yc - rt, 0.0)]
-        e = [occ.addLine(q[0], q[1]), occ.addCircleArc(q[1], c2, q[2]),
-             occ.addCircleArc(q[2], c2, q[3]), occ.addLine(q[3], q[4]),
-             occ.addCircleArc(q[4], c1, q[5]), occ.addCircleArc(q[5], c1, q[0])]
-        face = occ.addPlaneSurface([occ.addCurveLoop(e)])
-        ext = occ.extrude([(2, face)], *mul(d, TRUNK_LEN))
+        caps, dividers = [], []
+        for v in vs:
+            inf = info[v]
+            cap = None
+            for _, ft in gmsh.model.getBoundary([(3, inf["loft"])], oriented=False):
+                if norm(sub(list(occ.getCenterOfMass(2, ft)), inf["trunk_start"])) < 0.5 * rt:
+                    cap = ft
+            if cap is None:
+                raise SystemExit(f"{v}: no D-shaped end face")
+            caps.append(cap)
+            # the divider edge: the cap edge through the point at -rt (or +rt) along y
+            target = add(inf["trunk_start"], [0.0, (rt if inf["flip"] else -rt), 0.0])
+            div = min((e for _, e in gmsh.model.getBoundary([(2, cap)], oriented=False)),
+                      key=lambda e: norm(sub(list(occ.getCenterOfMass(1, e)), target)))
+            dividers.append(div)
+        ends = [[t for _, t in gmsh.model.getBoundary([(1, e)], oriented=False)] for e in dividers]
+
+        def z_of(pt):
+            return gmsh.model.getValue(0, pt, [])[2]
+
+        (a0, a1), (b0, b1) = [sorted(pts, key=z_of) for pts in ends]
+        nose_loop = occ.addCurveLoop([dividers[0], occ.addLine(a1, b1), dividers[1], occ.addLine(b0, a0)],
+                                     )
+        nose = occ.addPlaneSurface([nose_loop])
+        ext = occ.extrude([(2, caps[0]), (2, nose), (2, caps[1])], *mul(d, TRUNK_LEN))
         pieces += [t for t in ext if t[0] == 3]
+        occ.synchronize()
         trunks[name] = {"centre": centre, "dir": d, "half_width": yc + rt, "radius": rt,
                         "inlet_centre": add(centre, mul(d, TRUNK_LEN)), "y_centres": [-yc, yc]}
 
@@ -309,16 +474,23 @@ def build(lifts):
         poly, c, end, topv = valve_profile(r, f["lift"], top)
         tools += revolve_profile(occ, f, poly, arc=(c, end), top=topv + f["lift"])
         s_exit = axis_exit(f, info[v]["ctrl"], info[v]["p1"], f["throat_radius"])
-        s_boss = s_exit - BOSS_DEPTH
+        s_boss = boss_level(f, info[v])
         base = add(f["centre"], mul(f["axis"], s_boss))
         tools.append((3, occ.addCylinder(*base, *mul(f["axis"], 80.0), BOSS_R)))
         info[v]["s_exit"] = s_exit
         info[v]["s_boss"] = s_boss
     fluid, _ = occ.cut(fluid, tools)
     occ.synchronize()
-    # Drop what the booleans left over (sweep profiles, section faces).
+    # Drop what the booleans and the lofts left over (sweep profiles,
+    # section faces, section wires and their points).
     keep = {t for _, t in gmsh.model.getBoundary(fluid, oriented=False)}
     occ.remove([(2, t) for _, t in gmsh.model.getEntities(2) if t not in keep], recursive=True)
+    occ.synchronize()
+    faces = [(2, t) for t in keep]
+    curves = {t for _, t in gmsh.model.getBoundary(faces, combined=False, oriented=False)}
+    points = {t for _, t in gmsh.model.getBoundary([(1, t) for t in curves], combined=False, oriented=False)}
+    occ.remove([(1, t) for _, t in gmsh.model.getEntities(1) if t not in curves])
+    occ.remove([(0, t) for _, t in gmsh.model.getEntities(0) if t not in points])
     occ.synchronize()
     vols = gmsh.model.getEntities(3)
     if len(vols) != 1:
@@ -559,7 +731,13 @@ def main():
              "head_radius": f["head_radius"] * 1e-3, "recess_radius": f["recess_radius"] * 1e-3,
              "throat_radius": f["throat_radius"] * 1e-3, "stem_radius": STEM_R * 1e-3,
              "notch_depth": NOTCH * 1e-3,
-             "lift": f["lift"] * 1e-3, "boss_s": round(info[v]["s_boss"] * 1e-3, 9)}
+             "lift": f["lift"] * 1e-3, "boss_s": round(info[v]["s_boss"] * 1e-3, 9),
+             "boss_radius": BOSS_R * 1e-3,
+             "branch": {"bezier": [r6(p) for p in info[v]["ctrl"]], "straight_from": round((info[v]["s4"] - 1.0) * 1e-3, 12),
+                        "circles_s": [round(s_ * 1e-3, 12) for s_ in info[v]["circles"]],
+                        "bezier_sections": SECTIONS, "d_from": MORPH_FROM, "d_length": D_LEN * 1e-3,
+                        "d_flat_toward_minus_n": not info[v]["flip"],
+                        "section_corners_deg": list(SECTION_DEG)}}
             for v, f in frames.items()],
         "ports": [
             {"name": n, "trunk_start": r6(t["centre"]), "direction": t["dir"],

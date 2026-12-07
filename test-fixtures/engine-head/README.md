@@ -5,11 +5,11 @@ open, and a hand-made block template for it
 ([research/engine-head-template.md](../../research/engine-head-template.md)).
 Made from round numbers, it belongs to no real engine.
 
-- `head.step`: the fluid as one closed solid in millimetres (AP214), 78
+- `head.step`: the fluid as one closed solid in millimetres (AP214), 102
   faces, every face named by its patch in `ADVANCED_FACE` (the reader
   shows the names in `step.inspect`).
 - `head.stl` + `head.patches.json`: the same fluid as a binary STL in
-  metres (30,394 facets) and its `koflcraft.patch-map` (patch of every
+  metres (62,736 facets) and its `koflcraft.patch-map` (patch of every
   facet).
 - `head.landmarks.json` (`koflcraft.engine-landmarks`, metres): what a
   template maps by. It holds the bore, piston height, roof angle, ridge
@@ -42,10 +42,18 @@ along the crank):
   crescent with two sharp tips (16° at the floor, 22° on the roof). The
   exhaust recesses stay 3 mm inside the bore.
 - Siamese ports: each branch runs straight along its valve axis to 14 mm,
-  then bends out and rises at 25°. A stadium trunk with a 2 mm divider
-  leads to the inlet or outlet.
-- Stem bosses of radius 7 stand 4 mm into the ports. A spark plug pocket
-  of radius 6 sits 3 mm above the ridge.
+  then bends out and rises at 25° to the trunk start at x = ±58, z = 48.
+  The bend radius stays above 1.6 port radii, so the inner wall of the
+  bend never folds. Over the last part of the bend its
+  section turns from round to D-shaped, flat side toward the other branch,
+  and runs straight for 5 mm. The two D's end 2 mm apart, and with the
+  flat 2 mm nose between them they start the trunk (a stadium with square
+  corners at the nose), 40 mm to the inlet or outlet. The nose has no
+  sharp cusps, so a hex grid can follow it.
+- Stem bosses of radius 7 hang into the ports. Each ends 2 mm below the
+  lowest point where its cylinder meets the port wall (28.9 mm above the
+  roof plane on the intake axes, 27.2 on the exhaust), so its flat end is
+  a full ring. A spark plug pocket of radius 6 sits 3 mm above the ridge.
 
 Rebuild:
 
