@@ -1,0 +1,1 @@
+- Release files: the Windows build of the Executables workflow gives rustc's threads 64 MiB of stack (`RUST_MIN_STACK`), because thin LTO of the STEP reader's `step-io` crate overflowed the default stack and the 0.6.0 release got no downloads at first.

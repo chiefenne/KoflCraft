@@ -103,7 +103,11 @@ jobs:
           rustup target add ${{ matrix.target }}
       - name: Link the C runtime in (no Visual C++ redistributable needed)
         if: runner.os == 'Windows'
-        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+        run: |
+          echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+          # rustc's thin-LTO threads overflow the Windows default stack on
+          # the step-io crate (STEP reader, since 0.6.0): give them 64 MiB
+          echo "RUST_MIN_STACK=67108864" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} $PACKAGES
       - name: Collect
