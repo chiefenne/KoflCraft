@@ -47,7 +47,7 @@
 
 use std::collections::HashMap;
 
-use mesh_core::block::{Exact, Surface};
+use mesh_core::block::{Exact, NearHint, Surface};
 use mesh_core::geometry::Vec3;
 
 use super::edges::{self, ClassifiedEdge, EdgeClass};
@@ -442,6 +442,20 @@ impl TriSurface {
             .collect()
     }
 
+    /// A hint for closest points near `p` on the exact surface behind
+    /// this one (none for triangles).
+    pub fn hint(&self, p: Vec3, reach: f64) -> Option<NearHint> {
+        self.exact.as_ref()?.0.hint(p, reach)
+    }
+
+    /// [`Self::closest`] of a point near the point of `hint`.
+    pub fn closest_near(&self, p: Vec3, hint: Option<&NearHint>) -> Option<(Vec3, Vec3)> {
+        match (&self.exact, hint) {
+            (Some(e), Some(h)) => e.0.closest_near(p, h),
+            _ => self.closest(p),
+        }
+    }
+
     /// The Phong point and the interpolated unit normal at the closest
     /// point of the flat triangles to `p`.
     pub fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
@@ -462,6 +476,10 @@ impl TriSurface {
         Some((point, normal))
     }
 }
+
+/// Hints for the closest points of a node's curved entities
+/// ([`Attachment::hints`]).
+pub type NodeHints = [Option<NearHint>; 2];
 
 /// The entities of a grid's boundary and the constraints of every node.
 #[derive(Clone, Debug, Default)]
@@ -503,6 +521,12 @@ impl Attachment {
     /// Signed distance of `p` to entity `e` along its normal, and the unit
     /// normal there.
     pub fn distance(&self, e: usize, p: Vec3) -> Option<(f64, Vec3)> {
+        self.distance_near(e, p, None)
+    }
+
+    /// [`Self::distance`], the closest point of a surface found near the
+    /// point of `hint`.
+    fn distance_near(&self, e: usize, p: Vec3, hint: Option<&NearHint>) -> Option<(f64, Vec3)> {
         match &self.entities[e] {
             Entity::Plane { point, normal } => Some(((p - *point).dot(*normal), *normal)),
             Entity::Analytic(s) => {
@@ -530,7 +554,7 @@ impl Attachment {
                 Some(((p - q).dot(n), n))
             }
             Entity::Mesh(s) => {
-                let (q, n) = self.surfaces[*s].closest(p)?;
+                let (q, n) = self.surfaces[*s].closest_near(p, hint)?;
                 Some(((p - q).dot(n), n))
             }
             // a curve is not the zero set of one distance: nodes on it are
@@ -585,11 +609,51 @@ impl Attachment {
 
     /// [`Self::project`], and the normals of the node's entities at the
     /// result (the first `count` of them).
-    pub fn project_with_normals(
+    pub fn project_with_normals(&self, v: usize, p: Vec3, scale: f64) -> (Vec3, [Vec3; 2], usize) {
+        self.project_with_normals_near(v, p, scale, &[None; 2])
+    }
+
+    /// Hints for projecting node `v` within about `reach` of `p` again
+    /// ([`Self::project_with_normals_near`]): one per curved entity of the
+    /// node, for those with an exact surface.
+    pub fn hints(&self, v: usize, p: Vec3, reach: f64) -> NodeHints {
+        let mut out = [None; 2];
+        if self.curve_of(v).is_some() {
+            return out;
+        }
+        for (k, &e) in self.curved_and_cut(v).0.iter().take(2).enumerate() {
+            if let Entity::Mesh(s) = self.entities[e] {
+                out[k] = self.surfaces[s].hint(p, reach);
+            }
+        }
+        out
+    }
+
+    /// The curved entities of node `v` and the plane they are cut with.
+    fn curved_and_cut(&self, v: usize) -> (Vec<usize>, Option<Vec3>) {
+        let cons = &self.constraints[v];
+        let plane = |e: usize| match self.entities[e] {
+            Entity::Plane { normal, .. } => Some(normal),
+            _ => None,
+        };
+        match cons.as_slice() {
+            [a, b] => match (plane(*a), plane(*b)) {
+                (Some(m), None) => (vec![*b], Some(m)),
+                (None, Some(m)) => (vec![*a], Some(m)),
+                _ => (cons.clone(), None),
+            },
+            _ => (cons.clone(), None),
+        }
+    }
+
+    /// [`Self::project_with_normals`] with the node's [`Self::hints`]
+    /// taken near `p` (the same point, found faster).
+    pub fn project_with_normals_near(
         &self,
         v: usize,
         mut p: Vec3,
         scale: f64,
+        hints: &NodeHints,
     ) -> (Vec3, [Vec3; 2], usize) {
         if let Some(c) = self.curve_of(v) {
             // the closest point of the curve; its two normals give the
@@ -602,26 +666,14 @@ impl Attachment {
                 None => (p, [Vec3::ZERO; 2], 0),
             };
         }
-        let cons = &self.constraints[v];
         let tol = 1e-13 * scale.max(f64::MIN_POSITIVE);
-        let plane = |e: usize| match self.entities[e] {
-            Entity::Plane { normal, .. } => Some(normal),
-            _ => None,
-        };
         // (curved entity, the plane it is cut with)
-        let (curved, cut): (Vec<usize>, Option<Vec3>) = match cons.as_slice() {
-            [a, b] => match (plane(*a), plane(*b)) {
-                (Some(m), None) => (vec![*b], Some(m)),
-                (None, Some(m)) => (vec![*a], Some(m)),
-                _ => (cons.clone(), None),
-            },
-            _ => (cons.clone(), None),
-        };
+        let (curved, cut) = self.curved_and_cut(v);
         for _ in 0..PROJECTION_STEPS {
             let mut fs = [(0.0, Vec3::ZERO); 2];
             let mut ok = true;
             for (k, &e) in curved.iter().take(2).enumerate() {
-                let Some(f) = self.distance(e, p) else {
+                let Some(f) = self.distance_near(e, p, hints[k].as_ref()) else {
                     return self.with_normals(v, p);
                 };
                 ok &= f.0.abs() <= tol;

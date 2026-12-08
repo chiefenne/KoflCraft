@@ -325,6 +325,22 @@ What it took:
   whose control-point box is no nearer; B-spline bases are evaluated
   without heap memory and the closed-surface test once per surface. The
   same closest points to the last digit, 2.2 s a step.
+- Then a warm start (maintainer card, 2026-12-08), still to the last
+  digit. At each rebase every sliding node keeps a hint: the face its
+  closest point lies on, further faces while the next lies within a cell
+  (a node on an edge between faces), and how near any other face comes
+  (less the boundary curves' stray). A projection near that point
+  searches only the hinted faces and takes their point when it is nearer
+  than that clearance less the way the node moved since (triangle
+  inequality: no other face can be nearer, and the search over all faces
+  finds the same point of the same face); about 3 % of projections fall
+  back to the whole search. The point-in-loops test reads only the loop
+  segments of the query's slab across its ray (slab method), each
+  segment in every slab its range touches with a margin far above the
+  rounding; and the Newton start is evaluated once. 1,000 steps: 7.9 min
+  instead of 28 on 4 cores, the same mesh file to the bit. Newton from
+  the last foot instead of the nearest sample would save more, but moves
+  the last digits and so the descent.
 - A few nodes on the exhaust boss rim stayed 23 µm off the faces. Where
   the boss leaves the port wall in a narrow wedge (29°), the outward
   normals of the two surfaces are opposed (cos 151° = −0.87); compared
@@ -345,7 +361,7 @@ What it took:
 | ring spread, intake / exhaust | 4.7 µm / 0.43 µm | the same | the same | 2.4 µm / 0.29 µm |
 | off meridian plane | 3e-18 m | 1e-17 m | 3e-17 m | 2.6e-17 m |
 | wall nodes off the faces | 0.13 mm | 0.3 µm | 0.3 µm | 0.08 µm |
-| run time | under 1 min | 28 min | 89 min | 37.8 min |
+| run time | under 1 min | 28 min (7.9 since the warm start) | 89 min | 37.8 min |
 
 The lowest cells sit in the O-grid blocks round the intake stems
 (0.099), then at the notch tips (0.112, fixed by three walls). The 60 lowest blocks are the notch
@@ -369,8 +385,7 @@ stays for reference; set `mesher.block.max_iterations` to 4000 for it.
 
 - Mapping the template onto another head by patch names and landmarks
   (PR 3).
-- The run time of the variational grid: 28 min for 1,000 steps and
-  89 min for 4,000 steps on 366k cells, three quarters of it the closest points of the wall nodes. A
-  warm start per node (the face and parameters of its last foot), a
-  coarse-to-fine start or a GPU pays off (B6). A cell budget near 1 mm
-  waits for it.
+- The run time of the variational grid: 7.9 min for 1,000 steps on
+  366k cells since the warm start (28 before; 4,000 steps took 89). A
+  Newton start at the last foot, a coarse-to-fine start or a GPU (B6)
+  would go further; a cell budget near 1 mm waits for it.

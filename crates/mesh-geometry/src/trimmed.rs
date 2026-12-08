@@ -36,7 +36,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mesh_core::block::{CadEdge, EdgeChain, ExactCurve, ExactSurface};
+use mesh_core::block::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
 use mesh_core::geometry::Vec3;
 
 use crate::cad::{CadSurface, NurbsCurve};
@@ -84,7 +84,7 @@ impl ExactCurve for NurbsCurve {
 
 /// The closest point of a face: the point, the outward unit normal, and
 /// whether it is on the face's boundary (the foot fell outside its loops).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FacePoint {
     pub point: Vec3,
     pub normal: Vec3,
@@ -156,6 +156,9 @@ pub struct TrimmedFace {
     /// False where the loops could not be classified: the whole surface
     /// within the box counts.
     trimmed: bool,
+    /// The loop segments by where they lie across the ray, for faces with
+    /// many segments.
+    slabs: Option<Slabs>,
     pub min: Vec3,
     pub max: Vec3,
     /// Parameters and points inside the face, to start a NURBS inversion.
@@ -276,6 +279,7 @@ impl TrimmedFace {
             cut: 0.0,
             nudge: 0.0,
             trimmed: problem.is_none(),
+            slabs: None,
             min,
             max,
             samples: Vec::new(),
@@ -286,6 +290,7 @@ impl TrimmedFace {
         }
         if face.trimmed {
             face.place_loops();
+            face.slabs = face.slabs();
         }
         face.sample_inside();
         (face, problem)
@@ -453,33 +458,115 @@ impl TrimmedFace {
             Some(per) => self.cut + (q[a] - self.cut).rem_euclid(per),
             None => q[a],
         };
+        // the crossing of the ray with the segment from s0 to s1: +1
+        // entering, -1 leaving, 0 none
+        let crossing = |s0: [f64; 2], s1: [f64; 2]| -> i32 {
+            let (b0, b1) = (s0[b], s1[b]);
+            if b0 == b1 {
+                return 0;
+            }
+            let qb = match self.periods[b] {
+                Some(per) => q[b] + per * ((b0.min(b1) - q[b]) / per).ceil(),
+                None => q[b],
+            };
+            if !((b0 <= qb && qb < b1) || (b1 <= qb && qb < b0)) {
+                return 0;
+            }
+            let (a0, a1) = (s0[a], s1[a]);
+            let ac = a0 + (a1 - a0) * (qb - b0) / (b1 - b0);
+            if ac <= qa {
+                return 0;
+            }
+            let db = (b1 - b0) * self.sign;
+            // entering the face when moving back from the end of the
+            // ray across the loop
+            let enter = if a == 1 { db < 0.0 } else { db > 0.0 };
+            if enter { 1 } else { -1 }
+        };
         let mut w = self.beyond;
-        for l in &self.loops {
-            for s in l.windows(2) {
-                let (b0, b1) = (s[0][b], s[1][b]);
-                if b0 == b1 {
-                    continue;
+        match &self.slabs {
+            // only the segments of the query's slab can cross its ray
+            Some(slabs) => {
+                for &(l, k) in slabs.at(q[b]) {
+                    let l = &self.loops[l as usize];
+                    w += crossing(l[k as usize], l[k as usize + 1]);
                 }
-                let qb = match self.periods[b] {
-                    Some(per) => q[b] + per * ((b0.min(b1) - q[b]) / per).ceil(),
-                    None => q[b],
-                };
-                if !((b0 <= qb && qb < b1) || (b1 <= qb && qb < b0)) {
-                    continue;
+            }
+            None => {
+                for l in &self.loops {
+                    for s in l.windows(2) {
+                        w += crossing(s[0], s[1]);
+                    }
                 }
-                let (a0, a1) = (s[0][a], s[1][a]);
-                let ac = a0 + (a1 - a0) * (qb - b0) / (b1 - b0);
-                if ac <= qa {
-                    continue;
-                }
-                let db = (b1 - b0) * self.sign;
-                // entering the face when moving back from the end of the
-                // ray across the loop
-                let enter = if a == 1 { db < 0.0 } else { db > 0.0 };
-                w += if enter { 1 } else { -1 };
             }
         }
         w > 0
+    }
+
+    /// The loop segments binned across the ray ([`Slabs`]); none for a
+    /// few segments, where the plain scan is as fast.
+    fn slabs(&self) -> Option<Slabs> {
+        let b = 1 - self.ray;
+        let mut segments = Vec::new();
+        for (li, l) in self.loops.iter().enumerate() {
+            for (k, s) in l.windows(2).enumerate() {
+                let (b0, b1) = (s[0][b], s[1][b]);
+                if b0 != b1 {
+                    segments.push((li as u32, k as u32, b0.min(b1), b0.max(b1)));
+                }
+            }
+        }
+        if segments.len() < 32 {
+            return None;
+        }
+        let count = (segments.len() / 4).clamp(8, 4096);
+        let lo = segments.iter().fold(f64::INFINITY, |m, s| m.min(s.2));
+        let hi = segments.iter().fold(f64::NEG_INFINITY, |m, s| m.max(s.3));
+        let (start, extent) = match self.periods[b] {
+            Some(per) => (lo, per),
+            None => (lo, hi - lo),
+        };
+        if !(extent > 0.0 && extent.is_finite()) {
+            return None;
+        }
+        let width = extent / count as f64;
+        // far above the rounding of the bin arithmetic, far below a slab
+        let margin = 1e-9 * extent;
+        let mut bins = vec![Vec::new(); count];
+        for &(l, k, s0, s1) in &segments {
+            let (first, last) = match self.periods[b] {
+                Some(per) => {
+                    if s1 - s0 >= per - 2.0 * margin {
+                        (0, count as i64 - 1)
+                    } else {
+                        let c = (s0 - start).rem_euclid(per);
+                        let first = ((c - margin) / width).floor() as i64;
+                        let last = ((c + (s1 - s0) + margin) / width).floor() as i64;
+                        (first, last.min(first + count as i64 - 1))
+                    }
+                }
+                None => (
+                    ((s0 - margin - start) / width).floor() as i64,
+                    ((s1 + margin - start) / width).floor() as i64,
+                ),
+            };
+            for i in first..=last {
+                let i = match self.periods[b] {
+                    Some(_) => i.rem_euclid(count as i64),
+                    None => i.clamp(0, count as i64 - 1),
+                };
+                let bin: &mut Vec<(u32, u32)> = &mut bins[i as usize];
+                if bin.last() != Some(&(l, k)) {
+                    bin.push((l, k));
+                }
+            }
+        }
+        Some(Slabs {
+            start,
+            width,
+            period: self.periods[b],
+            bins,
+        })
     }
 
     /// Fill the box and the start samples from points inside the loops.
@@ -682,6 +769,42 @@ impl TrimmedFace {
     }
 }
 
+/// The segments of a face's loops binned by where they lie across the
+/// classifying ray (Preparata and Shamos, *Computational Geometry*, 1985,
+/// slab method): the ray of a query crosses only segments whose range
+/// across it holds the query, and those lie in the query's slab. Each
+/// segment sits in every slab its range touches, widened by far more than
+/// the rounding of the bin arithmetic, so a slab holds every segment the
+/// plain scan would count, and the same crossings are summed.
+#[derive(Clone, Debug)]
+struct Slabs {
+    /// Where the first slab starts across the ray, and the width of one; a
+    /// periodic direction: the slabs fill one period from `start`.
+    start: f64,
+    width: f64,
+    period: Option<f64>,
+    /// The segments (loop, first point) of each slab.
+    bins: Vec<Vec<(u32, u32)>>,
+}
+
+impl Slabs {
+    /// The segments of the slab of `x` (across the ray).
+    fn at(&self, x: f64) -> &[(u32, u32)] {
+        let n = self.bins.len() as i64;
+        let c = match self.period {
+            Some(per) => (x - self.start).rem_euclid(per),
+            None => x - self.start,
+        };
+        let i = (c / self.width).floor();
+        let i = if i.is_finite() {
+            (i as i64).clamp(0, n - 1)
+        } else {
+            0
+        };
+        &self.bins[i as usize]
+    }
+}
+
 /// The faces of a `surfaces` entry on a STEP model, with the edges
 /// between them.
 #[derive(Debug)]
@@ -760,14 +883,23 @@ impl FaceSet {
     /// the boundary's stray from the surface) is nearer than the point
     /// found: it bounds the face's distance from below.
     pub fn closest_point(&self, p: Vec3) -> Option<FacePoint> {
-        let mut order: Vec<(f64, usize)> = self
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.box_distance_sq(p), i))
+        self.nearest(p, 0..self.faces.len()).map(|b| b.0)
+    }
+
+    /// [`Self::closest_point`] over the faces `among`, with its distance
+    /// and face. Over a subset that holds the closest face it finds what
+    /// the search over all faces finds: the other faces only add
+    /// candidates that lose.
+    fn nearest(
+        &self,
+        p: Vec3,
+        among: impl Iterator<Item = usize>,
+    ) -> Option<(FacePoint, f64, usize)> {
+        let mut order: Vec<(f64, usize)> = among
+            .filter_map(|i| self.faces.get(i).map(|f| (f.box_distance_sq(p), i)))
             .collect();
         order.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut best: Option<(FacePoint, f64)> = None;
+        let mut best: Option<(FacePoint, f64, usize)> = None;
         let mut outside: Vec<(f64, usize, (f64, f64))> = Vec::new();
         for (d2, i) in order {
             if best.as_ref().is_some_and(|b| d2 >= b.1 * b.1) {
@@ -777,7 +909,7 @@ impl FaceSet {
                 Some(Foot::Inside(fp)) => {
                     let d = (fp.point - p).length();
                     if best.as_ref().is_none_or(|b| d < b.1) {
-                        best = Some((fp, d));
+                        best = Some((fp, d, i));
                     }
                 }
                 Some(Foot::Outside { distance, uv }) => outside.push((distance, i, uv)),
@@ -792,10 +924,56 @@ impl FaceSet {
             }
             if let Some(fp) = self.faces[i].boundary_point(p, uv, bound) {
                 let d = (fp.point - p).length();
-                best = Some((fp, d));
+                best = Some((fp, d, i));
             }
         }
-        best.map(|b| b.0)
+        best
+    }
+
+    /// The faces nearest to `p`: the closest face, and further faces in
+    /// order of distance while the next one lies within `reach` (a point on
+    /// an edge between faces), at most [`NEAR_PIECES`]; and how near any
+    /// other face comes to `p`.
+    pub fn hint(&self, p: Vec3, reach: f64) -> Option<NearHint> {
+        // the faces' feet and boundary points stand for the faces within
+        // their boundaries' stray: take it off
+        let stray = self.faces.iter().fold(0.0f64, |s, f| s.max(f.gap));
+        let mut pieces = [0; NEAR_PIECES];
+        let mut count = 0;
+        let mut clearance = f64::INFINITY;
+        while let Some((_, d, face)) = self.nearest(
+            p,
+            (0..self.faces.len()).filter(|i| !pieces[..count].contains(i)),
+        ) {
+            if count > 0 && (d > reach || count == NEAR_PIECES) {
+                clearance = d - stray;
+                break;
+            }
+            pieces[count] = face;
+            count += 1;
+        }
+        Some(NearHint {
+            at: p,
+            pieces,
+            count,
+            clearance,
+        })
+        .filter(|h| h.count > 0)
+    }
+
+    /// [`Self::closest_point`] of `p` near the point of `hint`. Every other
+    /// face is at least the clearance less the way from the hint's point
+    /// away (triangle inequality), so a point of the hinted faces nearer
+    /// than that is the closest point, the one the search over all faces
+    /// finds; else the search over all faces.
+    pub fn closest_point_near(&self, p: Vec3, hint: &NearHint) -> Option<FacePoint> {
+        let pieces = &hint.pieces[..hint.count.min(NEAR_PIECES)];
+        if let Some((fp, d, _)) = self.nearest(p, pieces.iter().copied())
+            && d < hint.clearance - (p - hint.at).length()
+        {
+            return Some(fp);
+        }
+        self.closest_point(p)
     }
 
     /// A few points of every face (for boxes and scales).
@@ -852,6 +1030,15 @@ impl FaceSet {
 impl ExactSurface for FaceSet {
     fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
         self.closest_point(p).map(|f| (f.point, f.normal))
+    }
+
+    fn hint(&self, p: Vec3, reach: f64) -> Option<NearHint> {
+        FaceSet::hint(self, p, reach)
+    }
+
+    fn closest_near(&self, p: Vec3, hint: &NearHint) -> Option<(Vec3, Vec3)> {
+        self.closest_point_near(p, hint)
+            .map(|f| (f.point, f.normal))
     }
 
     fn edges(&self) -> Vec<CadEdge> {
@@ -1545,5 +1732,138 @@ mod tests {
             }
         }
         assert!(checked > 500, "{checked}");
+    }
+
+    /// The faces of the engine head (120, B-spline lofts, cylinders,
+    /// planes, cones; loops that wrap round periodic directions).
+    fn head_faces() -> FaceSet {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/engine-head/head.step"
+        );
+        let brep = crate::step::read_step(&std::fs::read(path).unwrap()).unwrap();
+        let all: Vec<usize> = (0..brep.faces.len()).collect();
+        FaceSet::new(&brep, &all)
+    }
+
+    /// A fixed sequence in [−1, 1).
+    fn sequence() -> impl FnMut() -> f64 {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+    }
+
+    // Keep (SW-18): the slabs only skip loop segments; a segment missing
+    // from a slab it touches (a margin too thin, a periodic range not
+    // wrapped) classifies points near it wrongly, and the smoother's
+    // nodes would leave the faces without any other test noticing.
+    #[test]
+    fn slabs_classify_every_point_as_the_plain_scan_does() {
+        let set = head_faces();
+        let mut next = sequence();
+        let mut with_slabs = 0;
+        let mut checked = 0;
+        for face in &set.faces {
+            let Some(_) = &face.slabs else { continue };
+            with_slabs += 1;
+            let plain = TrimmedFace {
+                slabs: None,
+                ..face.clone()
+            };
+            let (lo, hi) = face.loops.iter().flatten().fold(
+                ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+                |(lo, hi), p| {
+                    (
+                        [lo[0].min(p[0]), lo[1].min(p[1])],
+                        [hi[0].max(p[0]), hi[1].max(p[1])],
+                    )
+                },
+            );
+            let mut points: Vec<[f64; 2]> = Vec::new();
+            // random points over the loops' box and a period beyond it
+            for _ in 0..400 {
+                let at = |i: usize, x: f64| {
+                    let span = face.periods[i].unwrap_or(hi[i] - lo[i]);
+                    lo[i] - 0.2 * span + 1.4 * span * (0.5 + 0.5 * x)
+                };
+                points.push([at(0, next()), at(1, next())]);
+            }
+            // the loop vertices and points on and beside the segments
+            for l in &face.loops {
+                for s in l.windows(2) {
+                    points.push(s[0]);
+                    let t = 0.5 + 0.5 * next();
+                    let m = [
+                        s[0][0] + (s[1][0] - s[0][0]) * t,
+                        s[0][1] + (s[1][1] - s[0][1]) * t,
+                    ];
+                    points.push(m);
+                    points.push([m[0] + 1e-9 * next(), m[1] + 1e-9 * next()]);
+                }
+            }
+            for q in points {
+                assert_eq!(
+                    face.contains(q[0], q[1]),
+                    plain.contains(q[0], q[1]),
+                    "{q:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            with_slabs > 10 && checked > 20_000,
+            "{with_slabs} faces, {checked} points"
+        );
+    }
+
+    // Keep (SW-18): a hinted query must give the very point of the search
+    // over all faces (the smoother's grid stays the same to the bit); a
+    // clearance without the boundaries' stray, a hint kept beyond its
+    // reach or a subset search that differs from the whole one fails here.
+    #[test]
+    fn a_hinted_query_finds_the_point_of_the_whole_search() {
+        let set = head_faces();
+        let mut next = sequence();
+        let (mut near, mut edges, mut checked) = (0, 0, 0);
+        let mut starts: Vec<Vec3> = Vec::new();
+        for face in &set.faces {
+            starts.extend(face.samples.iter().step_by(29).map(|s| s.1));
+            // points on the face's edges, where two faces are equally near
+            for c in &face.boundary {
+                let (a, b) = c.domain();
+                starts.push(c.point(a + (b - a) * (0.5 + 0.5 * next())));
+            }
+        }
+        for start in starts {
+            let Some(at) = set.closest_point(start) else {
+                continue;
+            };
+            let reach = 0.5e-3;
+            let Some(hint) = set.hint(at.point, reach) else {
+                continue;
+            };
+            edges += usize::from(hint.count > 1);
+            for size in [1e-6, 1e-4, 0.4e-3, 2e-3] {
+                let p = at.point + Vec3::new(next(), next(), next()) * size;
+                let whole = set.closest_point(p);
+                let hinted = set.closest_point_near(p, &hint);
+                assert_eq!(hinted, whole, "{p:?} from {:?}, {hint:?}", at.point);
+                let pieces = &hint.pieces[..hint.count];
+                near += usize::from(
+                    set.nearest(p, pieces.iter().copied())
+                        .is_some_and(|b| b.1 < hint.clearance - (p - hint.at).length()),
+                );
+                checked += 1;
+            }
+        }
+        // most queries take the short way; some at every size of move
+        assert!(
+            checked > 2_000 && near > checked / 2 && edges > 100,
+            "{checked} {near} {edges}"
+        );
     }
 }

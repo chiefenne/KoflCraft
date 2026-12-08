@@ -149,6 +149,18 @@ pub type EdgeChain = (Vec<(usize, bool)>, bool);
 pub trait ExactSurface: Send + Sync + std::fmt::Debug {
     /// The closest point and the unit outward normal there.
     fn closest(&self, p: Vec3) -> Option<(Vec3, Vec3)>;
+    /// A hint for closest points within about `reach` of `p`
+    /// ([`Self::closest_near`]); none where it would not help.
+    fn hint(&self, p: Vec3, reach: f64) -> Option<NearHint> {
+        let _ = (p, reach);
+        None
+    }
+    /// [`Self::closest`] of a point near the point of `hint`: the same
+    /// point, found with less work where no other piece can be nearer.
+    fn closest_near(&self, p: Vec3, hint: &NearHint) -> Option<(Vec3, Vec3)> {
+        let _ = hint;
+        self.closest(p)
+    }
     /// The edges where two faces of the set meet.
     fn edges(&self) -> Vec<CadEdge>;
     /// The edges numbered `ids` chained through the vertices where exactly
@@ -170,6 +182,25 @@ pub trait ExactSurface: Send + Sync + std::fmt::Debug {
             .collect()
     }
 }
+
+/// Where the closest point of an [`ExactSurface`] to a point lies, for
+/// queries near that point: a smoother projects a node again and again
+/// close to where it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearHint {
+    /// The point the hint was taken at.
+    pub at: Vec3,
+    /// The pieces (faces of a STEP surface) nearest to `at`, the first
+    /// `count` of them: the one its closest point lies on, and those
+    /// within the reach (a point on an edge between faces).
+    pub pieces: [usize; NEAR_PIECES],
+    pub count: usize,
+    /// No other piece comes nearer to `at` than this.
+    pub clearance: f64,
+}
+
+/// The most pieces a [`NearHint`] holds.
+pub const NEAR_PIECES: usize = 4;
 
 /// A shared handle on exact geometry; equal when it is the same geometry.
 #[derive(Clone, Debug)]

@@ -651,10 +651,15 @@ impl NurbsSurface {
     pub fn closest(&self, q: Vec3, hint: Option<(f64, f64)>) -> Option<(Vec3, Vec3, (f64, f64))> {
         let ((u0, u1), (v0, v1)) = self.domain();
         let mut best = (u0, v0, f64::INFINITY);
+        // the evaluation at the best start, for Newton's first step and the
+        // fallback (evaluated once)
+        let mut at_best = None;
         let mut consider = |u: f64, v: f64| {
-            let d = (self.eval(u, v)[0] - q).length();
+            let e = self.eval(u, v);
+            let d = (e[0] - q).length();
             if d < best.2 {
                 best = (u, v, d);
+                at_best = Some(e);
             }
         };
         if let Some((u, v)) = hint {
@@ -697,8 +702,9 @@ impl NurbsSurface {
             }
         };
         let (mut u, mut v) = (best.0, best.1);
+        let mut start = at_best;
         for _ in 0..50 {
-            let [s, su, sv, suu, suv, svv] = self.eval(u, v);
+            let [s, su, sv, suu, suv, svv] = start.take().unwrap_or_else(|| self.eval(u, v));
             let r = s - q;
             let (f, g) = (r.dot(su), r.dot(sv));
             let j11 = su.dot(su) + r.dot(suu);
@@ -728,11 +734,13 @@ impl NurbsSurface {
                 break;
             }
         }
-        if (self.eval(u, v)[0] - q).length() > best.2 {
+        let mut e = self.eval(u, v);
+        if (e[0] - q).length() > best.2 {
             u = best.0;
             v = best.1;
+            e = at_best.unwrap_or_else(|| self.eval(u, v));
         }
-        let [s, su, sv, ..] = self.eval(u, v);
+        let [s, su, sv, ..] = e;
         let n = unit(su.cross(sv))?;
         Some((s, n, (u, v)))
     }
