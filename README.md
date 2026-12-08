@@ -41,15 +41,17 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 0.5.0 (tag `v0.5.0`).** Milestone M1
+> **Status: release 0.6.0 (tag `v0.6.0`).** Milestone M1
 > is done and verified: clipped Voronoi polyhedra in a box, validated,
 > exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
 > MCP server. STL input with size sources and boundary patches (M2), nonconvex
 > ducts with prism layers carried out to the ports (M3 to M5) and a block-structured
 > mesher (MB1) work as prototypes, each graded with its gaps on the
-> [status page](docs/status.md). New in 0.3.0: a region proposal for
-> block-dominant meshing and the sweep fill, which meshes swept pipes with
-> hexahedra joined conformally to polyhedra. Every example of the
+> [status page](docs/status.md). New in 0.6.0: a fold-free variational
+> block grid by default, whose nodes slide on cylinders, STL walls and exact
+> STEP faces, a hand-made all-hexahedra template of a 4-valve engine head,
+> polyhedral meshes free of tangled cells, and rotor and stator zones.
+> Every example of the
 > [example gallery](docs/gallery.md) and the
 > [application gallery](docs/applications.md) carries the exact commands
 > that made it. What changed is in
