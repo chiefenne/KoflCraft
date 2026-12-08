@@ -996,6 +996,13 @@ pub fn call(id: &str, input: Value, ctx: &Context) -> Envelope {
     envelope
 }
 
+/// Print the progress lines of long steps (a smoother that runs longer
+/// than half a minute) on standard error, for the rest of the process.
+/// The command line does; the MCP server does not.
+pub fn show_progress_on_stderr() {
+    mesh_engine::progress::set_sink(|line| eprintln!("{line}"));
+}
+
 /// `system.info`.
 pub fn system_info() -> Value {
     json!({

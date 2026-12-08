@@ -104,6 +104,7 @@ pub fn main(program: &str) -> ExitCode {
         println!("{}", USAGE.replace("kofl ", &format!("{program} ")));
         return ExitCode::SUCCESS;
     }
+    mesh_tools::show_progress_on_stderr();
     let ctx = Context::cli();
     let journal = match Journal::from_env(journal_flag.as_deref()) {
         None => None,

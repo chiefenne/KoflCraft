@@ -17,8 +17,14 @@ It builds the tests and kofl, and runs these steps:
   already give a valid mesh with a lower worst wall angle than TFI).
 
 It prints one line per step: PASS or FAIL and the numbers that matter. The
-whole output of a step is kept in target/block-head-check/NN-step.log. The
-last line says whether every step passed; the exit status is 0 only then.
+whole output of a step is kept in target/block-head-check/NN-step.log,
+written as it comes: `tail -f target/block-head-check/09-*.log` follows the
+variational mesh. While a step runs, its last line of standard error shows
+on the status line (cargo's build, kofl's progress: kofl prints a progress
+line every 30 s while the smoother runs, with the step, the time so far and
+at most to go). Piped (`... | tee check.txt`), the progress lines print as
+lines. The last line says whether every step passed; the exit status is 0
+only then.
 Needs Python 3 and cargo. The variational mesh takes about 30 minutes on 4
 threads, less on more.
 """
@@ -28,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,24 +43,62 @@ WORK = REPO / "target" / "block-head-check"
 HEAD = REPO / "test-fixtures" / "engine-head"
 
 results = []
+shown = 0                       # length of the status line on the terminal
 LOW_BLOCKS = 60                 # notch tip pockets and strips, and the O-grid blocks round the stems and bosses
 
 
+def status(text):
+    """Show `text` on the status line of a terminal (cut to its width)."""
+    global shown
+    width = shutil.get_terminal_size().columns - 1
+    text = text[:width]
+    print("\r" + text.ljust(shown), end="", flush=True)
+    shown = len(text)
+
+
 def step(name, command, judge):
-    """Run a command, let `judge(status, stdout, stderr)` say (passed, note), print one line."""
+    """Run a command, let `judge(status, stdout, stderr)` say (passed, note), print one line.
+
+    Standard error goes to the step's log as it comes (`tail -f` follows
+    it); on a terminal its last line shows on the status line, otherwise
+    (output piped, e.g. to tee) kofl's progress lines print as lines.
+    """
     number = len(results) + 1
-    print(f"  ...  {name}", end="\r", flush=True)
-    start = time.time()
-    done = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-    seconds = time.time() - start
     log = WORK / f"{number:02d}-{re.sub('[^a-z0-9]+', '-', name.lower()).strip('-')}.log"
-    log.write_text("$ " + " ".join(command) + f"\n[exit {done.returncode}]\n--- stdout\n{done.stdout}\n--- stderr\n{done.stderr}\n")
+    terminal = sys.stdout.isatty()
+    if terminal:
+        status(f"  ...  {name}")
+    start = time.time()
+    err = []
+    with open(log, "w") as file:
+        file.write("$ " + " ".join(command) + "\n--- stderr\n")
+        file.flush()
+        run = subprocess.Popen(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out = []
+        reader = threading.Thread(target=lambda: out.append(run.stdout.read()))
+        reader.start()
+        for line in run.stderr:
+            err.append(line)
+            file.write(line)
+            file.flush()
+            line = line.strip()
+            if terminal and line:
+                status(f"  ...  {name}: {line.removeprefix('progress: ')}")
+            elif line.startswith("progress:"):
+                print(f"       {line}", flush=True)
+        reader.join()
+        code = run.wait()
+        file.write(f"--- stdout\n{out[0]}\n[exit {code}]\n")
+    seconds = time.time() - start
     try:
-        passed, note = judge(done.returncode, done.stdout, done.stderr)
+        passed, note = judge(code, out[0], "".join(err))
     except Exception as problem:  # unexpected output is a failure, with the reason
         passed, note = False, f"unexpected output ({problem})"
     results.append((name, passed, log))
     tail = "" if passed else f"   -> {log.relative_to(REPO)}"
+    if terminal:
+        status("")
+        print("\r", end="")
     print(f"{'PASS' if passed else 'FAIL'}  {name:<36} {note}  [{seconds:.0f} s]{tail}", flush=True)
     return passed
 
@@ -134,7 +179,8 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 35 minutes after the build.\n")
+    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 35 minutes after the build.")
+    print(f"Follow the variational mesh: tail -f {WORK.relative_to(REPO)}/09-kofl-mesh-template-variational.log\n")
     test = ["cargo", "test", "--release", "--locked"]
     kofl = str(REPO / "target" / "release" / "kofl")
     template = str(HEAD / "head-template.json")
