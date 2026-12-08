@@ -51,7 +51,7 @@ use std::collections::HashMap;
 
 use mesh_core::geometry::Vec3;
 
-use super::attach::{AttachOptions, Attachment, Revolution, attach, only_planes, unit};
+use super::attach::{AttachOptions, Attachment, NodeHints, Revolution, attach, only_planes, unit};
 use super::grid::{BlockGrid, FineFace, boundary_faces, fine_faces};
 use super::{corner_edges, slot_corner};
 use mesh_core::block::{BLOCK_FACES, corner_slot};
@@ -565,6 +565,10 @@ struct Problem<'a> {
     /// node (for the projection's stopping test).
     att: &'a Attachment,
     curved: Vec<usize>,
+    /// Hints for the closest points of each node of `curved`, taken at
+    /// `x0`: a node moves little between rebases, so its closest point
+    /// stays on the same face of an exact surface.
+    hints: Vec<NodeHints>,
     scale: Vec<f64>,
     /// Boundary quads, for the wall normals at the current positions.
     boundary: &'a [([usize; 4], usize, usize)],
@@ -592,47 +596,53 @@ impl Problem<'_> {
         }
         // a node on a curved entity moved in its tangent plane (or along
         // the tangent of its curve) and goes back onto the entity
-        let project = |vs: &[usize], x: &[Vec3]| -> Vec<(Vec3, [Vec3; 2], usize)> {
-            vs.iter()
-                .map(|&v| {
-                    if self.freedom[v].dofs() > 0 {
-                        self.att.project_with_normals(v, x[v], self.scale[v])
-                    } else {
-                        (x[v], [Vec3::ZERO; 2], 0)
-                    }
-                })
-                .collect()
+        let project = |i: usize| {
+            let v = self.curved[i];
+            if self.freedom[v].dofs() > 0 {
+                let hints = self.hints.get(i).unwrap_or(&[None; 2]);
+                self.att
+                    .project_with_normals_near(v, x[v], self.scale[v], hints)
+            } else {
+                (x[v], [Vec3::ZERO; 2], 0)
+            }
         };
-        let threads = self
-            .threads
-            .min(self.curved.len() / CURVED_PER_THREAD + 1)
-            .max(1);
-        let chunk = self.curved.len().div_ceil(threads).max(1);
-        let parts: Vec<Vec<(Vec3, [Vec3; 2], usize)>> = if threads == 1 {
-            vec![project(&self.curved, &x)]
-        } else {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = self
-                    .curved
-                    .chunks(chunk)
-                    .map(|vs| {
-                        let x = &x;
-                        let project = &project;
-                        scope.spawn(move || project(vs, x))
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or_default())
-                    .collect()
-            })
-        };
+        let parts = self.over_curved(&project);
         let mut normals = Vec::with_capacity(self.curved.len());
-        for (&v, (p, n, k)) in self.curved.iter().zip(parts.into_iter().flatten()) {
+        for (&v, (p, n, k)) in self.curved.iter().zip(parts) {
             x[v] = p;
             normals.push((n, k));
         }
         (x, normals)
+    }
+
+    /// `f` of every position in `curved`, in order, on the threads.
+    fn over_curved<T: Send>(&self, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+        let n = self.curved.len();
+        let threads = self.threads.min(n / CURVED_PER_THREAD + 1).max(1);
+        if threads == 1 {
+            return (0..n).map(f).collect();
+        }
+        let chunk = n.div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..n)
+                .step_by(chunk)
+                .map(|a| scope.spawn(move || (a..(a + chunk).min(n)).map(f).collect::<Vec<T>>()))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        })
+    }
+
+    /// The hints of the nodes of `curved` at `x0`.
+    fn take_hints(&mut self) {
+        let hints = self.over_curved(&|i| {
+            let v = self.curved[i];
+            // a node moves about a cell between rebases at most
+            self.att.hints(v, self.x0[v], self.scale[v])
+        });
+        self.hints = hints;
     }
 
     /// Start the free coordinates afresh at `u`: the nodes are where `u`
@@ -643,6 +653,7 @@ impl Problem<'_> {
         if self.curved.is_empty() {
             return vec![0.0; self.dofs];
         }
+        self.take_hints();
         for &v in &self.curved {
             let old = self.freedom[v];
             let mut new = freedom_at(self.att, v, self.x0[v]);
@@ -836,6 +847,7 @@ pub fn smooth_variational_with(
         walls,
         att: &att,
         curved,
+        hints: Vec::new(),
         scale,
         boundary: &grid.boundary,
         wall_patches: &options.wall_patches,
@@ -844,6 +856,7 @@ pub fn smooth_variational_with(
         spacing_weight: options.spacing_weight,
         threads,
     };
+    problem.take_hints();
     // A diagonal preconditioner: a tied ring's coordinates carry the
     // energy of all its nodes, so its curvature is about that many times a
     // single node's; scale its steps down alike.
@@ -1102,6 +1115,7 @@ mod tests {
             walls: wall_lines(grid, walls),
             att,
             curved,
+            hints: Vec::new(),
             scale: vec![1e-3; grid.points.len()],
             boundary: &grid.boundary,
             wall_patches: walls,

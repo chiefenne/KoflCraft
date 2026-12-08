@@ -25,7 +25,7 @@ line every 30 s while the smoother runs, with the step, the time so far and
 at most to go). Piped (`... | tee check.txt`), the progress lines print as
 lines. The last line says whether every step passed; the exit status is 0
 only then.
-Needs Python 3 and cargo. The variational mesh takes about 30 minutes on 4
+Needs Python 3 and cargo. The variational mesh takes about 8 minutes on 4
 threads, less on more.
 """
 
@@ -179,7 +179,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 35 minutes after the build.")
+    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 12 minutes after the build.")
     print(f"Follow the variational mesh: tail -f {WORK.relative_to(REPO)}/09-kofl-mesh-template-variational.log\n")
     test = ["cargo", "test", "--release", "--locked"]
     kofl = str(REPO / "target" / "release" / "kofl")
