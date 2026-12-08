@@ -1,0 +1,1 @@
+- **Plan: the mapping of the engine head template onto other heads is parked.** No second head is at hand, so B3 ends with the hand-made template, the faster smoother and the head check; the block-structured plan goes on with B4, automatic rough blocking (research/block-structured-gridpro-gap.md, section 9).

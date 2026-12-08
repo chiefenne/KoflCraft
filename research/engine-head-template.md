@@ -4,7 +4,7 @@ Status: first part (2026-12-06), intake notches, the port fixture and
 the port blocks (2026-12-07/08). The template covers the chamber, the spark
 plug pocket, the four valve stacks, the notches the intake recesses cut
 into the liner, and the ports to the inlet and outlet with an O-grid
-round each stem and boss. The mapping onto other heads comes next. Plan:
+round each stem and boss. The mapping onto other heads is parked (maintainer, 2026-12-08). Plan:
 [block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
 sections 9 and 10.
 
@@ -383,8 +383,9 @@ stays for reference; set `mesher.block.max_iterations` to 4000 for it.
 
 ## 8. Next
 
-- Mapping the template onto another head by patch names and landmarks
-  (PR 3).
+- Mapping the template onto another head by patch names and landmarks:
+  parked by the maintainer on 2026-12-08 for the time being (no second
+  head at hand). Next is B4, automatic rough blocking.
 - The run time of the variational grid: 7.9 min for 1,000 steps on
   366k cells since the warm start (28 before; 4,000 steps took 89). A
   Newton start at the last foot, a coarse-to-fine start or a GPU (B6)

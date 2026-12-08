@@ -220,6 +220,12 @@ Decided: map before automatic blocking. **Order now:** B0 baseline,
 sizes, **B6** one topology model, then GPU, nesting and the editor.
 This order replaces the one in section 7.
 
+**Mapping parked (maintainer, 2026-12-08).** B3 ends with the hand-made
+engine head template (`test-fixtures/engine-head/`, ports and stem
+collars included), the smoother's warm start and its check; the mapping
+onto another head waits until a second real head is at hand. Next is
+B4.
+
 ## 10. Flagship fixture (card 2026-12-05 16:46 UTC)
 
 The full reference picture is a 4-valve head: two siamese ports, each a
