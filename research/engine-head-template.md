@@ -359,14 +359,18 @@ ports; the smoother keeps it.
 At 1,000 steps the descent is half-way: a strip block at an intake notch
 tip passes 0.18 on its way from 0.83 back to 0.43, and in one run with
 an earlier wall projection one cell there tangled (kofl refused to write
-it). The check therefore keeps 4,000 steps (maintainer card, 2026-12-08).
+it). With the current projection 1,000 steps give a valid mesh (above),
+and the Mac check runs 1,000 steps, about 30 minutes (maintainer card,
+2026-12-08): it asks for min scaled Jacobian above 0.04 and 0.28 past
+the 60 lowest blocks (0.046 and 0.30 measured). The 4,000-step column
+stays for reference; set `mesher.block.max_iterations` to 4000 for it.
 
 ## 8. Next
 
 - Mapping the template onto another head by patch names and landmarks
   (PR 3).
-- The run time of the variational grid: 89 min for 4,000 steps on 366k
-  cells, three quarters of it the closest points of the wall nodes. A
+- The run time of the variational grid: 28 min for 1,000 steps and
+  89 min for 4,000 steps on 366k cells, three quarters of it the closest points of the wall nodes. A
   warm start per node (the face and parameters of its last foot), a
   coarse-to-fine start or a GPU pays off (B6). A cell budget near 1 mm
   waits for it.
