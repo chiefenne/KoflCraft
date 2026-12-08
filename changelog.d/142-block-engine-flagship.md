@@ -1,1 +1,0 @@
-- **Block plan flagship:** the engine chamber fixture is the flagship target of rough blocking (B2) and geometry attachment (B3) in `research/block-structured-gridpro-gap.md`.

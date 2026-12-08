@@ -50,6 +50,11 @@ CALLS = {
         ("block.template", "template-tetrahedron.json"),
         mesh("tetrahedron.json", "tetrahedron-mesh", "settings.json"),
     ],
+    "tee": [mesh("tee.json", "tee-tfi", "settings-tfi.json"), mesh("tee.json", "tee-mesh")],
+    "barrel": [
+        mesh("barrel_chamber.json", "barrel-tfi", "settings-tfi.json"),
+        mesh("barrel_chamber.json", "barrel-mesh"),
+    ],
 }
 # entries whose inputs come from another entry's outputs
 NEEDS = {"pipe-split": ("pipe", ["pipe.json"])}
@@ -80,6 +85,7 @@ def zoom(factor, at=(0.0, 0.0)):
 
 
 NO_LEGEND = {"legend": False}
+NONORTH = {"tool": "display.color_by", "input": {"by": "quality", "metric": "non_orthogonality"}}
 
 
 # entry -> list of (mesh folder in the entry's work dir, steps); the shots
@@ -114,6 +120,15 @@ SHOTS = {
     "tri-center": ("block_tri_center", [
         ("triangle-mesh", [BLOCKS, explode(0.25), std("top"), FIT]),
         ("tetrahedron-mesh", [BLOCKS, explode(0.5), std("front_right"), FIT]),
+    ]),
+    "tee": ("block_tee_variational", [
+        ("tee-tfi", [NONORTH, std("top"), clip("z", "flat"), FIT]),
+        ("tee-mesh", [NONORTH, std("top"), clip("z", "flat"), FIT]),
+    ]),
+    "barrel": ("block_barrel_step", [
+        ("barrel-mesh", [BLOCKS, std("front_right_top"), FIT], NO_LEGEND),
+        ("barrel-tfi", [NONORTH, std("right"), clip("x", "flat"), FIT, zoom(0.8), {"tool": "view.pan", "input": {"dx_px": 130.0, "dy_px": 0.0}}]),
+        ("barrel-mesh", [NONORTH, std("right"), clip("x", "flat"), FIT, zoom(0.8), {"tool": "view.pan", "input": {"dx_px": 130.0, "dy_px": 0.0}}]),
     ]),
 }
 

@@ -48,9 +48,11 @@ What to read in `report.json`: `summary.inverted_faces` (must be 0),
 <a id="block-smooth"></a>
 ## 44b. Smooth the grid and let the wall nodes slide
 
-`kofl mesh` smooths the grid by default: `elliptic` smooths every node off
-the boundary with orthogonality and first-spacing control at the walls, and
-`wall_sliding` moves wall nodes along curved walls. For a quick look
+`kofl mesh` smooths the grid by default: `variational` (since 0.6.0) moves
+every node off the boundary, block corners and edges included, to the
+minimum of a fold-free energy with orthogonality and first-spacing terms at
+the walls, and slides wall nodes on the geometry they lie on. The former
+default is `{"kind": "elliptic", "wall_sliding": true}`. For a quick look
 without smoothing, name TFI in the settings:
 
 ```

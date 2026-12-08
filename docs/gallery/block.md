@@ -14,7 +14,7 @@ Every entry runs from the folder of its inputs in
 must not exist yet. A template writes the topology and `kofl mesh` builds
 its grid ([block-mesher.md](../block-mesher.md)); `--paraview` adds the
 `volume.vtu` the pictures show, and an entry's `settings.json` names the
-grid algorithm where it is not the default (elliptic with wall sliding). The whole page is made again with
+grid algorithm where it is not the default (the variational grid, whose boundary nodes slide on the walls; elliptic before 0.6.0). The whole page is made again with
 `MURMEL=/path/to/murmel python3 tools/gallery/block_gallery.py target/release/kofl target/gallery`
 ([tools/gallery](../../tools/gallery/README.md)). How to explode and colour
 your own block mesh in MurmelCraft: [recipe 76](../recipes/block.md#explode-blocks).
@@ -24,11 +24,13 @@ your own block mesh in MurmelCraft: [recipe 76](../recipes/block.md#explode-bloc
 | 37 | [A channel with two-sided wall clustering](#channel) | `channel` | 1, 23,040 |
 | 37b | [A pipe as an O-grid](#pipe-ogrid) | `pipe_ogrid` | 5, 36,000 |
 | 44 | [A 90° elbow](#elbow) | `elbow` | 25, 39,360 |
-| 44b | [A C-grid around a NACA 2412](#naca-cgrid) | `airfoil_cgrid`, elliptic with wall sliding | 6, 8,800 |
+| 44b | [A C-grid around a NACA 2412](#naca-cgrid) | `airfoil_cgrid`, variational | 6, 8,800 |
 | 48 | [Splitting the core of a pipe](#pipe-split) | `block.split_block` | 10, 36,000 |
 | 67 | [A three-element airfoil with an optimised layout](#multi-element) | `multi_element_airfoil` | 40, 3,432 |
 | 71 | [A flat corner split into three blocks](#triangle-split) | `block.optimize_layout`, `block.split_triangle` | 2 → 5, 144 → 274 |
 | 71b | [A triangle and a tetrahedron as hexahedra](#tri-center) | `triangle`, `tetrahedron` | 3, 74; 4, 864 |
+| 143 | [A round T-junction: TFI against the variational grid](#tee-variational) | variational | 29, 61,632 |
+| 154 | [A chamber under a barrel roof, on the faces of a STEP file](#barrel-step) | `step` surface, variational | 2, 6,144 |
 
 Every mesh below passed the block mesher's checks: positive Jacobians at
 every hexahedron corner, conforming faces, the cell volumes summing to the
@@ -95,17 +97,19 @@ Check: 25 blocks, 39,360 cells, minimum scaled Jacobian 0.706.
 Six blocks around a NACA 4-digit airfoil (or a Selig or Lednicer
 coordinate file), the farfield 5 chords out and a wake of 5 chords. The
 elliptic smoother with `wall_sliding` moves the wall nodes along the
-contour until the grid lines leave the wall at right angles.
+contour until the grid lines leave the wall at right angles. Since 0.6.0
+the default is the variational grid (entry [143](#tee-variational)); the
+elliptic one is `{"kind": "elliptic", "wall_sliding": true}`.
 
 ```
 kofl call block.template --input template.json   # naca/
 kofl mesh naca.json naca-tfi --settings settings-tfi.json --paraview   # the TFI grid, for comparison
-kofl mesh naca.json naca-mesh --paraview          # the default: elliptic, wall sliding
+kofl mesh naca.json naca-mesh --paraview          # the default: variational, wall sliding
 ```
 
 Check: 8,800 cells; the largest angle between a grid line and the wall
-normal falls from 60.7° (TFI) to 8.9° (`report.json`, `smoothing.wall_angle_deg`),
-the minimum scaled Jacobian rises from 0.47 to 0.57.
+normal falls from 60.7° (TFI) to 0.9° (`report.json`, `smoothing.wall_angle_deg`),
+the minimum scaled Jacobian rises from 0.47 to 0.84 (elliptic: 8.9° and 0.57).
 
 <a id="pipe-split"></a>
 ## 48. Splitting the core of a pipe
@@ -191,3 +195,51 @@ Check: triangle 74 cells, minimum scaled Jacobian 0.866; tetrahedron 864
 cells, 0.707, volume conserved to 10⁻¹⁰. Automated tests:
 `cargo test -p mesh-algorithms tri_center`, `cargo test -p mesh-engine
 block_triangle`, `cargo test -p mesh-cli --test kofl tri_center`.
+
+<a id="tee-variational"></a>
+## 143. A round T-junction: TFI against the variational grid
+
+<img src="../figures/gallery/block_tee_variational.jpg" alt="A round T-junction, main pipe along x and a branch going up, cut flat through its middle plane and coloured by non-orthogonality. Left: the TFI grid, with dark red cells up to about 65 degrees in the corners where the branch meets the main pipe. Right: the variational grid of the same topology, the grid lines bent round the junction and the worst cells near 38 degrees; note that each picture has its own colour scale." width="800" height="250">
+
+The round T-junction of the block smoother benchmark (main pipe radius
+0.5, branch radius 0.35, 29 blocks). TFI places the nodes from the block
+edges alone; the variational grid (the default of `kofl mesh` for block
+topologies) moves every node off the boundary, block corners and edges
+included, to the minimum of one fold-free energy (Garanzha et al. 2021),
+and slides the wall nodes along the cylinders and their intersection
+curve. The two pictures have their own colour scales.
+
+```
+kofl mesh tee.json tee-tfi --settings settings-tfi.json --paraview   # tee/, TFI
+kofl mesh tee.json tee-mesh --paraview                               # the default: variational
+```
+
+Check: 61,632 cells both; largest non-orthogonality 66.7° (TFI) and
+38.2° (variational); largest angle between a grid line and the wall normal
+60.0° and 2.3°; minimum scaled Jacobian 0.31 and 0.56; no tangled cell.
+The topology is `test-fixtures/block-bench/tee.json`; the whole benchmark:
+`cargo run --release -p mesh-engine --example block_smoother_benchmark`.
+
+<a id="barrel-step"></a>
+## 154. A chamber under a barrel roof, on the faces of a STEP file
+
+<img src="../figures/gallery/block_barrel_step.jpg" alt="Left: a box-shaped chamber under a curved barrel roof, two blocks in orange and blue. Middle: a section across the chamber, TFI grid, coloured by non-orthogonality, dark red cells up to about 29 degrees in the upper corners under the roof. Right: the same section of the variational grid, worst cells about 13 degrees; each picture has its own colour scale." width="800" height="167">
+
+A chamber of 2 × 1 m under a barrel roof, read from a STEP file of six
+faces. The topology's walls are one `step` surface: grid nodes go to the
+nearest point inside the trimmed faces, the twelve sharp CAD edges are
+kept, and the variational grid slides the nodes along them, including the
+two circular arcs where the roof meets the end walls. `kofl call
+step.inspect` lists a STEP file's bodies and numbered faces;
+`block.set_surface` puts block faces on them.
+
+```
+kofl mesh barrel_chamber.json barrel-tfi --settings settings-tfi.json --paraview   # barrel/, TFI
+kofl mesh barrel_chamber.json barrel-mesh --paraview                               # variational
+```
+
+Check: 6,144 cells both; largest non-orthogonality 28.6° (TFI) and
+13.1°; largest wall angle 28.9° and 15.3°; every wall node within
+4e-15 m of the exact STEP faces (`report.json`, `surface_deviation`); no
+tangled cell. The fixture and its writer are in `test-fixtures/block-bench/`
+(`make_step_cases.py`).

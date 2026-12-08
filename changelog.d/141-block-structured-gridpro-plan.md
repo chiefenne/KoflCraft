@@ -1,1 +1,0 @@
-- **Block-structured plan:** research note `research/block-structured-gridpro-gap.md` compares the block path with GridPro-class blocking (public material only) and sets out stages B0 to B7, starting with a fold-free variational smoother.

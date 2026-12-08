@@ -19,7 +19,7 @@ number.
 
 | Page | What it covers | Examples |
 |---|---|---|
-| [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), elliptic smoothing with wall sliding, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b |
+| [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), the variational grid against TFI, block grids on the exact faces of a STEP file, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b, 143, 154 |
 | [Polyhedral and layered meshes](gallery/polyhedral.md) | Voronoi and median-dual meshes: a box, a box STL with local sizes, an elbow polyhedral and with `--mesher auto`, the Manifold duct (by hand and from a bare STL), FoehnCraft's furnace with one and seven tubes, yielding layers, a hex core, and a pipe with a baffle, a plate and a probe made tool by tool | M1, M2, M3, 26, 30, 57, 57b, 60, 70 |
 | [Meshes that move](gallery/motion.md) | the motion bundle for FoehnCraft: the meshes of one cycle of a cylinder with a piston and of a valve in a pipe, node weights, renewed cell layers and their hand-over files; cuts through the axis coloured by the weight; the hand-over between two meshes that share no cell, with a field carried across | 134, 134b, 136, 136b |
 | [README slideshow](gallery/readme-tour.md) | the Manifold duct (polyhedral core, prism layers) as still images with captions | — |
@@ -50,4 +50,6 @@ number.
 | 136 | [A hand-over between two different meshes](gallery/motion.md#cylinder-alternate) | [Meshes that move](gallery/motion.md) |
 | 136b | [A hand-over between two meshes of an elbow](gallery/motion.md#elbow-handover) | [Meshes that move](gallery/motion.md) |
 | 140 | [A valve that moves in a mesh of kofl mesh](gallery/motion.md#engine-chamber-valve) | [Meshes that move](gallery/motion.md) |
+| 143 | [A round T-junction: TFI against the variational grid](gallery/block.md#tee-variational) | [Block-structured meshes](gallery/block.md) |
 | 144 | [KoflCraft chooses the meshes of a valve cycle](gallery/motion.md#engine-planner) | [Meshes that move](gallery/motion.md) |
+| 154 | [A chamber under a barrel roof, on the faces of a STEP file](gallery/block.md#barrel-step) | [Block-structured meshes](gallery/block.md) |
