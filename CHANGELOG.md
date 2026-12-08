@@ -95,6 +95,8 @@ for FoehnCraft's moving reference frame or a sliding mesh.
 - **The engine head check shows where it is.** `python3 tools/checks/block_head.py` writes each step's log as it comes (`tail -f target/block-head-check/09-kofl-mesh-template-variational.log` follows the variational mesh) and shows the step's latest line, cargo's or kofl's progress, on its status line. Piped to `tee`, it prints the progress lines as lines.
 - **Plan: the mapping of the engine head template onto other heads is parked.** No second head is at hand, so B3 ends with the hand-made template, the faster smoother and the head check; the block-structured plan goes on with B4, automatic rough blocking (research/block-structured-gridpro-gap.md, section 9).
 
+- **Gallery.** Two new block entries with pictures: 143, the round T-junction with TFI against the variational grid, and 154, the barrel chamber on the faces of its STEP file (inputs in `examples/gallery/block/tee/` and `barrel/`). The NACA C-grid (44b) is drawn again with the new default grid, and the block gallery page and recipe name the variational grid as the default.
+
 ### Block grids on CAD (STEP)
 
 - **STEP files are read (step 1 of block grids on exact CAD surfaces).** KoflCraft now reads STEP files into its own B-rep: bodies with their names and assembly placements, faces on their exact surfaces (planes, cylinders, cones, spheres, tori; anything else as a rational B-spline), edges on their exact curves, all in metres from the file's unit. Exact closest points on every one of these surfaces and curves are the base for putting block grid nodes on the CAD model itself (next step). The heat exchanger STEP reads with its 13 bodies and 117 faces. The reader is the `step-io` crate (MIT OR Apache-2.0), pinned and wrapped.
