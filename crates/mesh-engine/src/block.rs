@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use mesh_algorithms::block::grid::EdgeFollows;
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
 use mesh_algorithms::block::variational::{
-    VariationalOptions, reference_faces, smooth_variational, wall_angles,
+    VariationalOptions, reference_faces, smooth_variational_with, wall_angles,
 };
 use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
@@ -2048,8 +2048,37 @@ fn variational_grid(
         options.max_iterations = n;
     }
     let before = wall_angles(&grid, &walls, &options.sliding_patches);
-    let s = smooth_variational(&mut grid, &options)
-        .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
+    let s = match crate::progress::sink() {
+        None => smooth_variational_with(&mut grid, &options, &mut |_| {}),
+        Some(show) => {
+            let mut ticker = crate::progress::Ticker::new(crate::progress::EVERY, show);
+            let mut last = None;
+            // the rate from the first step on (the setup before it is no step)
+            let mut first = None;
+            let s = smooth_variational_with(&mut grid, &options, &mut |step| {
+                last = Some(*step);
+                let (t1, i1) = *first.get_or_insert((ticker.gone(), step.iterations));
+                ticker.tick(|gone| {
+                    let per_step = match step.iterations - i1 {
+                        0 => gone / step.iterations.max(1) as u32,
+                        n => gone.saturating_sub(t1) / n as u32,
+                    };
+                    crate::progress::smoother_line(step, gone, per_step)
+                });
+            });
+            if ticker.shown()
+                && let Some(step) = last
+            {
+                show(&format!(
+                    "progress: smoothing done after {} steps in {}",
+                    step.iterations,
+                    crate::progress::clock(ticker.gone())
+                ));
+            }
+            s
+        }
+    }
+    .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
     if s.min_det_after <= 0.0 {
         return Err(EngineError::new(
             ErrorCode::GenerationFailed,

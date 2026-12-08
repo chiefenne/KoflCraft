@@ -755,6 +755,29 @@ pub fn smooth_variational(
     grid: &mut BlockGrid,
     options: &VariationalOptions,
 ) -> Result<Variational, String> {
+    smooth_variational_with(grid, options, &mut |_| {})
+}
+
+/// Where the smoother is, after each descent step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmootherStep {
+    /// Descent steps done, and the most it may take.
+    pub iterations: usize,
+    pub max_iterations: usize,
+    /// Outer steps begun (values of ε).
+    pub outer_steps: usize,
+    /// Smallest det J of a corner against its target; not above zero
+    /// while a corner is folded.
+    pub min_det: f64,
+}
+
+/// [`smooth_variational`], calling `progress` after each descent step (a
+/// front end shows how far the smoother is; the grid is the same).
+pub fn smooth_variational_with(
+    grid: &mut BlockGrid,
+    options: &VariationalOptions,
+    progress: &mut dyn FnMut(&SmootherStep),
+) -> Result<Variational, String> {
     let threads = match options.threads {
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         t => t,
@@ -919,6 +942,12 @@ pub fn smooth_variational(
             }
             iterations += 1;
             inner += 1;
+            progress(&SmootherStep {
+                iterations,
+                max_iterations: options.max_iterations,
+                outer_steps: outer,
+                min_det: accepted.as_ref().map_or(dmin, |a| a.3),
+            });
             let Some((trial, e, gt, dt)) = accepted else {
                 // a stale curvature model: restart from steepest descent
                 // once before giving up on this ε

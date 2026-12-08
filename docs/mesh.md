@@ -276,6 +276,19 @@ adds `volume.vtu` and `--gmsh` adds `mesh.msh`. A topology without a wall
 patch has no wall spacing to keep: its default grid is variational
 without the wall terms, and the result says so.
 
+A smoother that runs longer than half a minute prints a progress line on
+standard error every 30 seconds (the MCP server does not):
+
+```text
+progress: smoothing step 250 of at most 1000 (25 %), 10 min so far, at most 30 min to go, no corner folded
+progress: smoothing done after 1000 steps in 28 min
+```
+
+"At most" because the smoother may stop before `mesher.block.max_iterations`
+(20,000 unless set) once its energy settles. Standard output keeps only the
+result, so `kofl mesh head.json mesh 2> progress.log` puts the progress in a
+file that `tail -f progress.log` follows.
+
 The settings of a topology take only `mesher` and `output`. To change the
 cells, edit the topology (`kofl call block.set_count`,
 `block.set_distribution`, `block.move_vertex`) and its patches

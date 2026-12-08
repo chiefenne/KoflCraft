@@ -12,6 +12,7 @@ mod join;
 pub mod motion;
 pub mod patches;
 pub mod ports;
+pub mod progress;
 pub mod proposals;
 pub mod regions;
 mod report;
