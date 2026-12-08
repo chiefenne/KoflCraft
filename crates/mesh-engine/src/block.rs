@@ -1865,16 +1865,24 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
             .collect();
         nodes.sort_unstable();
         nodes.dedup();
-        let stats = |d: &dyn Fn(Vec3) -> Option<f64>| {
-            let (mut max, mut sum, mut count) = (0.0f64, 0.0, 0usize);
+        // the largest, where it is, and the mean
+        let stats_at = |d: &dyn Fn(Vec3) -> Option<f64>| {
+            let (mut max, mut at, mut sum, mut count) = (0.0f64, None, 0.0, 0usize);
             for &v in &nodes {
                 if let Some(x) = d(grid.points[v]) {
-                    max = max.max(x);
+                    if at.is_none() || x > max {
+                        max = x;
+                        at = Some(grid.points[v]);
+                    }
                     sum += x;
                     count += 1;
                 }
             }
-            (max, if count > 0 { sum / count as f64 } else { 0.0 })
+            (max, at, if count > 0 { sum / count as f64 } else { 0.0 })
+        };
+        let stats = |d: &dyn Fn(Vec3) -> Option<f64>| {
+            let (max, _, mean) = stats_at(d);
+            (max, mean)
         };
         let entry = match grid.surfaces.get(sn) {
             Some(Surface::Mesh { index }) => {
@@ -1882,9 +1890,11 @@ pub fn surface_deviation(file: &TopologyFile, grid: &BlockGrid) -> Value {
                     continue;
                 };
                 if tri.is_exact() {
-                    let (max, mean) = stats(&|p| tri.closest(p).map(|(q, _)| (q - p).length()));
+                    let (max, at, mean) =
+                        stats_at(&|p| tri.closest(p).map(|(q, _)| (q - p).length()));
+                    let at = at.map(|p| [p.x, p.y, p.z]);
                     let mut entry = json!({"name": spec.name, "kind": "step", "nodes": nodes.len(),
-                                           "from_exact_faces": {"max": max, "mean": mean}});
+                                           "from_exact_faces": {"max": max, "at": at, "mean": mean}});
                     entry["grid_faces"] = grid_face_deviation(grid, sn, tri);
                     out.push(entry);
                     continue;

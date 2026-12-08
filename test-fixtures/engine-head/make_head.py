@@ -37,8 +37,10 @@ exhaust side (x > 0), y is the crank axis direction.
   2 mm nose between them they fill the trunk's section (two D's and the
   nose, a stadium with square corners at the nose), extruded 40 mm to the
   inlet or outlet. Each branch is one loft (a circle every millimetre along
-  the throat, so the throat stays within 1 um of its cylinder), and the
-  trunk is built on the branch ends' own edges.
+  the throat, so the throat stays within 1 um of its cylinder) cut where
+  the Bezier ends, its D end an extrusion of the cut face (straight; as
+  the loft's last section it bulged 0.4 mm), and the trunk is built on the
+  branch ends' own edges.
 - Stem bosses: the stem leaves the branch through the port roof; a boss of
   radius 7 around it ends 2 mm below the lowest point where its cylinder
   meets the port wall, so its flat end is a full ring inside the port.
@@ -412,6 +414,11 @@ def build(lifts):
         # A circle every millimetre along the axis keeps the throat within
         # 1 um of its cylinder (with two circles the loft bulged 0.27 mm);
         # none at s4, where the chamfer meets the throat (the union fails).
+        # Over the straight D end the B-spline through the sections
+        # overshoots the bend's turn by 0.4 mm, so the loft is cut at the
+        # Bezier's end and its D end face extruded instead (straight). A
+        # loft without the last section changes the throat enough that the
+        # union with the seat stack fails.
         flip = y_plan < 0.0
         wires = []
         circles = [s4 - 1.0, s4 - 0.5] + [s4 + 0.5 + i for i in range(int(STRAIGHT - s4 - 0.5))]
@@ -420,9 +427,17 @@ def build(lifts):
         wires += [section_wire(occ, ctrl, i / (SECTIONS - 1), rt, flip)[0] for i in range(SECTIONS)]
         wires.append(section_wire(occ, ctrl, 1.0, rt, flip, at=trunk_start, along=True)[0])
         loft = [t for t in occ.addThruSections(wires, makeSolid=True, makeRuled=False) if t[0] == 3]
-        pieces += loft
+        beyond = occ.addCylinder(*ctrl[3], *mul(trunk_dir, 2.0 * D_LEN), 2.0 * rt)
+        loft, _ = occ.cut(loft, [(3, beyond)])
+        occ.synchronize()
+        ends = [t for _, t in gmsh.model.getBoundary(loft, oriented=False)
+                if norm(sub(list(occ.getCenterOfMass(2, t)), ctrl[3])) < 0.5 * rt]
+        if len(loft) != 1 or len(ends) != 1:
+            raise SystemExit(f"{v}: the loft's cut gave {len(loft)} solids and {len(ends)} D-shaped ends")
+        d_end = [t for t in occ.extrude([(2, ends[0])], *mul(trunk_dir, D_LEN)) if t[0] == 3]
+        pieces += loft + d_end
         info[v] = {"s4": s4, "ctrl": ctrl, "p0": p0, "p1": p1, "trunk_dir": trunk_dir, "y_end": y_end,
-                   "trunk_start": trunk_start, "loft": loft[0][1], "flip": flip, "circles": circles}
+                   "trunk_start": trunk_start, "loft": d_end[0][1], "flip": flip, "circles": circles}
     occ.synchronize()
 
     # Trunks: the two D-shaped branch ends and the flat nose between them
@@ -588,6 +603,46 @@ PATCH_ORDER += ["port_intake", "port_exhaust", "intake", "exhaust"]
 ROLES = {"intake": "inlet", "exhaust": "outlet"}
 
 
+def boss_rim(f, names):
+    """Where the boss cylinder leaves the port wall: the height s (m) of the
+    rim at every whole degree of azimuth phi about the valve axis (phi from
+    e1 = y x axis toward +y, as the block template measures it), sampled
+    from the CAD edges the boss's cylinder face shares with the port."""
+    v = f["name"]
+    cyl = [t for t, n in names.items() if n == "boss_" + v and gmsh.model.getType(2, t) == "Cylinder"]
+    port = [t for t, n in names.items() if n == "port_" + f["side"]]
+
+    def curves(tags):
+        return {c for _, c in gmsh.model.getBoundary([(2, t) for t in tags], combined=False, oriented=False)}
+
+    rim = curves(cyl) & curves(port)
+    if not rim:
+        raise SystemExit(f"{v}: the boss meets no port face")
+    a = f["axis"]
+    e2 = [0.0, 1.0, 0.0]
+    e1 = cross(e2, a)
+    samples = []
+    for c in rim:
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        us = [lo[0] + (hi[0] - lo[0]) * i / 400 for i in range(401)]
+        xyz = gmsh.model.getValue(1, c, us)
+        for i in range(len(us)):
+            d = sub(xyz[3 * i:3 * i + 3], f["centre"])
+            samples.append((math.degrees(math.atan2(dot(d, e2), dot(d, e1))) % 360.0, dot(d, a)))
+    samples.sort()
+    if max(b[0] - a_[0] for a_, b in zip(samples, samples[1:] + [(samples[0][0] + 360.0, 0.0)])) > 1.0:
+        raise SystemExit(f"{v}: the boss rim has a gap in azimuth")
+    out = []
+    for deg in range(360):
+        # linear between the samples on either side (cyclic)
+        j = next((i for i, p in enumerate(samples) if p[0] >= deg), len(samples))
+        p0 = samples[j - 1] if j > 0 else (samples[-1][0] - 360.0, samples[-1][1])
+        p1 = samples[j] if j < len(samples) else (samples[0][0] + 360.0, samples[0][1])
+        w = 0.0 if p1[0] == p0[0] else (deg - p0[0]) / (p1[0] - p0[0])
+        out.append(round((p0[1] + w * (p1[1] - p0[1])) * 1e-3, 12))
+    return out
+
+
 def write_stl(path, names):
     """Binary STL in metres, facets grouped by patch in PATCH_ORDER, and its
     patch map (koflcraft.patch-map) beside it."""
@@ -683,6 +738,8 @@ def main():
     if missing:
         raise SystemExit(f"patches without a face: {missing}")
 
+    rims = {v: boss_rim(f, names) for v, f in frames.items()}
+
     step = os.path.join(HERE, args.prefix + ".step")
     stl = os.path.join(HERE, args.prefix + ".stl")
     gmsh.write(step)
@@ -733,6 +790,7 @@ def main():
              "notch_depth": NOTCH * 1e-3,
              "lift": f["lift"] * 1e-3, "boss_s": round(info[v]["s_boss"] * 1e-3, 9),
              "boss_radius": BOSS_R * 1e-3,
+             "boss_rim": rims[v],
              "branch": {"bezier": [r6(p) for p in info[v]["ctrl"]], "straight_from": round((info[v]["s4"] - 1.0) * 1e-3, 12),
                         "circles_s": [round(s_ * 1e-3, 12) for s_ in info[v]["circles"]],
                         "bezier_sections": SECTIONS, "d_from": MORPH_FROM, "d_length": D_LEN * 1e-3,

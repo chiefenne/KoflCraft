@@ -196,7 +196,13 @@ and optionally the faces by number:
   it along it, and corners hold. Other straight edges on the faces are put
   on them (`cad_surface`).
 - The report's `surface_deviation` gives kind `step` and
-  `from_exact_faces` (largest and mean distance of the grid's nodes).
+  `from_exact_faces` (largest and mean distance of the grid's nodes, and
+  `at`, the node farthest off).
+- Where two surfaces of the topology meet, a node on both stays on both.
+  Where they meet tangentially (outward normals within 30°), it stays on
+  the first and slides in the plane across the seam. Outward normals
+  that are opposed, as in a narrow wedge (a stem boss leaving a port wall
+  at 29°), are not tangential.
 - A body or face the file lacks is refused with what it has; so is a face
   whose loops cannot be used (a loop that does not close).
 

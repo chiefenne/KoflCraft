@@ -1,10 +1,11 @@
 # B3: a hand-made block template for a 4-valve engine head
 
-Status: first part (2026-12-06), intake notches and the port fixture
-(2026-12-07). The template
-covers the chamber, the spark plug pocket, the four valve stacks up to a
-cut in each throat, and the notches the intake recesses cut into the
-liner. The ports and the mapping onto other heads come in later steps. Plan: [block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
+Status: first part (2026-12-06), intake notches, the port fixture and
+the port blocks (2026-12-07/08). The template covers the chamber, the spark
+plug pocket, the four valve stacks, the notches the intake recesses cut
+into the liner, and the ports to the inlet and outlet with an O-grid
+round each stem and boss. The mapping onto other heads comes next. Plan:
+[block-structured-gridpro-gap.md](block-structured-gridpro-gap.md),
 sections 9 and 10.
 
 ## 1. Fixture
@@ -16,8 +17,8 @@ valves of radius 14 lifted 4 mm (at x = -19, y = ±21), exhaust valves of
 radius 13 lifted 3 mm,
 seat stacks revolved about each valve axis (recess, step, 45° seat cone,
 60° throat chamfer, throat), siamese ports with a divider, stem bosses and
-a plug pocket. It comes as STEP with named faces (102 since the port
-fixture of section 6), as STL with a patch
+a plug pocket. It comes as STEP with named faces (120 since the port
+blocks of section 7), as STL with a patch
 map, and with landmarks (axes, radii, heights) that a template maps by.
 
 The recess solid reaches 2 mm below the roof plane. The intake recesses
@@ -244,20 +245,128 @@ radii), 21.0 on the exhaust (2.0).
 
 Each branch is one loft from inside the seat stack to the trunk. With two
 circles along the throat the loft bulged 0.27 mm off the throat cylinder;
-a circle every millimetre keeps it within 1 µm. The fixture has 102 named
-faces; the template is unchanged (857 blocks, 144,904 cells) and still
-cuts each throat 12 mm above the roof plane.
+a circle every millimetre keeps it within 1 µm. The fixture had 102 named
+faces then (120 with the straight D ends of section 7); the template was
+unchanged (857 blocks, 144,904 cells) and still cut each throat 12 mm
+above the roof plane.
 
 The boss pierces the port roof where the branch already turns D-shaped
 (the bend's sections cross the boss cylinder well past the start of the
 D shape), so the stem's blocks reach into the D-shaped part.
 
-## 7. Next
+## 7. Port blocks
 
-- Ports: the Y-junction, the divider nose and the stem bosses (the plan's
-  PR 2).
+Maintainer cards (2026-12-07): D-shaped branch ends with a flat 2 mm
+nose, the boss end 2 mm below the wall, all hex with a collar round the
+stem. `port_blocks.py` adds the ports to the template:
+
+- **Branches.** Each branch is a swept O-grid from the throat cut (12 mm
+  above the roof plane) to the trunk start: a tensor core (4 x 2 blocks
+  on the intake, 2 x 1 on the exhaust) and a ring of 12 (6) blocks whose
+  spokes end on the loft's section corners. Stations: the cut, the loft's
+  sections at t = 0, 1/6, 3/4 and 1 along the Bezier, and the trunk
+  start. At the cut the spokes are the valve's sectors; from 1/6 to 3/4
+  they turn onto the section corners. Wall vertices lie on loft sections,
+  and wall edges run through the sections in between.
+- **Trunk.** Both D ends and a strip of blocks over the 2 mm nose, swept
+  straight to the inlet or outlet.
+- **Cut.** The channel and the band above the valve are split into three
+  radial layers (stem to boss radius, halfway to the throat, the throat),
+  on the meridian lattice and held, so the stem collar, the port's core
+  and its ring meet the valve stack node for node.
+- **Stem collar and O-grid.** The stem crosses the branch from the cut to
+  the boss end, then the boss (radius 7) until it leaves the port wall at
+  its rim. The core from the cut to 3/4 and the ring blocks over the boss
+  hole between 1/6 and 3/4 (4 on the intake, 3 on the exhaust) give way
+  to an O-grid insert. Every face of their union, except the cut and the
+  port wall over the hole, gets a ring block between it and its copy on
+  the stem collar or the boss. The collar is a column of blocks between
+  the stem (3.5) and the boss radius from the cut over t = 0 to the boss
+  end, held on the meridian planes like the channel below it. The copies
+  lie on the collar's outer face, the boss end ring, the boss cylinder and
+  the rim, which the fixture samples per degree from its CAD edges
+  (landmark `boss_rim`).
+- **Free corners.** The copies on the boss start from a Tutte embedding
+  of the unrolled boss (fixed: the end ring and the rim). A pattern search
+  then moves the free corners (the core's at 1/6 and 3/4 in space, the
+  copies on the cylinder, the rim nodes along the rim) to the lowest
+  condition numbers of the blocks round them, behind a barrier at corners
+  that are not right-handed. A block with a curved edge is measured on
+  its 20-node (serendipity) hexahedron at 27 points, on its face on the
+  boss in the valve's cylinder coordinates, and held above a scaled
+  Jacobian of 0.2.
+
+What it took:
+
+- Measured at their corners with straight edges, 4 blocks round the stems
+  folded 102 cells in the transfinite grid: their edges on the boss turn
+  through up to 95°. On the 20-node hexahedron in x, y, z, one cell in
+  each exhaust collar still folded: over such turns its faces on the boss bulge off the cylinder and
+  hid a corner where a block grazes the boss under its end ring, and the
+  first cell there turned over at the chord of the arc. In cylinder
+  coordinates the boss is a plane and its arcs and helices are straight;
+  with that face measured there and the floor at 0.2, no cell folds.
+- The smallest-scaled-Jacobian objective alone (lowest exp(-10 J))
+  flattened ring blocks to 0.02 mm; the condition number keeps a block
+  from flattening.
+- The D end was the loft's last section, and the B-spline through the
+  sections overshot the bend's turn by 0.4 mm over the straight end, so
+  two cells at the nose corner folded. The loft is now cut where the bend
+  ends and its end face extruded (120 faces). A loft without that last
+  section changed the throat enough that OpenCASCADE's union with the
+  seat stack failed.
+- The smoother slid 40,788 wall nodes on the ports' trimmed B-spline
+  faces, and every evaluation took each node's closest point on every
+  face whose box held it: on the long lofts most of them, each with a
+  search of its boundary curves. A step took about 9 s (0.6 s on the
+  head without ports). The closest point now skips a face whose
+  untrimmed foot (less how far its boundary curves stray from its
+  surface) is no nearer than a point already found, and a boundary curve
+  whose control-point box is no nearer; B-spline bases are evaluated
+  without heap memory and the closed-surface test once per surface. The
+  same closest points to the last digit, 2.2 s a step.
+- A few nodes on the exhaust boss rim stayed 23 µm off the faces. Where
+  the boss leaves the port wall in a narrow wedge (29°), the outward
+  normals of the two surfaces are opposed (cos 151° = −0.87); compared
+  without their sign they looked tangential, so the node stayed on one
+  surface and a plane across a seam that is not there. Exact faces now
+  count as tangential only where their outward normals agree; every wall
+  node is within 0.3 µm of the faces (the throat's own 1 µm loft).
+
+**Results** (3 mm, 1,920 blocks, 365,996 cells, 4 CPU cores):
+
+| | TFI | variational, 1,000 steps | variational, 4,000 steps | before the ports |
+|---|---|---|---|---|
+| min scaled Jacobian | 0.036 | 0.046 | 0.099 | 0.112 |
+| notch tips | 0.105 | 0.104 | 0.112 | 0.112 |
+| inverted faces / tangled cells | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| worst / mean wall angle | 84.7° / 13.5° | 75.8° / 10.6° | 71.4° / 5.6° | 71.3° / 5.6° |
+| tied rings (untied) | | 2,626 (0) | 2,626 (0) | 2,334 (0) |
+| ring spread, intake / exhaust | 4.7 µm / 0.43 µm | the same | the same | 2.4 µm / 0.29 µm |
+| off meridian plane | 3e-18 m | 1e-17 m | 3e-17 m | 2.6e-17 m |
+| wall nodes off the faces | 0.13 mm | 0.3 µm | 0.3 µm | 0.08 µm |
+| run time | under 1 min | 28 min | 89 min | 37.8 min |
+
+The lowest cells sit in the O-grid blocks round the intake stems
+(0.099), then at the notch tips (0.112, fixed by three walls). The 60 lowest blocks are the notch
+pockets and strips and the O-grid blocks round the stems and bosses;
+every other block reaches 0.34. The 0.3 µm off the faces is the throat:
+its loft stays within 1 µm of the throat cylinder, and nodes where the
+two meet tangentially stay on the cylinder. The intake ring spread
+(4.7 µm) is TFI's own, as before, and twice what it was before the
+ports; the smoother keeps it.
+
+At 1,000 steps the descent is half-way: a strip block at an intake notch
+tip passes 0.18 on its way from 0.83 back to 0.43, and in one run with
+an earlier wall projection one cell there tangled (kofl refused to write
+it). The check therefore keeps 4,000 steps (maintainer card, 2026-12-08).
+
+## 8. Next
+
 - Mapping the template onto another head by patch names and landmarks
   (PR 3).
-- The run time of the variational grid: 38 minutes on 4 cores with the
-  notches, so a coarse-to-fine start or a GPU pays off (B6). A cell
-  budget near 1 mm waits for it.
+- The run time of the variational grid: 89 min for 4,000 steps on 366k
+  cells, three quarters of it the closest points of the wall nodes. A
+  warm start per node (the face and parameters of its last foot), a
+  coarse-to-fine start or a GPU pays off (B6). A cell budget near 1 mm
+  waits for it.

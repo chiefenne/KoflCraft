@@ -91,6 +91,35 @@ pub struct FacePoint {
     pub on_boundary: bool,
 }
 
+/// The foot of a point on a face's surface ([`TrimmedFace::foot`]).
+enum Foot {
+    /// Inside the loops: the face's closest point.
+    Inside(FacePoint),
+    /// Outside: a distance no point of the face undercuts (the foot's, less
+    /// how far the boundary curves stray from the surface) and the foot's
+    /// parameters.
+    Outside { distance: f64, uv: (f64, f64) },
+}
+
+/// The box of a curve's control points, or all space where a weight is not
+/// positive (the convex hull property does not hold then).
+fn hull_box(c: &NurbsCurve) -> (Vec3, Vec3) {
+    let all = (
+        Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+    );
+    if c.points.is_empty() || c.weights.iter().any(|&w| w.is_nan() || w <= 0.0) {
+        return all;
+    }
+    let mut min = all.1;
+    let mut max = all.0;
+    for q in &c.points {
+        min = Vec3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
+        max = Vec3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
+    }
+    (min, max)
+}
+
 /// A face of an exact surface bounded by loops of exact curves.
 #[derive(Clone, Debug)]
 pub struct TrimmedFace {
@@ -99,6 +128,15 @@ pub struct TrimmedFace {
     pub sign: f64,
     /// The boundary curves (each once).
     pub boundary: Vec<NurbsCurve>,
+    /// A box round each boundary curve: its control points' (a NURBS curve
+    /// with positive weights lies in their convex hull), to skip a curve
+    /// that cannot come closer than a point found already.
+    boundary_boxes: Vec<(Vec3, Vec3)>,
+    /// How far the boundary curves stray from the surface (the largest
+    /// distance of their loop samples to their feet, twice): a boundary
+    /// point can be that much nearer than the foot of a point on the
+    /// surface.
+    gap: f64,
     /// The loops in the parameter plane, unwrapped, closed (last = first,
     /// shifted by a period where the loop wraps), in the direction with
     /// the face on their left.
@@ -148,6 +186,7 @@ impl TrimmedFace {
         let mut uv_loops = Vec::new();
         let mut problem = None;
         let mut wraps = Vec::new();
+        let mut gap: f64 = 0.0;
         for lp in loops {
             let mut pts: Vec<Vec3> = Vec::new();
             // a closed curve (a full circle) need not start at its vertex
@@ -203,7 +242,8 @@ impl TrimmedFace {
                 problem = Some("a boundary loop does not close".to_string());
                 continue;
             }
-            let uv = Self::unwrap(&surface, &pts, periods);
+            let (uv, stray) = Self::unwrap(&surface, &pts, periods);
+            gap = gap.max(2.0 * stray);
             let d = [
                 uv[uv.len() - 1][0] - uv[0][0],
                 uv[uv.len() - 1][1] - uv[0][1],
@@ -222,10 +262,13 @@ impl TrimmedFace {
         }
         // the ray runs along the direction the loops do not wrap around
         let ray = if wrap_v { 0 } else { 1 };
+        let boundary_boxes = boundary.iter().map(hull_box).collect();
         let mut face = Self {
             surface,
             sign,
             boundary,
+            boundary_boxes,
+            gap,
             loops: uv_loops,
             periods,
             ray,
@@ -285,8 +328,11 @@ impl TrimmedFace {
     /// The parameters of loop points, unwrapped along the loop; at a
     /// point where a parameter does not move the surface (a pole, a cone's
     /// apex) the angle of the previous point is kept.
-    fn unwrap(s: &CadSurface, pts: &[Vec3], periods: [Option<f64>; 2]) -> Vec<[f64; 2]> {
+    /// The parameters of loop points `pts`, unwrapped along the loop, and
+    /// the largest distance of a point to its foot.
+    fn unwrap(s: &CadSurface, pts: &[Vec3], periods: [Option<f64>; 2]) -> (Vec<[f64; 2]>, f64) {
         let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
+        let mut stray: f64 = 0.0;
         let mut hint = None;
         let size = pts
             .iter()
@@ -304,6 +350,7 @@ impl TrimmedFace {
                 continue;
             };
             hint = Some((u, v));
+            stray = stray.max((p - q).length());
             let mut uv = [u, v];
             let scale = (p - q).length().max(1e-9 * p.length().max(1.0));
             for i in 0..2 {
@@ -331,7 +378,7 @@ impl TrimmedFace {
             }
             out.push(uv);
         }
-        out
+        (out, stray)
     }
 
     /// Shift loops along a periodic ray direction into one window, and
@@ -572,32 +619,61 @@ impl TrimmedFace {
 
     /// The closest point of the face to `p`.
     pub fn closest(&self, p: Vec3) -> Option<FacePoint> {
+        match self.foot(p)? {
+            Foot::Inside(fp) => Some(fp),
+            Foot::Outside { uv, .. } => self.boundary_point(p, uv, f64::INFINITY),
+        }
+    }
+
+    /// The foot of `p` on the face's surface: the face's closest point when
+    /// it lies inside the loops; else a distance no point of the face
+    /// undercuts, and the foot's parameters.
+    fn foot(&self, p: Vec3) -> Option<Foot> {
         let hint = if matches!(self.surface, CadSurface::Nurbs(_)) {
-            self.samples
-                .iter()
-                .min_by(|x, y| (x.1 - p).length().total_cmp(&(y.1 - p).length()))
-                .map(|s| (s.0[0], s.0[1]))
+            let mut best = (f64::INFINITY, None);
+            for s in &self.samples {
+                let d = s.1 - p;
+                let d2 = d.dot(d);
+                if d2 < best.0 {
+                    best = (d2, Some((s.0[0], s.0[1])));
+                }
+            }
+            best.1
         } else {
             None
         };
         let (q, n, (u, v)) = self.surface.locate(p, hint)?;
         if self.contains(u, v) {
-            return Some(FacePoint {
+            return Some(Foot::Inside(FacePoint {
                 point: q,
                 normal: n * self.sign,
                 on_boundary: false,
-            });
+            }));
         }
+        Some(Foot::Outside {
+            distance: (q - p).length() - self.gap,
+            uv: (u, v),
+        })
+    }
+
+    /// The closest point of the boundary curves to `p` (the foot on the
+    /// surface at `uv` fell outside the loops), if one is closer than
+    /// `bound`. Curves whose boxes lie farther are skipped.
+    fn boundary_point(&self, p: Vec3, uv: (f64, f64), bound: f64) -> Option<FacePoint> {
         let mut best: Option<(Vec3, f64)> = None;
-        for c in &self.boundary {
+        for (c, &(lo, hi)) in self.boundary.iter().zip(&self.boundary_boxes) {
+            let limit = best.map_or(bound, |b| b.1.min(bound));
+            if box_sq(p, lo, hi) >= limit * limit {
+                continue;
+            }
             let e = c.closest(p).point;
             let d = (e - p).length();
-            if best.is_none_or(|b| d < b.1) {
+            if d < limit {
                 best = Some((e, d));
             }
         }
         let (e, _) = best?;
-        let (_, n, _) = self.surface.locate(e, Some((u, v)))?;
+        let (_, n, _) = self.surface.locate(e, Some(uv))?;
         Some(FacePoint {
             point: e,
             normal: n * self.sign,
@@ -678,7 +754,11 @@ impl FaceSet {
         out
     }
 
-    /// The closest point of the set to `p`.
+    /// The closest point of the set to `p`: the feet on the faces'
+    /// surfaces first, nearest boxes first; then the boundary curves of the
+    /// faces whose feet fell outside their loops, only where the foot (less
+    /// the boundary's stray from the surface) is nearer than the point
+    /// found: it bounds the face's distance from below.
     pub fn closest_point(&self, p: Vec3) -> Option<FacePoint> {
         let mut order: Vec<(f64, usize)> = self
             .faces
@@ -688,15 +768,31 @@ impl FaceSet {
             .collect();
         order.sort_by(|x, y| x.0.total_cmp(&y.0));
         let mut best: Option<(FacePoint, f64)> = None;
+        let mut outside: Vec<(f64, usize, (f64, f64))> = Vec::new();
         for (d2, i) in order {
-            if best.is_some_and(|b| d2 >= b.1 * b.1) {
+            if best.as_ref().is_some_and(|b| d2 >= b.1 * b.1) {
                 break;
             }
-            if let Some(fp) = self.faces[i].closest(p) {
-                let d = (fp.point - p).length();
-                if best.as_ref().is_none_or(|b| d < b.1) {
-                    best = Some((fp, d));
+            match self.faces[i].foot(p) {
+                Some(Foot::Inside(fp)) => {
+                    let d = (fp.point - p).length();
+                    if best.as_ref().is_none_or(|b| d < b.1) {
+                        best = Some((fp, d));
+                    }
                 }
+                Some(Foot::Outside { distance, uv }) => outside.push((distance, i, uv)),
+                None => {}
+            }
+        }
+        outside.sort_by(|x, y| x.0.total_cmp(&y.0));
+        for (below, i, uv) in outside {
+            let bound = best.as_ref().map_or(f64::INFINITY, |b| b.1);
+            if below >= bound {
+                break;
+            }
+            if let Some(fp) = self.faces[i].boundary_point(p, uv, bound) {
+                let d = (fp.point - p).length();
+                best = Some((fp, d));
             }
         }
         best.map(|b| b.0)
@@ -1404,5 +1500,50 @@ mod tests {
             "{}",
             set.faces[0].width()
         );
+    }
+
+    /// Invariant: the closest point of a face set is the nearest of its
+    /// faces' closest points, also where the set skips faces: on the engine
+    /// head's STEP (B-spline lofts of the ports whose boxes overlap, planes,
+    /// cylinders, cones), points near every face, on it and up to 3 mm off,
+    /// find the same distance as asking every face. A foot on a surface
+    /// that is not a lower bound of the face's distance, or a curve box that
+    /// misses its curve, would skip the face or curve that holds the
+    /// closest point.
+    #[test]
+    fn a_face_set_finds_the_nearest_face_it_skips_to() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/engine-head/head.step"
+        );
+        let brep = crate::step::read_step(&std::fs::read(path).unwrap()).unwrap();
+        let all: Vec<usize> = (0..brep.faces.len()).collect();
+        let set = FaceSet::new(&brep, &all);
+        let mut checked = 0;
+        // a fixed sequence in [−1, 1)
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        };
+        for face in &set.faces {
+            for s in face.samples.iter().step_by(37) {
+                let off = 0.003 * next().abs();
+                let p = s.1 + Vec3::new(next(), next(), next()) * off;
+                let fast = set.closest_point(p).unwrap();
+                let slow = set
+                    .faces
+                    .iter()
+                    .filter_map(|f| f.closest(p))
+                    .map(|f| (f.point - p).length())
+                    .fold(f64::INFINITY, f64::min);
+                let d = (fast.point - p).length();
+                assert!((d - slow).abs() <= 1e-12 + 1e-9 * slow, "{p:?}: {d} {slow}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 500, "{checked}");
     }
 }

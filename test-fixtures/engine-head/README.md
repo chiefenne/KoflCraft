@@ -5,24 +5,29 @@ open, and a hand-made block template for it
 ([research/engine-head-template.md](../../research/engine-head-template.md)).
 Made from round numbers, it belongs to no real engine.
 
-- `head.step`: the fluid as one closed solid in millimetres (AP214), 102
+- `head.step`: the fluid as one closed solid in millimetres (AP214), 120
   faces, every face named by its patch in `ADVANCED_FACE` (the reader
   shows the names in `step.inspect`).
 - `head.stl` + `head.patches.json`: the same fluid as a binary STL in
-  metres (62,736 facets) and its `koflcraft.patch-map` (patch of every
+  metres (31,808 facets) and its `koflcraft.patch-map` (patch of every
   facet).
 - `head.landmarks.json` (`koflcraft.engine-landmarks`, metres): what a
   template maps by. It holds the bore, piston height, roof angle, ridge
   height and spark plug pocket. Per valve it holds the centre where the
   axis meets the roof plane, the axis, the head, recess, throat and stem
-  radii, the lift, the stem boss and the notch depth.
+  radii, the lift, the stem boss (with `boss_rim`: the height where the
+  boss cylinder leaves the port wall, per degree of azimuth, from the CAD
+  edges) and the notch depth.
 - `head-template.json`: the block template (`koflcraft.block-topology`
-  1.0, metres). It has 857 blocks and 144,904 cells at 3 mm. It covers the
-  chamber, the plug pocket and the four valve stacks up to a cut in each
-  throat 12 mm above the roof plane (patches `throat_*`, inlet or outlet).
-  Every wall lies on the exact STEP faces of its patch, the two intake
-  notches included. Four `revolutions` hold each valve's core bands and
-  seat-to-throat channel on meridian planes, and the exhaust recesses too.
+  1.0, metres). It has 1,920 blocks and 365,996 cells at 3 mm. It covers
+  the chamber, the plug pocket, the four valve stacks and the ports to the
+  inlet and outlet (patches `intake`, `exhaust`): each branch a swept
+  O-grid, a column of blocks round each stem (the stem collar) and an
+  O-grid round it and the boss, the trunk with both branch ends and the
+  divider nose (`port_blocks.py`). Every wall lies on the exact STEP faces
+  of its patch, the two intake notches included. Four `revolutions` hold
+  each valve's core bands, seat-to-throat channel and stem collar on
+  meridian planes, and the exhaust recesses too.
 
 Geometry (z the bore axis, x from the intake side to the exhaust side, y
 along the crank):
@@ -46,8 +51,10 @@ along the crank):
   The bend radius stays above 1.6 port radii, so the inner wall of the
   bend never folds. Over the last part of the bend its
   section turns from round to D-shaped, flat side toward the other branch,
-  and runs straight for 5 mm. The two D's end 2 mm apart, and with the
-  flat 2 mm nose between them they start the trunk (a stadium with square
+  and runs straight for 5 mm (the loft is cut where the bend ends and its
+  end face extruded: as the loft's last section the D end bulged
+  0.4 mm). The two D's end 2 mm apart, and with the flat 2 mm nose
+  between them they start the trunk (a stadium with square
   corners at the nose), 40 mm to the inlet or outlet. The nose has no
   sharp cusps, so a hex grid can follow it.
 - Stem bosses of radius 7 hang into the ports. Each ends 2 mm below the
@@ -72,5 +79,5 @@ the repository, from round numbers. There is no third-party data.
 `make_head.py` builds the solid with the OpenCASCADE kernel of Gmsh (GPL).
 Gmsh runs as a separate process for fixture preparation only, never
 linked, as AGENTS.md allows. The STEP and STL files are its output, and
-`make_head.py` renames the STEP faces itself. `make_template.py` uses the
-Python standard library only.
+`make_head.py` renames the STEP faces itself. `make_template.py` and
+`port_blocks.py` use the Python standard library only.
