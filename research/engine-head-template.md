@@ -1,7 +1,7 @@
 # B3: a hand-made block template for a 4-valve engine head
 
 Status: first part (2026-12-06), intake notches, the port fixture and
-the port blocks (2026-12-07). The template covers the chamber, the spark
+the port blocks (2026-12-07/08). The template covers the chamber, the spark
 plug pocket, the four valve stacks, the notches the intake recesses cut
 into the liner, and the ports to the inlet and outlet with an O-grid
 round each stem and boss. The mapping onto other heads comes next. Plan:
@@ -333,11 +333,40 @@ What it took:
   count as tangential only where their outward normals agree; every wall
   node is within 0.3 µm of the faces (the throat's own 1 µm loft).
 
-RESULTS_TABLE
+**Results** (3 mm, 1,920 blocks, 365,996 cells, 4 CPU cores):
+
+| | TFI | variational, 1,000 steps | variational, 4,000 steps | before the ports |
+|---|---|---|---|---|
+| min scaled Jacobian | 0.036 | 0.046 | 0.099 | 0.112 |
+| notch tips | 0.105 | 0.104 | 0.112 | 0.112 |
+| inverted faces / tangled cells | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| worst / mean wall angle | 84.7° / 13.5° | 75.8° / 10.6° | 71.4° / 5.6° | 71.3° / 5.6° |
+| tied rings (untied) | | 2,626 (0) | 2,626 (0) | 2,334 (0) |
+| ring spread, intake / exhaust | 4.7 µm / 0.43 µm | the same | the same | 2.4 µm / 0.29 µm |
+| off meridian plane | 3e-18 m | 1e-17 m | 3e-17 m | 2.6e-17 m |
+| wall nodes off the faces | 0.13 mm | 0.3 µm | 0.3 µm | 0.08 µm |
+| run time | under 1 min | 28 min | 89 min | 37.8 min |
+
+The lowest cells sit in the O-grid blocks round the intake stems
+(0.099), then at the notch tips (0.112, fixed by three walls). The 60 lowest blocks are the notch
+pockets and strips and the O-grid blocks round the stems and bosses;
+every other block reaches 0.34. The 0.3 µm off the faces is the throat:
+its loft stays within 1 µm of the throat cylinder, and nodes where the
+two meet tangentially stay on the cylinder. The intake ring spread
+(4.7 µm) is TFI's own, as before, and twice what it was before the
+ports; the smoother keeps it.
+
+At 1,000 steps the descent is half-way: a strip block at an intake notch
+tip passes 0.18 on its way from 0.83 back to 0.43, and in one run with
+an earlier wall projection one cell there tangled (kofl refused to write
+it). The check therefore keeps 4,000 steps (maintainer card, 2026-12-08).
 
 ## 8. Next
 
 - Mapping the template onto another head by patch names and landmarks
   (PR 3).
-- The run time of the variational grid: RUNTIME_NEXT, so a coarse-to-fine
-  start or a GPU pays off (B6). A cell budget near 1 mm waits for it.
+- The run time of the variational grid: 89 min for 4,000 steps on 366k
+  cells, three quarters of it the closest points of the wall nodes. A
+  warm start per node (the face and parameters of its last foot), a
+  coarse-to-fine start or a GPU pays off (B6). A cell budget near 1 mm
+  waits for it.

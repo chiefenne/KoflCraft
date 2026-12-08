@@ -12,13 +12,13 @@ It builds the tests and kofl, and runs these steps:
 - `kofl call block.check` on the template;
 - `kofl mesh` of the template with TFI, then with the variational grid
   (the default), with each valve held on its meridian planes, capped at
-  4,000 descent steps (with the intake notches the descent stalls just
-  above its stopping rule and would run to 20,000).
+  4,000 descent steps (with the intake notches and the ports the descent
+  stays just above its stopping rule and would run to 20,000).
 
 It prints one line per step: PASS or FAIL and the numbers that matter. The
 whole output of a step is kept in target/block-head-check/NN-step.log. The
 last line says whether every step passed; the exit status is 0 only then.
-Needs Python 3 and cargo. The variational mesh takes about 40 minutes on 4
+Needs Python 3 and cargo. The variational mesh takes about 90 minutes on 4
 threads, less on more.
 """
 
@@ -35,7 +35,7 @@ WORK = REPO / "target" / "block-head-check"
 HEAD = REPO / "test-fixtures" / "engine-head"
 
 results = []
-TIP_BLOCKS = 16                 # pocket and strip blocks beside the notch tips: 8 per intake valve
+LOW_BLOCKS = 60                 # notch tip pockets and strips, and the O-grid blocks round the stems and bosses
 
 
 def step(name, command, judge):
@@ -105,7 +105,7 @@ def tfi(status, out, err):
     # them on
     ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.03
           and off < 1e-12 and spread < 6e-6 and faces < 2e-4)
-    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f}, ring spread {spread:.1e} m, "
+    return ok, (f"min scaled J {r['min_scaled_jacobian']:.3f}, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces * 1e3:.3f} mm off the faces")
 
 
@@ -114,15 +114,17 @@ def variational(status, out, err):
     off, spread, faces = symmetry(r)
     s = r["smoothing"]
     wall = s["wall_angle_deg"]
-    # the notch tips fix one corner each near 0.11 (three walls meet
-    # there); the 16 pocket and strip blocks beside them are the lowest,
-    # every other block reaches 0.35
+    # the intake stem collars reach 0.10 and the notch tips 0.11 (three
+    # walls meet there); the lowest 60 blocks are the pockets and strips at
+    # the tips and the O-grid blocks round the stems and bosses, every
+    # other block reaches 0.34
     blocks = sorted(b["min_scaled_jacobian"] for b in r["blocks"])
-    rest = blocks[TIP_BLOCKS] if len(blocks) > TIP_BLOCKS else 1.0
+    rest = blocks[LOW_BLOCKS] if len(blocks) > LOW_BLOCKS else 1.0
     ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.08
-          and rest > 0.35 and off < 1e-12 and spread < 5e-6 and faces < 1e-6 and s["tied_rings"] > 2000
+          and rest > 0.32 and off < 1e-12 and spread < 6e-6 and faces < 1e-6 and s["tied_rings"] > 2500
           and s["untied_rings"] == 0 and wall["max"] < wall["max_tfi"])
-    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f} at the notch tips, {rest:.2f} elsewhere, worst wall angle {wall['max_tfi']:.1f} -> "
+    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f} at the stem collars and notch tips, {rest:.2f} elsewhere, "
+                f"worst wall angle {wall['max_tfi']:.1f} -> "
                 f"{wall['max']:.1f} deg, {s['tied_rings']} tied rings, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces:.1e} m off the faces")
 
@@ -131,7 +133,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 45 minutes after the build.\n")
+    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 95 minutes after the build.\n")
     test = ["cargo", "test", "--release", "--locked"]
     kofl = str(REPO / "target" / "release" / "kofl")
     template = str(HEAD / "head-template.json")
