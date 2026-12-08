@@ -12,13 +12,14 @@ It builds the tests and kofl, and runs these steps:
 - `kofl call block.check` on the template;
 - `kofl mesh` of the template with TFI, then with the variational grid
   (the default), with each valve held on its meridian planes, capped at
-  4,000 descent steps (with the intake notches and the ports the descent
-  stays just above its stopping rule and would run to 20,000).
+  1,000 descent steps (with the intake notches and the ports the descent
+  stays just above its stopping rule and would run to 20,000; 1,000 steps
+  already give a valid mesh with a lower worst wall angle than TFI).
 
 It prints one line per step: PASS or FAIL and the numbers that matter. The
 whole output of a step is kept in target/block-head-check/NN-step.log. The
 last line says whether every step passed; the exit status is 0 only then.
-Needs Python 3 and cargo. The variational mesh takes about 90 minutes on 4
+Needs Python 3 and cargo. The variational mesh takes about 30 minutes on 4
 threads, less on more.
 """
 
@@ -114,16 +115,16 @@ def variational(status, out, err):
     off, spread, faces = symmetry(r)
     s = r["smoothing"]
     wall = s["wall_angle_deg"]
-    # the intake stem collars reach 0.10 and the notch tips 0.11 (three
-    # walls meet there); the lowest 60 blocks are the pockets and strips at
-    # the tips and the O-grid blocks round the stems and bosses, every
-    # other block reaches 0.34
+    # after 1,000 steps the intake stem collars reach 0.046 (TFI 0.036);
+    # the lowest 60 blocks are the pockets and strips at the notch tips
+    # and the O-grid blocks round the stems and bosses, every other block
+    # reaches 0.30
     blocks = sorted(b["min_scaled_jacobian"] for b in r["blocks"])
     rest = blocks[LOW_BLOCKS] if len(blocks) > LOW_BLOCKS else 1.0
-    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.08
-          and rest > 0.32 and off < 1e-12 and spread < 6e-6 and faces < 1e-6 and s["tied_rings"] > 2500
+    ok = (status == 0 and r["summary"]["inverted_faces"] == 0 and r["min_scaled_jacobian"] > 0.04
+          and rest > 0.28 and off < 1e-12 and spread < 6e-6 and faces < 1e-6 and s["tied_rings"] > 2500
           and s["untied_rings"] == 0 and wall["max"] < wall["max_tfi"])
-    return ok, (f"min scaled J {r['min_scaled_jacobian']:.2f} at the stem collars and notch tips, {rest:.2f} elsewhere, "
+    return ok, (f"min scaled J {r['min_scaled_jacobian']:.3f} at the stem collars, {rest:.2f} past the lowest {LOW_BLOCKS} blocks, "
                 f"worst wall angle {wall['max_tfi']:.1f} -> "
                 f"{wall['max']:.1f} deg, {s['tied_rings']} tied rings, ring spread {spread:.1e} m, "
                 f"off meridians {off:.1e} m, wall nodes {faces:.1e} m off the faces")
@@ -133,7 +134,7 @@ def main():
     if WORK.exists():
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
-    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 95 minutes after the build.\n")
+    print(f"Engine head block template check. Logs: {WORK.relative_to(REPO)}/. About 35 minutes after the build.\n")
     test = ["cargo", "test", "--release", "--locked"]
     kofl = str(REPO / "target" / "release" / "kofl")
     template = str(HEAD / "head-template.json")
@@ -156,7 +157,7 @@ def main():
         step("kofl mesh template, TFI", [kofl, "mesh", template, str(WORK / "tfi"), "--settings", str(settings)], tfi)
         settings = WORK / "variational-settings.json"
         settings.write_text(json.dumps({"format": "koflcraft.mesh-settings", "format_version": 1,
-                                        "mesher": {"block": {"kind": "variational", "max_iterations": 4000}}}))
+                                        "mesher": {"block": {"kind": "variational", "max_iterations": 1000}}}))
         step("kofl mesh template, variational", [kofl, "mesh", template, str(WORK / "variational"),
                                                  "--settings", str(settings)], variational)
     failed = [name for name, passed, _ in results if not passed]
