@@ -10,8 +10,8 @@
 //! overwrite = "refuse"             # fixed: outputs are always new
 //!
 //! [limits]                  # any field of the MCP limits, for example
-//! max_build_cells = 500000
-//! max_output_bytes = 1073741824
+//! max_build_cells = 5000000
+//! max_output_bytes = 8589934592
 //! ```
 //!
 //! The defaults are the maintainer's decision of 2026-11-22: builds within

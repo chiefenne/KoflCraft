@@ -34,7 +34,7 @@ only. With it, open `mesh.vtm` in ParaView for the volume and three named bounda
 
 The Gmsh file `mesh.msh` (`--gmsh`) preserves wall prisms and subdivides general polyhedra into native pyramids and tetrahedra. `ParentCellId` maps each volume element back to its zero-based cell ID in `volume.vtu`. Physical groups 1, 2, 3 and 4 are inlet, outlet, walls and fluid. The JSON report records source and configuration digests, cell counts, measured volume, patch coverage and per-layer wall-normal thickness ranges.
 
-For MCP, place the STL and its patch map (and a settings file) in the server's authorized directory and call `mesh.build` with their filenames (`geometry`, `patches`, `settings`) and a new output directory name (`output`). The same Rust engine serves the CLI and MCP. The MCP job limit is 100,000 source facets and four layers.
+For MCP, place the STL and its patch map (and a settings file) in the server's authorized directory and call `mesh.build` with their filenames (`geometry`, `patches`, `settings`) and a new output directory name (`output`). The same Rust engine serves the CLI and MCP. The MCP default is 5,000,000 source facets and four layers; a larger input asks for approval.
 
 ## From a bare STL
 

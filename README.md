@@ -446,9 +446,10 @@ entry in their own MCP settings: the command is the full path of `kofl`,
 the arguments are `mcp --read-root DIR --write-root DIR` with full paths.
 Most use the `"mcpServers"` JSON of Claude Desktop above.
 
-Large builds ask first: a build over the server's limits (500,000 cells,
-1 GiB of output) asks you in the chat when the assistant supports MCP
-elicitation, and is refused (`TOOL009`) when it does not; `--policy FILE`
+Large inputs and builds ask first: an STL over 1 GiB or 5,000,000 facets, or a
+build over 5,000,000 cells or 8 GiB of output, asks you in the chat when the
+assistant supports MCP elicitation, and is refused (`TOOL009`) when it does
+not; the command line has no limits. `--policy FILE`
 raises the limits or allows such builds
 ([Approvals](docs/m1-usage.md#approvals-ag-15)). `--journal FILE` records
 every call, so you can replay the chat with `kofl call journal.replay`.
