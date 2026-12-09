@@ -402,6 +402,10 @@ pub struct TransferOptions {
     /// Also write the operator from the new mesh back to the old one.
     #[serde(default)]
     pub back: bool,
+    /// The layer thickness of a 2D SU2 mesh: FoehnCraft extrudes one by
+    /// its `mesh.thickness` from z = 0, and so does the reader here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
 }
 
 impl Default for TransferOptions {
@@ -409,11 +413,21 @@ impl Default for TransferOptions {
         Self {
             closure: default_closure(),
             back: false,
+            thickness: None,
         }
     }
 }
 
-fn mesh_of(data: &[u8], which: &str) -> Result<HandoffMesh, EngineError> {
+fn mesh_of(data: &[u8], which: &str, thickness: Option<f64>) -> Result<HandoffMesh, EngineError> {
+    // an SU2 mesh as FoehnCraft reads it, cells in the order of the file
+    if mesh_io::su2::sniff(data) {
+        return mesh_io::su2::read(data, thickness).map_err(|e| {
+            EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!("the {which} mesh: {e}"),
+            )
+        });
+    }
     read_mesh(data).map(|e| e.mesh).map_err(|e| {
         EngineError::new(
             ErrorCode::InvalidArguments,
@@ -424,8 +438,8 @@ fn mesh_of(data: &[u8], which: &str) -> Result<HandoffMesh, EngineError> {
 
 /// The cells of a mesh file `motion.transfer` would give a row or an
 /// identity, for the estimate (AG-15).
-pub fn transfer_cells(new: &[u8]) -> Result<usize, EngineError> {
-    Ok(mesh_of(new, "new")?.cell_count())
+pub fn transfer_cells(new: &[u8], thickness: Option<f64>) -> Result<usize, EngineError> {
+    Ok(mesh_of(new, "new", thickness)?.cell_count())
 }
 
 fn closure_json(c: &Closure, domain: f64) -> Value {
@@ -452,7 +466,10 @@ pub fn transfer(
         ));
     }
     let digests = [mesh_io::file_digest(old), mesh_io::file_digest(new)];
-    let (old, new) = (mesh_of(old, "old")?, mesh_of(new, "new")?);
+    let (old, new) = (
+        mesh_of(old, "old", options.thickness)?,
+        mesh_of(new, "new", options.thickness)?,
+    );
     let op = operator(&old, &new, 0.0, 0, 1, Options::default())?;
     if let Some(open) = op.open(options.closure) {
         return Err(open_error(format!(

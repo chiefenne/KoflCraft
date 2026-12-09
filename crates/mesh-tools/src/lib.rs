@@ -840,15 +840,16 @@ pub static TOOLS: &[Tool] = &[
         id: "motion.transfer",
         version: 1,
         action: Action::StartBuild,
-        summary: "Write the hand-over between two meshes of the same domain into a new directory (MOT-14 to MOT-17, docs/motion-bundle.md, sections 6 and 8): for every cell of the mesh `new` the overlap volume and the overlap centroid with every cell of the mesh `old` it meets, as `transfer.h5` (`koflcraft.motion-transfer` 0.3, the file of an event of a motion bundle) with the report `transfer.json`. `old` and `new` are mesh files as KoflCraft writes them (`foehncraft.vtkhdf` of a mesh directory, `epoch_<k>.vtkhdf` of a motion bundle), with any cells: hexahedra, prisms, polyhedra, also cells that are not convex. A cell that is the same in both meshes becomes an identity cell. Every side decision of the clipping is exact, so faces in one plane and shared edges need no tolerance. The operator is measured before it is written (rows, columns, moments, identity and the two domain volumes); above `closure` (default 1e-10) the call fails with `MOT004` and writes nothing, which is what two meshes that do not bound the same domain give. `back` adds `transfer_back.h5`, the same overlaps from `new` to `old`. The estimate counts the cells of `new`. Boundary faces have no transfer.",
+        summary: "Write the hand-over between two meshes of the same domain into a new directory (MOT-14 to MOT-17, docs/motion-bundle.md, sections 6 and 8): for every cell of the mesh `new` the overlap volume and the overlap centroid with every cell of the mesh `old` it meets, as `transfer.h5` (`koflcraft.motion-transfer` 0.3, the file of an event of a motion bundle) with the report `transfer.json`. `old` and `new` are mesh files as KoflCraft writes them (`foehncraft.vtkhdf` of a mesh directory, `epoch_<k>.vtkhdf` of a motion bundle) or SU2 meshes as FoehnCraft reads them (cells in the order of the file; a 2D file is extruded one layer from z = 0 to `thickness`, FoehnCraft's `mesh.thickness`), with any cells: hexahedra, prisms, polyhedra, also cells that are not convex. A cell that is the same in both meshes becomes an identity cell. Every side decision of the clipping is exact, so faces in one plane and shared edges need no tolerance. The operator is measured before it is written (rows, columns, moments, identity and the two domain volumes); above `closure` (default 1e-10) the call fails with `MOT004` and writes nothing, which is what two meshes that do not bound the same domain give. `back` adds `transfer_back.h5`, the same overlaps from `new` to `old`. The estimate counts the cells of `new`. Boundary faces have no transfer.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
                 json!({"old": schemas::path(), "new": schemas::path(), "output": schemas::path(),
                        "closure": {"type": "number", "exclusiveMinimum": 0},
-                       "back": {"type": "boolean"}}),
-                &["closure", "back"],
+                       "back": {"type": "boolean"},
+                       "thickness": {"type": "number", "exclusiveMinimum": 0}}),
+                &["closure", "back", "thickness"],
             )
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.motion-result`: `cells` (identity, rows, pairs), `closure` (rows, columns, moments, identity, domain_volume), `method`, `back` when asked for, files with their BLAKE3 digest, `next`"}),
