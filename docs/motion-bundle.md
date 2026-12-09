@@ -478,7 +478,7 @@ The tools read one JSON input and answer with the usual result envelope
 kofl motion build CONFIG.json NEW_OUTPUT_DIR   # the tool motion.build
 kofl motion check BUNDLE_DIR                   # the tool motion.check
 kofl --check motion build CONFIG.json NEW_OUTPUT_DIR   # the cell count only, nothing written
-kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]   # the tool motion.transfer
+kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]   # the tool motion.transfer
 ```
 
 `CONFIG.json` holds the object that is `config` in the tool input. Each

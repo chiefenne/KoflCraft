@@ -34,7 +34,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
   kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
-  kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]
+  kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
@@ -64,7 +64,8 @@ moved STLs, their meshes and plan.json in NEW_OUTPUT_DIR-plan
 (`--work` names another directory). `kofl motion transfer` writes
 the hand-over between two meshes of the same domain (overlap volume
 and centroid of every pair of cells, `motion.transfer`); `--back` adds
-the way back.
+the way back, `--thickness` extrudes 2D SU2 meshes, `--closure` sets the
+limit of the closure measures.
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
@@ -251,17 +252,44 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, bundle]) if verb == "check" => {
             C("motion.check", json!({ "bundle": text(bundle)? }))
         }
-        ("motion", [verb, old, new, output]) if verb == "transfer" => C(
-            "motion.transfer",
-            json!({ "old": text(old)?, "new": text(new)?, "output": text(output)? }),
-        ),
-        ("motion", [verb, old, new, output, flag]) if verb == "transfer" && flag == "--back" => C(
-            "motion.transfer",
-            json!({ "old": text(old)?, "new": text(new)?, "output": text(output)?, "back": true }),
-        ),
+        ("motion", [verb, old, new, output, flags @ ..]) if verb == "transfer" => {
+            C("motion.transfer", transfer_input(old, new, output, flags)?)
+        }
         _ => return Err(usage()),
     };
     Ok(request)
+}
+
+/// The input of `motion.transfer` from `kofl motion transfer OLD NEW OUT
+/// [--back] [--thickness M] [--closure LIMIT]`.
+fn transfer_input(
+    old: &OsString,
+    new: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "old": text(old)?, "new": text(new)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, tail @ ..] = rest {
+        let number = |v: Option<&OsString>| -> Result<f64, Diagnostic> {
+            v.and_then(|v| v.to_str())
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .ok_or_else(usage)
+        };
+        match flag.to_str() {
+            Some("--back") => {
+                input["back"] = json!(true);
+                rest = tail;
+            }
+            Some(key @ ("--thickness" | "--closure")) => {
+                input[&key[2..]] = json!(number(tail.first())?);
+                rest = tail.get(1..).unwrap_or(&[]);
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok(input)
 }
 
 /// The input of `mesh.build` from `kofl mesh GEOMETRY OUT [flags]`.
