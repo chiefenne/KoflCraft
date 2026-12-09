@@ -196,7 +196,7 @@ The guiding targets are:
 ### Quick install with Kraxn
 
 > **Download Kraxn, latest release:** [macOS](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-macos-universal.dmg) · [Windows](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-windows-x86_64.exe) · [Linux x86-64](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-x86_64.tar.gz) · [Linux ARM](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-aarch64.tar.gz)  
-> macOS 11 or newer (Apple silicon and Intel), Windows 10 or 11, Linux with glibc 2.28 or newer. All files and checksums: [releases](https://github.com/chiefenne/KoflCraft/releases/latest).
+> macOS 11 or newer (ARM and x86-64), Windows 10 or 11, Linux with glibc 2.28 or newer. All files and checksums: [releases](https://github.com/chiefenne/KoflCraft/releases/latest).
 
 **Kraxn** is the installer of KoflCraft, MurmelCraft and FoehnCraft: one file for your
 system that needs nothing else on the computer (no Rust, no Python, no
@@ -205,7 +205,7 @@ against `SHA256SUMS.txt` and installs them for you or for every user, with
 versions side by side and the PATH set. If you want, it also sets up
 the examples, the MCP servers of your AI assistants, and the
 build environment for building from source (Rust, a C compiler, CMake, on
-the Mac Apple's Command Line Tools).
+the Mac the Command Line Tools).
 
 1. Download Kraxn with the links above (they work from release 0.4.0 on), or from the
    [latest release](https://github.com/chiefenne/KoflCraft/releases/latest),
@@ -213,7 +213,7 @@ the Mac Apple's Command Line Tools).
 
    | System | File |
    |---|---|
-   | macOS 11 or newer, Apple silicon and Intel | `kraxn-<v>-macos-universal.dmg` |
+   | macOS 11 or newer, ARM and x86-64 | `kraxn-<v>-macos-universal.dmg` |
    | Windows 10 or 11, x86-64 | `kraxn-<v>-windows-x86_64.exe` |
    | Linux x86-64 or 64-bit ARM (glibc 2.28 or newer) | `kraxn-<v>-linux-x86_64.tar.gz` or `kraxn-<v>-linux-aarch64.tar.gz` |
 
@@ -259,7 +259,7 @@ each [release](https://github.com/chiefenne/KoflCraft/releases/latest), with
 
 | System | File | Then |
 |---|---|---|
-| macOS 11 or newer, Apple silicon and Intel | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
+| macOS 11 or newer, ARM and x86-64 | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
 | Linux x86-64 (glibc 2.28 or newer: RHEL/Rocky/Alma 8 and 9, Debian 11-13, Ubuntu 20.04 and newer; v0.2.0 needs 2.39) | `koflcraft-<version>-linux-x86_64.tar.gz` | unpack, run `./kofl commands` |
 | Linux aarch64, 64-bit ARM (glibc 2.28 or newer; from v0.3.2 on) | `koflcraft-<version>-linux-aarch64.tar.gz` | unpack, run `./kofl commands` |
 | Windows 10 or 11, x86-64 | `koflcraft-<version>-windows-x86_64.zip` | unpack, run `kofl.exe commands` |
