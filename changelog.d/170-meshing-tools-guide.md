@@ -1,0 +1,1 @@
+- **Meshing tools guide.** `docs/meshing-guide.md` shows which mesher and tool fits which geometry, how to call each one, and which of them combine, with two combination matrices, typical tool chains and the combinations that do not work yet. The README and the recipes link to it, and AGENTS.md now asks every feature PR to keep it up to date.
