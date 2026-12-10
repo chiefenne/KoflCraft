@@ -1000,3 +1000,22 @@ tests = [
 ]
 commands = ["python3 tools/checks/rotor_zones.py"]
 gaps = "One rotor per mesh; the median-dual core only, no `layers.yield_on` and no opening layers; straight meridian pieces; the faceted interface gives the rotor volume to about 1 to 2 % on coarse meshes; the Gmsh viewer file keeps one volume group; not run in FoehnCraft yet; the sliding patches are not checked against FoehnCraft's `[[sliding]]` reader; the tank with 4 tubular baffles needs more than 12 GB of memory and has not been meshed to the end (check script --tubes)"
+
+[[feature]]
+id = "feature-lines"
+title = "Feature lines: detection, keep or relax proposal and small features in the shared crate `mesh-features` (FE-01 to FE-06, FE-08, FE-13)"
+requirements = ["FE-01", "FE-02", "FE-03", "FE-04", "FE-05", "FE-06", "FE-08", "FE-13"]
+grade = "partial"
+how = "On shapes built from coordinates: a box gives its twelve lines between eight corners, all kept; a round bar written as an 8-sided prism keeps only its two rims when its facets are narrower than the cells and all its lines when the cells are smaller; a chamfer narrower than a cell gives up exactly one of its two lines and is listed as a narrow face; a 0.9 slot is one thin gap, resolved at 0.3 or stopping the run by the smallest cell; marks by hand are never changed and hold for a detection with other angles; every candidate edge is in exactly one line and the result does not depend on the order of the triangles; broken surfaces are refused. On the maintainer's confidential case (not in the repository) 14 of 220 candidate lines are kept and 4 gaps stop a run (research/feature-lines.md). Not built: the surface file 1.1, the tools, the use in `kofl mesh`, small holes and bosses, a file fixture; the crate is single-threaded"
+tests = [
+  "crates/mesh-features/tests/shapes.rs::a_box_has_twelve_kept_lines_between_eight_corners",
+  "crates/mesh-features/tests/shapes.rs::a_faceted_round_bar_keeps_its_rims_only",
+  "crates/mesh-features/tests/shapes.rs::the_same_bar_with_small_cells_keeps_its_facet_lines",
+  "crates/mesh-features/tests/shapes.rs::a_narrow_chamfer_gives_up_one_of_its_two_lines",
+  "crates/mesh-features/tests/shapes.rs::a_slot_is_one_thin_gap_resolved_or_stopped_by_the_smallest_cell",
+  "crates/mesh-features/tests/shapes.rs::hand_marks_win_and_survive_another_detection",
+  "crates/mesh-features/tests/shapes.rs::the_proposal_partitions_the_candidate_edges_and_ignores_triangle_order",
+  "crates/mesh-features/tests/shapes.rs::broken_surfaces_are_refused",
+]
+commands = ["cargo test --release -p mesh-features"]
+gaps = "No surface file 1.1, no tools, not used by `kofl mesh` yet (FE-07, FE-09 to FE-11); small holes and bosses are not found; sizes were uniform in the runs so far; single-threaded; the maintainer's case is confidential, so its numbers are in the research note only"

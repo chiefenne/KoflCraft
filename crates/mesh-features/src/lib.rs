@@ -1,0 +1,36 @@
+//! Feature lines of a triangulated surface (FE-01 to FE-06 of
+//! `docs/requirements.md`): which edges of an STL are real edges the mesh
+//! must follow, which are only the facets of a curved face, and what is
+//! too small for the mesh.
+//!
+//! The crate is shared by KoflCraft (the mesher) and MurmelCraft (the
+//! viewer), so both show and mesh the same lines (FE-13). It depends on
+//! no other crate of the workspace.
+//!
+//! Three steps, each a plain function of the one before:
+//!
+//! 1. [`detect`]: the feature lines, as chains of edges with their
+//!    corners and loose ends, and the evidence of each;
+//! 2. [`propose`]: `keep` or `relax` per line, with the reason;
+//! 3. [`small_features`]: short lines, narrow faces, thin gaps and thin
+//!    walls, each with an action.
+//!
+//! Method notes and sources: `research/feature-lines.md`.
+#![forbid(unsafe_code)]
+
+mod bvh;
+mod detect;
+mod propose;
+mod small;
+mod surface;
+
+pub use detect::{
+    DetectOptions, Detection, EDGE_FIXED, EDGE_NONE, EDGE_STRONG, EDGE_WEAK, End, Line, detect,
+    edge_lines,
+};
+pub use propose::{
+    Class, Mark, NarrowFace, Proposal, ProposeOptions, Reason, hand_marks, proposal_edge_lines,
+    propose,
+};
+pub use small::{Action, Kind, SmallFeature, SmallOptions, small_features};
+pub use surface::{Edge, Error, NONE, Point, Surface};

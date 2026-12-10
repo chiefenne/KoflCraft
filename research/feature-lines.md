@@ -1,0 +1,61 @@
+# Feature lines: detect, keep or relax, small features
+
+Design note for the crate [`mesh-features`](../crates/mesh-features/src/lib.rs) (requirements FE-01 to FE-16, section 4d), 2026-12-10. Question: why could a clean STL not be meshed, and which edges of a triangulated surface must a mesh follow?
+
+## The case
+
+The maintainer's STL (confidential, not in the repository): an intake plenum, a port, four valves and a cylinder; 36,448 triangles of about 5 mm, closed, manifold, one piece. `kofl mesh` (main 9f0243e, openings from `patch.detect_ports`) stops with MESH006 in three variants: wall recovery asks for more than 63,708 extra points near the valves (defaults), again with `advanced.feature_angle` 60, and "incompatible sharp wall normals" at a valve seat with `--min-size 1.5`.
+
+The wall remesh keeps every edge that turns more than the feature angle. On this surface that is not a set of edges but noise around them:
+
+| Angle | Lines | Closed | Ends in the open | Lines under 2 mm |
+|---|---|---|---|---|
+| 20° | 711 | 8 | 297 | 335 |
+| 30° (the default) | 247 | 10 | 342 | 143 |
+| 45° | 112 | 14 | 188 | 83 |
+| 60° | 58 | 12 | 92 | 8 |
+
+No single angle separates the real edges (rims, seats, the port and stem intersections) from the facets of the curved faces. Besides the lines there are rings between two lines that are narrower than a cell, and gaps of 0.55 mm (valve stem in its guide) and 1.45 mm (valve to seat).
+
+## Method
+
+**Detection** (`detect`). An edge is strong from 40°, on an open border and between patches. A strong line that ends in the open is continued along edges of 20° or more that go straight on (within 45° of its direction), and the continuation is taken only when it reaches another line: hysteresis as in Canny's edge detector (Canny 1986), applied along the line as in the feature-line extraction of Hubeli and Gross (2001), who also thin and chain a weighted edge set. Lines are cut where three or more meet, where one ends and where the line turns more than 65°.
+
+**Proposal** (`propose`). Rules relax lines, weakest evidence first, and the remaining edges are chained again after every rule, so a crease that noise cut into pieces is judged as one line: (1) stubs, (2) shallow lines (mean turn under 40°), (3) facets of a curved face (a face narrower than one cell on both sides; the faces merge and are measured again), (4) of the lines around a remaining narrow face the one with the smallest turn, one at a time, (5) short runs (under 2 cells), (6) open lines with an end that meets no kept line. The width of a face is 2 A / P, as for the block mesher's virtual topology ([block attachment](block-geometry-attachment.md)). The order matters: on an 8-sided round bar the facet lines cut the rims into pieces shorter than a cell, so "short" must come after the facet rule, which lets the rims close again.
+
+The size of the cells decides: the same 8-sided bar keeps only its rims with cells larger than its facets and all its lines with cells much smaller. That is the difference to a pure angle test, and to curvature-based tests (a normal-cycle curvature cannot tell an 8-sided prism from a round bar either; only the scale the mesh will resolve can).
+
+**Small features** (`small_features`). Short lines and narrow faces come from the proposal. Thin gaps and thin walls are measured with one ray per triangle from its centroid along its normal (inward: gap, outward: wall) to the first triangle that faces it within 30° of opposite, through a bounding-volume tree; triangles that touch or face each other across the gap are one feature. The medial ball of [thin gaps](thin-gaps.md) is the more exact measure and stays the size source of the mesher; the ray is the cheap finder that names the places.
+
+## Result on the case
+
+With 3 mm cells and a smallest cell of 0.5 mm: 220 candidate lines, 0.02 s; small features 0.08 s more (one thread).
+
+| Class | Reason | Lines | Length |
+|---|---|---|---|
+| keep | sharp, long and connected | 14 | 1,848 mm |
+| relax | shallow | 79 | 279 mm |
+| relax | beside a narrow face | 7 | 609 mm |
+| relax | ends in the open | 6 | 207 mm |
+| relax | facet of a curved face | 4 | 20 mm |
+| relax | stub | 5 | 13 mm |
+
+Kept: the rims of the plenum, the piston end and the cylinder top, the four valve circles, the stem and port intersections. Small features: 15 narrow faces, 5 short lines, 16 thin gaps of which 4 stop a run (the two stem guides at 0.55 mm, the two valve seats at 1.45 mm), 7 thin walls. Two sharp lines (87 mm at 83° and two of 33 mm at 70°) are relaxed because both ends are in the open; whether a sharp, long line with loose ends should be kept is an open question for a card.
+
+Whether `kofl mesh` meshes the case with these lines is not shown yet: the mesher does not read them (next step).
+
+## Open
+
+- Surface file 1.1 and the tools (FE-07, FE-09); the use in the wall remesh (keep lines as `remesh_lines`, no angle test).
+- Small holes and bosses; local sizes (the crate takes a size function, the first runs used a uniform size).
+- Threads for surfaces of millions of triangles (FE-15).
+- One edge model with the block mesher's rules of PR #155 (FE-04).
+
+## Sources
+
+- J. Canny, *A Computational Approach to Edge Detection*, IEEE PAMI 8(6), 1986 (hysteresis thresholds).
+- A. Hubeli, M. Gross, *Multiresolution Feature Extraction for Unstructured Meshes*, IEEE Visualization 2001 (weighted edges, thinning into feature lines).
+- M. Botsch, L. Kobbelt, *A Remeshing Approach to Multiresolution Modeling*, SGP 2004 (feature lines held in isotropic remeshing; the wall remesh follows it).
+- T. Möller, B. Trumbore, *Fast, Minimum Storage Ray-Triangle Intersection*, Journal of Graphics Tools 2(1), 1997.
+
+No source code was read for this crate.

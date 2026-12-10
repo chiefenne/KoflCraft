@@ -1,0 +1,228 @@
+//! Step 3: what is too small for the mesh, each with an action (FE-05,
+//! FE-06; the maintainer's default of 2026-12-10).
+//!
+//! - a **short line**: sharp, but shorter than the cells there: relaxed;
+//! - a **narrow face** between lines, narrower than one cell: relaxed;
+//! - a **thin gap** (fluid between two walls that face each other) and a
+//!   **thin wall** (solid between them), narrower than `gap_cells` local
+//!   cells: resolved with `gap_cells` cells across when that size is not
+//!   below `min_size`; a thinner one stops the mesh run.
+//!
+//! Gaps and walls are measured with one ray per triangle from its
+//! centroid along its normal (inward for a gap, outward for a wall) to
+//! the first triangle that faces it within `facing_deg`.
+
+use crate::bvh::Bvh;
+use crate::propose::{Proposal, Reason};
+use crate::surface::{NONE, Point, Surface, add, dot, scale};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    ShortLine,
+    NarrowFace,
+    ThinGap,
+    ThinWall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "action")]
+pub enum Action {
+    /// The mesh goes over it.
+    Relax,
+    /// The mesh gets this cell size there.
+    Resolve { size: f64 },
+    /// Too small to resolve with the smallest cell: the run stops and
+    /// names it until a person decides.
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmallFeature {
+    pub kind: Kind,
+    /// Its length (short line), width (narrow face) or thickness.
+    pub size: f64,
+    /// The local cell size it was compared with.
+    pub cell: f64,
+    /// Where it is (its thinnest place for a gap or wall).
+    pub location: Point,
+    /// Its area on the surface (0 for a line).
+    pub area: f64,
+    /// The lines of the proposal it concerns.
+    pub lines: Vec<u32>,
+    #[serde(flatten)]
+    pub action: Action,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmallOptions {
+    /// Cells across a gap or wall; one thinner than this many local
+    /// cells is a small feature.
+    pub gap_cells: f64,
+    /// The smallest cell size the mesh may use.
+    pub min_size: f64,
+    /// Two walls face each other when their normals are within this
+    /// angle (degrees) of opposite.
+    pub facing_deg: f64,
+    /// Measure thin walls (solid side) too.
+    pub walls: bool,
+}
+
+impl Default for SmallOptions {
+    fn default() -> Self {
+        Self {
+            gap_cells: 3.0,
+            min_size: 0.0,
+            facing_deg: 30.0,
+            walls: true,
+        }
+    }
+}
+
+/// Lists the small features. `size` is the cell size the mesh will have
+/// at a point of the surface. The surface must be closed with outward
+/// normals for gaps and walls to be told apart; an inward-wound surface
+/// is taken the other way round by its volume.
+pub fn small_features(
+    surface: &Surface,
+    proposal: &Proposal,
+    size: &dyn Fn(Point) -> f64,
+    options: &SmallOptions,
+) -> Vec<SmallFeature> {
+    let mut out = Vec::new();
+    for (i, line) in proposal.lines.iter().enumerate() {
+        if matches!(proposal.marks[i].reason, Reason::Short | Reason::Stub)
+            && line.turn_mean >= proposal.options.keep_deg
+        {
+            let middle = line.points[line.points.len() / 2];
+            out.push(SmallFeature {
+                kind: Kind::ShortLine,
+                size: line.length,
+                cell: proposal.cell[i],
+                location: surface.points[middle as usize],
+                area: 0.0,
+                lines: vec![i as u32],
+                action: Action::Relax,
+            });
+        }
+    }
+    for face in &proposal.narrow_faces {
+        out.push(SmallFeature {
+            kind: Kind::NarrowFace,
+            size: face.width,
+            cell: face.cell,
+            location: face.location,
+            area: face.area,
+            lines: face.lines.clone(),
+            action: Action::Relax,
+        });
+    }
+
+    let bvh = Bvh::new(surface);
+    let outward = if surface.signed_volume() < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let cos_facing = -options.facing_deg.to_radians().cos();
+    let n = surface.triangles.len();
+    let passes: &[(Kind, f64)] = if options.walls {
+        &[(Kind::ThinGap, -1.0), (Kind::ThinWall, 1.0)]
+    } else {
+        &[(Kind::ThinGap, -1.0)]
+    };
+    for &(kind, side) in passes {
+        let mut thickness = vec![f64::INFINITY; n];
+        let mut cell = vec![0.0; n];
+        let mut across = vec![0u32; n];
+        for t in 0..n {
+            if surface.areas[t] <= 0.0 {
+                continue;
+            }
+            let c = surface.centroid(t);
+            let h = size(c);
+            let direction = scale(surface.normals[t], side * outward);
+            let reach = options.gap_cells * h;
+            if let Some((d, hit)) = bvh.nearest(surface, c, direction, reach, t as u32)
+                && dot(surface.normals[t], surface.normals[hit as usize]) <= cos_facing
+            {
+                thickness[t] = d;
+                across[t] = hit;
+                cell[t] = h;
+            }
+        }
+        // one feature per patch of thin triangles that touch (at a
+        // point is enough) or that face each other across the gap
+        let mut parent: Vec<u32> = (0..n as u32).collect();
+        fn find(parent: &mut [u32], mut x: u32) -> u32 {
+            while parent[x as usize] != x {
+                parent[x as usize] = parent[parent[x as usize] as usize];
+                x = parent[x as usize];
+            }
+            x
+        }
+        let join = |parent: &mut [u32], a: u32, b: u32| {
+            let (a, b) = (find(parent, a), find(parent, b));
+            if a != b {
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        };
+        let mut owner = vec![NONE; surface.points.len()];
+        for t in 0..n {
+            if !thickness[t].is_finite() {
+                continue;
+            }
+            for p in surface.triangles[t] {
+                if owner[p as usize] == NONE {
+                    owner[p as usize] = t as u32;
+                } else {
+                    join(&mut parent, owner[p as usize], t as u32);
+                }
+            }
+            if thickness[across[t] as usize].is_finite() {
+                join(&mut parent, across[t], t as u32);
+            }
+        }
+        let mut thinnest_of = vec![NONE; n];
+        let mut area_of = vec![0.0; n];
+        for t in 0..n {
+            if !thickness[t].is_finite() {
+                continue;
+            }
+            let root = find(&mut parent, t as u32) as usize;
+            area_of[root] += surface.areas[t];
+            let best = thinnest_of[root];
+            if best == NONE || thickness[t] < thickness[best as usize] {
+                thinnest_of[root] = t as u32;
+            }
+        }
+        for root in 0..n {
+            if thinnest_of[root] == NONE {
+                continue;
+            }
+            let (thinnest, area) = (thinnest_of[root] as usize, area_of[root]);
+            let d = thickness[thinnest];
+            let resolved = d / options.gap_cells;
+            // the place in the middle of the gap or wall
+            let location = add(
+                surface.centroid(thinnest),
+                scale(surface.normals[thinnest], 0.5 * d * side * outward),
+            );
+            out.push(SmallFeature {
+                kind,
+                size: d,
+                cell: cell[thinnest],
+                location,
+                area,
+                lines: Vec::new(),
+                action: if resolved >= options.min_size {
+                    Action::Resolve { size: resolved }
+                } else {
+                    Action::Stop
+                },
+            });
+        }
+    }
+    out
+}

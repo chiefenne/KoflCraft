@@ -18,6 +18,8 @@ use std::process::ExitCode;
 /// The layer of each workspace crate, lowest first.
 const LAYERS: &[(&str, u8)] = &[
     ("mesh-core", 0),
+    // shared with MurmelCraft (FE-13): no workspace dependency at all
+    ("mesh-features", 0),
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),

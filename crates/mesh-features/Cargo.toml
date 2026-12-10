@@ -1,0 +1,12 @@
+[package]
+name = "mesh-features"
+description = "Feature lines of triangulated surfaces: detection, keep/relax proposal and small features (shared by KoflCraft and MurmelCraft)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

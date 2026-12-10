@@ -353,6 +353,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh-features"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mesh-geometry"
 version = "0.6.0"
 dependencies = [
