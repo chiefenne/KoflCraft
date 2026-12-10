@@ -4,6 +4,10 @@ Short command sequences for everyday tasks. Pictures of complete examples
 are in the [Example gallery](gallery.md); the tools and their inputs are
 listed in [tools.md](tools.md).
 
+Not sure which mesher or tool to use, or whether two of them combine? Start
+with the [meshing tools guide](meshing-guide.md): a table per tool family,
+a "which mesher for my geometry" table and the combination matrices.
+
 The recipes are split by topic; each page has its own table of contents.
 A recipe's number is the pull request that added its feature, the same as
 its gallery entry.

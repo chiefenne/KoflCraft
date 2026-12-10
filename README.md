@@ -147,6 +147,14 @@ The guiding targets are:
 
 ## What works today
 
+One command, `kofl mesh`, builds every mesh; the settings choose polyhedral
+(default), hexahedra in the pipes with polyhedra in the rest (`--mesher
+auto`), or a block-structured grid from a block topology. Which tool fits
+which geometry, how to call each one and which of them combine (with
+combination matrices) is in the
+**[meshing tools guide](docs/meshing-guide.md)**.
+
+
 - **Box meshes (M1, verified).** Clipped Voronoi cells from 16 to 256,000
   sites, clipped by their nearest sites with a completeness test, every
   cell closed, every interior face matched, volume and patch areas
@@ -168,10 +176,12 @@ The guiding targets are:
   finite-volume codes. The seven-tube furnace of FoehnCraft's gallery
   builds with 223,340 cells in about 80 s
   ([application gallery](docs/applications.md)).
-- **Block-structured meshes (MB1).** Templates for a channel, a pipe, an
-  elbow, an airfoil C-grid and a multi-element airfoil, TFI and elliptic
-  smoothing with wall orthogonality and sliding wall nodes, edit tools and
-  a layout optimiser ([docs/block-mesher.md](docs/block-mesher.md)).
+- **Block-structured meshes (MB1, B1, B2).** Templates for a channel, a
+  pipe, an elbow, an airfoil C-grid and a multi-element airfoil; a
+  fold-free variational grid (default), elliptic and TFI; walls on
+  cylinders, tori, STLs and exact STEP faces with keep or relax of CAD
+  edges; edit tools, triangle and tet splits, T-junctions and a layout
+  optimiser ([docs/block-mesher.md](docs/block-mesher.md)).
 - **Hand-off.** `foehncraft.vtkhdf` (blocked VTKHDF, default) or
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
@@ -196,7 +206,7 @@ The guiding targets are:
 ### Quick install with Kraxn
 
 > **Download Kraxn, latest release:** [macOS](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-macos-universal.dmg) · [Windows](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-windows-x86_64.exe) · [Linux x86-64](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-x86_64.tar.gz) · [Linux ARM](https://github.com/chiefenne/KoflCraft/releases/latest/download/kraxn-linux-aarch64.tar.gz)  
-> macOS 11 or newer (Apple silicon and Intel), Windows 10 or 11, Linux with glibc 2.28 or newer. All files and checksums: [releases](https://github.com/chiefenne/KoflCraft/releases/latest).
+> macOS 11 or newer (ARM and x86-64), Windows 10 or 11, Linux with glibc 2.28 or newer. All files and checksums: [releases](https://github.com/chiefenne/KoflCraft/releases/latest).
 
 **Kraxn** is the installer of KoflCraft, MurmelCraft and FoehnCraft: one file for your
 system that needs nothing else on the computer (no Rust, no Python, no
@@ -205,7 +215,7 @@ against `SHA256SUMS.txt` and installs them for you or for every user, with
 versions side by side and the PATH set. If you want, it also sets up
 the examples, the MCP servers of your AI assistants, and the
 build environment for building from source (Rust, a C compiler, CMake, on
-the Mac Apple's Command Line Tools).
+the Mac the Command Line Tools).
 
 1. Download Kraxn with the links above (they work from release 0.4.0 on), or from the
    [latest release](https://github.com/chiefenne/KoflCraft/releases/latest),
@@ -213,7 +223,7 @@ the Mac Apple's Command Line Tools).
 
    | System | File |
    |---|---|
-   | macOS 11 or newer, Apple silicon and Intel | `kraxn-macos-universal.dmg` |
+   | macOS 11 or newer, ARM and x86-64 | `kraxn-macos-universal.dmg` |
    | Windows 10 or 11, x86-64 | `kraxn-windows-x86_64.exe` |
    | Linux x86-64 or 64-bit ARM (glibc 2.28 or newer) | `kraxn-linux-x86_64.tar.gz` or `kraxn-linux-aarch64.tar.gz` |
 
@@ -259,7 +269,7 @@ each [release](https://github.com/chiefenne/KoflCraft/releases/latest), with
 
 | System | File | Then |
 |---|---|---|
-| macOS 11 or newer, Apple silicon and Intel | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
+| macOS 11 or newer, ARM and x86-64 | `koflcraft-<version>-macos-universal.tar.gz` | unpack, run `./kofl commands` |
 | Linux x86-64 (glibc 2.28 or newer: RHEL/Rocky/Alma 8 and 9, Debian 11-13, Ubuntu 20.04 and newer; v0.2.0 needs 2.39) | `koflcraft-<version>-linux-x86_64.tar.gz` | unpack, run `./kofl commands` |
 | Linux aarch64, 64-bit ARM (glibc 2.28 or newer; from v0.3.2 on) | `koflcraft-<version>-linux-aarch64.tar.gz` | unpack, run `./kofl commands` |
 | Windows 10 or 11, x86-64 | `koflcraft-<version>-windows-x86_64.zip` | unpack, run `kofl.exe commands` |
@@ -446,9 +456,10 @@ entry in their own MCP settings: the command is the full path of `kofl`,
 the arguments are `mcp --read-root DIR --write-root DIR` with full paths.
 Most use the `"mcpServers"` JSON of Claude Desktop above.
 
-Large builds ask first: a build over the server's limits (500,000 cells,
-1 GiB of output) asks you in the chat when the assistant supports MCP
-elicitation, and is refused (`TOOL009`) when it does not; `--policy FILE`
+Large inputs and builds ask first: an STL over 1 GiB or 5,000,000 facets, or a
+build over 5,000,000 cells or 8 GiB of output, asks you in the chat when the
+assistant supports MCP elicitation, and is refused (`TOOL009`) when it does
+not; the command line has no limits. `--policy FILE`
 raises the limits or allows such builds
 ([Approvals](docs/m1-usage.md#approvals-ag-15)). `--journal FILE` records
 every call, so you can replay the chat with `kofl call journal.replay`.
@@ -488,6 +499,7 @@ Claude Code adds the server for the current folder only.
 |---|---|
 | Install on macOS, Linux and Windows | [docs/install.md](docs/install.md) |
 | Requirements, decisions and status | [docs/requirements.md](docs/requirements.md) |
+| **Which meshing tool for what, how to call it, what combines** | [docs/meshing-guide.md](docs/meshing-guide.md) |
 | `kofl mesh`, the one meshing command, and its settings | [docs/mesh.md](docs/mesh.md) |
 | Box meshing (the M1 reference), CLI and MCP | [docs/m1-usage.md](docs/m1-usage.md) |
 | STL input, size sources and boundary patches | [docs/m2-stl.md](docs/m2-stl.md) |

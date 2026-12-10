@@ -162,7 +162,8 @@ def main():
     if step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
         step("kernel tests", cargo_test + ["-p", "mesh-algorithms", "--lib", "--", "overlap", "predicates"], tests(15))
         step("mesh file tests", cargo_test + ["-p", "mesh-io", "--lib", "--", "motion"], tests(5))
-        step("bundle and transfer tests", cargo_test + ["-p", "mesh-engine", "--test", "motion"], tests(10))
+        step("SU2 reader tests", cargo_test + ["-p", "mesh-io", "--lib", "--", "su2"], tests(2))
+        step("bundle and transfer tests", cargo_test + ["-p", "mesh-engine", "--test", "motion"], tests(17))
         step("motion unit tests", cargo_test + ["-p", "mesh-engine", "--lib", "--", "motion"], tests(6))
         step("tool registry tests", cargo_test + ["-p", "mesh-tools"], tests(7))
         step("command line tests", cargo_test + ["-p", "mesh-cli", "--test", "kofl", "--", "motion", "tools_md"], tests(3))

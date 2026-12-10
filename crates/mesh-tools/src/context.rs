@@ -38,13 +38,13 @@ impl Limits {
     pub fn mcp() -> Self {
         Self {
             max_sites: 20_000,
-            max_file_bytes: 8 * 1024 * 1024,
-            max_duct_facets: 100_000,
+            max_file_bytes: 1 << 30,
+            max_duct_facets: 5_000_000,
             max_duct_layers: 4,
-            max_patch_facets: 200_000,
+            max_patch_facets: 5_000_000,
             max_page_rows: 500,
-            max_build_cells: 500_000,
-            max_output_bytes: 1 << 30,
+            max_build_cells: 5_000_000,
+            max_output_bytes: 8 << 30,
         }
     }
 }
@@ -141,7 +141,25 @@ impl Context {
             .map_or(usize::MAX - 1, |l| l.max_file_bytes);
         MeshDirectory::open(parent)
             .and_then(|dir| dir.read_regular(name, limit))
-            .map_err(|e| io(&full, e))
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidData
+                    && e.to_string().contains("size limit")
+                {
+                    // a soft limit: the MCP server can ask the person to lift it
+                    Diagnostic::new(
+                        "limit_exceeded",
+                        format!(
+                            "{} reads files of at most {} MB; {} is larger",
+                            self.via,
+                            limit / 1_000_000,
+                            full.display()
+                        ),
+                    )
+                    .with_path(full.display())
+                } else {
+                    io(&full, e)
+                }
+            })
     }
 
     /// The directory and new entry name of an output, inside the write roots.
@@ -184,5 +202,31 @@ impl Context {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_over_the_size_limit_is_a_soft_limit() {
+        let dir = std::env::temp_dir().join(format!("kofl-soft-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.stl"), vec![0u8; 100]).unwrap();
+        let limits = Limits {
+            max_file_bytes: 10,
+            ..Limits::mcp()
+        };
+        let ctx =
+            Context::confined(vec![dir.clone()], vec![dir.clone()], Some(limits), "mcp").unwrap();
+        let error = ctx.read("big.stl").unwrap_err();
+        assert_eq!(error.code, "TOOL008");
+        let open = Context {
+            limits: None,
+            ..ctx
+        };
+        assert_eq!(open.read("big.stl").unwrap().len(), 100);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
