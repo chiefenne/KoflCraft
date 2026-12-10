@@ -1,0 +1,283 @@
+# Meshing tools: which, how, and what combines
+
+One page to find the right tool. Every mesh comes from **one command**,
+`kofl mesh GEOMETRY OUTPUT` (MCP tool `mesh.build`), and the
+[settings](mesh.md#settings) decide what it builds:
+
+- a **closed STL** or a **MurmelCraft surface file** gives a
+  **polyhedral mesh with prism wall layers** (the default), or with
+  `--mesher auto` **hexahedra in the pipes and polyhedra in the rest**,
+  joined in one mesh;
+- a **block topology** (`.json`, written by `block.template`, edited with
+  `block.*`) gives a **block-structured hexahedral mesh**.
+
+Every other tool prepares the input (patch maps, block topologies) or the
+settings (local sizes, shells, zones) of that command. The moving-mesh
+tools (`kofl motion`) use `kofl mesh` meshes as their building blocks.
+Every tool works the same from the shell (`kofl call TOOL --input
+file.json`) and from an assistant over MCP (`kofl mcp`).
+
+Short command sequences are in the [recipes](recipes.md), pictures in the
+[gallery](gallery.md), every option in the reference pages linked below.
+
+**Keep this page current.** A pull request that adds, changes or removes a
+meshing feature, a setting or a combination updates this page and the
+matrices below in the same pull request ([AGENTS.md](../AGENTS.md)).
+
+Contents: [The tools at a glance](#the-tools-at-a-glance) ·
+[Which mesher for my geometry?](#which-mesher-for-my-geometry) ·
+[How each one works and how to call it](#how-each-one-works-and-how-to-call-it) ·
+[Combination matrices](#combination-matrices) ·
+[Typical chains](#typical-chains) ·
+[What does not combine yet](#what-does-not-combine-yet) ·
+[Command card](#command-card)
+
+## The tools at a glance
+
+**default**: what you get without asking. **opt-in**: a setting turns it
+on. **experimental**: works on the test cases but is not a recommended
+route yet. **helper**: prepares input or checks.
+
+| Tool family | What it makes | Input | How you call it | Kind |
+|---|---|---|---|---|
+| Polyhedral mesher | polyhedral core + prism wall layers, conformal | closed STL, MurmelCraft `.vtkhdf` | `kofl mesh model.stl out` | default |
+| &nbsp;&nbsp;core `median_dual` | dual of the tet scaffold; the most robust | | `mesher.core` | default |
+| &nbsp;&nbsp;core `voronoi` | clipped Voronoi cells relaxed by Lloyd; rounder cells | | `mesher.core` | opt-in |
+| &nbsp;&nbsp;core `hex_core` | octree cubes in the bulk | | `mesher.core` | experimental |
+| Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
+| Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
+| Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
+| Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
+| Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
+| Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
+| Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` | helper |
+| Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
+| Moving meshes | motion bundle: one mesh per epoch, node weights, exact hand-overs | mesh files, or STL + settings | `kofl motion build/check/transfer` | experimental |
+| Checks | estimate before a build, replay of recorded calls | any build input | `kofl --check …`, `journal.replay` | helper |
+
+The **tet scaffold** (wall remeshed onto the STL, Delaunay tetrahedra in
+Rust, no Gmsh) and the **prism boundary layers** are not separate
+commands: every polyhedral, auto and zone mesh is built on them, steered
+by `advanced.*` and `layers.*`. In block meshes the wall spacing of the
+topology does the job of the layers.
+
+Every run writes `foehncraft.vtkhdf` (the solver mesh), `report.json`,
+`mesh-evidence.json` (what was validated) and `settings.json` (every choice
+written out: edit it and run again with `--settings`). `--paraview` and
+`--gmsh` add viewer files. A mesh that fails validation is never written.
+
+## Which mesher for my geometry?
+
+| Your geometry | Start with | Why |
+|---|---|---|
+| any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
+| bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
+| pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
+| classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
+| CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
+| baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
+| stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
+| half model, several inlets or outlets | polyhedral, patch role `symmetry` | layers run straight into the plane; openings get layers along the flow |
+| body on a periodic path (piston, valve) | `kofl motion build` with `case: stl` (or `case: mesh`) | KoflCraft plans the epochs, meshes them with `kofl mesh`, writes exact hand-overs |
+
+## How each one works and how to call it
+
+### Polyhedral mesher ([reference](nonconvex-duct.md))
+
+1. **Wall remesh**: the STL wall is remeshed to a chord tolerance; sharp
+   edges stay as feature lines.
+2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
+   recovered, refined toward the interior at the grading rate.
+3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
+   diagram, or octree cubes in the bulk.
+4. **Prism layers**: the wall is offset inward, one polygon prism per wall
+   vertex and layer; then the full validation (cells that would be tangled
+   are split).
+
+```sh
+kofl mesh model.stl out                      # level coarse
+kofl mesh model.stl out-fine --level fine    # medium, fine: each sqrt(2) finer
+kofl mesh model.stl out-2 --settings out/settings.json
+```
+
+| Core | Choose it when | Trade-off |
+|---|---|---|
+| `median_dual` (default) | first; it takes every option (shells, zones, all layer options) | high non-orthogonality possible at reentrant edges |
+| `voronoi` | rounder core cells, lower non-orthogonality (Manifold 74.5° against 89.6°) | no layer options, no zones; shells cut the finished cells |
+| `hex_core` | large bulk, cubes in the middle (furnace 26 s instead of 42 s) | 3 % more cells on the furnace; no `yield_on` |
+
+### Wall-layer options ([reference](nonconvex-duct.md#walls-without-layers))
+
+| Option | Effect | Key |
+|---|---|---|
+| walls without layers | a planar patch grows none; the layers around run straight into it | `layers.none_on` |
+| yielding walls | crossing walls' layers run through this wall's layers down to it | `layers.yield_on` |
+| symmetry planes, several openings | automatic: layers run straight into every symmetry plane and opening | patch role `symmetry` |
+| opening layers | a slab of layers along the flow at each opening (default 3) | `layers.openings` (`count: 0` off) |
+
+### Sizes and grading ([reference](nonconvex-duct.md#local-sizes-datum-objects-and-coordinate-regions))
+
+Global: `--level`, `--min-size`, `--max-size`. Automatic: curvature, sharp
+edges, thin gaps and walls (`advanced.thickness`), growth at
+`advanced.rate`. Local: a datum object (point, segment, plane, box, slab,
+sphere, cylinder, cone) or a coordinate region (box, slab, cylinder),
+added by `grading.add` into a new settings file. The report's `grading`
+section shows the sizes reached.
+
+### Shells ([reference](nonconvex-duct.md#thin-shells-baffles-and-plates))
+
+A named planar convex polygon in `shells`, added by `shell.add`; it may
+reach past the wall. Two wall patches, `name` and `name_back`; finer cells
+along free edges. No layers on the shell itself yet.
+
+### Mesher auto ([reference](mesh.md#mesher-auto))
+
+The domain is split along the flow (the method of `regions.propose`); each
+pipe region of one section is swept with an O-grid (H-grid for
+rectangles) and the wall layers; the rest is polyhedral; both share their
+points at flat cuts. `--plan` writes only `plan.svg`, `plan.json` and
+`settings.json`; set a region to `sweep` or `polyhedral` in
+`mesher.regions` and run with `--settings`. When nothing fits a sweep or
+the join fails, the whole domain is meshed polyhedral and the result says
+why.
+
+### Rotor and stator zones ([reference](mesh.md#rotor-and-stator-zones))
+
+`zones` gives one rotor as a meridian profile about an axis. The interface
+is meshed as a surface of revolution inside the tet scaffold.
+`interface: internal` (MRF) makes interior faces; `patches` keeps two
+interface patches (sliding mesh).
+
+### Block-structured mesher ([reference](block-mesher.md))
+
+Topology (`block.template`: `channel`, `pipe_ogrid`, `elbow`,
+`airfoil_cgrid`, `multi_element_airfoil`, `triangle`, `tetrahedron`) →
+geometry (`block.set_surface` on a cylinder, torus, STL or STEP faces;
+`block.set_edges` keeps or relaxes CAD edges) → edits (`block.set_count`,
+`set_distribution`, `move_vertex`, `split_block`, `split_triangle`,
+`split_tet`, `optimize_layout`; `block.check` any time) → `kofl mesh
+topo.json out`.
+
+| Grid (`mesher.block.kind`) | What it does |
+|---|---|
+| `variational` (default) | TFI, then a fold-free smoother: all nodes move toward orthogonal cells, wall spacing kept, wall nodes slide on their surfaces and creases |
+| `elliptic` (+ `wall_sliding`) | TFI, then Thompson–Thames–Mastin smoothing with wall orthogonality |
+| `tfi` | transfinite interpolation only |
+
+The topology keys `revolutions` (rotationally symmetric blocks) and
+`junctions` (T-junctions) are described in the reference.
+
+### Patch and BC tools ([reference](tools.md))
+
+`patch.init`, `patch.detect_ports`, `patch.propose`,
+`patch.select_plane/box/normal`, `patch.grow`, `patch.split/merge/rename`,
+`patch.set_role`, `patch.list`; `bc.skeleton` writes a FoehnCraft case
+with one boundary section per patch; `regions.propose` shows where sweeps
+and blocks fit.
+
+### Moving meshes ([reference](motion-bundle.md))
+
+`kofl motion build CONFIG.json BUNDLE` with `case: stl` (an STL, its
+patches, `kofl mesh` settings, the bodies: KoflCraft plans the epochs),
+`case: mesh` (your own mesh files) or the generated `cylinder_piston` and
+`valve_in_pipe`. `kofl motion check BUNDLE` replays it; `kofl motion
+transfer OLD NEW OUT` writes the exact hand-over between any two meshes of
+one domain.
+
+## Combination matrices
+
+**yes**: works and is tested. **limited**: works with the limit in the
+note. **no**: refused or not built. **?**: not refused, but not tested
+(try it; the validation decides). **–**: does not apply.
+
+### Options against the mesher
+
+| Option | Polyhedral median dual | Polyhedral Voronoi | Polyhedral hex core | Auto | Block topology | Note |
+|---|:-:|:-:|:-:|:-:|:-:|---|
+| prism wall layers | yes | yes | yes | yes | limited | auto: one stack for all; block: wall spacing of the topology |
+| level, min/max size | yes | yes | yes | yes | no | block: `block.set_count` |
+| local sizes (`grading.*`) | yes | ? | ? | limited | no | auto: in the polyhedral part |
+| shells | yes | limited | ? | no | no | Voronoi cuts finished (convex) cells; not with `yield_on` or opening layers |
+| `layers.none_on` | yes | no | ? | no | – | planar patches only |
+| `layers.yield_on` | yes | no | no | no | – | not with shells, zones, opening layers |
+| symmetry planes, several openings | yes | limited | limited | limited | yes | opening layers need the median dual (else `layers.openings.count: 0`); auto: no symmetry plane behind a cut |
+| rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
+| bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface` |
+| MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface |
+| STEP geometry | no | no | no | no | yes | polyhedral and auto: export an STL first |
+| ParaView / Gmsh output | yes | yes | yes | yes | yes | Gmsh writes polyhedra as pyramids and tetrahedra |
+| meshes of a motion bundle | yes | ? | ? | ? | yes | `case: mesh` takes any cells; `case: stl` uses your `kofl mesh` settings |
+
+Inside one mesh the meshers mix only through auto (hexahedra and
+polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
+
+### Block features against the grid algorithm
+
+| Feature | TFI | Elliptic | Elliptic + wall sliding | Variational (default) | Note |
+|---|:-:|:-:|:-:|:-:|---|
+| walls on cylinders, tori | yes | yes | yes | yes | sliding in elliptic + sliding and variational |
+| walls on an STL | yes | yes | limited | yes | elliptic does not slide on STL walls |
+| walls on STEP faces | yes | ? | ? | yes | exact trimmed faces; creases followed |
+| keep / relax CAD edges | limited | limited | limited | yes | nodes slide along kept edges only in variational |
+| triangle, tet and block splits | yes | yes | yes | yes | topology edits before any grid |
+| T-junctions | yes | no | no | ? | most block edits refuse T-junctions |
+| rotationally symmetric blocks | yes | no | no | yes | no triangle or tet split inside them |
+| layout optimiser | yes | yes | yes | yes | 2D-extruded topologies; in 3D it tries splits only |
+
+## Typical chains
+
+| Goal | Chain |
+|---|---|
+| bare STL to a FoehnCraft case | `patch.detect_ports` (or `patch.propose` + `patch.set_role`) → `kofl mesh --patches` → `bc.skeleton` → FoehnCraft |
+| refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
+| hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
+| block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
+| block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
+| rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
+| moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
+
+## What does not combine yet
+
+| Combination | Status | Way around today |
+|---|---|---|
+| block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
+| several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
+| auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
+| shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
+| layers on a shell; two touching shells; a shell over an opening | not built | separate, non-touching shells |
+| more than one rotor; zones with Voronoi or hex core | refused | one rotor, median dual |
+| elliptic grid with T-junctions or revolutions | refused | TFI or variational |
+| STEP straight into the polyhedral mesher | not built | export an STL, or block-mesh on the STEP faces |
+| curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
+| long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
+
+## Command card
+
+```sh
+# mesh
+kofl mesh GEOMETRY OUT [--level coarse|medium|fine] [--mesher polyhedral|auto]
+    [--settings S.json] [--patches P.json] [--plan] [--min-size X] [--max-size X]
+    [--handoff vtkhdf|vtu] [--paraview] [--gmsh]
+kofl --check mesh GEOMETRY OUT
+
+# settings helpers                        # patches
+kofl call grading.add  --input in.json    kofl call patch.detect_ports --input in.json
+kofl call grading.list --input in.json    kofl call patch.propose      --input in.json
+kofl call shell.add    --input in.json    kofl call patch.set_role     --input in.json
+kofl call shell.list   --input in.json    kofl call bc.skeleton        --input in.json
+                                          kofl call regions.propose    --input in.json
+# block
+kofl call block.template --input t.json   kofl call block.check --input c.json
+kofl call block.set_count | block.set_distribution | block.move_vertex | block.split_block --input in.json
+kofl call block.split_triangle | block.split_tet | block.optimize_layout --input in.json
+kofl call step.inspect | block.set_surface | block.set_edges --input in.json
+kofl mesh topo.json OUT
+
+# motion
+kofl motion build CONFIG.json BUNDLE      kofl motion check BUNDLE
+kofl motion transfer OLD.vtkhdf NEW.vtkhdf OUT [--back]
+
+# discover
+kofl commands        # every tool with its schema
+kofl mcp             # the same tools for an assistant
+```
