@@ -315,6 +315,8 @@ struct Work<'a> {
     /// A size field given by the user (datum objects, regions; GRD-02/03).
     field: Option<&'a SizeField>,
     thin: Option<&'a WeightedSet>,
+    /// Sizes given at segments (the lines of resolved narrow rings).
+    local: Option<&'a WeightedSet>,
     /// The source edges sharper than the feature angle that are not
     /// feature lines (see [`remesh_features`]): the wall goes over them.
     relaxed: Option<&'a ClosestSet>,
@@ -413,6 +415,10 @@ impl Work<'_> {
                 .max(t.min_size)
                 .min(h),
             _ => h,
+        };
+        let h = match self.local {
+            Some(local) => local.envelope(x, self.opts.rate, 0.0, h),
+            None => h,
         };
         // the user's field may ask for less than the remesh minimum
         match self.field {
@@ -961,7 +967,17 @@ pub fn remesh_lines(
     field: Option<&SizeField>,
     lines: &[((usize, usize), usize)],
 ) -> Result<Remeshed, String> {
-    remesh_features(vertices, triangles, keep, group, opts, field, lines, None)
+    remesh_features(
+        vertices,
+        triangles,
+        keep,
+        group,
+        opts,
+        field,
+        lines,
+        None,
+        &[],
+    )
 }
 
 /// The wall spacing the chord tolerance asks for on every source facet
@@ -1000,7 +1016,11 @@ pub fn remesh_features(
     field: Option<&SizeField>,
     lines: &[((usize, usize), usize)],
     features: Option<&[(usize, usize)]>,
+    local: &[([Vec3; 2], f64)],
 ) -> Result<Remeshed, String> {
+    if local.iter().any(|&(_, h)| !(h > 0.0 && h.is_finite())) {
+        return Err("invalid local wall size".into());
+    }
     let given: Option<HashSet<(usize, usize)>> =
         features.map(|f| f.iter().map(|&(a, b)| key(a, b)).collect());
     if keep.len() != triangles.len()
@@ -1104,6 +1124,20 @@ pub fn remesh_features(
     let lines = ClosestSet::new(line_items);
     let relaxed = (!relaxed_items.is_empty()).then(|| ClosestSet::new(relaxed_items));
     let size = WeightedSet::new(sizes);
+    // FE-06: the wall beside these segments (the lines of a narrow ring)
+    // has edges of this length, also below `min_size`
+    let local = (!local.is_empty()).then(|| {
+        WeightedSet::new(
+            local
+                .iter()
+                .map(|&(segment, size)| Weighted {
+                    primitive: Primitive::Segment(segment),
+                    size,
+                    reach: 0.0,
+                })
+                .collect(),
+        )
+    });
     let mut thickness_stats = crate::sizing::thickness::ThicknessStats {
         min_gap: f64::INFINITY,
         min_wall: f64::INFINITY,
@@ -1165,6 +1199,7 @@ pub fn remesh_features(
         lines: &lines,
         size: &size,
         thin: thin.as_ref(),
+        local: local.as_ref(),
         relaxed: relaxed.as_ref(),
         opts,
         stats: RemeshStats::default(),
@@ -1621,10 +1656,11 @@ pub(crate) mod tests {
             max_size: 1.0,
             ..Default::default()
         };
-        let by_angle = remesh_features(&v, &t, &keep, &group, opts, None, &[], None).unwrap();
+        let by_angle = remesh_features(&v, &t, &keep, &group, opts, None, &[], None, &[]).unwrap();
         assert_closed(&by_angle.triangles);
         assert!((length_on_side_lines(&by_angle) - 32.0).abs() < 1e-6);
-        let given = remesh_features(&v, &t, &keep, &group, opts, None, &[], Some(&rims)).unwrap();
+        let given =
+            remesh_features(&v, &t, &keep, &group, opts, None, &[], Some(&rims), &[]).unwrap();
         assert_closed(&given.triangles);
         let on_lines = length_on_side_lines(&given);
         assert!(on_lines < 16.0, "{on_lines} of 32 still on the side lines");
@@ -1651,5 +1687,67 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    // Keep rule (FE-06): a size given at a segment (a line of a narrow
+    // ring) is met beside it, also below `min_size`, and grows back with
+    // the rate. On the bar's flat side (edges 0.3 to 1.0 without) a
+    // segment with size 0.1 draws several times the points to its place
+    // and leaves the far end as it was. Breaks when the local sizes are
+    // clamped to `min_size` or not passed to the size function.
+    #[test]
+    fn a_local_size_at_a_segment_is_met_beside_it() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        let group = vec![0; t.len()];
+        let opts = RemeshOptions {
+            tolerance: 0.02,
+            min_size: 0.3,
+            max_size: 1.0,
+            ..Default::default()
+        };
+        let x = (std::f64::consts::PI / 8.0).cos();
+        let segment = [Vec3::new(x, -0.2, 2.0), Vec3::new(x, 0.2, 2.0)];
+        let near = |r: &Remeshed, z: f64| {
+            r.vertices
+                .iter()
+                .filter(|p| (**p - Vec3::new(x, 0.0, z)).length() < 0.5)
+                .count()
+        };
+        let plain =
+            remesh_features(&v, &t, &keep, &group, opts, None, &[], Some(&rims), &[]).unwrap();
+        let sized = remesh_features(
+            &v,
+            &t,
+            &keep,
+            &group,
+            opts,
+            None,
+            &[],
+            Some(&rims),
+            &[(segment, 0.1)],
+        )
+        .unwrap();
+        assert_closed(&sized.triangles);
+        assert!(
+            near(&sized, 2.0) >= 3 * near(&plain, 2.0).max(1),
+            "{} points beside the segment, {} without the size",
+            near(&sized, 2.0),
+            near(&plain, 2.0)
+        );
+        assert!(
+            remesh_features(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[(segment, 0.0)]
+            )
+            .is_err()
+        );
     }
 }

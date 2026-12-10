@@ -29,6 +29,10 @@ pub struct Scaffold {
     /// in each part, its faces on such a side as one disk, so the weld
     /// gives one face between two cells.
     pub weld_sides: Vec<usize>,
+    /// The largest share of the layer height at each point (empty or
+    /// shorter than the points: no limit there; 1 where a point has none): the layers on a narrow ring
+    /// between two kept lines are limited by its width (FE-06).
+    pub layer_limit: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -1306,6 +1310,7 @@ fn prepare_within(
     {
         return Err("invalid scaffold boundary node or patch".into());
     }
+
     for t in &scaffold.tetrahedra {
         if t.iter().any(|&n| n >= scaffold.points.len()) {
             return Err("invalid scaffold tetrahedron node".into());
@@ -1401,6 +1406,21 @@ fn prepare_within(
     // Squeeze the layers further where the wall offset would turn a
     // scaffold tetrahedron over or flatten it (thin ribs, tight corners).
     let labels = vec![0; ts.len()];
+    // the scaffold's own limit (narrow rings) under the caller's
+    let own: Option<Vec<f64>> = (!scaffold.layer_limit.is_empty()).then(|| {
+        let mut own = vec![1.0; surface.vertices().len()];
+        for (&n, &v) in &surface_ids {
+            // a point added later (the copy at a cracked shell) has none
+            own[v] = scaffold.layer_limit.get(n).copied().unwrap_or(1.0).min(1.0);
+        }
+        if let Some(l) = limit {
+            for (o, &l) in own.iter_mut().zip(l) {
+                *o = o.min(l);
+            }
+        }
+        own
+    });
+    let limit = own.as_deref().or(limit);
     let mut front = front::advance(&surface, &patches, &labels, &rims, steps, limit, &twins)?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];

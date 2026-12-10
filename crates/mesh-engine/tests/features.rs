@@ -123,3 +123,89 @@ fn a_small_feature_let_go_by_hand_stays_let_go() {
     assert!(!small[0].by_hand);
     assert_eq!(small[0].feature.action, features::SmallAction::Stop);
 }
+
+/// A bar along z with a 0.57 wide chamfer along one edge, as an ASCII STL.
+fn chamfered_bar() -> Vec<u8> {
+    let section = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 9.6],
+        [9.6, 10.0],
+        [0.0, 10.0],
+    ];
+    let length = 30.0;
+    let mut triangles: Vec<[[f64; 3]; 3]> = Vec::new();
+    for i in 0..5 {
+        let (p, q) = (section[i], section[(i + 1) % 5]);
+        let (p0, q0) = ([p[0], p[1], 0.0], [q[0], q[1], 0.0]);
+        let (p1, q1) = ([p[0], p[1], length], [q[0], q[1], length]);
+        triangles.push([p0, q0, q1]);
+        triangles.push([p0, q1, p1]);
+    }
+    for i in 1..4 {
+        let (o, p, q) = (section[0], section[i], section[i + 1]);
+        triangles.push([[o[0], o[1], 0.0], [q[0], q[1], 0.0], [p[0], p[1], 0.0]]);
+        triangles.push([
+            [o[0], o[1], length],
+            [p[0], p[1], length],
+            [q[0], q[1], length],
+        ]);
+    }
+    let mut text = String::from("solid bar\n");
+    for t in triangles {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for v in t {
+            text.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid bar\n");
+    text.into_bytes()
+}
+
+/// Keep rule (FE-06, card "Resolve the rings"). Invariant: a narrow strip
+/// between two sharp lines that the smallest cell can resolve keeps both
+/// lines, is stored as a narrow face to resolve at its width, and
+/// `kofl mesh` reads it from the file as the segments of those kept
+/// lines with that width (it sizes the wall and limits the layers with
+/// them). When the smallest cell is wider than the strip, one line is
+/// given up and nothing is handed to the mesher. Breaks when the tools
+/// do not ask the crate to resolve rings, or the file loses the action.
+#[test]
+fn a_narrow_ring_is_resolved_and_reaches_the_mesher_through_the_file() {
+    let width = 0.4 * 2f64.sqrt();
+    let prepared = |min_size: f64| {
+        let mut file = features::open(&chamfered_bar(), None).unwrap();
+        let options = features::settings_of(&file).unwrap().detect;
+        features::detect(&mut file, options).unwrap();
+        features::propose(&mut file, Some(2.5), Some(min_size)).unwrap();
+        let narrow: Vec<serde_json::Value> = features::listing(&file).unwrap()["small_features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "narrow face")
+            .cloned()
+            .collect();
+        let marks = features::stored_marks(&features::to_bytes(&file).unwrap())
+            .unwrap()
+            .unwrap();
+        (narrow, marks)
+    };
+    let (narrow, marks) = prepared(0.3);
+    assert_eq!(narrow.len(), 1, "{narrow:?}");
+    let size = narrow[0]["action"]["resolve"].as_f64().unwrap();
+    assert!((size - width).abs() < 0.05, "{size}");
+    assert!(!marks.rings.is_empty());
+    let mut along = 0.0;
+    for ([a, b], w) in &marks.rings {
+        assert!((w - width).abs() < 0.05);
+        assert!(marks.kept.contains(&[*a, *b]));
+        along += (b[2] - a[2]).abs();
+    }
+    // both long lines of the chamfer, 30 each
+    assert!((along - 60.0).abs() < 1e-6, "{along}");
+    let (narrow, marks) = prepared(1.0);
+    assert_eq!(narrow.len(), 1);
+    assert_eq!(narrow[0]["action"], "relax");
+    assert!(marks.rings.is_empty());
+}

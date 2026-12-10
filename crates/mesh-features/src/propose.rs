@@ -89,6 +89,20 @@ pub struct ProposeOptions {
     pub min_cells: f64,
     /// A face narrower than this many local cells is narrow.
     pub narrow_cells: f64,
+    /// Resolve narrow rings (FE-06): a narrow face at least this wide
+    /// (the smallest cell allowed there) and at least `ring_cells` local
+    /// cells long keeps all its lines and gets cells of its width,
+    /// instead of giving up its weakest line. `None`: every narrow face
+    /// gives up its weakest line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve_rings: Option<f64>,
+    /// Shortest ring that is resolved, in local cells along it.
+    #[serde(default = "default_ring_cells")]
+    pub ring_cells: f64,
+}
+
+fn default_ring_cells() -> f64 {
+    4.0
 }
 
 impl Default for ProposeOptions {
@@ -97,6 +111,8 @@ impl Default for ProposeOptions {
             keep_deg: 40.0,
             min_cells: 2.0,
             narrow_cells: 1.0,
+            resolve_rings: None,
+            ring_cells: default_ring_cells(),
         }
     }
 }
@@ -111,8 +127,13 @@ pub struct NarrowFace {
     /// A point on the face (the centroid of one of its triangles).
     pub location: Point,
     pub triangles: usize,
-    /// The lines of the proposal that were relaxed for it.
+    /// The lines of the proposal that were relaxed for it; for a
+    /// resolved ring, its kept lines.
     pub lines: Vec<u32>,
+    /// The cell size that resolves it, when it is a ring whose lines all
+    /// stay (`ProposeOptions::resolve_rings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +302,16 @@ pub fn propose(
         .map(|l| (l, Reason::RelaxedByHand))
         .collect();
     let mut narrow: Vec<(NarrowFace, Vec<usize>)> = Vec::new();
+    // a narrow face that is resolved: wide enough for the smallest cell
+    // and long enough to be a ring or strip, not a sliver
+    let is_ring = |fs: &Faces, f: u32, cell: f64| {
+        options.resolve_rings.is_some_and(|smallest| {
+            let width = fs.width(f as usize);
+            width >= smallest
+                && width > 0.0
+                && fs.area[f as usize] / width >= options.ring_cells * cell
+        })
+    };
     loop {
         let lines = chain(&alive);
         let free: Vec<usize> = (0..lines.len()).filter(|&i| !is_fixed(&lines[i])).collect();
@@ -340,7 +371,7 @@ pub fn propose(
                 let mut weakest: Vec<(u32, usize)> = Vec::new();
                 for (k, (i, _, narrow)) in judged.iter().enumerate() {
                     for &f in narrow {
-                        if decided.contains(&f) {
+                        if decided.contains(&f) || is_ring(&fs, f, cell[*i]) {
                             continue;
                         }
                         match weakest.iter_mut().find(|(g, _)| *g == f) {
@@ -362,6 +393,10 @@ pub fn propose(
             for (i, _, faces_of_line) in chosen {
                 hit.push(*i);
                 for &f in faces_of_line {
+                    // a ring is listed once, with its kept lines, below
+                    if is_ring(&fs, f, cell[*i]) {
+                        continue;
+                    }
                     let at = match seen.iter().find(|(g, _)| *g == f) {
                         Some(&(_, at)) => at,
                         None => {
@@ -374,6 +409,7 @@ pub fn propose(
                                     location: surface.centroid(fs.sample[f as usize] as usize),
                                     triangles: fs.count[f as usize],
                                     lines: Vec::new(),
+                                    resolve: None,
                                 },
                                 Vec::new(),
                             ));
@@ -456,13 +492,63 @@ pub fn propose(
             index_of_place[*place] = i as u32;
         }
     }
-    let narrow_faces = narrow
+    let mut narrow_faces: Vec<NarrowFace> = narrow
         .into_iter()
         .map(|(mut face, places)| {
             face.lines = places.into_iter().map(|p| index_of_place[p]).collect();
             face
         })
         .collect();
+    // the resolved rings: narrow faces between kept lines
+    if options.resolve_rings.is_some() {
+        // a strip ends at the short lines across its ends, relaxed or not
+        let mut bounds = alive.clone();
+        for (l, mark, _) in &all {
+            if mark.reason == Reason::Short {
+                for &e in &l.edges {
+                    bounds[e as usize] = true;
+                }
+            }
+        }
+        let fs = faces(surface, &bounds);
+        let mut rings: Vec<(u32, NarrowFace)> = Vec::new();
+        for (i, (l, mark, _)) in all.iter().enumerate() {
+            if mark.class != Class::Keep {
+                continue;
+            }
+            let here = cell_of(l);
+            for f in sides(surface, l, &fs) {
+                if fs.width(f as usize) >= options.narrow_cells * here || !is_ring(&fs, f, here) {
+                    continue;
+                }
+                match rings.iter_mut().find(|(g, _)| *g == f) {
+                    Some((_, ring)) => {
+                        ring.lines.push(i as u32);
+                        ring.cell = ring.cell.min(here);
+                    }
+                    None => rings.push((
+                        f,
+                        NarrowFace {
+                            width: fs.width(f as usize),
+                            area: fs.area[f as usize],
+                            cell: here,
+                            location: surface.centroid(fs.sample[f as usize] as usize),
+                            triangles: fs.count[f as usize],
+                            lines: vec![i as u32],
+                            resolve: Some(fs.width(f as usize)),
+                        },
+                    )),
+                }
+            }
+        }
+        // a ring has a line on each side
+        narrow_faces.extend(
+            rings
+                .into_iter()
+                .map(|(_, ring)| ring)
+                .filter(|ring| ring.lines.len() >= 2),
+        );
+    }
     let cell = all.iter().map(|(l, _, _)| cell_of(l)).collect();
     let (lines, marks) = all.into_iter().map(|(l, m, _)| (l, m)).unzip();
     Proposal {

@@ -140,7 +140,10 @@ pub fn small_features(
             location: face.location,
             area: face.area,
             lines: face.lines.clone(),
-            action: Action::Relax,
+            action: match face.resolve {
+                Some(size) => Action::Resolve { size },
+                None => Action::Relax,
+            },
         });
     }
 

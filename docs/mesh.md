@@ -330,6 +330,11 @@ prepared file is meshed with its own marks and needs no setting.
   cells stops the run before any meshing and is named with its number, its
   size and the cell size that would resolve it. Allow that size with
   `advanced.thickness.min_size`, or close the gap in the geometry.
+- A narrow ring between sharp lines (a chamfer, a valve seat, a step
+  narrower than a cell but at least as wide as the smallest cell allowed in
+  gaps) keeps its lines: the wall there gets cells of the ring's width and
+  the wall layers at most half the width (`resolved_ring_edges`,
+  `narrowest_resolved_ring` and `layers_limited_at_rings` in the report).
 - Across a relaxed sharp line the wall mesh cuts the corner by up to half a
   local cell; the wall deviation check allows that much with this setting.
 - An opening up to 0.01 percent of its size out of plane (single-precision

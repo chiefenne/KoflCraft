@@ -50,6 +50,14 @@ Sphericity per cell from the solver mesh file (293,830 cells, median 0.72): 1,52
 
 Trial: both lines of every ring kept by hand (22 kept lines). The wall remesh and the wall recovery work (99,422 triangles, 135 s), but the wall layers do not: "inverted scaffold tetrahedron after wall offset". The layer squeeze limits layers by the gap in front of a wall, not by the width of the face they stand on.
 
+## Narrow rings resolved (card "Resolve the rings", 2026-12-10)
+
+Built: a narrow face at least as wide as the smallest cell and at least four cells long keeps its lines (`ProposeOptions::resolve_rings`), the wall remesh takes the ring width as the size at those lines, and the layers on the ring are limited to half its width, growing back at 0.3 per length. One more layer rule was needed: where a sliver runs out on a kept line three wall sectors nearly lie in a fan, the exact miter was 6 layer heights long and the fronts collided at 2 percent of the height; the direction is now the centre of the cone when that is less than half as long.
+
+On the case the proposal finds the seven rings by itself (22 kept lines, 7 narrow faces to resolve, 4 slivers relaxed) and the mesh builds: 278,156 polyhedra in 5.3 min (wall remesh 43 s, scaffold 61 s, cells and checks 232 s; before 9 min), 0 cells fail the solver rules, max non-orthogonality 89.99.
+
+The poor cells did not go down: 1,669 below sphericity 0.2 (before 1,528), 511 below 0.1 (489). Per ring, cells within 2 mm, before to now: the four valve seats 101 to 88, 41 to 47, 14 to 71, 77 to 84; the 0.5 mm step at the cylinder top 131 to 340 (it now has 30,000 cells instead of 18,000); the two stem tops 445 to 451 and 444 to 455. The stem tops hold more than half of all poor cells, and there the ring is not the cause: about 31,000 cells of median volume 0.001 fill the 0.55 mm stem guide gap beside it, with three cells of 0.18 across and the layers squeezed to a few percent. The poor cells are tiny (median volume 6e-5; all together 2 of 2,082,778 volume units): they are the parts of cells that failed the solver rules and were split. So the earlier reading "77 percent at the rings" was a reading of place, not of cause.
+
 ## Open
 
 - Surface file 1.1 and the tools (FE-07, FE-09); marks by hand in `kofl mesh`.

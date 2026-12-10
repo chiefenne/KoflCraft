@@ -460,8 +460,17 @@ const GAP_CELLS: f64 = 3.0;
 /// lines and small features of the surface (FE-10).
 struct KeptLines {
     edges: Vec<(usize, usize)>,
+    /// The kept lines of the narrow rings to resolve, with the ring's
+    /// width: the wall there gets edges of the width and the layers are
+    /// limited by it (FE-06).
+    rings: Vec<([mesh_core::geometry::Vec3; 2], f64)>,
     report: Value,
 }
+
+/// Share of a narrow ring's width that the wall layers on it may fill.
+const RING_SHARE: f64 = 0.5;
+/// Growth of that limit per unit length away from the ring's lines.
+const RING_GROWTH: f64 = 0.3;
 
 /// Runs the shared crate's three steps on the surface the wall is
 /// remeshed from: the lines to keep, with the wall's own curvature
@@ -513,8 +522,24 @@ fn feature_lines(
         &detection,
         cells,
         None,
-        &mesh_features::ProposeOptions::default(),
+        &mesh_features::ProposeOptions {
+            resolve_rings: Some(gap_min_size),
+            ..Default::default()
+        },
     );
+    let at = |p: u32| vertices[p as usize];
+    let mut rings: Vec<([mesh_core::geometry::Vec3; 2], f64)> = Vec::new();
+    for face in &proposal.narrow_faces {
+        let Some(width) = face.resolve else { continue };
+        for &l in &face.lines {
+            rings.extend(
+                proposal.lines[l as usize]
+                    .points
+                    .windows(2)
+                    .map(|w| ([at(w[0]), at(w[1])], width)),
+            );
+        }
+    }
     let small = mesh_features::small_features(
         &surface,
         &proposal,
@@ -608,6 +633,12 @@ fn feature_lines(
         }
         kept = marks.kept_lines;
         reasons.clear();
+        let v = |p: [f64; 3]| mesh_core::geometry::Vec3::new(p[0], p[1], p[2]);
+        rings = marks
+            .rings
+            .iter()
+            .map(|&([a, b], width)| ([v(a), v(b)], width))
+            .collect();
     }
     let let_go = |f: &mesh_features::SmallFeature| {
         stored.is_some_and(|m| {
@@ -656,6 +687,11 @@ fn feature_lines(
         "candidate_lines": stored.map_or(detection.lines.len(), |m| m.lines),
         "kept_lines": kept,
         "kept_edges": edges.len(),
+        "resolved_ring_edges": rings.len(),
+        "narrowest_resolved_ring": rings
+            .iter()
+            .map(|r| r.1)
+            .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.min(w)))),
         "relaxed_lines": reasons
             .iter()
             .map(|(reason, (count, length))| json!({"reason": reason, "lines": count, "length": length}))
@@ -680,7 +716,11 @@ fn feature_lines(
             })
             .collect::<Vec<_>>(),
     });
-    Ok(KeptLines { edges, report })
+    Ok(KeptLines {
+        edges,
+        rings,
+        report,
+    })
 }
 
 fn default_feature_angle() -> f64 {
@@ -2638,6 +2678,7 @@ fn load_scaffold(
             field.as_ref(),
             lines,
             kept_lines.as_ref().map(|k| k.edges.as_slice()),
+            kept_lines.as_ref().map_or(&[], |k| k.rings.as_slice()),
         )
         .map_err(validated)?;
         let miss = wall_miss(
@@ -2824,7 +2865,7 @@ fn load_scaffold(
             shell_triangles.extend(m.triangles.into_iter().map(|t| (t, shells.len() + k)));
         }
     }
-    let (scaffold, st) = scaffold_build::build_with_shells(
+    let (mut scaffold, st) = scaffold_build::build_with_shells(
         &vertices,
         &triangles,
         &tags,
@@ -2840,6 +2881,40 @@ fn load_scaffold(
             .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
     )
     .map_err(validated)?;
+    // FE-06: the layers on a narrow ring fill at most `RING_SHARE` of its
+    // width, and grow back to their height along the wall
+    let mut ring_limited = 0usize;
+    if let Some(k) = kept_lines.as_ref().filter(|k| !k.rings.is_empty())
+        && layer_height > 0.0
+    {
+        use mesh_algorithms::sizing::surface::{Primitive, Weighted, WeightedSet};
+        let set = WeightedSet::new(
+            k.rings
+                .iter()
+                .map(|&(segment, width)| Weighted {
+                    primitive: Primitive::Segment(segment),
+                    size: RING_SHARE * width,
+                    reach: 0.0,
+                })
+                .collect(),
+        );
+        scaffold.layer_limit = scaffold
+            .points
+            .iter()
+            .map(|&p| set.envelope(p, RING_GROWTH, 0.0, layer_height) / layer_height)
+            .collect();
+        let mut on_wall = vec![false; scaffold.points.len()];
+        for (t, tag) in &scaffold.boundary {
+            if duct::is_wall(*tag) {
+                for &n in t {
+                    on_wall[n] = true;
+                }
+            }
+        }
+        ring_limited = (0..scaffold.points.len())
+            .filter(|&n| on_wall[n] && scaffold.layer_limit[n] < 1.0)
+            .count();
+    }
     let w = wall.stats;
     let hex_report = core.as_ref().map(|c| {
                 json!({
@@ -2877,6 +2952,7 @@ fn load_scaffold(
     });
     if let Some(k) = &kept_lines {
         report["feature_lines"] = k.report.clone();
+        report["feature_lines"]["layers_limited_at_rings"] = json!(ring_limited);
     }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({

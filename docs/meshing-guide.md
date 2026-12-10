@@ -89,8 +89,9 @@ written out: edit it and run again with `--settings`). `--paraview` and
 1. **Wall remesh**: the STL wall is remeshed to a chord tolerance; sharp
    edges stay as feature lines. With `advanced.feature_lines` only the
    lines proposed to keep stay (sharp, long and connected), the rest is
-   meshed over, and thin gaps get three cells across or stop the run by
-   name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   meshed over, narrow rings between sharp lines (chamfers, seats) get
+   wall cells of their width and layers of at most half of it, and thin
+   gaps get three cells across or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
    Use it when a surface with facet noise, narrow rings or chamfers stops
    in the wall recovery.
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is

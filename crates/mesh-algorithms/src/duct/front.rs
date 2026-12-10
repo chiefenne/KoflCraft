@@ -252,7 +252,11 @@ pub(super) fn advance(
         let poor: BTreeSet<usize> = (0..original.len())
             .filter(|&i| on_wall[i] && !port_vertex[i] && !slip_rim[i])
             .map(canon)
-            .filter(|&c| !port_vertex[c] && !slip_rim[c] && projection[c] < POOR_ADVANCE)
+            .filter(|&c| {
+                !port_vertex[c]
+                    && !slip_rim[c]
+                    && (projection[c] < POOR_ADVANCE || direction[c].length() > LONG_MITER)
+            })
             .collect();
         if !poor.is_empty() {
             let mut facing: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
@@ -271,7 +275,13 @@ pub(super) fn advance(
             }
             for (c, inward) in &facing {
                 let (d, advance) = most_normal(inward);
-                if advance > projection[*c].max(1e-10) {
+                // a long miter (three sectors that nearly lie in a fan, as
+                // where a sliver runs out on a kept line) travels far
+                // sideways: the centre of the cone is taken when it is
+                // less than half as long for the same advance
+                let long = direction[*c].length() > LONG_MITER
+                    && advance * direction[*c].length() > 2.0 * projection[*c].max(1e-10);
+                if long || advance > projection[*c].max(1e-10) {
                     direction[*c] = d;
                     projection[*c] = advance;
                 }
@@ -364,6 +374,25 @@ pub(super) fn advance(
         let displaced: Vec<_> = (0..original.len())
             .map(|i| original[i] + direction[i] * (distance * scale[i]))
             .collect();
+        if crate::trace_enabled()
+            && let Some(&(i, j)) =
+                super::intersection::collisions(&displaced, &contact, extent, 1).first()
+        {
+            for f in [i, j] {
+                for v in contact[f] {
+                    eprintln!(
+                        "kofl trace: colliding facet {f} vertex {v}: at ({:.4}, {:.4}, {:.4}), direction length {:.3}, share {:.4}, sectors {}, rim {}",
+                        original[v].x,
+                        original[v].y,
+                        original[v].z,
+                        direction[v].length(),
+                        scale[v],
+                        normals[canon(v)].len(),
+                        port_vertex[v] || slip_rim[v]
+                    );
+                }
+            }
+        }
         super::intersection::embedded(&displaced, &contact, extent)
             .map_err(|e| format!("layer {} front: {e}", level + 1))?;
         let mut next = inner.clone();
@@ -1168,6 +1197,9 @@ fn best_direction(groups: &[Vec3]) -> Option<Vec3> {
 /// Least advance along a facet normal below which a wall vertex's layer
 /// direction is replaced by [`most_normal`].
 const POOR_ADVANCE: f64 = 0.3;
+/// A miter direction longer than this (times the layer height) is
+/// compared with [`most_normal`].
+const LONG_MITER: f64 = 3.0;
 
 /// The unit direction with the largest least advance along the given unit
 /// normals (the centre of their smallest enclosing cone), found by walking
@@ -1265,5 +1297,37 @@ mod direction_tests {
         let (d, advance) = most_normal(&normals);
         assert!((advance - 0.5).abs() < 2e-3, "{advance}");
         assert!(d.z > 0.999, "{d:?}");
+    }
+
+    // Keep rule: where a sliver runs out on a kept line, three wall
+    // sectors nearly lie in a fan (the third normal 2 degrees out of the
+    // plane of the other two). The exact miter that offsets all three is
+    // then more than LONG_MITER long and travels sideways (the layer
+    // fronts collided there on the maintainer's case); the centre of the
+    // cone advances at least as far on every sector with a length near
+    // 1 / cos 25. Breaks when `most_normal` follows the miter.
+    #[test]
+    fn a_fan_of_three_sectors_has_a_long_miter_and_a_short_cone_centre() {
+        let (a, o) = (50f64.to_radians(), 2f64.to_radians());
+        let m = 25f64.to_radians();
+        let normals = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(a.sin(), 0.0, a.cos()),
+            Vec3::new(m.sin() * o.cos(), o.sin(), m.cos() * o.cos()),
+        ];
+        // the miter d with d . n = 1 for all three (Cramer)
+        let det = normals[0].dot(normals[1].cross(normals[2]));
+        let miter = (normals[1].cross(normals[2])
+            + normals[2].cross(normals[0])
+            + normals[0].cross(normals[1]))
+            / det;
+        for n in normals {
+            assert!((miter.dot(n) - 1.0).abs() < 1e-9);
+        }
+        assert!(miter.length() > LONG_MITER, "{}", miter.length());
+        let (d, advance) = most_normal(&normals);
+        assert!((d.length() - 1.0).abs() < 1e-9);
+        assert!(advance > 0.9 * m.cos(), "{advance}");
+        assert!(advance * miter.length() > 2.0);
     }
 }

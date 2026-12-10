@@ -263,6 +263,8 @@ pub fn propose(
     }
     settings.cell_size = Some(cell);
     settings.min_size = Some(min);
+    // FE-06: a narrow ring the smallest cell can resolve keeps its lines
+    settings.propose.resolve_rings = Some(min);
     let surface = surface_of(file)?;
     let hand = by_hand(file, &surface);
     let before = small_of(file)?;
@@ -592,6 +594,9 @@ pub fn listing(file: &SurfaceFile) -> Result<Value, EngineError> {
 pub struct StoredMarks {
     pub kept: Vec<[[f64; 3]; 2]>,
     pub relaxed_small: Vec<[f64; 3]>,
+    /// The kept lines of the narrow rings to resolve, with the ring's
+    /// width (FE-06).
+    pub rings: Vec<([[f64; 3]; 2], f64)>,
     pub lines: usize,
     pub kept_lines: usize,
 }
@@ -620,7 +625,25 @@ pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
             );
         }
     }
-    marks.relaxed_small = small_of(&file)?
+    let small = small_of(&file)?;
+    for s in &small {
+        let Action::Resolve { size } = s.feature.action else {
+            continue;
+        };
+        if s.feature.kind != Kind::NarrowFace {
+            continue;
+        }
+        for &l in &s.feature.lines {
+            let (Some(line), Some(1)) = (f.lines.get(l as usize), f.class.get(l as usize)) else {
+                continue;
+            };
+            marks.rings.extend(
+                line.windows(2)
+                    .map(|w| ([file.points[w[0]], file.points[w[1]]], size)),
+            );
+        }
+    }
+    marks.relaxed_small = small
         .iter()
         .filter(|s| s.by_hand && s.feature.action == Action::Relax)
         .map(|s| s.feature.location)

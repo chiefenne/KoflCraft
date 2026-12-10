@@ -294,6 +294,43 @@ fn a_narrow_chamfer_gives_up_one_of_its_two_lines() {
         .filter(|(l, m)| along_chamfer(l) && l.length > 0.9 * length && m.class == Class::Keep)
         .count();
     assert_eq!(kept_along, 2);
+    // Keep rule (FE-06): with rings resolved, a chamfer that the smallest
+    // cell can resolve (0.3 below its width of 0.57) keeps both lines and
+    // is listed once, to be resolved at its width; one the smallest cell
+    // cannot resolve (1.0) still gives up a line. Breaks when the ring
+    // rule ignores the smallest cell, or lists the ring as relaxed too.
+    let chamfer_with = |smallest: f64| {
+        let options = ProposeOptions {
+            resolve_rings: Some(smallest),
+            ..ProposeOptions::default()
+        };
+        let size = CellSize::Uniform(2.5);
+        let proposal = propose(&surface, &detection, size, None, &options);
+        let small = small_features(&surface, &proposal, size, &SmallOptions::default());
+        let kept = proposal
+            .lines
+            .iter()
+            .zip(&proposal.marks)
+            .filter(|(l, m)| along_chamfer(l) && l.length > 0.9 * length && m.class == Class::Keep)
+            .count();
+        let narrow: Vec<_> = small
+            .into_iter()
+            .filter(|f| f.kind == Kind::NarrowFace)
+            .collect();
+        (kept, narrow)
+    };
+    let (kept_lines, narrow) = chamfer_with(0.3);
+    assert_eq!(kept_lines, 2);
+    assert_eq!(narrow.len(), 1);
+    assert_eq!(narrow[0].lines.len(), 2);
+    match narrow[0].action {
+        Action::Resolve { size } => assert!((size - 0.4 * 2f64.sqrt()).abs() < 0.05, "{size}"),
+        other => panic!("the ring is not resolved: {other:?}"),
+    }
+    let (kept_lines, narrow) = chamfer_with(1.0);
+    assert_eq!(kept_lines, 1);
+    assert_eq!(narrow.len(), 1);
+    assert_eq!(narrow[0].action, Action::Relax);
 }
 
 /// Invariant: two walls 0.9 apart with fluid between are one thin gap of
