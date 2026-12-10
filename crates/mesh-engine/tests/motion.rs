@@ -694,7 +694,7 @@ fn two_mesh_files_hand_over_and_back() {
 
     let options: TransferOptions = serde_json::from_value(json!({"back": true})).unwrap();
     let report = motion::transfer(&old, &new, &options, &d, OsStr::new("t")).unwrap();
-    let cells = motion::transfer_cells(&new).unwrap();
+    let cells = motion::transfer_cells(&new, None).unwrap();
     assert_eq!(report["new"]["cells"], cells);
     assert_eq!(report["kind"], "polyhedral");
     assert_eq!(report["old"]["blake3"], file_digest(&old));
@@ -979,4 +979,98 @@ fn limits_below_the_stored_mesh_are_raised_to_it() {
         .as_f64()
         .unwrap();
     assert!(worst <= raised, "{certificate}");
+}
+
+/// A 2D SU2 file of the quarter annulus 1 ≤ r ≤ 2, 0 ≤ φ ≤ π/2 with
+/// `n` × `m` quadrilaterals (`n` around, `m` across) whose arcs are cut
+/// with `n` chords.
+fn annulus_su2(n: usize, m: usize) -> Vec<u8> {
+    let mut s = String::from("NDIME= 2\n");
+    s += &format!("NELEM= {}\n", n * m);
+    let node = |i: usize, j: usize| j * (n + 1) + i;
+    for j in 0..m {
+        for i in 0..n {
+            s += &format!(
+                "9 {} {} {} {} {}\n",
+                node(i, j),
+                node(i + 1, j),
+                node(i + 1, j + 1),
+                node(i, j + 1),
+                j * n + i
+            );
+        }
+    }
+    s += &format!("NPOIN= {}\n", (m + 1) * (n + 1));
+    for j in 0..=m {
+        let r = 1.0 + j as f64 / m as f64;
+        for i in 0..=n {
+            let phi = std::f64::consts::FRAC_PI_2 * i as f64 / n as f64;
+            s += &format!("{:.17e} {:.17e}\n", r * phi.cos(), r * phi.sin());
+        }
+    }
+    s += "NMARK= 4\n";
+    for (tag, j) in [("inner", 0), ("outer", m)] {
+        s += &format!("MARKER_TAG= {tag}\nMARKER_ELEMS= {n}\n");
+        for i in 0..n {
+            s += &format!("3 {} {}\n", node(i, j), node(i + 1, j));
+        }
+    }
+    for (tag, i) in [("start", 0), ("end", n)] {
+        s += &format!("MARKER_TAG= {tag}\nMARKER_ELEMS= {m}\n");
+        for j in 0..m {
+            s += &format!("3 {} {}\n", node(i, j), node(i, j + 1));
+        }
+    }
+    s.into_bytes()
+}
+
+/// Invariant (MOT-15 with SU2 input): two SU2 meshes of one polygonal
+/// domain hand over and close to round-off, and two whose curved walls
+/// are cut with other chords are refused at the default limit and written
+/// with a larger `closure`, which the report then shows. A reader that
+/// numbered the cells otherwise than the file, or an extrusion of another
+/// thickness than asked, breaks the first part (the volumes no longer
+/// close); no other test reads SU2 into the overlap operator.
+#[test]
+fn two_su2_meshes_hand_over_and_report_a_partial_cover() {
+    let dir = std::env::temp_dir().join(format!("kofl-motion-{}-su2", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    // one polygonal domain: the same 4 chords, 2 and 3 cells across
+    let options: TransferOptions =
+        serde_json::from_value(json!({"thickness": 0.1, "back": true})).unwrap();
+    let (a, b) = (annulus_su2(4, 2), annulus_su2(4, 3));
+    let report = motion::transfer(&a, &b, &options, &d, OsStr::new("same")).unwrap();
+    assert_eq!(report["new"]["cells"], 12);
+    assert!(worst_closure(&report["closure"]) < 1e-12, "{report}");
+    assert!(
+        worst_closure(&report["back"]["closure"]) < 1e-12,
+        "{report}"
+    );
+    let t = read_transfer(&std::fs::read(dir.join("same/transfer.h5")).unwrap()).unwrap();
+    // the volume of the extruded polygon: 4 trapezoids of the angle π/8
+    // between r = 1 and 2, 0.1 thick
+    let polygon = 0.1 * 4.0 * 0.5 * (2.0f64 * 2.0 - 1.0) * std::f64::consts::FRAC_PI_8.sin();
+    let total: f64 = t.volumes.iter().sum();
+    assert!(
+        (total - polygon).abs() < 1e-12 * polygon,
+        "{total} {polygon}"
+    );
+    // 4 against 8 chords: the arcs differ, the cells along them are
+    // covered only in part
+    let (coarse, fine) = (annulus_su2(4, 2), annulus_su2(8, 2));
+    let strict: TransferOptions = serde_json::from_value(json!({"thickness": 0.1})).unwrap();
+    let e = motion::transfer(&coarse, &fine, &strict, &d, OsStr::new("strict")).unwrap_err();
+    assert_eq!(e.code, ErrorCode::MotionTransferOpen, "{e:?}");
+    assert!(!dir.join("strict").exists());
+    let loose: TransferOptions =
+        serde_json::from_value(json!({"thickness": 0.1, "closure": 0.2})).unwrap();
+    let report = motion::transfer(&coarse, &fine, &loose, &d, OsStr::new("loose")).unwrap();
+    let rows = report["closure"]["rows"].as_f64().unwrap();
+    assert!(rows > 1e-3 && rows < 0.2, "{report}");
+    // a 2D file without a thickness is refused
+    let none: TransferOptions = serde_json::from_value(json!({})).unwrap();
+    assert!(motion::transfer(&coarse, &fine, &none, &d, OsStr::new("none")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

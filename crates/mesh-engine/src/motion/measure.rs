@@ -580,7 +580,12 @@ pub(crate) fn closure(t: &Transfer, old: &[(f64, Vec3)], new: &[(f64, Vec3)]) ->
     for (i, (v, x)) in old.iter().enumerate() {
         c.columns = worst(c.columns, (handed[i] - v).abs() / v);
         if has_row[i] {
-            let miss = (moment[i] - *x * *v).length();
+            // about the cell's own centroid: Σ_j V_ij (c_ij − x_i), which
+            // is Σ_j V_ij c_ij − V_i x_i where the column closes and does
+            // not depend on where the origin lies where it does not (two
+            // meshes of one domain whose curved walls are cut with other
+            // chords, `motion.transfer` with a larger `closure`)
+            let miss = (moment[i] - *x * handed[i]).length();
             c.moments = worst(c.moments, miss / (v * v.cbrt()));
         }
     }
@@ -590,6 +595,43 @@ pub(crate) fn closure(t: &Transfer, old: &[(f64, Vec3)], new: &[(f64, Vec3)]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Invariant (MOT-15): the moment measure of a transfer does not
+    /// depend on where the origin lies, also when an old cell is covered
+    /// only in part (the columns open). Measuring Σ V_ij c_ij − V_i x_i
+    /// breaks it: a cube covered by half its volume 1000 m from the origin
+    /// then reads as a moment of 500 cell sizes. No other test moves a
+    /// partial cover away from the origin.
+    #[test]
+    fn the_moment_measure_does_not_depend_on_the_origin() {
+        let measure = |o: f64| {
+            let t = Transfer {
+                from_epoch: 0,
+                to_epoch: 1,
+                theta: 0.0,
+                from_cells: 1,
+                identity: vec![None],
+                rows: vec![0],
+                offsets: vec![0, 1],
+                columns: vec![0],
+                volumes: vec![0.5],
+                centroids: vec![Vec3::new(o + 0.25, o + 0.5, o + 0.5)],
+            };
+            closure(
+                &t,
+                &[(1.0, Vec3::new(o + 0.5, o + 0.5, o + 0.5))],
+                &[(0.5, Vec3::new(o + 0.25, o + 0.5, o + 0.5))],
+            )
+        };
+        let (near, far) = (measure(0.0), measure(1000.0));
+        assert_eq!(near.columns, 0.5);
+        assert!((near.moments - 0.125).abs() < 1e-15, "{}", near.moments);
+        assert!(
+            (far.moments - near.moments).abs() < 1e-10,
+            "{}",
+            far.moments
+        );
+    }
 
     /// Invariant (MOT-08): the nearest-point search of the clearance finds
     /// the same distance as trying every pair, also for points in one

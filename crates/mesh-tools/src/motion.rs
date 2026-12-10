@@ -214,13 +214,15 @@ pub struct TransferInput {
 pub(crate) fn transfer_cells(input: Value, ctx: &Context) -> Result<usize, Diagnostic> {
     let i: TransferInput = decode(input)?;
     let new = ctx.read(&i.new)?;
-    motion::transfer_cells(&new).map_err(|e| Diagnostic::from(e).with_path(&i.new))
+    motion::transfer_cells(&new, i.options.thickness)
+        .map_err(|e| Diagnostic::from(e).with_path(&i.new))
 }
 
 pub(crate) fn transfer(input: Value, ctx: &Context) -> Run {
     let i: TransferInput = decode(input)?;
     let (old, new) = (ctx.read(&i.old)?, ctx.read(&i.new)?);
-    let cells = motion::transfer_cells(&new).map_err(|e| Diagnostic::from(e).with_path(&i.new))?;
+    let cells = motion::transfer_cells(&new, i.options.thickness)
+        .map_err(|e| Diagnostic::from(e).with_path(&i.new))?;
     ctx.limit("cells", cells, |l| l.max_build_cells)?;
     let (dir, name) = ctx.target(&i.output)?;
     let mut result = motion::transfer(&old, &new, &i.options, &dir, &name).map_err(|e| {

@@ -342,7 +342,7 @@ largest value of each goes to `events[].closure`):
 |---|---|---|
 | `rows` | the overlaps of a new cell fill it: Σ_i V_ij = V_j | largest \|Σ_i V_ij − V_j\| / V_j |
 | `columns` | an old cell is handed over completely: Σ_j V_ij = V_i, where an identity cell j counts with V_j | largest \|Σ_j V_ij − V_i\| / V_i |
-| `moments` | the overlap centroids are consistent with the old cell: Σ_j V_ij c_ij = V_i x_i | largest \|Σ_j V_ij c_ij − V_i x_i\| / (V_i · V_i^(1/3)) over the old cells with rows |
+| `moments` | the overlap centroids are consistent with the old cell: Σ_j V_ij c_ij = V_i x_i | largest \|Σ_j V_ij (c_ij − x_i)\| / (V_i · V_i^(1/3)) over the old cells with rows: the same number where the column closes, and one that does not depend on the origin where it does not (a cell that the other mesh covers in part, `motion.transfer` with a larger `closure`) |
 | `identity` | an identity cell has the same volume in both meshes | largest \|V_j − V_i\| / V_i |
 
 All four are zero up to round-off. With them the second-order hand-over
@@ -478,7 +478,7 @@ The tools read one JSON input and answer with the usual result envelope
 kofl motion build CONFIG.json NEW_OUTPUT_DIR   # the tool motion.build
 kofl motion check BUNDLE_DIR                   # the tool motion.check
 kofl --check motion build CONFIG.json NEW_OUTPUT_DIR   # the cell count only, nothing written
-kofl motion transfer OLD_MESH.vtkhdf NEW_MESH.vtkhdf NEW_OUTPUT_DIR [--back]   # the tool motion.transfer
+kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]   # the tool motion.transfer
 ```
 
 `CONFIG.json` holds the object that is `config` in the tool input. Each
@@ -678,8 +678,11 @@ next build or name another.
 ### The hand-over between two mesh files
 
 `motion.transfer` takes two mesh files that KoflCraft wrote
-(`foehncraft.vtkhdf` of `kofl mesh`, or epoch files) and writes into a new
-directory:
+(`foehncraft.vtkhdf` of `kofl mesh`, or epoch files), or two SU2 mesh
+files (native ASCII format, one zone; a 2D file is extruded to one cell
+layer of `thickness` in z, as FoehnCraft extrudes it, so that the cell
+numbers are the element order of the file in both programs), and writes
+into a new directory:
 
 | File | Content |
 |---|---|
@@ -687,8 +690,20 @@ directory:
 | `transfer_back.h5` | with `"back": true` (`--back`): the transfer from `new` to `old`, made of the same overlaps bit for bit |
 | `transfer.json` | the report, format `koflcraft.motion-transfer-report` 0.1: `old` and `new` (cells, points, BLAKE3 digest of the mesh file), `cells` (`identity`, `rows`, `pairs`), `limit`, `closure` (the four measures and `domain_volume`, the difference of the two mesh volumes against the old one), `method` (counts of the computation: tetrahedra, clipped pairs, exact evaluations, pairs left out as rounding), `back` (cells and closure of the way back), `files` with their digests, `limitations` |
 
-Input keys: `old`, `new`, `output`; optional `closure` (the limit, 1e-10)
-and `back` (false). The estimate (`kofl --check motion transfer …`) is
+Input keys: `old`, `new`, `output`; optional `closure` (the limit, 1e-10),
+`back` (false) and `thickness` (the extrusion of a 2D SU2 file, m; needed
+for one).
+
+Two meshes of one domain whose curved walls are cut with other chords (the
+cosine contour of a nozzle with 34 and 68 chords) do not bound the same
+polyhedral domain: a cell along such a wall is covered only in part, and
+the operator is refused at the default limit. With a larger `closure` the
+transfer is written and `transfer.json` reports how far it opens; the
+solver that uses it bounds the uncovered share itself (FoehnCraft's
+`[initial.from] closure`, default 0.05). Measured on 2026-12-09 (Linux
+x86_64, 4 threads) for two meshes of the plane Mach 2 jet of FoehnCraft
+(31,284 and 171,400 cells from SU2, 316,233 overlaps, 27 s): rows 2.2e-2,
+columns 3.4e-2, the two domain volumes apart by 2.1e-8 m³. The estimate (`kofl --check motion transfer …`) is
 exact: one row per cell of the new mesh. Nothing is written when the
 operator does not close. The meshes are read whole, without a motion rule:
 what is stored is handed over.
