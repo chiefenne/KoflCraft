@@ -329,9 +329,20 @@ pub fn propose(
                 // one line per narrow face: the one the surface turns
                 // least across, so the sharper side of a chamfer stays
                 reason = Reason::NarrowFace;
+                // a narrow face with a line kept by hand is decided: the
+                // person wants it resolved, so its other line stays too
+                let mut decided: Vec<u32> = Vec::new();
+                for line in &lines {
+                    if line.edges.first().is_some_and(|&e| hand_kept[e as usize]) {
+                        decided.extend(sides(surface, line, &fs));
+                    }
+                }
                 let mut weakest: Vec<(u32, usize)> = Vec::new();
                 for (k, (i, _, narrow)) in judged.iter().enumerate() {
                     for &f in narrow {
+                        if decided.contains(&f) {
+                            continue;
+                        }
                         match weakest.iter_mut().find(|(g, _)| *g == f) {
                             Some((_, best)) => {
                                 if lines[*i].turn_mean < lines[judged[*best].0].turn_mean {

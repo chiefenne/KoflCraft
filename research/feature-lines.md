@@ -44,6 +44,12 @@ Kept: the rims of the plenum, the piston end and the cylinder top, the four valv
 
 With `advanced.feature_lines` (and `advanced.thickness` with `across` 3, `min_size` 0.18, so the four gaps are resolved) `kofl mesh` meshes the case: 293,830 polyhedra in 9 minutes (wall remesh 140 s, scaffold 165 s in all, cells, layers and checks 370 s), every cell passes the solver rules. Not good yet: the largest non-orthogonality is 89.99 degrees, the lowest core sphericity 0.005, the layers are squeezed at about half of the wall points (thinnest first layer 0.005), and the wall cuts relaxed sharp lines by up to 0.83 mm. Four things were needed beyond the lines themselves: the chord tolerance is relaxed to half a local edge beside a relaxed sharp line (the deviation pass split facets there down to 0.007 mm before); a wall point with more than three wall sectors gets the least-squares layer direction, one whose mitered direction hardly leaves a facet the centre of the cone of its facet normals; openings a hair out of plane (0.0005 and 0.0006 mm here) are laid flat; the last opening check compares against the opening's mean plane. `patch.detect_ports` took only part of the plenum opening for the same out-of-plane reason; the patch map was completed by hand.
 
+## Where the poor cells of the case are
+
+Sphericity per cell from the solver mesh file (293,830 cells, median 0.72): 1,528 cells are below 0.2 and 489 below 0.1, 99 percent of them in the valve region, and they are tiny (median volume 6e-5 against 0.064 for all cells). 77 percent lie within 2 mm of one of seven narrow rings whose weaker line the proposal relaxes: the four valve seat chamfers (about 1 mm wide, 53 degrees), a 0.5 mm step around the cylinder top and the two stem tops (0.57 mm). 5 percent lie at the thin gaps, 6 percent at sharp lines with a loose end, 9 percent elsewhere. With 2 mm wall cells and a layer stack of 1.1 mm the mesh cannot go smoothly over a 1 mm chamfer.
+
+Trial: both lines of every ring kept by hand (22 kept lines). The wall remesh and the wall recovery work (99,422 triangles, 135 s), but the wall layers do not: "inverted scaffold tetrahedron after wall offset". The layer squeeze limits layers by the gap in front of a wall, not by the width of the face they stand on.
+
 ## Open
 
 - Surface file 1.1 and the tools (FE-07, FE-09); marks by hand in `kofl mesh`.

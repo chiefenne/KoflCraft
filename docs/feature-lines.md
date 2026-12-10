@@ -44,6 +44,11 @@ angles (`strong_deg` 40, `weak_deg` 20).
   so a new proposal with another cell size or a new detection with other
   angles keeps them. The lines that depend on a mark are proposed again,
   so line numbers can change after `edge.set`: read them from `edge.list`.
+- **A narrow ring is yours to resolve.** Of the two lines beside a face
+  narrower than a cell (a chamfer, a seat ring, a small step) the
+  proposal relaxes the weaker one, so the mesh goes over the ring. Keep
+  that line by hand (`"class": "keep", "reason": 13` takes all of them)
+  and both lines stay: the mesh then resolves the ring.
 - **Small features:** short lines, sharp lines with a loose end and narrow
   faces are relaxed. A thin gap or wall gets three cells across
   (`resolve` with the cell size). A gap thinner than three of the

@@ -267,6 +267,33 @@ fn a_narrow_chamfer_gives_up_one_of_its_two_lines() {
         narrow[0].size
     );
     assert_eq!(narrow[0].action, Action::Relax);
+    // Keep rule (FE-08): a person who keeps the relaxed chamfer line by
+    // hand wants the chamfer resolved, so the rule must not give up the
+    // other line in exchange: both stay. Breaks when hand-kept lines are
+    // left out of the narrow-face rule (it then relaxes the partner).
+    let relaxed_line = proposal
+        .lines
+        .iter()
+        .zip(&proposal.marks)
+        .find(|(l, m)| along_chamfer(l) && l.length > 0.9 * length && m.class == Class::Relax)
+        .unwrap()
+        .0;
+    let hand = hand_marks(&surface, &[(relaxed_line.points.as_slice(), Class::Keep)]);
+    let detection = detect(&surface, &DetectOptions::default(), None);
+    let again = propose(
+        &surface,
+        &detection,
+        CellSize::Uniform(2.5),
+        Some(&hand),
+        &ProposeOptions::default(),
+    );
+    let kept_along: usize = again
+        .lines
+        .iter()
+        .zip(&again.marks)
+        .filter(|(l, m)| along_chamfer(l) && l.length > 0.9 * length && m.class == Class::Keep)
+        .count();
+    assert_eq!(kept_along, 2);
 }
 
 /// Invariant: two walls 0.9 apart with fluid between are one thin gap of

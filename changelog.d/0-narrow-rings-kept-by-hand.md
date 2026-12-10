@@ -1,0 +1,1 @@
+- **Keeping the second line of a narrow ring by hand keeps both.** The proposal relaxes the weaker of the two lines beside a face narrower than a cell. When a person kept that line by hand, the proposal relaxed the other one in exchange; now a narrow face with a line kept by hand is left alone, so the mesh resolves the ring.
