@@ -72,6 +72,11 @@ in the same form as the companion solver
   adds, verifies or breaks a feature, and regenerate `docs/status.md` with
   `cargo xtask status` (AG-17).
 
+- **MUST** update [docs/meshing-guide.md](docs/meshing-guide.md) (tool
+  tables, combination matrices, chains, what does not combine yet) in the
+  same pull request when a change adds, changes or removes a meshing
+  feature, a setting, a tool or a combination; add a recipe to
+  [docs/recipes.md](docs/recipes.md) for a new everyday task.
 - **MUST** follow the keep rule (SW-18): name the invariant, a change that
   breaks it, and why no other test catches it.
 - **MUST** add a failing test with every bug fix, and the input of every

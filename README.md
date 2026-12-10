@@ -147,6 +147,14 @@ The guiding targets are:
 
 ## What works today
 
+One command, `kofl mesh`, builds every mesh; the settings choose polyhedral
+(default), hexahedra in the pipes with polyhedra in the rest (`--mesher
+auto`), or a block-structured grid from a block topology. Which tool fits
+which geometry, how to call each one and which of them combine (with
+combination matrices) is in the
+**[meshing tools guide](docs/meshing-guide.md)**.
+
+
 - **Box meshes (M1, verified).** Clipped Voronoi cells from 16 to 256,000
   sites, clipped by their nearest sites with a completeness test, every
   cell closed, every interior face matched, volume and patch areas
@@ -168,10 +176,12 @@ The guiding targets are:
   finite-volume codes. The seven-tube furnace of FoehnCraft's gallery
   builds with 223,340 cells in about 80 s
   ([application gallery](docs/applications.md)).
-- **Block-structured meshes (MB1).** Templates for a channel, a pipe, an
-  elbow, an airfoil C-grid and a multi-element airfoil, TFI and elliptic
-  smoothing with wall orthogonality and sliding wall nodes, edit tools and
-  a layout optimiser ([docs/block-mesher.md](docs/block-mesher.md)).
+- **Block-structured meshes (MB1, B1, B2).** Templates for a channel, a
+  pipe, an elbow, an airfoil C-grid and a multi-element airfoil; a
+  fold-free variational grid (default), elliptic and TFI; walls on
+  cylinders, tori, STLs and exact STEP faces with keep or relax of CAD
+  edges; edit tools, triangle and tet splits, T-junctions and a layout
+  optimiser ([docs/block-mesher.md](docs/block-mesher.md)).
 - **Hand-off.** `foehncraft.vtkhdf` (blocked VTKHDF, default) or
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
@@ -489,6 +499,7 @@ Claude Code adds the server for the current folder only.
 |---|---|
 | Install on macOS, Linux and Windows | [docs/install.md](docs/install.md) |
 | Requirements, decisions and status | [docs/requirements.md](docs/requirements.md) |
+| **Which meshing tool for what, how to call it, what combines** | [docs/meshing-guide.md](docs/meshing-guide.md) |
 | `kofl mesh`, the one meshing command, and its settings | [docs/mesh.md](docs/mesh.md) |
 | Box meshing (the M1 reference), CLI and MCP | [docs/m1-usage.md](docs/m1-usage.md) |
 | STL input, size sources and boundary patches | [docs/m2-stl.md](docs/m2-stl.md) |
