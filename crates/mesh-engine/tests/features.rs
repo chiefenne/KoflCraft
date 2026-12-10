@@ -1,0 +1,125 @@
+//! Prepare for meshing (FE-01 to FE-09): feature lines in the surface
+//! file, on the T-junction half model MurmelCraft wrote.
+
+use mesh_engine::features::{self, Selection, SetClass};
+
+const FILE: &[u8] = include_bytes!("../../../test-fixtures/tjunction/tjunction.vtkhdf");
+
+fn summary(file: &features::PreparedSurface) -> serde_json::Value {
+    features::listing(file).unwrap()["summary"].clone()
+}
+
+/// Keep rule (FE-03, FE-07, FE-08). Invariant: the steps of "prepare for
+/// meshing" keep their word through the file. Detection stores 12
+/// unmarked lines; the proposal keeps all 12 (11 borders between patches
+/// and the junction curve); the junction curve relaxed by hand stays
+/// relaxed through a new proposal, a new detection with other angles and
+/// a write and read of the file, and goes back to keep with `auto`; a
+/// border between patches cannot be given up; what `kofl mesh` takes from
+/// the file is exactly the kept lines' segments. Breaks when hand marks
+/// are lost on the way (edges, not line numbers, carry them), when the
+/// file drops a class or origin, or when a border can be relaxed.
+#[test]
+fn marks_by_hand_survive_every_step_and_the_file() {
+    let mut file = features::open(FILE, None).unwrap();
+    assert!(features::stored_marks(FILE).unwrap().is_none());
+    let options = features::settings_of(&file).unwrap().detect;
+    features::detect(&mut file, options).unwrap();
+    assert_eq!(summary(&file)["unmarked"]["lines"], 12);
+    assert!(
+        features::propose(&mut file, None, None).is_err(),
+        "no cell size yet"
+    );
+    features::propose(&mut file, Some(0.12), None).unwrap();
+    assert_eq!(summary(&file)["keep"]["lines"], 12);
+    let listing = features::listing(&file).unwrap();
+    let lines = listing["lines"].as_array().unwrap();
+    let sharp: Vec<usize> = lines
+        .iter()
+        .filter(|l| l["reason_code"] == 3)
+        .map(|l| l["line"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(sharp.len(), 1, "{listing}");
+    let border = lines.iter().position(|l| l["reason_code"] == 2).unwrap();
+    let pick = |lines: Vec<usize>| Selection {
+        lines,
+        inside: None,
+        reason: None,
+    };
+    assert!(features::set(&mut file, &pick(vec![border]), SetClass::Relax).is_err());
+    assert!(features::set(&mut file, &pick(vec![99]), SetClass::Relax).is_err());
+    features::set(&mut file, &pick(sharp), SetClass::Relax).unwrap();
+    let relaxed = |file: &features::PreparedSurface| {
+        let s = summary(file);
+        (
+            s["keep"]["lines"].as_u64().unwrap(),
+            s["relax"]["lines"].as_u64().unwrap(),
+            s["set_by_hand"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(relaxed(&file), (11, 1, 1));
+    // a new proposal with another cell size, a new detection, the file
+    features::propose(&mut file, Some(0.05), None).unwrap();
+    assert_eq!(relaxed(&file), (11, 1, 1));
+    let mut options = features::settings_of(&file).unwrap().detect;
+    options.strong_deg = 50.0;
+    features::detect(&mut file, options).unwrap();
+    features::propose(&mut file, None, None).unwrap();
+    assert_eq!(relaxed(&file), (11, 1, 1));
+    let bytes = features::to_bytes(&file).unwrap();
+    let again = features::open(&bytes, None).unwrap();
+    assert_eq!(again.format_version, "1.1");
+    assert_eq!(again.features, file.features);
+    assert_eq!(features::settings_of(&again).unwrap().cell_size, Some(0.05));
+    // what the mesher takes: the kept lines only
+    let marks = features::stored_marks(&bytes).unwrap().unwrap();
+    assert_eq!((marks.lines, marks.kept_lines), (12, 11));
+    let stored = again.features.as_ref().unwrap();
+    let kept_segments: usize = stored
+        .lines
+        .iter()
+        .zip(&stored.class)
+        .filter(|(_, c)| **c == 1)
+        .map(|(l, _)| l.len() - 1)
+        .sum();
+    assert_eq!(marks.kept.len(), kept_segments);
+    // back to automatic: the proposal keeps the curve again
+    let by_hand = Selection {
+        lines: Vec::new(),
+        inside: None,
+        reason: Some(20),
+    };
+    let mut file = again;
+    features::set(&mut file, &by_hand, SetClass::Auto).unwrap();
+    assert_eq!(relaxed(&file), (12, 0, 0));
+}
+
+/// Keep rule (FE-06). Invariant: with cells of 0.12 and a smallest cell
+/// of 0.1 the pipes (0.235 across at the thinnest place found) are a
+/// thin gap that stops the mesh, three cells of 0.1 do not fit; a person
+/// may let the mesh go over it, that choice is stored, survives a new
+/// proposal and reaches the mesher as a place; `auto` hands it back.
+/// Breaks when an action by hand is overwritten by the next proposal or
+/// lost in the file.
+#[test]
+fn a_small_feature_let_go_by_hand_stays_let_go() {
+    let mut file = features::open(FILE, None).unwrap();
+    features::propose(&mut file, Some(0.12), Some(0.1)).unwrap();
+    let small = features::small_of(&file).unwrap();
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0].feature.action, features::SmallAction::Stop);
+    assert_eq!(summary(&file)["stop_the_mesh"], 1);
+    assert!(features::set_small(&mut file, &[7], true).is_err());
+    features::set_small(&mut file, &[0], true).unwrap();
+    features::propose(&mut file, None, None).unwrap();
+    let small = features::small_of(&file).unwrap();
+    assert!(small[0].by_hand);
+    assert_eq!(small[0].feature.action, features::SmallAction::Relax);
+    let bytes = features::to_bytes(&file).unwrap();
+    let marks = features::stored_marks(&bytes).unwrap().unwrap();
+    assert_eq!(marks.relaxed_small, vec![small[0].feature.location]);
+    features::set_small(&mut file, &[0], false).unwrap();
+    let small = features::small_of(&file).unwrap();
+    assert!(!small[0].by_hand);
+    assert_eq!(small[0].feature.action, features::SmallAction::Stop);
+}

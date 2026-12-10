@@ -475,6 +475,7 @@ fn feature_lines(
     group: &[usize],
     options: &remesh::RemeshOptions,
     gap_min_size: f64,
+    stored: Option<&crate::features::StoredMarks>,
 ) -> Result<KeptLines, String> {
     use mesh_features::{Action, CellSize, Class, Kind};
     let points: Vec<[f64; 3]> = vertices.iter().map(|p| [p.x, p.y, p.z]).collect();
@@ -548,10 +549,78 @@ fn feature_lines(
         Kind::ThinGap => "thin gap",
         Kind::ThinWall => "thin wall",
     };
+    // the marks of a prepared surface file replace the proposal made
+    // here: its kept lines, found again by their points (the caps may
+    // have been meshed anew, so numbers do not carry over)
+    if let Some(marks) = stored {
+        // the surface here may be a remesh of the file's (caps meshed
+        // anew, the wall shortened at opening slabs), so the kept lines
+        // are found again in space: a candidate edge is kept when its
+        // ends and its middle lie on a kept line of the file
+        let reach = 2.0 * options.tolerance;
+        let longest = marks
+            .kept
+            .iter()
+            .map(|[a, b]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+            .fold(reach, f64::max);
+        let cell = (longest + reach).max(1e-300);
+        let index = |p: [f64; 3]| p.map(|x| (x / cell).floor() as i64);
+        let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+        for (n, [a, b]) in marks.kept.iter().enumerate() {
+            let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+            grid.entry(index(mid)).or_default().push(n);
+        }
+        let on_kept = |p: [f64; 3]| {
+            let c = index(p);
+            (-1..=1).any(|i| {
+                (-1..=1).any(|j| {
+                    (-1..=1).any(|k| {
+                        grid.get(&[c[0] + i, c[1] + j, c[2] + k])
+                            .is_some_and(|list| {
+                                list.iter().any(|&n| {
+                                    let [a, b] = marks.kept[n];
+                                    let ab = [0, 1, 2].map(|k| b[k] - a[k]);
+                                    let ap = [0, 1, 2].map(|k| p[k] - a[k]);
+                                    let l2: f64 = ab.iter().map(|x| x * x).sum();
+                                    let t = if l2 > 0.0 {
+                                        ((0..3).map(|k| ab[k] * ap[k]).sum::<f64>() / l2)
+                                            .clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let d2: f64 = (0..3).map(|k| (ap[k] - t * ab[k]).powi(2)).sum();
+                                    d2 <= reach * reach
+                                })
+                            })
+                    })
+                })
+            })
+        };
+        edges.clear();
+        for line in &detection.lines {
+            for w in line.points.windows(2) {
+                let (a, b) = (surface.points[w[0] as usize], surface.points[w[1] as usize]);
+                let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+                if on_kept(a) && on_kept(b) && on_kept(mid) {
+                    edges.push((w[0] as usize, w[1] as usize));
+                }
+            }
+        }
+        kept = marks.kept_lines;
+        reasons.clear();
+    }
+    let let_go = |f: &mesh_features::SmallFeature| {
+        stored.is_some_and(|m| {
+            m.relaxed_small.iter().any(|p| {
+                let d: f64 = (0..3).map(|k| (p[k] - f.location[k]).powi(2)).sum();
+                d.sqrt() <= f.size.max(f.cell)
+            })
+        })
+    };
     let stops: Vec<(usize, &mesh_features::SmallFeature)> = small
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.kind == Kind::ThinGap && f.action == Action::Stop)
+        .filter(|(_, f)| f.kind == Kind::ThinGap && f.action == Action::Stop && !let_go(f))
         .collect();
     if let Some((number, first)) = stops.first() {
         let place = |f: &mesh_features::SmallFeature| {
@@ -571,7 +640,7 @@ fn feature_lines(
             .map(|(i, f)| format!("{i}: {:.4} at {}", f.size, place(f)))
             .collect();
         return Err(format!(
-            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({gap_min_size}){}. Allow cells of {:.3} there (advanced.thickness.min_size) or close the gap in the geometry",
+            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({gap_min_size}){}. Allow cells of {:.3} there (advanced.thickness.min_size), let the mesh go over it (feature.small with relax) or close the gap in the geometry",
             first.size,
             place(first),
             if others.is_empty() {
@@ -583,7 +652,8 @@ fn feature_lines(
         ));
     }
     let report = json!({
-        "candidate_lines": detection.lines.len(),
+        "marks": if stored.is_some() { "the surface file" } else { "automatic proposal" },
+        "candidate_lines": stored.map_or(detection.lines.len(), |m| m.lines),
         "kept_lines": kept,
         "kept_edges": edges.len(),
         "relaxed_lines": reasons
@@ -796,6 +866,8 @@ pub fn generate_with(
     extra: ExtraFiles,
 ) -> Result<Value, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
+    // a prepared surface file is meshed with its own marks (FE-03)
+    let stored_marks = crate::features::stored_marks(data)?;
     let start = Instant::now();
     // KOFL_TRACE=1: the wall-clock seconds of each stage on standard error
     let mut stage = Instant::now();
@@ -1013,6 +1085,7 @@ pub fn generate_with(
             steps.iter().sum(),
             shell_configs,
             zone_input,
+            stored_marks.as_ref(),
         )?;
         lap("scaffold");
         let deviation = wall_deviation(&surface, &patches, &input);
@@ -1057,7 +1130,7 @@ pub fn generate_with(
             // FE-03: the wall goes over relaxed lines and cuts their
             // corners by up to half an edge, so with feature_lines the
             // limit is half the largest wall spacing
-            let max = if spec.build.feature_lines {
+            let max = if spec.build.feature_lines || stored_marks.is_some() {
                 max.max(0.5 * spec.build.max_size)
             } else {
                 max
@@ -1547,7 +1620,8 @@ fn opening_slabs(
             ));
         }
     }
-    let (scaffold, _, _, _) = load_scaffold(surface, patches, spec, steps.iter().sum(), &[], None)?;
+    let (scaffold, _, _, _) =
+        load_scaffold(surface, patches, spec, steps.iter().sum(), &[], None, None)?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
         &scaffold.points,
@@ -1626,7 +1700,7 @@ pub(crate) fn mesh_surface(
         hex_core: None,
     };
     let (mut input, built, _, _) =
-        load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None)?;
+        load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None, None)?;
     // a cut's layer rows were placed by its sweep: the rims keep them
     input.fixed_rims = spec.build.fixed_caps;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
@@ -2330,7 +2404,7 @@ pub fn cell_count(
     } else {
         plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
     };
-    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[], None)?;
+    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[], None, None)?;
     let walls = scaffold
         .boundary
         .iter()
@@ -2394,6 +2468,7 @@ fn load_scaffold(
         &crate::zones::ZonesConfig,
         &[mesh_algorithms::revolved_surface::RevolvedRegion],
     )>,
+    stored: Option<&crate::features::StoredMarks>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -2527,7 +2602,7 @@ fn load_scaffold(
         rim_size: b.rim_size,
         thickness: b.thickness.map(|t| remesh::ThicknessSizing {
             // FE-06: a gap is resolved with at least 3 cells across
-            across: if b.feature_lines {
+            across: if b.feature_lines || stored.is_some() {
                 t.across.max(GAP_CELLS)
             } else {
                 t.across
@@ -2537,7 +2612,7 @@ fn load_scaffold(
         }),
     };
     // FE-03: only the lines proposed to keep are feature lines
-    let kept_lines = if b.feature_lines {
+    let kept_lines = if b.feature_lines || stored.is_some() {
         Some(
             feature_lines(
                 source_v,
@@ -2546,6 +2621,7 @@ fn load_scaffold(
                 source_group,
                 &options(tolerance),
                 b.thickness.map_or(b.min_size, |t| t.min_size),
+                stored,
             )
             .map_err(validated)?,
         )

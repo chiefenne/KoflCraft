@@ -12,6 +12,7 @@ mod block;
 mod build;
 pub mod context;
 pub mod diag;
+mod edge;
 mod estimate;
 mod grading;
 pub mod journal;
@@ -257,6 +258,96 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: schemas::patch_detect_ports,
         run: patch::detect_ports,
+    },
+    Tool {
+        id: "edge.detect",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Prepare for meshing, step 1: find the feature lines of an STL (with its patch map) or a surface file and write a surface file (.vtkhdf, format 1.1) that holds the surface, the patches and the lines, unmarked. Lines are chains of sharp edges, open or closed; marks set by hand stay (FE-01).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "strong_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+                       "weak_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180}}),
+                &["patches", "strong_deg", "weak_deg"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::detect,
+    },
+    Tool {
+        id: "edge.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Prepare for meshing, step 2: propose keep or relax for every feature line (kept: sharp, long and connected; borders always) and list the small features (short lines, narrow faces, thin gaps and walls) for the cell size of the mesh, and write the surface file. Detects the lines first when the input has none. `kofl mesh` follows the kept lines of the file and goes over the rest (FE-04 to FE-06).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "min_size": {"type": "number", "exclusiveMinimum": 0}}),
+                &["patches", "cell_size", "min_size"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::propose,
+    },
+    Tool {
+        id: "edge.set",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Mark feature lines of a surface file by hand: `class` keep, relax or auto (back to the proposal), for `lines` (numbers from edge.list), all lines `inside` a box, or all with a `reason` code. A mark by hand is never changed by the proposal; the lines that depend on it are proposed again (FE-08).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "class": {"enum": ["keep", "relax", "auto"]},
+                       "lines": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "inside": {"type": "array", "items": schemas::point(), "minItems": 2, "maxItems": 2},
+                       "reason": {"type": "integer"}}),
+                &["lines", "inside", "reason"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::set,
+    },
+    Tool {
+        id: "edge.list",
+        version: 1,
+        action: Action::Read,
+        summary: "List the feature lines of a surface file: class (keep, relax, unmarked), set automatically or by hand, the reason in words, length, mean turn of the surface across the line and where it is; with a summary and the settings used.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "class": {"enum": ["keep", "relax", "unmarked"]}}),
+                &["class"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::list,
+    },
+    Tool {
+        id: "feature.small",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "List the small features of a surface file (short lines, sharp lines with a loose end, narrow faces, thin gaps, thin walls) with size, place and what the mesh does: relax, resolve with a cell size, or stop. With `relax` (numbers) the mesh may go over them, so a thin gap no longer stops the run; `auto` hands them back to the rule; both write a new surface file to `output` (FE-05, FE-06).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "relax": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "auto": {"type": "array", "items": {"type": "integer", "minimum": 0}}}),
+                &["output", "relax", "auto"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::small,
     },
     Tool {
         id: "patch.propose",

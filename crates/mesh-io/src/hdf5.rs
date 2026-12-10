@@ -28,9 +28,16 @@ const SUPERBLOCK_SIZE: u64 = 48;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Element {
     I64,
+    I32,
+    I16,
+    I8,
     U32,
     U8,
     F64,
+    /// A variable-length string (16 bytes per element: its length and its
+    /// object in the file's global heap), UTF-8 when `true`; made with
+    /// [`H5File::var_strings`]. VTK reads field-data strings only so.
+    VarStr(bool),
     /// An ASCII string of fixed length, NUL-padded (HDF5 "null
     /// terminate": a string that fills the length has no terminator).
     Str(usize),
@@ -40,8 +47,10 @@ impl Element {
     pub fn size(self) -> usize {
         match self {
             Self::I64 | Self::F64 => 8,
-            Self::U32 => 4,
-            Self::U8 => 1,
+            Self::I32 | Self::U32 => 4,
+            Self::I16 => 2,
+            Self::I8 | Self::U8 => 1,
+            Self::VarStr(_) => 16,
             Self::Str(n) => n,
         }
     }
@@ -50,9 +59,9 @@ impl Element {
     fn encode(self, out: &mut Vec<u8>) {
         let size = self.size() as u32;
         match self {
-            Self::I64 | Self::U32 | Self::U8 => {
+            Self::I64 | Self::I32 | Self::I16 | Self::I8 | Self::U32 | Self::U8 => {
                 // class 0 fixed-point; bit 3 of the class bits: signed
-                let signed = matches!(self, Self::I64);
+                let signed = matches!(self, Self::I64 | Self::I32 | Self::I16 | Self::I8);
                 out.extend_from_slice(&[0x10, if signed { 0x08 } else { 0 }, 0, 0]);
                 out.extend_from_slice(&size.to_le_bytes());
                 out.extend_from_slice(&0u16.to_le_bytes()); // bit offset
@@ -72,6 +81,14 @@ impl Element {
                 // class 3 string: padding 0 (null terminate), ASCII
                 out.extend_from_slice(&[0x13, 0, 0, 0]);
                 out.extend_from_slice(&size.to_le_bytes());
+            }
+            Self::VarStr(utf8) => {
+                // class 9 variable-length: bits 0-3 a string, 4-7 null
+                // terminated, 8-11 the character set; then the base
+                // type, one unsigned byte
+                out.extend_from_slice(&[0x19, 0x01, u8::from(utf8), 0]);
+                out.extend_from_slice(&size.to_le_bytes());
+                Self::U8.encode(out);
             }
         }
     }
@@ -112,6 +129,8 @@ struct Object {
 /// The structure of a file: groups, links, attributes and dataset shapes.
 pub struct H5File {
     objects: Vec<Object>,
+    /// The strings of every variable-length string dataset, by object.
+    var: Vec<(usize, Vec<String>)>,
 }
 
 impl Default for H5File {
@@ -128,7 +147,18 @@ impl H5File {
                 kind: Kind::Group(Vec::new()),
                 attributes: Vec::new(),
             }],
+            var: Vec::new(),
         }
+    }
+
+    /// A new one-dimensional dataset of variable-length strings. Its
+    /// data is kept here and written by [`DataWriter::begin`]; the
+    /// strings go into one global heap collection after all datasets.
+    pub fn var_strings(&mut self, parent: Obj, name: &str, values: &[String]) -> Obj {
+        let utf8 = !values.iter().all(|v| v.is_ascii());
+        let obj = self.dataset(parent, name, Element::VarStr(utf8), &[values.len() as u64]);
+        self.var.push((obj.0, values.to_vec()));
+        obj
     }
 
     pub fn root(&self) -> Obj {
@@ -238,12 +268,56 @@ impl H5File {
                 datasets.push((i, bytes));
             }
         }
+        // the global heap collection of the variable-length strings
+        // (III.E): its header, the objects 8-byte aligned, the free
+        // space as object 0; at least 4096 bytes as the library makes it
+        let mut heap = Vec::new();
+        let mut var = Vec::with_capacity(self.var.len());
+        if !self.var.is_empty() {
+            let heap_at = at;
+            heap.extend_from_slice(b"GCOL");
+            heap.extend_from_slice(&[1, 0, 0, 0]);
+            heap.extend_from_slice(&[0; 8]); // the size, set below
+            let mut next = 1u16;
+            for (obj, values) in &self.var {
+                let mut elements = Vec::with_capacity(16 * values.len());
+                for v in values {
+                    let length = u32::try_from(v.len())
+                        .map_err(|_| io::Error::other("an HDF5 string is too long"))?;
+                    elements.extend_from_slice(&length.to_le_bytes());
+                    if v.is_empty() {
+                        elements.extend_from_slice(&[0; 12]);
+                        continue;
+                    }
+                    heap.extend_from_slice(&next.to_le_bytes());
+                    heap.extend_from_slice(&[0; 6]); // reference count, reserved
+                    heap.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                    heap.extend_from_slice(v.as_bytes());
+                    heap.resize(heap.len().div_ceil(8) * 8, 0);
+                    elements.extend_from_slice(&heap_at.to_le_bytes());
+                    elements.extend_from_slice(&u32::from(next).to_le_bytes());
+                    next = next.checked_add(1).ok_or_else(|| {
+                        io::Error::other("more than 65,535 variable-length strings in a file")
+                    })?;
+                }
+                var.push((*obj, elements));
+            }
+            let size = (heap.len() + 16).max(4096);
+            let free = (size - heap.len()) as u64;
+            heap.extend_from_slice(&[0; 8]);
+            heap.extend_from_slice(&free.to_le_bytes());
+            heap.resize(size, 0);
+            heap[8..16].copy_from_slice(&(size as u64).to_le_bytes());
+            at += size as u64;
+        }
         out.write_all(&superblock(at, header_at[0]))?;
         for (object, &at) in self.objects.iter().zip(&data_at) {
             out.write_all(&object_header(object, &header_at, at)?)?;
         }
         Ok(DataWriter {
             out,
+            var,
+            heap,
             buf: Vec::with_capacity(DataWriter::SPILL + 64),
             datasets,
             next: 0,
@@ -259,6 +333,10 @@ impl H5File {
 /// dataset given more or fewer bytes than its shape holds is an error.
 pub struct DataWriter<'a> {
     out: &'a mut dyn Write,
+    /// The elements of every variable-length string dataset, by object.
+    var: Vec<(usize, Vec<u8>)>,
+    /// The global heap collection, written after the last dataset.
+    heap: Vec<u8>,
     buf: Vec<u8>,
     /// (object, bytes) of every dataset, in order.
     datasets: Vec<(usize, u64)>,
@@ -291,6 +369,11 @@ impl DataWriter<'_> {
                 self.current = Some((obj, bytes));
                 self.next += 1;
                 self.written = 0;
+                // a variable-length string dataset brings its data
+                if let Some(i) = self.var.iter().position(|(o, _)| *o == obj) {
+                    let (_, elements) = self.var.swap_remove(i);
+                    self.put(&elements)?;
+                }
                 Ok(())
             }
             _ => Err(io::Error::other(format!(
@@ -318,6 +401,18 @@ impl DataWriter<'_> {
     pub fn id(&mut self, v: usize) -> io::Result<()> {
         let v = i64::try_from(v).map_err(|_| io::Error::other("an id exceeds 2^63"))?;
         self.i64(v)
+    }
+
+    pub fn i32(&mut self, v: i32) -> io::Result<()> {
+        self.put(&v.to_le_bytes())
+    }
+
+    pub fn i16(&mut self, v: i16) -> io::Result<()> {
+        self.put(&v.to_le_bytes())
+    }
+
+    pub fn i8(&mut self, v: i8) -> io::Result<()> {
+        self.put(&v.to_le_bytes())
     }
 
     pub fn u32(&mut self, v: u32) -> io::Result<()> {
@@ -353,7 +448,8 @@ impl DataWriter<'_> {
                 self.datasets.len() - self.next
             )));
         }
-        self.out.write_all(&self.buf)
+        self.out.write_all(&self.buf)?;
+        self.out.write_all(&self.heap)
     }
 }
 

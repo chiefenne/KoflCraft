@@ -426,6 +426,11 @@ pub(crate) fn patch_summary() -> Value {
     }))
 }
 
+/// A result described by its tool's documentation: an object.
+pub(crate) fn open_object() -> Value {
+    json!({ "type": "object" })
+}
+
 pub(crate) fn object_schema(properties: Value) -> Value {
     let required: Vec<_> = properties
         .as_object()

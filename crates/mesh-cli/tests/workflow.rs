@@ -1349,6 +1349,75 @@ fn tjunction_meshes_with_the_kept_feature_lines() {
     assert!(report["core_sphericity"]["minimum"].as_f64().unwrap() > 0.05);
 }
 
+/// Keep rule (FE-03, FE-07, FE-09). Invariant: what an engineer marks is
+/// what gets meshed. The tools prepare the T-junction's surface file
+/// (`edge.propose` keeps 12 lines, `edge.set` relaxes the junction curve
+/// by hand, `edge.list` shows it as relaxed by hand) and `kofl mesh` of
+/// the prepared file, without any setting, says its marks come from the
+/// surface file, keeps 11 lines and gives the wall remesh fewer feature
+/// edges than the 12 automatic lines do (the curve is meshed over).
+/// Breaks when the tools and the mesher disagree on the file, when the
+/// mesher runs its own proposal over the stored marks, or when a prepared
+/// file needs a setting to be followed. About 25 seconds.
+#[test]
+fn a_prepared_surface_file_is_meshed_with_its_marks() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    let call = |tool: &str, input: serde_json::Value| {
+        fs::write(work.path().join("input.json"), input.to_string()).unwrap();
+        work.run(&["call", tool, "--input", "input.json"])
+    };
+    let proposed = call(
+        "edge.propose",
+        serde_json::json!({"surface": "tjunction.vtkhdf", "output": "proposed.vtkhdf", "cell_size": 0.12}),
+    );
+    assert_eq!(
+        proposed["result"]["summary"]["keep"]["lines"], 12,
+        "{proposed}"
+    );
+    let listed = call(
+        "edge.list",
+        serde_json::json!({"surface": "proposed.vtkhdf"}),
+    );
+    let curve = listed["result"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["reason_code"] == 3)
+        .unwrap()["line"]
+        .clone();
+    let set = call(
+        "edge.set",
+        serde_json::json!({"surface": "proposed.vtkhdf", "output": "prepared.vtkhdf",
+                           "class": "relax", "lines": [curve]}),
+    );
+    assert_eq!(set["result"]["summary"]["relax"]["lines"], 1, "{set}");
+    let listed = call(
+        "edge.list",
+        serde_json::json!({"surface": "prepared.vtkhdf", "class": "relax"}),
+    );
+    assert_eq!(listed["result"]["lines"][0]["set"], "by hand", "{listed}");
+    let small = call(
+        "feature.small",
+        serde_json::json!({"surface": "prepared.vtkhdf"}),
+    );
+    assert_eq!(small["result"]["small_features"][0]["kind"], "thin gap");
+    let out = work.run(&["mesh", "prepared.vtkhdf", "mesh"]);
+    let build = &out["report"]["scaffold"]["build"];
+    let lines = &build["feature_lines"];
+    assert_eq!(lines["marks"], "the surface file", "{lines}");
+    assert_eq!(lines["kept_lines"], 11, "{lines}");
+    assert!(lines["kept_edges"].as_u64().unwrap() > 100, "{lines}");
+    // with all 12 lines the remesh has 448 feature edges; the curve's
+    // 33 are gone
+    assert!(build["feature_edges"].as_u64().unwrap() < 430, "{build}");
+    assert!(
+        out["report"]["core_sphericity"]["minimum"]
+            .as_f64()
+            .unwrap()
+            > 0.05
+    );
+}
+
 /// Keep rule (SW-18). Invariant: the T-junction half model, read straight
 /// from the surface file MurmelCraft wrote, meshes with two inlets, an
 /// outlet and a symmetry plane: every patch keeps its name and role, takes

@@ -6,6 +6,7 @@ pub mod block_insert;
 pub mod block_tet;
 pub mod block_triangle;
 mod export;
+pub mod features;
 pub mod fill;
 pub mod handoff;
 mod join;

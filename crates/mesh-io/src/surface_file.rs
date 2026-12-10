@@ -18,11 +18,26 @@
 //!   `Connectivity`, one partition of triangles in the STL's facet order;
 //! - `CellData/patch`, the patch of each facet;
 //! - `FieldData/patch_names`, `patch_roles` (`""` for unspecified) and
-//!   `patch_source_names` (`""` when the name is the source's).
+//!   `patch_source_names` (`""` when the name is the source's),
+//!   `patch_colors` (kept for a file written again).
+//!
+//! Format 1.1 adds the feature lines (requirements FE-07), read and
+//! written here ([`FeatureLines`], [`write`]):
+//!
+//! - `Lines`: one polyline per feature line through the surface's point
+//!   numbers (a closed line repeats its first point);
+//! - the cell arrays then cover the lines first, then the facets, as VTK
+//!   orders the cells of a PolyData: `patch` is -1 on a line;
+//!   `edge_class` (i8: 0 unmarked, 1 keep, 2 relax; -1 on a facet),
+//!   `edge_origin` (i8: 0 automatic, 1 by hand; -1 on a facet) and
+//!   `edge_reason` (i16, the reason code; -1 on a facet);
+//! - `FieldData/feature_settings` and `small_features`: one JSON string
+//!   each.
 
 use std::collections::BTreeSet;
 
 use crate::handoff::{Patch, PatchRole, handoff_name};
+use crate::hdf5::{Element, H5File};
 use crate::hdf5_read::{H5, H5Error};
 
 /// The major version of `murmelcraft_surface` this reader takes.
@@ -47,6 +62,27 @@ pub struct SurfaceFile {
     /// The index into `patches` of each facet.
     pub facet_patch: Vec<usize>,
     pub patches: Vec<Patch>,
+    /// Each patch's colour (`#RRGGBB`, `""` for none), when recorded.
+    pub patch_colors: Option<Vec<String>>,
+    /// The feature lines of a 1.1 file.
+    pub features: Option<FeatureLines>,
+}
+
+/// The feature lines of a surface file 1.1 (FE-07), as stored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeatureLines {
+    /// The points along each line; a closed line repeats its first.
+    pub lines: Vec<Vec<usize>>,
+    /// 0 unmarked, 1 keep, 2 relax.
+    pub class: Vec<i8>,
+    /// 0 automatic, 1 by hand.
+    pub origin: Vec<i8>,
+    /// The reason code of the class.
+    pub reason: Vec<i16>,
+    /// The settings of detection and proposal (JSON), `""` for none.
+    pub settings: String,
+    /// The small features with their actions (JSON), `""` for none.
+    pub small_features: String,
 }
 
 /// Why a surface file cannot be used, with a hint for the person.
@@ -136,14 +172,47 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     if let Some(i) = points.iter().position(|p| p.iter().any(|v| !v.is_finite())) {
         return fail(format!("point {i} is not a finite number. {RESAVE}"));
     }
-    for other in ["Strips", "Lines", "Vertices"] {
+    for other in ["Strips", "Vertices"] {
         let path = format!("/VTKHDF/{other}/NumberOfCells");
         if h.has(&path) && one(&path)? != 0 {
             return fail(format!(
-                "the surface has {other} cells; a KoflCraft surface is triangles only. {RESAVE}"
+                "the surface has {other} cells; a KoflCraft surface holds triangles and feature lines only. {RESAVE}"
             ));
         }
     }
+    // feature lines (format 1.1): polylines through the points
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    if h.has("/VTKHDF/Lines/NumberOfCells") && one("/VTKHDF/Lines/NumberOfCells")? != 0 {
+        let count = one("/VTKHDF/Lines/NumberOfCells")?;
+        let offsets = h.ints(&h.dataset("/VTKHDF/Lines/Offsets")?)?;
+        let conn = h.ints(&h.dataset("/VTKHDF/Lines/Connectivity")?)?;
+        if count < 0
+            || offsets.len() as i64 != count + 1
+            || offsets.first() != Some(&0)
+            || offsets.last() != Some(&(conn.len() as i64))
+        {
+            return fail(format!(
+                "the feature line arrays disagree: {count} lines, {} offsets, {} point ids. {RESAVE}",
+                offsets.len(),
+                conn.len()
+            ));
+        }
+        for (l, w) in offsets.windows(2).enumerate() {
+            if w[1] - w[0] < 2 {
+                return fail(format!(
+                    "feature line {l} has fewer than two points. {RESAVE}"
+                ));
+            }
+            let ids = &conn[w[0] as usize..w[1] as usize];
+            if let Some(v) = ids.iter().find(|v| **v < 0 || **v >= n) {
+                return fail(format!(
+                    "feature line {l} names point {v}; the file has {n} points. {RESAVE}"
+                ));
+            }
+            lines.push(ids.iter().map(|&v| v as usize).collect());
+        }
+    }
+    let line_count = lines.len();
     let m = one("/VTKHDF/Polygons/NumberOfCells")?;
     let ids = one("/VTKHDF/Polygons/NumberOfConnectivityIds")?;
     let offsets = h.ints(&h.dataset("/VTKHDF/Polygons/Offsets")?)?;
@@ -199,13 +268,15 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
         ));
     }
     let facet_patch: Vec<usize> = if h.has("/VTKHDF/CellData/patch") {
-        let p = h.ints(&h.dataset("/VTKHDF/CellData/patch")?)?;
-        if p.len() as i64 != m {
+        let mut p = h.ints(&h.dataset("/VTKHDF/CellData/patch")?)?;
+        if p.len() as i64 != m + line_count as i64 {
             return fail(format!(
-                "CellData/patch has {} entries for {m} facets. {RESAVE}",
+                "CellData/patch has {} entries for {line_count} feature lines and {m} facets. {RESAVE}",
                 p.len()
             ));
         }
+        // the cells of the lines come first
+        p.drain(..line_count);
         if let Some((f, v)) = p
             .iter()
             .enumerate()
@@ -269,6 +340,67 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
         }
     }
     let facet_patch = facet_patch.into_iter().map(|p| renumber[p]).collect();
+    let patch_colors = match field("patch_colors")? {
+        Some(c) if c.len() == k => Some(
+            c.into_iter()
+                .zip(&used)
+                .filter_map(|(c, &u)| u.then_some(c))
+                .collect(),
+        ),
+        _ => None,
+    };
+    let text_field = |name: &str| -> Result<String, SurfaceFileError> {
+        Ok(field(name)?
+            .and_then(|v| v.into_iter().next())
+            .unwrap_or_default())
+    };
+    let line_array = |name: &str, default: i64| -> Result<Vec<i64>, SurfaceFileError> {
+        let path = format!("/VTKHDF/CellData/{name}");
+        if !h.has(&path) {
+            return Ok(vec![default; line_count]);
+        }
+        let mut v = h.ints(&h.dataset(&path)?)?;
+        if v.len() as i64 != m + line_count as i64 {
+            return fail(format!(
+                "CellData/{name} has {} entries for {line_count} feature lines and {m} facets. {RESAVE}",
+                v.len()
+            ));
+        }
+        v.truncate(line_count);
+        Ok(v)
+    };
+    let settings = text_field("feature_settings")?;
+    let small_features = text_field("small_features")?;
+    let features = if line_count > 0 || !settings.is_empty() || !small_features.is_empty() {
+        let class = line_array("edge_class", 0)?;
+        let origin = line_array("edge_origin", 0)?;
+        let reason = line_array("edge_reason", 0)?;
+        if let Some(l) = class.iter().position(|c| !(0..=2).contains(c)) {
+            return fail(format!(
+                "feature line {l} has the class {}; KoflCraft knows 0 (unmarked), 1 (keep) and 2 (relax). {RESAVE}",
+                class[l]
+            ));
+        }
+        if let Some(l) = origin.iter().position(|c| !(0..=1).contains(c)) {
+            return fail(format!(
+                "feature line {l} has the origin {}; KoflCraft knows 0 (automatic) and 1 (by hand). {RESAVE}",
+                origin[l]
+            ));
+        }
+        Some(FeatureLines {
+            lines,
+            class: class.into_iter().map(|c| c as i8).collect(),
+            origin: origin.into_iter().map(|c| c as i8).collect(),
+            reason: reason
+                .into_iter()
+                .map(|c| i16::try_from(c).unwrap_or(0))
+                .collect(),
+            settings,
+            small_features,
+        })
+    } else {
+        None
+    };
     Ok(SurfaceFile {
         format_version,
         writer_version: text("murmelcraft_version")?,
@@ -279,5 +411,209 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
         triangles,
         facet_patch,
         patches: kept,
+        patch_colors,
+        features,
     })
+}
+
+/// Write `file` as a surface file: format 1.1 when it has feature lines,
+/// 1.0 otherwise, in the layout MurmelCraft writes (ParaView and VTK open
+/// it). `writer` is this program's version (`koflcraft_version`).
+pub fn write(
+    file: &SurfaceFile,
+    writer: &str,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let empty = FeatureLines::default();
+    let features = file.features.as_ref().unwrap_or(&empty);
+    let (n, m, l) = (
+        file.points.len(),
+        file.triangles.len(),
+        features.lines.len(),
+    );
+    let bad = |what: &str| std::io::Error::other(format!("surface file: {what}"));
+    if file.facet_patch.len() != m
+        || features.class.len() != l
+        || features.origin.len() != l
+        || features.reason.len() != l
+    {
+        return Err(bad(
+            "the arrays per facet or per line have the wrong length",
+        ));
+    }
+    let line_ids: usize = features.lines.iter().map(Vec::len).sum();
+    let mut h = H5File::new();
+    let root = h.root();
+    let vtk = h.group(root, "VTKHDF");
+    h.attr_str(vtk, "Type", "PolyData");
+    h.attr_i64s(vtk, "Version", &[2, 4]);
+    h.attr_str(
+        vtk,
+        "murmelcraft_surface",
+        if file.features.is_some() {
+            "1.1"
+        } else {
+            "1.0"
+        },
+    );
+    if let Some(v) = &file.writer_version {
+        h.attr_str(vtk, "murmelcraft_version", v);
+    }
+    h.attr_str(vtk, "koflcraft_version", writer);
+    for (key, value) in [
+        ("stl_sha256", &file.stl_sha256),
+        ("stl_name", &file.stl_name),
+        ("stl_format", &file.stl_format),
+    ] {
+        if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
+            h.attr_str(vtk, key, v);
+        }
+    }
+    let number_of_points = h.dataset(vtk, "NumberOfPoints", Element::I64, &[1]);
+    let points = h.dataset(vtk, "Points", Element::F64, &[n as u64, 3]);
+    // [cells, connectivity ids] of Vertices, Lines, Strips, Polygons
+    let counts = [
+        ("Vertices", 0, 0),
+        ("Lines", l, line_ids),
+        ("Strips", 0, 0),
+        ("Polygons", m, 3 * m),
+    ];
+    let mut topology = Vec::new();
+    for (name, cells, ids) in counts {
+        let g = h.group(vtk, name);
+        topology.push([
+            h.dataset(g, "NumberOfCells", Element::I64, &[1]),
+            h.dataset(g, "NumberOfConnectivityIds", Element::I64, &[1]),
+            h.dataset(g, "Offsets", Element::I64, &[cells as u64 + 1]),
+            h.dataset(g, "Connectivity", Element::I64, &[ids as u64]),
+        ]);
+    }
+    let cell_data = h.group(vtk, "CellData");
+    let cells = (l + m) as u64;
+    let patch = h.dataset(cell_data, "patch", Element::I32, &[cells]);
+    let marks = file.features.as_ref().map(|_| {
+        [
+            h.dataset(cell_data, "edge_class", Element::I8, &[cells]),
+            h.dataset(cell_data, "edge_origin", Element::I8, &[cells]),
+            h.dataset(cell_data, "edge_reason", Element::I16, &[cells]),
+        ]
+    });
+    h.group(vtk, "PointData");
+    let field_data = h.group(vtk, "FieldData");
+    let names: Vec<String> = file.patches.iter().map(|p| p.name.clone()).collect();
+    let roles: Vec<String> = file
+        .patches
+        .iter()
+        .map(|p| match p.role {
+            PatchRole::Unspecified => String::new(),
+            PatchRole::Wall => "wall".into(),
+            PatchRole::Inlet => "inlet".into(),
+            PatchRole::Outlet => "outlet".into(),
+            PatchRole::Symmetry => "symmetry".into(),
+            PatchRole::Interface => "interface".into(),
+        })
+        .collect();
+    let sources: Vec<String> = file
+        .patches
+        .iter()
+        .map(|p| p.source_name.clone().unwrap_or_default())
+        .collect();
+    let mut strings = vec![
+        h.var_strings(field_data, "patch_names", &names),
+        h.var_strings(field_data, "patch_roles", &roles),
+        h.var_strings(field_data, "patch_source_names", &sources),
+    ];
+    if let Some(colors) = file
+        .patch_colors
+        .as_ref()
+        .filter(|c| c.len() == names.len())
+    {
+        strings.push(h.var_strings(field_data, "patch_colors", colors));
+    }
+    if file.features.is_some() {
+        for (name, text) in [
+            ("feature_settings", &features.settings),
+            ("small_features", &features.small_features),
+        ] {
+            strings.push(h.var_strings(field_data, name, std::slice::from_ref(text)));
+        }
+    }
+    let mut w = h.write(out)?;
+    w.begin(number_of_points)?;
+    w.id(n)?;
+    w.begin(points)?;
+    for p in &file.points {
+        for &x in p {
+            w.f64(x)?;
+        }
+    }
+    for ((name, cells, ids), sets) in counts.iter().zip(&topology) {
+        w.begin(sets[0])?;
+        w.id(*cells)?;
+        w.begin(sets[1])?;
+        w.id(*ids)?;
+        w.begin(sets[2])?;
+        w.id(0)?;
+        let lines = *name == "Lines";
+        if lines {
+            let mut at = 0;
+            for line in &features.lines {
+                at += line.len();
+                w.id(at)?;
+            }
+        } else {
+            for c in 0..*cells {
+                w.id(3 * (c + 1))?;
+            }
+        }
+        w.begin(sets[3])?;
+        if lines {
+            for &v in features.lines.iter().flatten() {
+                if v >= n {
+                    return Err(bad(
+                        "a feature line names a point the surface does not have",
+                    ));
+                }
+                w.id(v)?;
+            }
+        } else if *cells > 0 {
+            for &v in file.triangles.iter().flatten() {
+                w.id(v)?;
+            }
+        }
+    }
+    w.begin(patch)?;
+    for _ in 0..l {
+        w.i32(-1)?;
+    }
+    for &p in &file.facet_patch {
+        w.i32(i32::try_from(p).map_err(|_| bad("too many patches"))?)?;
+    }
+    if let Some([class, origin, reason]) = marks {
+        w.begin(class)?;
+        for &c in &features.class {
+            w.i8(c)?;
+        }
+        for _ in 0..m {
+            w.i8(-1)?;
+        }
+        w.begin(origin)?;
+        for &c in &features.origin {
+            w.i8(c)?;
+        }
+        for _ in 0..m {
+            w.i8(-1)?;
+        }
+        w.begin(reason)?;
+        for &c in &features.reason {
+            w.i16(c)?;
+        }
+        for _ in 0..m {
+            w.i16(-1)?;
+        }
+    }
+    for s in strings {
+        w.begin(s)?;
+    }
+    w.finish()
 }

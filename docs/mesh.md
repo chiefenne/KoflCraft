@@ -318,6 +318,10 @@ see requirements FE-01 to FE-06) and follows only those, the borders of the
 openings and the borders between patches. Every other line is meshed over.
 The setting is off by default.
 
+To look at the lines first and mark some by hand, prepare the surface
+file with the `edge.*` tools ([feature-lines.md](feature-lines.md)); a
+prepared file is meshed with its own marks and needs no setting.
+
 - The report lists the outcome under `scaffold.build.feature_lines`: the
   number of candidate and kept lines, every relaxed line with its reason, and
   the small features (short lines, narrow faces, thin gaps, thin walls) with

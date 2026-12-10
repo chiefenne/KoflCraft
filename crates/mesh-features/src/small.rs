@@ -39,7 +39,11 @@ pub enum Action {
     /// The mesh goes over it.
     Relax,
     /// The mesh gets this cell size there.
-    Resolve { size: f64 },
+    Resolve {
+        /// Stored as `cell_size`: beside a feature's own `size`.
+        #[serde(rename = "cell_size")]
+        size: f64,
+    },
     /// Too small to resolve with the smallest cell: the run stops and
     /// names it until a person decides.
     Stop,
