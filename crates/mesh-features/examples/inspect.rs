@@ -167,6 +167,7 @@ fn main() -> Result<(), String> {
     for f in &small {
         let kind = match f.kind {
             Kind::ShortLine => "short line",
+            Kind::LooseSharpLine => "loose line",
             Kind::NarrowFace => "narrow face",
             Kind::ThinGap => "thin gap",
             Kind::ThinWall => "thin wall",

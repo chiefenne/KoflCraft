@@ -303,6 +303,61 @@ fn a_slot_is_one_thin_gap_resolved_or_stopped_by_the_smallest_cell() {
     }
 }
 
+/// Invariant: a sharp, long crease that fades out inside a face (both
+/// ends in the open) is relaxed and listed as a sharp line with a loose
+/// end, so a person sees it (maintainer's card of 2026-12-10). Breaks
+/// when such a line is kept silently or dropped without a trace.
+#[test]
+fn a_sharp_crease_that_fades_out_is_relaxed_and_listed() {
+    // an open sheet with a roof of height 2 along y that tapers to
+    // nothing before the border
+    let height = |y: f64| 2.0 * ((8.0 - y.abs()) / 3.0).clamp(0.0, 1.0);
+    let z = |x: f64, y: f64| height(y) * (1.0 - x.abs()).max(0.0);
+    let mut b = Build::default();
+    for i in -4..4 {
+        for j in -10..10 {
+            let (x0, x1, y0, y1) = (
+                f64::from(i),
+                f64::from(i + 1),
+                f64::from(j),
+                f64::from(j + 1),
+            );
+            let p = |x: f64, y: f64| [x, y, z(x, y)];
+            b.triangle(p(x0, y0), p(x1, y0), p(x1, y1));
+            b.triangle(p(x0, y0), p(x1, y1), p(x0, y1));
+        }
+    }
+    let surface = b.surface();
+    let (_, proposal, small) = steps(&surface, 1.0, 0.1);
+    // the line through the top of the roof
+    let top = surface
+        .points
+        .iter()
+        .position(|p| *p == [0.0, 0.0, 2.0])
+        .expect("the top") as u32;
+    let (line, mark) = proposal
+        .lines
+        .iter()
+        .zip(&proposal.marks)
+        .find(|(l, _)| l.points.contains(&top))
+        .expect("the ridge is a candidate");
+    assert!(line.turn_mean > 100.0 && line.length >= 10.0);
+    assert_eq!(
+        (mark.class, mark.reason),
+        (Class::Relax, Reason::EndsInTheOpen)
+    );
+    let listed: Vec<_> = small
+        .iter()
+        .filter(|f| f.kind == Kind::LooseSharpLine)
+        .collect();
+    assert!(
+        listed
+            .iter()
+            .any(|f| (f.size - line.length).abs() < 1e-12 && f.location[0] == 0.0)
+    );
+    assert!(listed.iter().all(|f| f.action == Action::Relax));
+}
+
 /// Invariant: a mark set by hand is never changed by the proposal, and
 /// it is stored by point numbers, so it holds for a detection with
 /// other angles. Breaks when `propose` overrides a hand mark or the

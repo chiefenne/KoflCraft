@@ -2,6 +2,9 @@
 //! FE-06; the maintainer's default of 2026-12-10).
 //!
 //! - a **short line**: sharp, but shorter than the cells there: relaxed;
+//! - a **sharp line with a loose end**: sharp and long, but an end stops
+//!   in the open: relaxed, and listed for a person to look at
+//!   (maintainer's card of 2026-12-10);
 //! - a **narrow face** between lines, narrower than one cell: relaxed;
 //! - a **thin gap** (fluid between two walls that face each other) and a
 //!   **thin wall** (solid between them), narrower than `gap_cells` local
@@ -21,6 +24,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     ShortLine,
+    /// A sharp, long line that was relaxed because an end stops in the
+    /// open: listed so a person looks at it and keeps it by hand if it
+    /// matters.
+    LooseSharpLine,
     NarrowFace,
     ThinGap,
     ThinWall,
@@ -98,6 +105,20 @@ pub fn small_features(
             let middle = line.points[line.points.len() / 2];
             out.push(SmallFeature {
                 kind: Kind::ShortLine,
+                size: line.length,
+                cell: proposal.cell[i],
+                location: surface.points[middle as usize],
+                area: 0.0,
+                lines: vec![i as u32],
+                action: Action::Relax,
+            });
+        }
+    }
+    for (i, line) in proposal.lines.iter().enumerate() {
+        if proposal.marks[i].reason == Reason::EndsInTheOpen {
+            let middle = line.points[line.points.len() / 2];
+            out.push(SmallFeature {
+                kind: Kind::LooseSharpLine,
                 size: line.length,
                 cell: proposal.cell[i],
                 location: surface.points[middle as usize],

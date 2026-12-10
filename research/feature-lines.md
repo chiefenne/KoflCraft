@@ -40,7 +40,7 @@ With 3 mm cells and a smallest cell of 0.5 mm: 220 candidate lines, 0.02 s; smal
 | relax | facet of a curved face | 4 | 20 mm |
 | relax | stub | 5 | 13 mm |
 
-Kept: the rims of the plenum, the piston end and the cylinder top, the four valve circles, the stem and port intersections. Small features: 15 narrow faces, 5 short lines, 16 thin gaps of which 4 stop a run (the two stem guides at 0.55 mm, the two valve seats at 1.45 mm), 7 thin walls. Two sharp lines (87 mm at 83° and two of 33 mm at 70°) are relaxed because both ends are in the open; whether a sharp, long line with loose ends should be kept is an open question for a card.
+Kept: the rims of the plenum, the piston end and the cylinder top, the four valve circles, the stem and port intersections. Small features: 15 narrow faces, 5 short lines, 16 thin gaps of which 4 stop a run (the two stem guides at 0.55 mm, the two valve seats at 1.45 mm), 7 thin walls. Two sharp lines (87 mm at 83° and two of 33 mm at 70°) are relaxed because both ends are in the open. They stay relaxed and are listed as small features of the kind "sharp line with a loose end" (maintainer's card of 2026-12-10), so a person can keep them by hand.
 
 Whether `kofl mesh` meshes the case with these lines is not shown yet: the mesher does not read them (next step).
 
