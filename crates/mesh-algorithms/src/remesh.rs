@@ -315,6 +315,9 @@ struct Work<'a> {
     /// A size field given by the user (datum objects, regions; GRD-02/03).
     field: Option<&'a SizeField>,
     thin: Option<&'a WeightedSet>,
+    /// The source edges sharper than the feature angle that are not
+    /// feature lines (see [`remesh_features`]): the wall goes over them.
+    relaxed: Option<&'a ClosestSet>,
     opts: RemeshOptions,
     stats: RemeshStats,
 }
@@ -419,6 +422,28 @@ impl Work<'_> {
     }
 
     /// Target length of edge (a, b): the mean of the vertex targets.
+    /// The distance from the source a facet may have: the chord
+    /// tolerance, and beside a relaxed sharp edge (nearer than the
+    /// facet's longest edge) `RELAXED_CHORD` of that edge, since a facet
+    /// that goes over a sharp edge cuts its corner by a share of its own
+    /// size however small it is.
+    fn tolerance_at(&self, t: [Vec3; 3]) -> f64 {
+        /// 0.35 of its length is what an edge straddling a right angle
+        /// cuts off; 0.5 leaves room for sharper ones.
+        const RELAXED_CHORD: f64 = 0.5;
+        let Some(relaxed) = self.relaxed else {
+            return self.opts.tolerance;
+        };
+        let longest = (0..3)
+            .map(|i| (t[i] - t[(i + 1) % 3]).length())
+            .fold(0.0, f64::max);
+        let centre = (t[0] + t[1] + t[2]) * (1.0 / 3.0);
+        match relaxed.closest(centre) {
+            Some((_, d)) if d < longest => self.opts.tolerance.max(RELAXED_CHORD * longest),
+            _ => self.opts.tolerance,
+        }
+    }
+
     fn edge_target(&self, a: usize, b: usize) -> f64 {
         0.5 * (self.h[a] + self.h[b])
     }
@@ -808,11 +833,11 @@ impl Work<'_> {
             if n.length() <= 0.0 || unit(n).dot(m) < 0.8 {
                 return false;
             }
-            if samples(p).iter().any(|&x| {
-                self.surface
-                    .closest(x)
-                    .is_some_and(|(_, d)| d > self.opts.tolerance)
-            }) {
+            let limit = self.tolerance_at(p);
+            if samples(p)
+                .iter()
+                .any(|&x| self.surface.closest(x).is_some_and(|(_, d)| d > limit))
+            {
                 return false;
             }
         }
@@ -936,6 +961,48 @@ pub fn remesh_lines(
     field: Option<&SizeField>,
     lines: &[((usize, usize), usize)],
 ) -> Result<Remeshed, String> {
+    remesh_features(vertices, triangles, keep, group, opts, field, lines, None)
+}
+
+/// The wall spacing the chord tolerance asks for on every source facet
+/// (from its normal-cycle curvature, within `min_size` and `max_size`):
+/// the size the remesh aims at where nothing else is finer.
+pub fn curvature_sizes(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    opts: &RemeshOptions,
+) -> Vec<f64> {
+    let geometry = SurfaceGeometry::from_triangles(vertices.to_vec(), triangles.to_vec());
+    normal_cycle_curvature(&geometry, opts.feature_angle)
+        .into_iter()
+        .map(|k| {
+            if k.is_finite() {
+                chord_length(k, opts.tolerance).clamp(opts.min_size, opts.max_size)
+            } else {
+                opts.max_size
+            }
+        })
+        .collect()
+}
+
+/// [`remesh_lines`] with the feature lines given (FE-03): with
+/// `features`, only these source edges (pairs of vertices), the borders
+/// between groups and the marked lines are feature lines; an edge that
+/// is merely sharper than `feature_angle` is meshed over. Without it
+/// every edge sharper than `feature_angle` is a feature line.
+#[allow(clippy::too_many_arguments)]
+pub fn remesh_features(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    keep: &[bool],
+    group: &[usize],
+    opts: RemeshOptions,
+    field: Option<&SizeField>,
+    lines: &[((usize, usize), usize)],
+    features: Option<&[(usize, usize)]>,
+) -> Result<Remeshed, String> {
+    let given: Option<HashSet<(usize, usize)>> =
+        features.map(|f| f.iter().map(|&(a, b)| key(a, b)).collect());
     if keep.len() != triangles.len()
         || group.len() != triangles.len()
         || triangles.iter().flatten().any(|&v| v >= vertices.len())
@@ -977,6 +1044,7 @@ pub fn remesh_lines(
     // feature edges of the source and the rims of the kept facets
     let mut feature = HashSet::default();
     let mut line_items = Vec::new();
+    let mut relaxed_items = Vec::new();
     for e in &geometry.edges {
         let [f, g] = e.facets;
         let [a, b] = e.vertices;
@@ -988,7 +1056,12 @@ pub fn remesh_lines(
                     reach: 0.0,
                 });
             }
-        } else if !keep[f] && (e.angle > opts.feature_angle || group[f] != group[g]) {
+        } else if !keep[f]
+            && (given
+                .as_ref()
+                .map_or(e.angle > opts.feature_angle, |s| s.contains(&key(a, b)))
+                || group[f] != group[g])
+        {
             feature.insert(key(a, b));
             line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
             // a group border is a rim too: an opening flush with the wall
@@ -1001,6 +1074,14 @@ pub fn remesh_lines(
                     reach: 0.0,
                 });
             }
+        }
+        if given.is_some()
+            && !keep[f]
+            && !keep[g]
+            && e.angle > opts.feature_angle
+            && !feature.contains(&key(a, b))
+        {
+            relaxed_items.push(Primitive::Segment([vertices[a], vertices[b]]));
         }
     }
     let mut marked = HashMap::default();
@@ -1021,6 +1102,7 @@ pub fn remesh_lines(
     }
     let surface = ClosestSet::new(wall);
     let lines = ClosestSet::new(line_items);
+    let relaxed = (!relaxed_items.is_empty()).then(|| ClosestSet::new(relaxed_items));
     let size = WeightedSet::new(sizes);
     let mut thickness_stats = crate::sizing::thickness::ThicknessStats {
         min_gap: f64::INFINITY,
@@ -1083,6 +1165,7 @@ pub fn remesh_lines(
         lines: &lines,
         size: &size,
         thin: thin.as_ref(),
+        relaxed: relaxed.as_ref(),
         opts,
         stats: RemeshStats::default(),
     };
@@ -1191,7 +1274,9 @@ pub fn remesh_lines(
     // deviation pass: split the longest edge of each facet still too far
     for _ in 0..8 {
         let bad: Vec<(usize, usize)> = (0..w.t.len())
-            .filter(|&f| w.alive[f] && !w.keep[f] && w.facet_deviation(f) > opts.tolerance)
+            .filter(|&f| {
+                w.alive[f] && !w.keep[f] && w.facet_deviation(f) > w.tolerance_at(w.corners_of(f))
+            })
             .map(|f| {
                 let t = w.t[f];
                 let k = (0..3)
@@ -1460,5 +1545,111 @@ pub(crate) mod tests {
         }
         assert_eq!(r.stats.corners, 8);
         assert!(r.triangles.len() > 100);
+    }
+
+    /// Points, triangles and rim edges (pairs of points) of a test bar.
+    type Bar = (Vec<Vec3>, Vec<[usize; 3]>, Vec<(usize, usize)>);
+
+    /// A round bar written as an 8-sided prism along z (radius 1, length
+    /// 4) with fan caps, and its two rims as vertex pairs.
+    fn faceted_bar() -> Bar {
+        const SIDES: usize = 8;
+        let mut v = Vec::new();
+        for z in [0.0, 4.0] {
+            for k in 0..SIDES {
+                let a = std::f64::consts::TAU * k as f64 / SIDES as f64;
+                v.push(Vec3::new(a.cos(), a.sin(), z));
+            }
+        }
+        v.push(Vec3::new(0.0, 0.0, 0.0));
+        v.push(Vec3::new(0.0, 0.0, 4.0));
+        let mut t = Vec::new();
+        let mut rims = Vec::new();
+        for k in 0..SIDES {
+            let n = (k + 1) % SIDES;
+            t.push([k, n, SIDES + n]);
+            t.push([k, SIDES + n, SIDES + k]);
+            t.push([2 * SIDES, n, k]);
+            t.push([2 * SIDES + 1, SIDES + k, SIDES + n]);
+            rims.push((k, n));
+            rims.push((SIDES + k, SIDES + n));
+        }
+        (v, t, rims)
+    }
+
+    /// Length of the remeshed edges that lie on one of the bar's eight
+    /// side lines (both ends on the same line, away from the rims).
+    fn length_on_side_lines(r: &Remeshed) -> f64 {
+        let line = |p: Vec3| {
+            (0..8).find(|&k| {
+                let a = std::f64::consts::TAU * k as f64 / 8.0;
+                (p.x - a.cos()).abs() < 1e-9 && (p.y - a.sin()).abs() < 1e-9
+            })
+        };
+        let mut edges = HashSet::default();
+        for t in &r.triangles {
+            for k in 0..3 {
+                edges.insert(key(t[k], t[(k + 1) % 3]));
+            }
+        }
+        edges
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let (p, q) = (r.vertices[a], r.vertices[b]);
+                (line(p).is_some() && line(p) == line(q) && (p.z - q.z).abs() > 1e-9)
+                    .then(|| (p - q).length())
+            })
+            .sum()
+    }
+
+    // Keep rule (FE-03): with the feature lines given, only they are
+    // followed. The 45 degree side lines of a faceted bar are covered
+    // edge by edge under the angle rule (8 lines of length 4); with only
+    // the two rims given the wall is meshed over them (most of that
+    // length is gone), the rims stay exact (every rim point of the result
+    // is on a source rim edge) and the bar stays closed with its volume
+    // within the relaxed chord. A remesh that ignores the list, or one
+    // that also drops the rims, breaks one of the three.
+    #[test]
+    fn given_feature_lines_replace_the_angle_rule() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        let group = vec![0; t.len()];
+        let opts = RemeshOptions {
+            tolerance: 0.02,
+            min_size: 0.3,
+            max_size: 1.0,
+            ..Default::default()
+        };
+        let by_angle = remesh_features(&v, &t, &keep, &group, opts, None, &[], None).unwrap();
+        assert_closed(&by_angle.triangles);
+        assert!((length_on_side_lines(&by_angle) - 32.0).abs() < 1e-6);
+        let given = remesh_features(&v, &t, &keep, &group, opts, None, &[], Some(&rims)).unwrap();
+        assert_closed(&given.triangles);
+        let on_lines = length_on_side_lines(&given);
+        assert!(on_lines < 16.0, "{on_lines} of 32 still on the side lines");
+        let full = volume(&v, &t);
+        let now = volume(&given.vertices, &given.triangles);
+        assert!((now / full - 1.0).abs() < 0.1, "volume {now} of {full}");
+        for z in [0.0, 4.0] {
+            let rim: Vec<Vec3> = given
+                .vertices
+                .iter()
+                .copied()
+                .filter(|p| (p.z - z).abs() < 1e-9 && p.x.hypot(p.y) > 0.9)
+                .collect();
+            assert!(rim.len() >= 8);
+            for p in rim {
+                // on the octagon: the apothem along the nearest side normal
+                let a = p.y.atan2(p.x).rem_euclid(std::f64::consts::TAU);
+                let side = (a / (std::f64::consts::TAU / 8.0)).floor() + 0.5;
+                let n = side * std::f64::consts::TAU / 8.0;
+                let apothem = (std::f64::consts::PI / 8.0).cos();
+                assert!(
+                    (p.x * n.cos() + p.y * n.sin() - apothem).abs() < 1e-9,
+                    "{p:?}"
+                );
+            }
+        }
     }
 }

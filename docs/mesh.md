@@ -96,7 +96,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
 
 Unknown keys are refused, so a typo never passes silently.
 
@@ -302,3 +302,31 @@ The MCP server has the same command as the tool `mesh.build`: `geometry`,
 `output`, and optionally `patches`, `settings`, `level`, `mesher`,
 `min_size`, `max_size`, `handoff`, `paraview`, `gmsh` and `plan`
 ([tools.md](tools.md)).
+
+## Feature lines: follow only the lines worth keeping
+
+By default the wall mesh follows every edge of the surface sharper than
+`advanced.feature_angle` (30 degrees). On a surface with facet noise, narrow
+rings or chamfers that is too many lines, and the build stops. With
+
+```json
+{"advanced": {"feature_lines": true}}
+```
+
+`kofl mesh` first proposes which lines to keep (sharp, long and connected;
+see requirements FE-01 to FE-06) and follows only those, the borders of the
+openings and the borders between patches. Every other line is meshed over.
+The setting is off by default.
+
+- The report lists the outcome under `scaffold.build.feature_lines`: the
+  number of candidate and kept lines, every relaxed line with its reason, and
+  the small features (short lines, narrow faces, thin gaps, thin walls) with
+  the action taken.
+- Thin gaps get three cells across. A gap thinner than three of the smallest
+  cells stops the run before any meshing and is named with its number, its
+  size and the cell size that would resolve it. Allow that size with
+  `advanced.thickness.min_size`, or close the gap in the geometry.
+- Across a relaxed sharp line the wall mesh cuts the corner by up to half a
+  local cell; the wall deviation check allows that much with this setting.
+- An opening up to 0.01 percent of its size out of plane (single-precision
+  STL) is laid flat for every build.

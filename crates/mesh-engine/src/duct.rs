@@ -330,6 +330,12 @@ pub struct ScaffoldBuild {
     pub feature_angle: f64,
     #[serde(default = "default_remesh_iterations")]
     pub iterations: usize,
+    /// The wall follows only the feature lines the shared crate
+    /// `mesh-features` proposes to keep (FE-03, FE-04) instead of every
+    /// edge sharper than `feature_angle`, and a gap gets at least 3
+    /// cells across or stops the build (FE-06).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feature_lines: bool,
     /// Wall spacing from the local thickness of gaps and thin walls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<ThicknessBuild>,
@@ -445,6 +451,166 @@ pub struct ThicknessBuild {
 
 fn default_wedge_angle() -> f64 {
     45.0
+}
+
+/// Cells across a gap with `feature_lines` (FE-06).
+const GAP_CELLS: f64 = 3.0;
+
+/// The source edges the wall follows and what was decided about the
+/// lines and small features of the surface (FE-10).
+struct KeptLines {
+    edges: Vec<(usize, usize)>,
+    report: Value,
+}
+
+/// Runs the shared crate's three steps on the surface the wall is
+/// remeshed from: the lines to keep, with the wall's own curvature
+/// spacing as the local cell size, and the small features. A gap too
+/// thin for `GAP_CELLS` cells of `gap_min_size` stops the build and is
+/// named (FE-06, FE-11).
+fn feature_lines(
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    keep: &[bool],
+    group: &[usize],
+    options: &remesh::RemeshOptions,
+    gap_min_size: f64,
+) -> Result<KeptLines, String> {
+    use mesh_features::{Action, CellSize, Class, Kind};
+    let points: Vec<[f64; 3]> = vertices.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let corners: Vec<[u32; 3]> = triangles.iter().map(|t| t.map(|v| v as u32)).collect();
+    let surface = mesh_features::Surface::new(points, corners).map_err(|e| e.to_string())?;
+    // the cell size at a point: the smallest curvature spacing of the
+    // wall facets around it, the rim spacing on a port rim
+    let facet_size = remesh::curvature_sizes(vertices, triangles, options);
+    let mut size = vec![f64::INFINITY; vertices.len()];
+    let mut on_cap = vec![false; vertices.len()];
+    for (f, t) in triangles.iter().enumerate() {
+        for &v in t {
+            if keep[f] {
+                on_cap[v] = true;
+            } else {
+                size[v] = size[v].min(facet_size[f]);
+            }
+        }
+    }
+    for (v, h) in size.iter_mut().enumerate() {
+        if on_cap[v] {
+            *h = h.min(options.rim_size.unwrap_or(options.max_size));
+        }
+        *h = h.clamp(options.min_size, options.max_size);
+    }
+    let patch: Vec<i32> = group.iter().map(|&g| g as i32).collect();
+    let detection = mesh_features::detect(
+        &surface,
+        &mesh_features::DetectOptions::default(),
+        Some(&patch),
+    );
+    let cells = CellSize::AtPoints(&size);
+    let proposal = mesh_features::propose(
+        &surface,
+        &detection,
+        cells,
+        None,
+        &mesh_features::ProposeOptions::default(),
+    );
+    let small = mesh_features::small_features(
+        &surface,
+        &proposal,
+        cells,
+        &mesh_features::SmallOptions {
+            gap_cells: GAP_CELLS,
+            min_size: gap_min_size,
+            ..Default::default()
+        },
+    );
+    let mut edges = Vec::new();
+    let mut kept = 0;
+    let mut reasons: std::collections::BTreeMap<&str, (usize, f64)> = Default::default();
+    for (line, mark) in proposal.lines.iter().zip(&proposal.marks) {
+        if mark.class == Class::Keep {
+            kept += 1;
+            edges.extend(
+                line.points
+                    .windows(2)
+                    .map(|w| (w[0] as usize, w[1] as usize)),
+            );
+        } else {
+            let entry = reasons.entry(mark.reason.text()).or_default();
+            entry.0 += 1;
+            entry.1 += line.length;
+        }
+    }
+    let name = |k: Kind| match k {
+        Kind::ShortLine => "short line",
+        Kind::LooseSharpLine => "sharp line with a loose end",
+        Kind::NarrowFace => "narrow face",
+        Kind::ThinGap => "thin gap",
+        Kind::ThinWall => "thin wall",
+    };
+    let stops: Vec<(usize, &mesh_features::SmallFeature)> = small
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.kind == Kind::ThinGap && f.action == Action::Stop)
+        .collect();
+    if let Some((number, first)) = stops.first() {
+        let place = |f: &mesh_features::SmallFeature| {
+            format!(
+                "({:.4}, {:.4}, {:.4})",
+                f.location[0], f.location[1], f.location[2]
+            )
+        };
+        let thinnest = stops
+            .iter()
+            .map(|(_, f)| f.size)
+            .fold(f64::INFINITY, f64::min);
+        let others: Vec<String> = stops
+            .iter()
+            .skip(1)
+            .take(5)
+            .map(|(i, f)| format!("{i}: {:.4} at {}", f.size, place(f)))
+            .collect();
+        return Err(format!(
+            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({gap_min_size}){}. Allow cells of {:.3} there (advanced.thickness.min_size) or close the gap in the geometry",
+            first.size,
+            place(first),
+            if others.is_empty() {
+                String::new()
+            } else {
+                format!("; {} gaps in all, also {}", stops.len(), others.join(", "))
+            },
+            0.999 * thinnest / GAP_CELLS,
+        ));
+    }
+    let report = json!({
+        "candidate_lines": detection.lines.len(),
+        "kept_lines": kept,
+        "kept_edges": edges.len(),
+        "relaxed_lines": reasons
+            .iter()
+            .map(|(reason, (count, length))| json!({"reason": reason, "lines": count, "length": length}))
+            .collect::<Vec<_>>(),
+        "small_features": small
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let mut entry = json!({
+                    "number": i,
+                    "kind": name(f.kind),
+                    "size": f.size,
+                    "cell": f.cell,
+                    "location": f.location,
+                });
+                entry["action"] = match f.action {
+                    Action::Relax => json!("relax"),
+                    Action::Resolve { size } => json!({"resolve": size}),
+                    Action::Stop => json!("stop"),
+                };
+                entry
+            })
+            .collect::<Vec<_>>(),
+    });
+    Ok(KeptLines { edges, report })
 }
 
 fn default_feature_angle() -> f64 {
@@ -888,6 +1054,14 @@ pub fn generate_with(
             if !max.is_finite() || max <= 0.0 {
                 return Err(invalid("invalid wall deviation limit"));
             }
+            // FE-03: the wall goes over relaxed lines and cuts their
+            // corners by up to half an edge, so with feature_lines the
+            // limit is half the largest wall spacing
+            let max = if spec.build.feature_lines {
+                max.max(0.5 * spec.build.max_size)
+            } else {
+                max
+            };
             if deviation[0].max(deviation[1]) > max {
                 return Err(validated(format!(
                     "scaffold wall deviates from the STL by {:.4} (limit {max})",
@@ -982,16 +1156,28 @@ pub fn generate_with(
             )));
         }
         for tag in 1..duct::WALL {
-            let Some((f, _)) = surface
+            // the opening's mean plane: the plane it was laid flat on
+            // when the STL has it a hair out of plane (`flatten_caps`)
+            let mut normal = mesh_core::geometry::Vec3::ZERO;
+            let mut origin = mesh_core::geometry::Vec3::ZERO;
+            let mut area = 0.0;
+            for (f, _) in surface
                 .facets()
                 .iter()
                 .zip(&patches)
-                .find(|(_, p)| **p == tag)
-            else {
+                .filter(|(_, p)| **p == tag)
+            {
+                let [a, b, c] = f.triangle.vertices.map(|v| surface.vertices()[v]);
+                let n = (b - a).cross(c - a);
+                normal = normal + n;
+                origin = origin + (a + b + c) * (n.length() / 3.0);
+                area += n.length();
+            }
+            if area <= 0.0 || normal.length() <= 0.0 {
                 continue; // no cap: the opening is flush and layered
-            };
-            let origin = surface.vertices()[f.triangle.vertices[0]];
-            let normal = f.plane.normal();
+            }
+            let normal = normal / normal.length();
+            let origin = origin / area;
             let id = tag.to_string();
             for face in shell
                 .facets()
@@ -1830,6 +2016,7 @@ pub fn setup(
                 rate: 0.4,
                 rim_size: Some(round(h / 29.4)),
                 feature_angle: default_feature_angle(),
+                feature_lines: false,
                 iterations: default_remesh_iterations(),
                 thickness: Some(ThicknessBuild {
                     across: 1.0,
@@ -2247,6 +2434,10 @@ fn load_scaffold(
         .map(|f| f.triangle.vertices)
         .collect();
     let keep: Vec<bool> = patches.iter().map(|&p| duct::is_cap(p)).collect();
+    // an opening a hair out of its plane (single-precision STL export) is
+    // laid flat, so the layers can treat it as the plane it stands for
+    let flat = flatten_caps(surface.vertices(), &triangles, patches);
+    let stl_v = flat.as_deref().unwrap_or(surface.vertices());
     // planar port caps meshed in their own plane at the rim size, so
     // a cap of a few large STL triangles does not force wall slivers
     let capped = match b.rim_size {
@@ -2257,7 +2448,7 @@ fn load_scaffold(
                     .map_or(b.max_size, |f| f.size(x).min(b.max_size))
             };
             let m = mesh_algorithms::cap_mesh::mesh_caps(
-                surface.vertices(),
+                stl_v,
                 &triangles,
                 &keep,
                 patches,
@@ -2290,12 +2481,7 @@ fn load_scaffold(
             m.keep.as_slice(),
             m.group.as_slice(),
         ),
-        None => (
-            surface.vertices(),
-            triangles.as_slice(),
-            keep.as_slice(),
-            patches,
-        ),
+        None => (stl_v, triangles.as_slice(), keep.as_slice(), patches),
     };
     // the line where each shell meets the wall, cut into the STL so
     // the remeshed wall has edges along it (SHL-01)
@@ -2331,28 +2517,51 @@ fn load_scaffold(
     // tolerance; the volume mesh's own check stays the judge
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
+    let options = |tolerance: f64| remesh::RemeshOptions {
+        tolerance,
+        min_size: b.min_size,
+        max_size: b.max_size,
+        rate: b.rate,
+        feature_angle: b.feature_angle.to_radians(),
+        iterations: b.iterations,
+        rim_size: b.rim_size,
+        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
+            // FE-06: a gap is resolved with at least 3 cells across
+            across: if b.feature_lines {
+                t.across.max(GAP_CELLS)
+            } else {
+                t.across
+            },
+            min_size: t.min_size,
+            wedge_angle: t.wedge_angle.to_radians(),
+        }),
+    };
+    // FE-03: only the lines proposed to keep are feature lines
+    let kept_lines = if b.feature_lines {
+        Some(
+            feature_lines(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                &options(tolerance),
+                b.thickness.map_or(b.min_size, |t| t.min_size),
+            )
+            .map_err(validated)?,
+        )
+    } else {
+        None
+    };
     let wall = loop {
-        let wall = remesh::remesh_lines(
+        let wall = remesh::remesh_features(
             source_v,
             source_t,
             source_keep,
             source_group,
-            remesh::RemeshOptions {
-                tolerance,
-                min_size: b.min_size,
-                max_size: b.max_size,
-                rate: b.rate,
-                feature_angle: b.feature_angle.to_radians(),
-                iterations: b.iterations,
-                rim_size: b.rim_size,
-                thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-                    across: t.across,
-                    min_size: t.min_size,
-                    wedge_angle: t.wedge_angle.to_radians(),
-                }),
-            },
+            options(tolerance),
             field.as_ref(),
             lines,
+            kept_lines.as_ref().map(|k| k.edges.as_slice()),
         )
         .map_err(validated)?;
         let miss = wall_miss(
@@ -2590,6 +2799,9 @@ fn load_scaffold(
             "remesh_seconds": remesh_seconds,
             "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
     });
+    if let Some(k) = &kept_lines {
+        report["feature_lines"] = k.report.clone();
+    }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({
             "set": b.tolerance,
@@ -2679,6 +2891,65 @@ fn split_wall_edges(
         }
     }
     Ok(())
+}
+
+/// Largest distance from its plane, relative to its size, up to which an
+/// opening is laid flat instead of refused.
+const CAP_FLATTEN: f64 = 1e-4;
+
+/// The vertices with every opening that is a hair out of plane (more than
+/// the layers accept, less than [`CAP_FLATTEN`] of its size) projected onto
+/// its mean plane; `None` when no opening needs it.
+fn flatten_caps(
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    patches: &[usize],
+) -> Option<Vec<mesh_core::geometry::Vec3>> {
+    use mesh_core::geometry::Vec3;
+    let mut caps: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for (t, &p) in patches.iter().enumerate() {
+        if duct::is_cap(p) {
+            caps.entry(p).or_default().push(t);
+        }
+    }
+    let mut out: Option<Vec<Vec3>> = None;
+    for facets in caps.values() {
+        let mut normal = Vec3::ZERO;
+        let mut centre = Vec3::ZERO;
+        let mut area = 0.0;
+        for &t in facets {
+            let [a, b, c] = triangles[t].map(|v| vertices[v]);
+            let n = (b - a).cross(c - a);
+            normal = normal + n;
+            centre = centre + (a + b + c) * (n.length() / 3.0);
+            area += n.length();
+        }
+        if area <= 0.0 || normal.length() <= 0.0 {
+            continue;
+        }
+        let normal = normal / normal.length();
+        let centre = centre / area;
+        let mut off: f64 = 0.0;
+        let mut size: f64 = 0.0;
+        for &t in facets {
+            for v in triangles[t] {
+                let r = vertices[v] - centre;
+                off = off.max(r.dot(normal).abs());
+                size = size.max(r.length());
+            }
+        }
+        if off == 0.0 || off > CAP_FLATTEN * size {
+            continue;
+        }
+        let moved = out.get_or_insert_with(|| vertices.to_vec());
+        for &t in facets {
+            for v in triangles[t] {
+                let r = vertices[v] - centre;
+                moved[v] = vertices[v] - normal * r.dot(normal);
+            }
+        }
+    }
+    out
 }
 
 /// The size field of a built scaffold: the grading's datum objects and

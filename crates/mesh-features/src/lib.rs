@@ -33,4 +33,4 @@ pub use propose::{
     propose,
 };
 pub use small::{Action, Kind, SmallFeature, SmallOptions, small_features};
-pub use surface::{Edge, Error, NONE, Point, Surface};
+pub use surface::{CellSize, Edge, Error, NONE, Point, Surface};

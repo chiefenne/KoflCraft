@@ -343,6 +343,7 @@ version = "0.6.0"
 dependencies = [
  "mesh-algorithms",
  "mesh-core",
+ "mesh-features",
  "mesh-geometry",
  "mesh-io",
  "mesh-quality",

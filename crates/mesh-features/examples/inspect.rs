@@ -10,8 +10,8 @@
 //! `reason`: the code of `Reason`) for a look in MurmelCraft or ParaView.
 
 use mesh_features::{
-    Action, Class, DetectOptions, Kind, ProposeOptions, SmallOptions, Surface, detect, propose,
-    small_features,
+    Action, CellSize, Class, DetectOptions, Kind, ProposeOptions, SmallOptions, Surface, detect,
+    propose, small_features,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -96,19 +96,13 @@ fn main() -> Result<(), String> {
     let clock = std::time::Instant::now();
     let surface = Surface::new(points, triangles).map_err(|e| e.to_string())?;
     let detection = detect(&surface, &DetectOptions::default(), None);
-    let size = |_: [f64; 3]| cell;
-    let proposal = propose(
-        &surface,
-        &detection,
-        &size,
-        None,
-        &ProposeOptions::default(),
-    );
+    let size = CellSize::Uniform(cell);
+    let proposal = propose(&surface, &detection, size, None, &ProposeOptions::default());
     let t_lines = clock.elapsed();
     let small = small_features(
         &surface,
         &proposal,
-        &size,
+        size,
         &SmallOptions {
             min_size,
             ..SmallOptions::default()

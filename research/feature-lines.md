@@ -42,11 +42,12 @@ With 3 mm cells and a smallest cell of 0.5 mm: 220 candidate lines, 0.02 s; smal
 
 Kept: the rims of the plenum, the piston end and the cylinder top, the four valve circles, the stem and port intersections. Small features: 15 narrow faces, 5 short lines, 16 thin gaps of which 4 stop a run (the two stem guides at 0.55 mm, the two valve seats at 1.45 mm), 7 thin walls. Two sharp lines (87 mm at 83° and two of 33 mm at 70°) are relaxed because both ends are in the open. They stay relaxed and are listed as small features of the kind "sharp line with a loose end" (maintainer's card of 2026-12-10), so a person can keep them by hand.
 
-Whether `kofl mesh` meshes the case with these lines is not shown yet: the mesher does not read them (next step).
+With `advanced.feature_lines` (and `advanced.thickness` with `across` 3, `min_size` 0.18, so the four gaps are resolved) `kofl mesh` meshes the case: 293,830 polyhedra in 9 minutes (wall remesh 140 s, scaffold 165 s in all, cells, layers and checks 370 s), every cell passes the solver rules. Not good yet: the largest non-orthogonality is 89.99 degrees, the lowest core sphericity 0.005, the layers are squeezed at about half of the wall points (thinnest first layer 0.005), and the wall cuts relaxed sharp lines by up to 0.83 mm. Four things were needed beyond the lines themselves: the chord tolerance is relaxed to half a local edge beside a relaxed sharp line (the deviation pass split facets there down to 0.007 mm before); a wall point with more than three wall sectors gets the least-squares layer direction, one whose mitered direction hardly leaves a facet the centre of the cone of its facet normals; openings a hair out of plane (0.0005 and 0.0006 mm here) are laid flat; the last opening check compares against the opening's mean plane. `patch.detect_ports` took only part of the plenum opening for the same out-of-plane reason; the patch map was completed by hand.
 
 ## Open
 
-- Surface file 1.1 and the tools (FE-07, FE-09); the use in the wall remesh (keep lines as `remesh_lines`, no angle test).
+- Surface file 1.1 and the tools (FE-07, FE-09); marks by hand in `kofl mesh`.
+- `kofl mesh` with the lines: mesh quality at the valves, the wall remesh time (twice as long with the search for relaxed lines), `patch.detect_ports` on openings a hair out of plane, whether the setting becomes the default.
 - Small holes and bosses; local sizes (the crate takes a size function, the first runs used a uniform size).
 - Threads for surfaces of millions of triangles (FE-15).
 - One edge model with the block mesher's rules of PR #155 (FE-04).

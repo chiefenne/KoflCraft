@@ -17,7 +17,7 @@
 
 use crate::bvh::Bvh;
 use crate::propose::{Proposal, Reason};
-use crate::surface::{NONE, Point, Surface, add, dot, scale};
+use crate::surface::{CellSize, NONE, Point, Surface, add, dot, scale};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +94,7 @@ impl Default for SmallOptions {
 pub fn small_features(
     surface: &Surface,
     proposal: &Proposal,
-    size: &dyn Fn(Point) -> f64,
+    size: CellSize<'_>,
     options: &SmallOptions,
 ) -> Vec<SmallFeature> {
     let mut out = Vec::new();
@@ -162,7 +162,7 @@ pub fn small_features(
                 continue;
             }
             let c = surface.centroid(t);
-            let h = size(c);
+            let h = size.at_triangle(surface.triangles[t]);
             let direction = scale(surface.normals[t], side * outward);
             let reach = options.gap_cells * h;
             if let Some((d, hit)) = bvh.nearest(surface, c, direction, reach, t as u32)

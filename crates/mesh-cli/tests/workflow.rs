@@ -1299,6 +1299,56 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
 }
 
+/// Keep rule (FE-03, FE-06). Invariant: with `advanced.feature_lines` the
+/// wall remesh takes its feature lines from the keep or relax proposal:
+/// the T-junction half model keeps all 12 of its lines (rims, the junction
+/// curve, the borders on the symmetry plane; none relaxed), every patch
+/// keeps its area as without the setting, the pipes narrower than three
+/// cells are listed as a small feature with the size that resolves them,
+/// and the resolved settings carry the key so a rerun does the same.
+/// Breaks when the proposal's lines do not reach the remesh (areas drift
+/// or lines are missing from the report) or the setting is dropped on the
+/// way. About 20 seconds.
+#[test]
+fn tjunction_meshes_with_the_kept_feature_lines() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    std::fs::write(
+        work.path().join("lines.json"),
+        r#"{"advanced": {"feature_lines": true}}"#,
+    )
+    .unwrap();
+    let out = work.run(&[
+        "mesh",
+        "tjunction.vtkhdf",
+        "mesh",
+        "--settings",
+        "lines.json",
+    ]);
+    let settings = read_json(&work.path().join("mesh/settings.json"));
+    assert_eq!(settings["advanced"]["feature_lines"], true);
+    let report = out["report"].clone();
+    for p in report["patches"].as_array().unwrap() {
+        let (area, stl) = (p["area"].as_f64().unwrap(), p["stl_area"].as_f64().unwrap());
+        let limit = match p["name"].as_str() {
+            Some("walls") => 2e-3,
+            Some("symmetry") => 1e-9,
+            _ => 1e-4,
+        };
+        assert!((area / stl - 1.).abs() < limit, "{p}");
+    }
+    let lines = &report["scaffold"]["build"]["feature_lines"];
+    assert_eq!(lines["candidate_lines"], 12, "{lines}");
+    assert_eq!(lines["kept_lines"], 12, "{lines}");
+    assert_eq!(lines["relaxed_lines"], serde_json::json!([]), "{lines}");
+    let small = lines["small_features"].as_array().unwrap();
+    assert!(!small.is_empty(), "{lines}");
+    for s in small {
+        assert_eq!(s["kind"], "thin gap", "{s}");
+        assert!(s["action"]["resolve"].as_f64().unwrap() > 0.0, "{s}");
+    }
+    assert!(report["core_sphericity"]["minimum"].as_f64().unwrap() > 0.05);
+}
+
 /// Keep rule (SW-18). Invariant: the T-junction half model, read straight
 /// from the surface file MurmelCraft wrote, meshes with two inlets, an
 /// outlet and a symmetry plane: every patch keeps its name and role, takes

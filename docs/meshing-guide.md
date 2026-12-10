@@ -85,7 +85,12 @@ written out: edit it and run again with `--settings`). `--paraview` and
 ### Polyhedral mesher ([reference](nonconvex-duct.md))
 
 1. **Wall remesh**: the STL wall is remeshed to a chord tolerance; sharp
-   edges stay as feature lines.
+   edges stay as feature lines. With `advanced.feature_lines` only the
+   lines proposed to keep stay (sharp, long and connected), the rest is
+   meshed over, and thin gaps get three cells across or stop the run by
+   name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   Use it when a surface with facet noise, narrow rings or chamfers stops
+   in the wall recovery.
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
    recovered, refined toward the interior at the grading rate.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi

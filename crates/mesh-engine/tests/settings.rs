@@ -55,6 +55,7 @@ fn written_settings_resolve_to_the_same_partition() {
         "shells": [{"name": "plate", "polygon": [[0.2, 0.0, 0.0], [0.2, 1.0, 0.0], [0.2, 1.0, 1.0], [0.2, 0.0, 1.0]]}],
         "output": {"handoff": "vtu", "gmsh": true},
         "advanced": {"rate": 0.3, "feature_angle": 40.0, "lloyd_iterations": 5,
+                     "feature_lines": true,
                      "hex_core": {"size_factor": 1.5}}
     }));
     let resolved = settings::resolve(STL, &patches(), &full).unwrap();
@@ -69,6 +70,11 @@ fn written_settings_resolve_to_the_same_partition() {
     assert_eq!(build["min_size"], 0.02);
     assert_eq!(build["max_size"], 0.2);
     assert_eq!(build["rate"], 0.3);
+    assert_eq!(build["feature_lines"], true);
+    assert_eq!(
+        serde_json::to_value(&resolved.settings).unwrap()["advanced"]["feature_lines"],
+        true
+    );
     assert_eq!(build["grading"]["sources"][0]["name"], "bend");
     assert_eq!(p["volume_scaffold"]["core"], "hex_core");
     assert_eq!(p["layers"], 4);

@@ -256,6 +256,11 @@ pub struct AdvancedSettings {
     /// Edges sharper than this (degrees) are kept as feature lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature_angle: Option<f64>,
+    /// The wall follows only the feature lines proposed to keep (FE-03)
+    /// instead of every edge sharper than `feature_angle`; gaps get at
+    /// least 3 cells across or stop the build (FE-06). Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_lines: Option<bool>,
     /// Wall remesh iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iterations: Option<usize>,
@@ -516,6 +521,9 @@ fn resolve_surface(
     }
     if let Some(v) = a.feature_angle {
         build.feature_angle = v;
+    }
+    if let Some(v) = a.feature_lines {
+        build.feature_lines = v;
     }
     if let Some(v) = a.iterations {
         build.iterations = v;
@@ -835,6 +843,7 @@ fn written_out(
             rate: Some(b.rate),
             rim_size: b.rim_size,
             feature_angle: Some(b.feature_angle),
+            feature_lines: b.feature_lines.then_some(true),
             iterations: Some(b.iterations),
             thickness: b.thickness,
             max_relative_geometry_error: Some(scaffold.max_relative_geometry_error),

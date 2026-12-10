@@ -118,6 +118,7 @@ pub(super) fn advance(
             // Miter sharp features by satisfying a unit normal displacement for
             // each distinct wall sector. Orthogonalization keeps prior constraints.
             let mut basis = Vec::<Vec3>::new();
+            let mut fits = true;
             for group in groups {
                 let normal = *group / group.length();
                 let tangent = basis.iter().fold(normal, |v, &axis| v - axis * v.dot(axis));
@@ -126,11 +127,23 @@ pub(super) fn advance(
                     direction[i] = direction[i] + tangent * (residual / tangent.dot(tangent));
                     basis.push(tangent / tangent.length());
                 } else if residual.abs() > 1e-3 {
-                    let x = original[i];
-                    return Err(format!(
-                        "incompatible sharp wall normals at vertex {i} ({:.6}, {:.6}, {:.6}): more wall directions meet there than layers can follow; a finer size on the curved wall there helps",
-                        x.x, x.y, x.z
-                    ));
+                    fits = false;
+                    break;
+                }
+            }
+            if !fits {
+                // more wall sectors than an exact miter can serve (a wall
+                // vertex on relaxed creases): the direction that serves all
+                // sectors best, accepted while every sector still sees it
+                match best_direction(groups) {
+                    Some(d) => direction[i] = d,
+                    None => {
+                        let x = original[i];
+                        return Err(format!(
+                            "incompatible sharp wall normals at vertex {i} ({:.6}, {:.6}, {:.6}): more wall directions meet there than layers can follow; a finer size on the curved wall there helps",
+                            x.x, x.y, x.z
+                        ));
+                    }
                 }
             }
         }
@@ -184,7 +197,14 @@ pub(super) fn advance(
                 for &v in &f.triangle.vertices {
                     let r = original[v] - center;
                     if r.dot(normal).abs() > port_tol {
-                        return Err("off-plane port vertex".into());
+                        return Err(format!(
+                            "off-plane port vertex: opening {id} has a point at ({:.6}, {:.6}, {:.6}) that lies {:.3e} off its plane (allowed {:.3e})",
+                            original[v].x,
+                            original[v].y,
+                            original[v].z,
+                            r.dot(normal).abs(),
+                            port_tol
+                        ));
                     }
                     // A single in-plane similarity preserves every original cap triangle.
                     direction[v] = (normal * r.dot(normal) - r) / radius;
@@ -226,11 +246,51 @@ pub(super) fn advance(
                 projection[c] = projection[c].min(-direction[v].dot(f.plane.normal()));
             }
         }
+        // a direction that hardly advances along one of its facets (a wall
+        // vertex on relaxed creases or facet noise) is replaced by the one
+        // all its facets see best
+        let poor: BTreeSet<usize> = (0..original.len())
+            .filter(|&i| on_wall[i] && !port_vertex[i] && !slip_rim[i])
+            .map(canon)
+            .filter(|&c| !port_vertex[c] && !slip_rim[c] && projection[c] < POOR_ADVANCE)
+            .collect();
+        if !poor.is_empty() {
+            let mut facing: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
+            for (f, &patch) in surface.facets().iter().zip(patches) {
+                if !is_wall(patch) {
+                    continue;
+                }
+                for &v in &f.triangle.vertices {
+                    if poor.contains(&canon(v)) {
+                        facing
+                            .entry(canon(v))
+                            .or_default()
+                            .push(f.plane.normal() * -1.0);
+                    }
+                }
+            }
+            for (c, inward) in &facing {
+                let (d, advance) = most_normal(inward);
+                if advance > projection[*c].max(1e-10) {
+                    direction[*c] = d;
+                    projection[*c] = advance;
+                }
+            }
+            for v in 0..original.len() {
+                if poor.contains(&canon(v)) {
+                    direction[v] = direction[canon(v)];
+                }
+            }
+        }
         for i in 0..original.len() {
             if on_wall[i] {
                 let projection = projection[canon(i)];
                 if projection <= 1e-10 || !projection.is_finite() {
-                    return Err(format!("no common inward wall direction at vertex {i}"));
+                    let x = original[i];
+                    return Err(format!(
+                        "no common inward wall direction at vertex {i} ({:.6}, {:.6}, {:.6}): the wall folds back on itself there, so no layer direction leaves all its facets",
+                        x.x, x.y, x.z
+                    ));
                 }
                 if !port_vertex[i] {
                     direction[i] = direction[i] / projection;
@@ -1054,4 +1114,156 @@ fn loop_vertices(edges: &[Edge]) -> Result<Vec<usize>, String> {
         return Err("a rim must be one simple loop".into());
     }
     Ok(ids)
+}
+
+/// Layer direction at a wall vertex where more wall sectors meet than an
+/// exact miter can serve: the least-squares direction with unit advance
+/// along every sector normal, pulled lightly to the mean normal. `None`
+/// when a sector would see less than `MIN_ADVANCE` of the step.
+fn best_direction(groups: &[Vec3]) -> Option<Vec3> {
+    const MIN_ADVANCE: f64 = 0.35;
+    const PULL: f64 = 1e-3;
+    let normals: Vec<Vec3> = groups.iter().map(|g| *g / g.length()).collect();
+    let mean = normals.iter().fold(Vec3::ZERO, |a, &n| a + n);
+    if mean.length() < 1e-9 {
+        return None;
+    }
+    let mean = mean / mean.length();
+    let mut m = [[0.0f64; 3]; 3];
+    let mut rhs = [PULL * mean.x, PULL * mean.y, PULL * mean.z];
+    for n in &normals {
+        let c = [n.x, n.y, n.z];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (k, value) in row.iter_mut().enumerate() {
+                *value += c[r] * c[k];
+            }
+            rhs[r] += c[r];
+        }
+    }
+    for (r, row) in m.iter_mut().enumerate() {
+        row[r] += PULL;
+    }
+    let det = |a: &[[f64; 3]; 3]| {
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let d = det(&m);
+    if d.abs() < 1e-300 {
+        return None;
+    }
+    let mut x = [0.0f64; 3];
+    for (k, value) in x.iter_mut().enumerate() {
+        let mut a = m;
+        for r in 0..3 {
+            a[r][k] = rhs[r];
+        }
+        *value = det(&a) / d;
+    }
+    let direction = Vec3::new(x[0], x[1], x[2]);
+    let visible = normals.iter().all(|n| direction.dot(*n) >= MIN_ADVANCE);
+    (direction.length().is_finite() && visible).then_some(direction)
+}
+
+/// Least advance along a facet normal below which a wall vertex's layer
+/// direction is replaced by [`most_normal`].
+const POOR_ADVANCE: f64 = 0.3;
+
+/// The unit direction with the largest least advance along the given unit
+/// normals (the centre of their smallest enclosing cone), found by walking
+/// toward the worst-served normal with a shrinking step, and that advance.
+fn most_normal(normals: &[Vec3]) -> (Vec3, f64) {
+    let least = |d: Vec3| {
+        normals
+            .iter()
+            .map(|n| d.dot(*n))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let sum = normals.iter().fold(Vec3::ZERO, |a, &n| a + n);
+    let mut d = if sum.length() > 1e-12 {
+        sum / sum.length()
+    } else {
+        normals.first().copied().unwrap_or(Vec3::ZERO)
+    };
+    let mut best = (d, least(d));
+    let mut step = 0.5;
+    for _ in 0..200 {
+        let mut worst = d;
+        let mut advance = f64::INFINITY;
+        for n in normals {
+            if d.dot(*n) < advance {
+                advance = d.dot(*n);
+                worst = *n;
+            }
+        }
+        let next = d + worst * step;
+        if next.length() < 1e-12 {
+            break;
+        }
+        d = next / next.length();
+        let a = least(d);
+        if a > best.1 {
+            best = (d, a);
+        }
+        step *= 0.97;
+    }
+    best
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    fn unit(x: f64, y: f64, z: f64) -> Vec3 {
+        let v = Vec3::new(x, y, z);
+        v / v.length()
+    }
+
+    // Keep rule (FE-03, wall layers over relaxed lines): where four wall
+    // sectors meet (the tip of a shallow four-sided pyramid) no exact
+    // miter exists, and the layer direction is the one all four see alike:
+    // the axis, with the same advance along each. A sector the direction
+    // would leave behind (a wall folded back) is refused, not averaged in.
+    #[test]
+    fn four_sectors_share_the_best_direction_or_are_refused() {
+        let tip = [
+            unit(0.5, 0.0, 1.0),
+            unit(-0.5, 0.0, 1.0),
+            unit(0.0, 0.5, 1.0),
+            unit(0.0, -0.5, 1.0),
+        ];
+        let d = best_direction(&tip).unwrap();
+        assert!(d.x.abs() < 1e-6 && d.y.abs() < 1e-6 && d.z > 1.0);
+        for n in &tip {
+            assert!((d.dot(*n) - 1.0).abs() < 1e-2);
+        }
+        let folded = [
+            unit(1.0, 0.0, 0.2),
+            unit(-1.0, 0.0, 0.2),
+            unit(0.0, 1.0, 0.2),
+            unit(0.0, 0.0, -1.0),
+        ];
+        assert!(best_direction(&folded).is_none());
+    }
+
+    // Keep rule: the fallback direction of a wall vertex is the centre of
+    // the smallest cone around its facet normals. For three normals 60
+    // degrees off an axis plus one heavy cluster near one of them, the
+    // mean leans to the cluster; the most normal direction stays on the
+    // axis with advance cos 60 for all.
+    #[test]
+    fn most_normal_is_the_centre_of_the_cone_not_the_mean() {
+        let ring = |k: f64| {
+            let a = std::f64::consts::TAU * k / 3.0;
+            let s = 60f64.to_radians().sin();
+            Vec3::new(s * a.cos(), s * a.sin(), 0.5)
+        };
+        let mut normals = vec![ring(0.0), ring(1.0), ring(2.0)];
+        for _ in 0..20 {
+            normals.push(ring(0.0));
+        }
+        let (d, advance) = most_normal(&normals);
+        assert!((advance - 0.5).abs() < 2e-3, "{advance}");
+        assert!(d.z > 0.999, "{d:?}");
+    }
 }

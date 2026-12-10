@@ -25,7 +25,7 @@
 //! (the width of a long strip).
 
 use crate::detect::{Detection, EDGE_FIXED, EDGE_NONE, End, Line, chains, edge_lines};
-use crate::surface::{NONE, Point, Surface};
+use crate::surface::{CellSize, NONE, Point, Surface};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -218,13 +218,13 @@ fn sides(surface: &Surface, line: &Line, faces: &Faces) -> Vec<u32> {
 }
 
 /// Proposes keep or relax for every line. `size` is the cell size the
-/// mesh will have at a point of the surface. `by_hand` gives the class a
+/// mesh will have on the surface. `by_hand` gives the class a
 /// person set on an edge of the surface ([`hand_marks`]); those edges
 /// are never changed.
 pub fn propose(
     surface: &Surface,
     detection: &Detection,
-    size: &dyn Fn(Point) -> f64,
+    size: CellSize<'_>,
     by_hand: Option<&[Class]>,
     options: &ProposeOptions,
 ) -> Proposal {
@@ -265,7 +265,7 @@ pub fn propose(
     let cell_of = |l: &Line| {
         l.points
             .iter()
-            .map(|&p| size(surface.points[p as usize]))
+            .map(|&p| size.at(p))
             .fold(f64::INFINITY, f64::min)
     };
     let is_fixed = |l: &Line| {

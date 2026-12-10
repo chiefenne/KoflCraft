@@ -219,3 +219,27 @@ impl Surface {
             .sum()
     }
 }
+
+/// The cell size the mesh will have on the surface: one size everywhere,
+/// or one per point of the surface.
+#[derive(Clone, Copy, Debug)]
+pub enum CellSize<'a> {
+    Uniform(f64),
+    AtPoints(&'a [f64]),
+}
+
+impl CellSize<'_> {
+    /// The size at a point of the surface (infinite for a point the
+    /// list does not have).
+    pub fn at(&self, point: u32) -> f64 {
+        match self {
+            Self::Uniform(h) => *h,
+            Self::AtPoints(h) => h.get(point as usize).copied().unwrap_or(f64::INFINITY),
+        }
+    }
+
+    /// The size at a triangle: the mean of its corners.
+    pub fn at_triangle(&self, triangle: [u32; 3]) -> f64 {
+        triangle.iter().map(|&p| self.at(p)).sum::<f64>() / 3.0
+    }
+}

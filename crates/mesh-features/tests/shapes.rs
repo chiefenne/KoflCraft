@@ -6,8 +6,8 @@
 //! edges of a known shape are edges), not a tuned number.
 
 use mesh_features::{
-    Action, Class, DetectOptions, End, Kind, Point, ProposeOptions, Reason, SmallOptions, Surface,
-    detect, hand_marks, propose, small_features,
+    Action, CellSize, Class, DetectOptions, End, Kind, Point, ProposeOptions, Reason, SmallOptions,
+    Surface, detect, hand_marks, propose, small_features,
 };
 use std::collections::HashMap;
 
@@ -106,12 +106,12 @@ fn steps(
     Vec<mesh_features::SmallFeature>,
 ) {
     let detection = detect(surface, &DetectOptions::default(), None);
-    let size = move |_: Point| cell;
-    let proposal = propose(surface, &detection, &size, None, &ProposeOptions::default());
+    let size = CellSize::Uniform(cell);
+    let proposal = propose(surface, &detection, size, None, &ProposeOptions::default());
     let small = small_features(
         surface,
         &proposal,
-        &size,
+        size,
         &SmallOptions {
             min_size,
             ..SmallOptions::default()
@@ -367,7 +367,7 @@ fn hand_marks_win_and_survive_another_detection() {
     let mut b = Build::default();
     b.prism(3.0, 20.0, 8, 8);
     let surface = b.surface();
-    let size = |_: Point| 2.5;
+    let size = CellSize::Uniform(2.5);
     let first = detect(&surface, &DetectOptions::default(), None);
     // keep one facet line by hand, relax one rim by hand
     let facet = first
@@ -403,7 +403,7 @@ fn hand_marks_win_and_survive_another_detection() {
         let proposal = propose(
             &surface,
             &detection,
-            &size,
+            size,
             Some(&marks),
             &ProposeOptions::default(),
         );
@@ -498,7 +498,7 @@ fn broken_surfaces_are_refused() {
     let proposal = propose(
         &open,
         &detection,
-        &|_| 10.0,
+        CellSize::Uniform(10.0),
         None,
         &ProposeOptions::default(),
     );
