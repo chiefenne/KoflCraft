@@ -209,13 +209,13 @@ the Mac Apple's Command Line Tools).
 
 1. Download Kraxn with the links above (they work from release 0.4.0 on), or from the
    [latest release](https://github.com/chiefenne/KoflCraft/releases/latest),
-   where the files carry the version (`kraxn-<v>-…`):
+   with one file per system:
 
    | System | File |
    |---|---|
-   | macOS 11 or newer, Apple silicon and Intel | `kraxn-<v>-macos-universal.dmg` |
-   | Windows 10 or 11, x86-64 | `kraxn-<v>-windows-x86_64.exe` |
-   | Linux x86-64 or 64-bit ARM (glibc 2.28 or newer) | `kraxn-<v>-linux-x86_64.tar.gz` or `kraxn-<v>-linux-aarch64.tar.gz` |
+   | macOS 11 or newer, Apple silicon and Intel | `kraxn-macos-universal.dmg` |
+   | Windows 10 or 11, x86-64 | `kraxn-windows-x86_64.exe` |
+   | Linux x86-64 or 64-bit ARM (glibc 2.28 or newer) | `kraxn-linux-x86_64.tar.gz` or `kraxn-linux-aarch64.tar.gz` |
 
 2. Start it:
    - **macOS:** open the `.dmg` and drag Kraxn into Applications, then

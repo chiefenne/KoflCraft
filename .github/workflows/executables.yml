@@ -11,9 +11,10 @@ name: Executables
 # The programs are kofl (the command line; `kofl mcp` is the MCP server) and mesh-mcp (the MCP server on its own).
 #
 # Beside them Kraxn, the installer of MurmelCraft, KoflCraft and
-# FoehnCraft (it lives in the MurmelCraft repository): the kraxn-* files
-# of MurmelCraft's latest release are attached here too, so each release
-# carries the installer.
+# FoehnCraft (it lives in the MurmelCraft repository): the four kraxn-<system>
+# files of MurmelCraft's latest release (kraxn-macos-universal.dmg,
+# kraxn-linux-<arch>.tar.gz, kraxn-windows-x86_64.exe, no version in the
+# name) are attached here too, so each release carries the installer once.
 #
 # Started by the Release workflow right after it creates a release, or by
 # hand for a release that exists already (Actions > Executables > Run
@@ -263,7 +264,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --repo chiefenne/MurmelCraft --pattern 'kraxn-*' --dir dist \
+          gh release download --repo chiefenne/MurmelCraft --pattern 'kraxn-macos-*' --pattern 'kraxn-linux-*' --pattern 'kraxn-windows-*' --dir dist \
             || echo "::warning::MurmelCraft's latest release has no Kraxn files yet"
           ls -l dist
       - name: Checksums
