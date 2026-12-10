@@ -1,0 +1,1 @@
+- **Kraxn files once, without the version in the name.** The release attaches Kraxn as `kraxn-macos-universal.dmg`, `kraxn-windows-x86_64.exe`, `kraxn-linux-x86_64.tar.gz` and `kraxn-linux-aarch64.tar.gz` only, no longer also as identical `kraxn-<v>-…` copies. The download links (`releases/latest/download/…`) stay the same.
