@@ -970,7 +970,13 @@ mod tests {
             let again = tessellate(&b, &[], &opts);
             assert_eq!(again.triangles, first.triangles);
             assert_eq!(again.face_of, first.face_of);
-            assert!(again.points.iter().zip(&first.points).all(|(a, b)| a.x == b.x && a.y == b.y && a.z == b.z));
+            assert!(
+                again
+                    .points
+                    .iter()
+                    .zip(&first.points)
+                    .all(|(a, b)| a.x == b.x && a.y == b.y && a.z == b.z)
+            );
         }
     }
 

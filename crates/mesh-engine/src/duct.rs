@@ -930,6 +930,8 @@ pub fn generate_with(
         stage = Instant::now();
     };
     let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
+    // STP-05: a STEP file's wall is remeshed onto its exact faces
+    let step = crate::step_input::read(data)?;
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1147,9 +1149,13 @@ pub fn generate_with(
             shell_configs,
             zone_input,
             stored_marks.as_ref(),
+            step.as_ref(),
         )?;
         lap("scaffold");
-        let deviation = wall_deviation(&surface, &patches, &input);
+        let deviation = match &step {
+            Some(x) => exact_wall_deviation(x, &input),
+            None => wall_deviation(&surface, &patches, &input),
+        };
         lap("wall deviation");
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
@@ -1212,7 +1218,7 @@ pub fn generate_with(
         scaffold_report = Some(json!({
             "source": "rust_remesh_delaunay_v1",
             "build": built,
-            "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1]},
+            "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1], "measured_against": if step.is_some() { "the exact STEP faces" } else { "the STL facets" }},
         }));
         if let Some(above) = spec.merge_cells_above {
             if spec.core == CoreKind::Voronoi {
@@ -1701,8 +1707,16 @@ fn opening_slabs(
             ));
         }
     }
-    let (scaffold, _, _, _) =
-        load_scaffold(surface, patches, spec, steps.iter().sum(), &[], None, None)?;
+    let (scaffold, _, _, _) = load_scaffold(
+        surface,
+        patches,
+        spec,
+        steps.iter().sum(),
+        &[],
+        None,
+        None,
+        None,
+    )?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
         &scaffold.points,
@@ -1781,8 +1795,16 @@ pub(crate) fn mesh_surface(
         hex_core: None,
         merge_cells_above: None,
     };
-    let (mut input, built, _, _) =
-        load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None, None)?;
+    let (mut input, built, _, _) = load_scaffold(
+        surface,
+        patches,
+        &spec,
+        steps.iter().sum(),
+        &[],
+        None,
+        None,
+        None,
+    )?;
     // a cut's layer rows were placed by its sweep: the rims keep them
     input.fixed_rims = spec.build.fixed_caps;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
@@ -2022,6 +2044,11 @@ fn surface_tags(
         PatchMap::Ports(p) => (port_tags(p, facet_count)?, duct::classic_patches()),
         PatchMap::Map(m) => map_tags(m, no_layers)?,
     };
+    // STEP: every CAD face goes whole to the patch most of its facets
+    // carry, so a port is exactly its face (card 2026-12-11)
+    if let Some(step) = crate::step_input::read(data)? {
+        step.snap(&mut patches);
+    }
     let geometry = SurfaceGeometry::new(&surface);
     let limit = default_feature_angle().to_radians();
     for cap in 1..duct::WALL {
@@ -2153,7 +2180,12 @@ pub fn setup(
     }
     // The wall cannot follow the STL more closely than the STL's own facets
     // follow the shape they were made from.
-    let facet_error = stl_facet_error(&surface, &patches);
+    // A STEP file's wall is remeshed onto the exact faces: no facets.
+    let facet_error = if crate::step_input::is_step(data) {
+        0.0
+    } else {
+        stl_facet_error(&surface, &patches)
+    };
     let tolerance = (h / 500.0).max(1.25 * facet_error);
     let round = |v: f64| {
         let digits = 10f64.powi(3 - v.abs().log10().ceil() as i32);
@@ -2487,7 +2519,8 @@ pub fn cell_count(
     } else {
         plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
     };
-    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[], None, None)?;
+    let (scaffold, _, hex, _) =
+        load_scaffold(&surface, &patches, config, height, &[], None, None, None)?;
     let walls = scaffold
         .boundary
         .iter()
@@ -2541,6 +2574,7 @@ pub fn cell_count(
 /// scaffold, the build's statistics, the hex core (when asked) and the
 /// surface of each shell built into it.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn load_scaffold(
     surface: &mesh_geometry::ClosedSurface,
     patches: &[usize],
@@ -2552,6 +2586,7 @@ fn load_scaffold(
         &[mesh_algorithms::revolved_surface::RevolvedRegion],
     )>,
     stored: Option<&crate::features::StoredMarks>,
+    step: Option<&crate::step_input::StepInput>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -2711,18 +2746,57 @@ fn load_scaffold(
     } else {
         None
     };
+    // STP-05: on a STEP file the wall follows the CAD edges between
+    // patches and the kept sharp ones (matched in space on the source,
+    // whose caps may be meshed in their plane), and every vertex is
+    // projected onto the exact faces and those edges' curves
+    let exact = match step {
+        Some(x) => {
+            let by_face = x.face_patches(patches);
+            let wall = x.wall_for(&by_face, b.min_size)?;
+            let tol = 1e-7 * x.diagonal();
+            let followed =
+                mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
+            let relaxed = mesh_algorithms::exact_source::edges_along(
+                &wall.relaxed_curves,
+                source_v,
+                source_t,
+                tol,
+            );
+            Some((wall, followed, relaxed))
+        }
+        None => None,
+    };
     let wall = loop {
-        let wall = remesh::remesh_features(
-            source_v,
-            source_t,
-            source_keep,
-            source_group,
-            options(tolerance),
-            field.as_ref(),
-            lines,
-            kept_lines.as_ref().map(|k| k.edges.as_slice()),
-            kept_lines.as_ref().map_or(&[], |k| k.rings.as_slice()),
-        )
+        let wall = match &exact {
+            Some((w, followed, relaxed)) => remesh::remesh_exact(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                Some(followed.as_slice()),
+                &[],
+                Some(remesh::ExactSource {
+                    surface: &w.faces,
+                    lines: &w.curves,
+                    relaxed,
+                }),
+            ),
+            None => remesh::remesh_features(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                kept_lines.as_ref().map(|k| k.edges.as_slice()),
+                kept_lines.as_ref().map_or(&[], |k| k.rings.as_slice()),
+            ),
+        }
         .map_err(validated)?;
         let miss = wall_miss(
             (source_v, source_t, source_group),
@@ -3260,6 +3334,34 @@ fn wall_deviation(
             .fold(0.0, f64::max)
     };
     [one_way(&wall, &stl), one_way(&stl, &wall)]
+}
+
+/// [`wall_deviation`] of a STEP file's wall: from the scaffold wall to
+/// the exact faces, and from points sampled on the exact faces to the
+/// scaffold wall (caps included: they are CAD faces too).
+fn exact_wall_deviation(
+    step: &crate::step_input::StepInput,
+    scaffold: &duct::Scaffold,
+) -> [f64; 2] {
+    use mesh_algorithms::remesh::Closest;
+    use mesh_algorithms::sizing::surface::Primitive;
+    let wall: Vec<[mesh_core::geometry::Vec3; 3]> = scaffold
+        .boundary
+        .iter()
+        .filter(|(_, p)| !duct::is_hex(*p))
+        .map(|(t, _)| t.map(|v| scaffold.points[v]))
+        .collect();
+    let to_faces = wall
+        .iter()
+        .flat_map(|&t| remesh::samples(t))
+        .map(|x| step.wall.faces.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max);
+    let set = remesh::ClosestSet::new(wall.iter().map(|&t| Primitive::Triangle(t)).collect());
+    let to_wall = crate::step_input::face_samples(step)
+        .into_iter()
+        .map(|x| set.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max);
+    [to_faces, to_wall]
 }
 
 fn voronoi_json(v: &duct::VoronoiStats) -> Value {

@@ -623,9 +623,10 @@ tests = [
   "crates/mesh-step/src/tessellate.rs::triangles_face_out_and_enclose_the_volume",
   "crates/mesh-step/src/tessellate.rs::every_shared_edge_is_cut_once_for_both_faces",
   "crates/mesh-step/src/predicates.rs::nearly_collinear_points_get_their_exact_side",
+  "crates/mesh-step/src/tessellate.rs::the_same_file_gives_the_same_start_mesh",
 ]
 commands = ["cargo run --release -p mesh-step --example tessellate -- test-fixtures/heat-exchanger/SHELL_TUBE_HX.step 0.0001"]
-gaps = "No kofl tool or command uses it yet (the polyhedral remesher on exact faces is the next step); faces refused in the parameter plane are not meshed (topology-first method not built), so the result then has holes; edges of two faces that the file does not share (the closed heat exchanger's caps) are not matched; a face with more than two loops wrapping its surface is refused; refinement stops at 50,000 points per face and does not split triangles under 1/100 of the chord, so near a singular point a centre can stay above the chord (the engine-head fixture at 1/20,000: 5.7e-5 m for a 2.3e-5 m chord); single-threaded"
+gaps = "Faces refused in the parameter plane are not meshed (topology-first method not built), so the result then has holes; edges of two faces that the file does not share (the closed heat exchanger's caps) are not matched; a face with more than two loops wrapping its surface is refused; refinement stops at 50,000 points per face and does not split triangles under 1/100 of the chord, so near a singular point a centre can stay above the chord (the engine-head fixture at 1/20,000: 5.7e-5 m for a 2.3e-5 m chord); single-threaded"
 
 [[feature]]
 id = "step-heal-items"
@@ -1147,3 +1148,16 @@ tests = [
 commands = ["cargo test --release -p mesh-features --test shapes"]
 gaps = "The gap width takes 2.26 s for 1 M triangles on the cloud machine against the 2 s target; the update after a change re-measures by a box around the moved points, so a change that renumbers triangles needs a new measure; the funnel's length is the longest extent along the directions the walls' normals hardly spread in (a ring: its axis; a flat slot: its long side)"
 
+[[feature]]
+id = "step-exact-wall-remesh"
+title = "kofl mesh of a STEP file: patch tools on its start mesh, patches as whole CAD faces, wall remeshed onto the exact faces and CAD edge curves (STEP route 2)"
+requirements = ["STP-05", "STP-07", "GEO-04"]
+grade = "partial"
+how = "kofl mesh and the patch tools read a .step/.stp file as its start mesh (mesh_step::tessellate with options fixed by the file: 1/2000 of the diagonal, turns of at most 15 degrees so the remesher's curvature sizes see curved faces, a fixed hasher so the facet numbers patch maps name are the same in every run). Every CAD face goes whole to the patch most of its facets carry (maintainer card 2026-12-11). The wall remesh (remesh::remesh_exact) takes connectivity and curvature sizes from the start mesh but projects every vertex onto the exact trimmed faces and every vertex of a followed line onto the exact curve: followed = sharp CAD edges kept by the block mesher's rules (block::edges, one cell = the smallest wall cell) and the CAD edges between patches, matched in space on the source (caps meshed in their plane, shells imprinted); the chord tolerance grows only beside relaxed sharp CAD edges, and the deviation pass measures against the exact faces. Setup does not raise the tolerance by an STL facet error. The report measures the wall against the exact faces (scaffold.wall_deviation.measured_against). Elbow STEP at coarse: 19,279 cells, 0 fail the solver rules, wall 1.98e-4 m from the exact faces (tolerance within), ports 0.16 percent below the disc area (research/step-tessellation.md)"
+tests = [
+  "crates/mesh-algorithms/src/exact_source.rs::a_wall_remeshed_on_exact_faces_lies_on_them",
+  "crates/mesh-algorithms/src/exact_source.rs::sharp_cad_edges_are_followed_and_open_models_refused",
+  "crates/mesh-cli/tests/workflow.rs::kofl_mesh_meshes_a_step_file_on_its_exact_faces",
+]
+commands = ["kofl mesh test-fixtures/block-bench/elbow.step out --level coarse"]
+gaps = "Only the elbow has been meshed end to end (the heat exchanger needs region handling, the chambers patch maps); the engineer's keep/relax lists for STEP edges are not settable through kofl mesh; Voronoi and hex core, auto and shells share the wall but are untested on STEP, and the sweeps of auto follow the start mesh; FoehnCraft read-back not run; faces the tessellator refuses and open shells are refused, not healed; the exact closest-point query is a numerical search per face (no curvature from the exact faces: sizes come from the start mesh)"

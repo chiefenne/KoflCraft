@@ -35,7 +35,8 @@ change is always one edit away from a mesh you know.
 ## Geometry
 
 `kofl mesh` reads a closed STL, a MurmelCraft surface file (`.vtkhdf`,
-the STL with the patches and roles you picked in MurmelCraft) or a block
+the STL with the patches and roles you picked in MurmelCraft), a STEP
+file (`.step`, `.stp`, [below](#step-files)) or a block
 topology (`.json`, see [below](#block-topologies)). The patches (which
 facets are inlet, outlet, wall or symmetry) come from, in this order:
 
@@ -55,6 +56,32 @@ Every patch needs a role. A patch without one is refused with the command
 that gives it one (`kofl call patch.set_role`); for a bare STL,
 `kofl call patch.propose` finds the openings. A domain without any opening
 (a closed cavity, walls only) is fine.
+
+### STEP files
+
+A STEP file is meshed on its exact CAD faces (STP-05, route 2):
+
+```sh
+kofl call patch.propose --input propose.json   # {"surface": "part.step", "output": "part.patches.json"}
+kofl call patch.set_role --input inlet.json    # name opening_1, role inlet, …
+kofl mesh part.step out
+```
+
+- The faces are tessellated into a start mesh that stands in for the STL:
+  the `patch.*` tools work on it, and its facet numbers are the same in
+  every run, so a patch map stays valid for the file.
+- Every CAD face goes whole to the patch most of its facets have, so a
+  port is exactly its face, even when a map hands a stray facet elsewhere.
+- The wall remesh projects every vertex onto the exact faces, follows the
+  sharp CAD edges (kept by the block mesher's rules for the smallest wall
+  cell) and the edges between patches on their exact curves, and refines
+  until the wall is within the chord tolerance of the exact faces. The
+  STL facet error does not raise the tolerance.
+- `report.json` measures the wall against the exact faces:
+  `scaffold.wall_deviation.measured_against` is `"the exact STEP faces"`.
+- A face the tessellator cannot mesh in its parameter plane, or a solid
+  that is not closed, is refused with the face number or the count of
+  open edges; `kofl call step.inspect` and the heal report list them.
 
 ## Settings
 

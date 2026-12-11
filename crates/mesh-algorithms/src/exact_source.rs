@@ -121,8 +121,78 @@ pub struct StepWall {
     /// The CAD edges the wall follows: kept ones and patch borders.
     pub followed: Vec<usize>,
     pub faces: ExactFaces,
+    /// The curves of the relaxed sharp CAD edges.
+    pub relaxed_curves: ExactCurves,
     pub curves: ExactCurves,
     pub tessellation: Tessellation,
+}
+
+/// The diagonal of the box around a model's edge ends.
+pub fn diagonal(brep: &StepBrep) -> f64 {
+    let pts: Vec<Vec3> = brep
+        .edges
+        .iter()
+        .flat_map(|e| e.ends)
+        .map(to_core)
+        .collect();
+    let Some(&first) = pts.first() else {
+        return 0.0;
+    };
+    let lo = pts.iter().fold(first, |a, p| {
+        Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z))
+    });
+    let hi = pts.iter().fold(first, |a, p| {
+        Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z))
+    });
+    (hi - lo).length()
+}
+
+/// The start mesh options `kofl mesh` and the patch tools use for a STEP
+/// file: fixed by the file alone, so its facet numbers (which patch maps
+/// name) are the same in every tool. 1/2000 of the diagonal off the faces,
+/// turns of at most [`START_TURN_DEG`], edges at most 1/20 of the diagonal.
+pub fn start_options(brep: &StepBrep) -> TessOptions {
+    let d = diagonal(brep);
+    TessOptions {
+        chord: 5e-4 * d,
+        angle_deg: START_TURN_DEG,
+        max_edge: Some(0.05 * d),
+    }
+}
+
+/// The edges of a triangle mesh that run along `curves`: both ends on a
+/// curve (within `tol`) and the middle within a tenth of the edge's length
+/// (a chord of a curved edge, not a chord across a face between two
+/// points of one curve). Matched in space, so the mesh may be any remesh
+/// of the start mesh (caps meshed in their plane, shells imprinted).
+pub fn edges_along(
+    curves: &ExactCurves,
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    tol: f64,
+) -> Vec<(usize, usize)> {
+    if curves.curves.is_empty() {
+        return Vec::new();
+    }
+    let on: Vec<bool> = vertices
+        .iter()
+        .map(|&p| curves.closest(p).is_some_and(|(_, d)| d <= tol))
+        .collect();
+    let mut out: Vec<(usize, usize)> = triangles
+        .iter()
+        .flat_map(|t| (0..3).map(move |i| (t[i].min(t[(i + 1) % 3]), t[i].max(t[(i + 1) % 3]))))
+        .filter(|&(a, b)| a != b && on[a] && on[b])
+        .filter(|&(a, b)| {
+            let (p, q) = (vertices[a], vertices[b]);
+            let mid = (p + q) * 0.5;
+            curves
+                .closest(mid)
+                .is_some_and(|(_, d)| d <= tol.max(0.1 * (q - p).length()))
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The largest turn between neighbouring start-mesh facets, in degrees.
@@ -201,11 +271,35 @@ pub fn step_wall(
     }
     let relaxed: Vec<(usize, usize)> = classified
         .iter()
-        .filter(|e| e.class == EdgeClass::Relax && sharp.contains(&e.id) && !followed.contains(&e.id))
+        .filter(|e| {
+            e.class == EdgeClass::Relax && sharp.contains(&e.id) && !followed.contains(&e.id)
+        })
         .filter_map(|e| t.edge_points.get(e.id))
-        .flat_map(|pts| pts.windows(2).filter(|w| w[0] != w[1]).map(|w| (w[0], w[1])))
+        .flat_map(|pts| {
+            pts.windows(2)
+                .filter(|w| w[0] != w[1])
+                .map(|w| (w[0], w[1]))
+        })
         .collect();
-    let curves = ExactCurves::new(followed.iter().map(|&e| brep.edges[e].curve.clone()).collect());
+    let relaxed_ids: Vec<usize> = classified
+        .iter()
+        .filter(|e| {
+            e.class == EdgeClass::Relax && sharp.contains(&e.id) && !followed.contains(&e.id)
+        })
+        .map(|e| e.id)
+        .collect();
+    let relaxed_curves = ExactCurves::new(
+        relaxed_ids
+            .iter()
+            .map(|&e| brep.edges[e].curve.clone())
+            .collect(),
+    );
+    let curves = ExactCurves::new(
+        followed
+            .iter()
+            .map(|&e| brep.edges[e].curve.clone())
+            .collect(),
+    );
     Ok(StepWall {
         vertices: t.points.iter().map(|&p| to_core(p)).collect(),
         triangles: t.triangles.clone(),
@@ -216,6 +310,7 @@ pub fn step_wall(
         edges: classified,
         followed,
         faces: ExactFaces(set),
+        relaxed_curves,
         curves,
         tessellation: t,
     })
@@ -263,8 +358,12 @@ mod tests {
             let b = fixture(name);
             let d = {
                 let pts: Vec<Vec3> = b.edges.iter().flat_map(|e| e.ends).map(to_core).collect();
-                let lo = pts.iter().fold(pts[0], |a, p| Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)));
-                let hi = pts.iter().fold(pts[0], |a, p| Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z)));
+                let lo = pts.iter().fold(pts[0], |a, p| {
+                    Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z))
+                });
+                let hi = pts.iter().fold(pts[0], |a, p| {
+                    Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z))
+                });
                 (hi - lo).length()
             };
             // a coarse start mesh: 1/100 of the size off the faces
@@ -302,7 +401,11 @@ mod tests {
             .unwrap();
             let (on, inside) = exact_deviation(&wall.faces, &r.vertices, &r.triangles);
             assert!(on <= 1e-9 * d, "{name}: vertices {on:e} off the faces");
-            assert!(inside <= opts.tolerance * 1.01, "{name}: facets {inside:e} off, tolerance {:e}", opts.tolerance);
+            assert!(
+                inside <= opts.tolerance * 1.01,
+                "{name}: facets {inside:e} off, tolerance {:e}",
+                opts.tolerance
+            );
             assert!(r.stats.max_deviation <= opts.tolerance * 1.01);
             // vertices of the kept edges lie on their curves
             if !wall.curves.is_empty() {
@@ -312,7 +415,10 @@ mod tests {
                     .filter(|&&p| wall.curves.closest(p).is_some_and(|x| x.1 < 1e-3 * cell))
                     .map(|&p| wall.curves.closest(p).map_or(0.0, |x| x.1))
                     .fold(0.0, f64::max);
-                assert!(on_lines <= 1e-9 * d, "{name}: line vertices {on_lines:e} off");
+                assert!(
+                    on_lines <= 1e-9 * d,
+                    "{name}: line vertices {on_lines:e} off"
+                );
             }
             // the same remesh on the start triangles stays off the faces
             let tri = remesh_features(
@@ -328,7 +434,10 @@ mod tests {
             )
             .unwrap();
             let (on_tri, _) = exact_deviation(&wall.faces, &tri.vertices, &tri.triangles);
-            assert!(on_tri > 100.0 * on.max(1e-12 * d), "{name}: {on_tri:e} vs {on:e}");
+            assert!(
+                on_tri > 100.0 * on.max(1e-12 * d),
+                "{name}: {on_tri:e} vs {on:e}"
+            );
         }
     }
 
@@ -342,12 +451,23 @@ mod tests {
         let wall = step_wall(&b, &[], &TessOptions::coarse(0.3), 0.01, &|_| 0, &[], &[]).unwrap();
         assert_eq!(wall.followed.len(), 12, "{:?}", wall.followed);
         assert!(!wall.features.is_empty());
-        let err = step_wall(&b, &[0, 1, 2], &TessOptions::coarse(0.3), 0.01, &|_| 0, &[], &[])
-            .err()
-            .unwrap();
+        let err = step_wall(
+            &b,
+            &[0, 1, 2],
+            &TessOptions::coarse(0.3),
+            0.01,
+            &|_| 0,
+            &[],
+            &[],
+        )
+        .err()
+        .unwrap();
         assert!(err.contains("open"), "{err}");
         // a patch per face follows every edge
         let all = step_wall(&b, &[], &TessOptions::coarse(0.3), 0.01, &|f| f, &[], &[]).unwrap();
-        assert_eq!(all.followed.len(), b.edges.iter().filter(|e| e.faces.len() == 2).count());
+        assert_eq!(
+            all.followed.len(),
+            b.edges.iter().filter(|e| e.faces.len() == 2).count()
+        );
     }
 }

@@ -111,3 +111,36 @@ faces: open by design, not a problem.
   *Topology-First B-Rep Meshing*, 2026, arXiv:2604.02141 (for refused faces,
   later).
 - L. Piegl, W. Tiller, *The NURBS Book*, 1997.
+
+## The polyhedral wall on the exact faces (step 4, 2026-12-11)
+
+`kofl mesh` and the patch tools read a STEP file as its start mesh, and
+the wall remesh (Botsch and Kobbelt 2004, as for an STL) projects onto the
+exact geometry instead of the start triangles: `remesh::Closest` is the
+projection target, `exact_source::ExactFaces` (trimmed faces, numerical
+closest point per face) and `ExactCurves` (followed CAD edges, boxes of
+the control points first) implement it.
+
+Lessons:
+
+- The remesher takes its curvature sizes from the start mesh (normal
+  cycle, Cohen-Steiner and Morvan 2003) and leaves out edges bent more
+  than its feature angle (30 degrees). A start mesh with 30 degree turns
+  read a pipe as flat; the start mesh now turns at most 15 degrees.
+- The chord tolerance grows beside relaxed sharp edges (0.5 of the edge).
+  A start mesh turns sharply also inside smooth faces near singular
+  points, so with exact faces the relaxed edges come from the CAD
+  classification, not from the start mesh's angles. With the angle rule
+  the elbow kept 23 such edges and missed the tolerance by 3.7 times.
+- Patch maps name facets by number, so the start mesh must be the same in
+  every run: the tessellator uses a fixed hasher, and its options depend
+  on the file alone (1/2000 of the diagonal, 15 degrees, 1/20 of the
+  diagonal).
+- Followed edges are matched in space (both ends on a curve within 1e-7
+  of the diagonal, the middle within a tenth of the edge), because the
+  source of the remesh is not the start mesh itself (caps meshed in their
+  plane, shells imprinted).
+
+Elbow STEP at coarse: 19,279 cells, none failing the solver rules; wall
+1.98e-4 m from the exact faces, within the tolerance; ports 0.16 percent
+below the disc area (polygon chord).
