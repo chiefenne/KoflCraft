@@ -1147,3 +1147,17 @@ tests = [
 commands = ["cargo test --release -p mesh-features --test shapes"]
 gaps = "The gap width takes 2.26 s for 1 M triangles on the cloud machine against the 2 s target; the update after a change re-measures by a box around the moved points, so a change that renumbers triangles needs a new measure; the funnel's length is the longest extent along the directions the walls' normals hardly spread in (a ring: its axis; a flat slot: its long side)"
 
+
+[[feature]]
+id = "heal-stored"
+title = "Per-zone min size and the stored JSON types (feature_settings, small_features, heal_log) in `mesh-features` (HEAL-07, HEAL-08)"
+requirements = ["HEAL-07", "HEAL-08"]
+grade = "partial"
+how = "On the flat 0.9 slot with 2.0 cells and smallest cell 0.5 the gap stops the run; a ball zone with smallest cell 0.25 around the gap's middle resolves it at 0.3, the same ball elsewhere or with a larger smallest cell changes nothing, a box zone around it resolves it too. Settings with zones, small features with a cap and with a reason for no cap, and a heal log of three repairs read back to the same values; JSON written before these fields existed still reads. `mesh-engine` stores its feature settings and small features with these types"
+tests = [
+  "crates/mesh-features/tests/shapes.rs::a_zone_with_smaller_cells_resolves_the_gap_it_holds",
+  "crates/mesh-features/tests/stored.rs::stored_json_reads_back_to_the_same_values",
+  "crates/mesh-features/tests/stored.rs::json_of_older_writers_still_reads",
+]
+commands = ["cargo test --release -p mesh-features --test stored --test shapes"]
+gaps = "`kofl mesh` reads neither the zones nor a hand-set cell size from the file yet (HEAL-09); the engine fills `cap` and `not_capped` only when a later step writes them; the heal log is a type only, KoflCraft writes none"

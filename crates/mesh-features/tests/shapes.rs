@@ -914,7 +914,10 @@ fn a_zone_with_smaller_cells_resolves_the_gap_it_holds() {
         Action::Resolve { size } => assert!((size - 0.3).abs() < 1e-9),
         other => panic!("the zone holds the gap: {other:?}"),
     }
-    assert_eq!(gap_action(vec![ball([100.0, 0.0, 0.0], 0.25)]), Action::Stop);
+    assert_eq!(
+        gap_action(vec![ball([100.0, 0.0, 0.0], 0.25)]),
+        Action::Stop
+    );
     assert_eq!(gap_action(vec![ball(middle, 1.0)]), Action::Stop);
     let boxed = SizeZone {
         shape: ZoneShape::Box {

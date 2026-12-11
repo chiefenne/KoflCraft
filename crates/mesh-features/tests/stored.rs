@@ -83,7 +83,10 @@ fn stored_json_reads_back_to_the_same_values() {
     ];
     assert_eq!(round_trip(&small), small);
     let text = serde_json::to_string(&small).expect("writes");
-    assert!(text.contains(r#""action":"resolve","cell_size":0.2"#), "{text}");
+    assert!(
+        text.contains(r#""action":"resolve","cell_size":0.2"#),
+        "{text}"
+    );
     assert!(text.contains(r#""why":"border","loops":3"#), "{text}");
 
     let mut log = HealLog {

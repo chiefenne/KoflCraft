@@ -77,6 +77,21 @@ walls' normals hardly spread in (as `cap.rs` finds a groove's axis).
 `Cap::wall` names the input triangle the first removed triangle is part of,
 the wall whose patch the cap takes in `kofl mesh`.
 
+## Per-zone min size, stored JSON
+
+A `SizeZone` is a ball or a box with its own smallest cell size; the
+smallest size at a point is the smallest of `min_size` and of every zone
+that holds it, so a zone only lowers it ("allow smaller cells here").
+The finder compares a gap's resolving size with the smallest size at the
+gap's thinnest place.
+
+`stored.rs` holds the JSON strings of the surface file, once for both
+tools: `FeatureSettings` (with the zones), `StoredSmall` (with `cap`, or
+`not_capped` and its stable reason) and `HealLog` (one entry per repair:
+the `Repair`, the item and kind it fixed, where, points and triangles
+before and after, by hand or Auto). Every new field has a default, so a
+file written before reads unchanged. The HDF5 layer stays with each tool.
+
 ## Speed
 
 `cargo run --release --example heal_bench` on a made-up torus soup of
