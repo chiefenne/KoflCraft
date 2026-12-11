@@ -16,12 +16,18 @@
 //!    walls, each with an action;
 //! 4. [`cap_gaps`]: a dead-end thin gap closed at its mouth.
 //!
+//! Before them, [`heal::check`] lists what is broken in a triangle soup
+//! (holes, non-manifold edges, inward shells, ...).
+//!
 //! Method notes and sources: `research/feature-lines.md`.
 #![forbid(unsafe_code)]
 
 mod bvh;
 mod cap;
 mod detect;
+pub mod fixtures;
+pub mod heal;
+mod intersect;
 mod propose;
 mod small;
 mod surface;
@@ -30,6 +36,9 @@ pub use cap::{Cap, CapOptions, Capped, Capping, NotCapped, apply_caps, cap_gaps}
 pub use detect::{
     DetectOptions, Detection, EDGE_FIXED, EDGE_NONE, EDGE_STRONG, EDGE_WEAK, End, Line, detect,
     edge_lines,
+};
+pub use heal::{
+    Control, Fill, HealError, HealItem, HealKind, HealOptions, HealReport, Repair, check,
 };
 pub use propose::{
     Class, Mark, NarrowFace, Proposal, ProposeOptions, Reason, hand_marks, proposal_edge_lines,
