@@ -1,0 +1,473 @@
+//! The exact CAD geometry a polyhedral wall is remeshed onto (route 2 of
+//! the STEP hand-over, decided by the maintainer on 2026-12-11): the
+//! trimmed STEP faces and the curves of their kept edges behind
+//! [`Closest`], and the start mesh the remesher takes its connectivity
+//! from (`mesh_step::tessellate`), with a patch per CAD face and the CAD
+//! edges kept or relaxed by the rules of the block mesher
+//! (`block::edges`, FE-14).
+
+use mesh_core::block::ExactSurface;
+use mesh_core::geometry::Vec3;
+use mesh_geometry::step::StepBrep;
+use mesh_geometry::step_exact::{StepExact, to_core, to_step};
+use mesh_geometry::trimmed::FaceSet;
+use mesh_step::cad::NurbsCurve;
+use mesh_step::tessellate::{TessOptions, Tessellation, tessellate};
+
+use crate::block::edges::{ClassifiedEdge, EdgeClass, cad_facts, classify};
+use crate::remesh::Closest;
+
+/// The trimmed faces of a STEP model.
+pub struct ExactFaces(pub FaceSet);
+
+impl Closest for ExactFaces {
+    fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+        self.0.closest_point(to_step(p)).map(|f| {
+            let q = to_core(f.point);
+            (q, (q - p).length())
+        })
+    }
+}
+
+/// Exact edge curves, each with the box of its control points (a NURBS
+/// curve with positive weights lies in their convex hull).
+pub struct ExactCurves {
+    curves: Vec<(NurbsCurve, Vec3, Vec3)>,
+}
+
+impl ExactCurves {
+    pub fn new(curves: Vec<NurbsCurve>) -> Self {
+        let curves = curves
+            .into_iter()
+            .map(|c| {
+                let (mut lo, mut hi) = (
+                    Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+                    Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+                );
+                let positive = c.weights.iter().all(|&w| w > 0.0);
+                for p in &c.points {
+                    let p = to_core(*p);
+                    lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+                    hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+                }
+                if !positive {
+                    lo = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                    hi = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                }
+                (c, lo, hi)
+            })
+            .collect();
+        Self { curves }
+    }
+
+    pub fn len(&self) -> usize {
+        self.curves.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.curves.is_empty()
+    }
+}
+
+fn box_distance(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    let d = |x: f64, a: f64, b: f64| (a - x).max(0.0).max(x - b);
+    let (dx, dy, dz) = (d(p.x, lo.x, hi.x), d(p.y, lo.y, hi.y), d(p.z, lo.z, hi.z));
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+impl Closest for ExactCurves {
+    fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+        let mut order: Vec<(f64, usize)> = self
+            .curves
+            .iter()
+            .enumerate()
+            .map(|(i, (_, lo, hi))| (box_distance(p, *lo, *hi), i))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<(Vec3, f64)> = None;
+        for (d, i) in order {
+            if best.is_some_and(|b| d >= b.1) {
+                break;
+            }
+            let q = to_core(self.curves[i].0.closest(to_step(p)).point);
+            let dq = (q - p).length();
+            if best.is_none_or(|b| dq < b.1) {
+                best = Some((q, dq));
+            }
+        }
+        best
+    }
+}
+
+/// A STEP model ready for the wall remesh: the start mesh, its patches,
+/// the feature lines and the exact geometry.
+pub struct StepWall {
+    /// The start mesh (a coarse tessellation): only its connectivity and
+    /// curvature are used.
+    pub vertices: Vec<Vec3>,
+    pub triangles: Vec<[usize; 3]>,
+    /// The CAD face of every start triangle.
+    pub face_of: Vec<usize>,
+    /// The patch (group) of every start triangle.
+    pub group: Vec<usize>,
+    /// Start-mesh edges along kept CAD edges and along edges between
+    /// patches: the feature lines of the remesh.
+    pub features: Vec<(usize, usize)>,
+    /// Start-mesh edges along relaxed sharp CAD edges (see
+    /// [`ExactSource::relaxed`]).
+    pub relaxed: Vec<(usize, usize)>,
+    /// Every CAD edge between two chosen faces with its class and reason.
+    pub edges: Vec<ClassifiedEdge>,
+    /// The CAD edges the wall follows: kept ones and patch borders.
+    pub followed: Vec<usize>,
+    pub faces: ExactFaces,
+    /// The curves of the relaxed sharp CAD edges.
+    pub relaxed_curves: ExactCurves,
+    pub curves: ExactCurves,
+    pub tessellation: Tessellation,
+}
+
+/// The diagonal of the box around a model's edge ends.
+pub fn diagonal(brep: &StepBrep) -> f64 {
+    let pts: Vec<Vec3> = brep
+        .edges
+        .iter()
+        .flat_map(|e| e.ends)
+        .map(to_core)
+        .collect();
+    let Some(&first) = pts.first() else {
+        return 0.0;
+    };
+    let lo = pts.iter().fold(first, |a, p| {
+        Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z))
+    });
+    let hi = pts.iter().fold(first, |a, p| {
+        Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z))
+    });
+    (hi - lo).length()
+}
+
+/// The start mesh options `kofl mesh` and the patch tools use for a STEP
+/// file: fixed by the file alone, so its facet numbers (which patch maps
+/// name) are the same in every tool. 1/2000 of the diagonal off the faces,
+/// turns of at most [`START_TURN_DEG`], edges at most 1/20 of the diagonal.
+pub fn start_options(brep: &StepBrep) -> TessOptions {
+    let d = diagonal(brep);
+    TessOptions {
+        chord: 5e-4 * d,
+        angle_deg: START_TURN_DEG,
+        max_edge: Some(0.05 * d),
+    }
+}
+
+/// The edges of a triangle mesh that run along `curves`: both ends on a
+/// curve (within `tol`) and the middle within a tenth of the edge's length
+/// (a chord of a curved edge, not a chord across a face between two
+/// points of one curve). Matched in space, so the mesh may be any remesh
+/// of the start mesh (caps meshed in their plane, shells imprinted).
+pub fn edges_along(
+    curves: &ExactCurves,
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    tol: f64,
+) -> Vec<(usize, usize)> {
+    if curves.curves.is_empty() {
+        return Vec::new();
+    }
+    let on: Vec<bool> = vertices
+        .iter()
+        .map(|&p| curves.closest(p).is_some_and(|(_, d)| d <= tol))
+        .collect();
+    let mut out: Vec<(usize, usize)> = triangles
+        .iter()
+        .flat_map(|t| (0..3).map(move |i| (t[i].min(t[(i + 1) % 3]), t[i].max(t[(i + 1) % 3]))))
+        .filter(|&(a, b)| a != b && on[a] && on[b])
+        .filter(|&(a, b)| {
+            let (p, q) = (vertices[a], vertices[b]);
+            let mid = (p + q) * 0.5;
+            curves
+                .closest(mid)
+                .is_some_and(|(_, d)| d <= tol.max(0.1 * (q - p).length()))
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The largest turn between neighbouring start-mesh facets, in degrees.
+pub const START_TURN_DEG: f64 = 15.0;
+
+/// Prepare the faces `faces` of `brep` (all when empty) for the remesh:
+/// tessellate them with `tess`, put CAD face `f` into patch `patch(f)`,
+/// and keep or relax every CAD edge by the block mesher's rules for cells
+/// of `cell`, the engineer's `keep` and `relax` lists first. Refused when
+/// a face cannot be trimmed or tessellated, or the start mesh is open.
+pub fn step_wall(
+    brep: &StepBrep,
+    faces: &[usize],
+    tess: &TessOptions,
+    cell: f64,
+    patch: &dyn Fn(usize) -> usize,
+    keep: &[usize],
+    relax: &[usize],
+) -> Result<StepWall, String> {
+    let chosen: Vec<usize> = if faces.is_empty() {
+        (0..brep.faces.len()).collect()
+    } else {
+        faces.to_vec()
+    };
+    let set = FaceSet::new(brep, &chosen);
+    if let Some((f, why)) = set.warnings.first() {
+        return Err(format!("face {f} cannot be trimmed: {why}"));
+    }
+    // The remesher takes its curvature sizes from the start mesh and leaves
+    // out every edge bent more than its feature angle (30 degrees), so the
+    // start mesh turns at most half of that between neighbours: a coarser
+    // turn reads a curved face as flat and sizes it far too coarse.
+    let tess = TessOptions {
+        angle_deg: tess.angle_deg.min(START_TURN_DEG),
+        ..*tess
+    };
+    let t = tessellate(brep, &chosen, &tess);
+    if let Some((f, why)) = t.refused.first() {
+        return Err(format!(
+            "face {f} cannot be tessellated in its parameter plane: {why} (left for the topology-first method)"
+        ));
+    }
+    let open = t.open_edges();
+    if !open.is_empty() {
+        return Err(format!(
+            "the start mesh of the faces is open at {} edges (a face of the solid is missing, or two faces do not share their edge)",
+            open.len()
+        ));
+    }
+    // keep or relax: the block mesher's rules (FE-14), one cell size
+    let exact = StepExact::new(FaceSet::new(brep, &chosen));
+    let cad = exact.edges();
+    let sharp = crate::block::edges::sharp_ids(&cad);
+    let facts = cad_facts(&cad, &exact.chains(&sharp));
+    let mid = cad.first().map_or(Vec3::ZERO, |e| e.mid);
+    let classified = classify(&facts, &[(mid, cell)], keep, relax);
+    let mut followed: Vec<usize> = classified
+        .iter()
+        .filter(|e| e.class == EdgeClass::Keep)
+        .map(|e| e.id)
+        .collect();
+    for (e, edge) in brep.edges.iter().enumerate() {
+        let groups: Vec<usize> = edge.faces.iter().map(|&f| patch(f)).collect();
+        if groups.windows(2).any(|w| w[0] != w[1]) && !followed.contains(&e) {
+            followed.push(e);
+        }
+    }
+    followed.sort_unstable();
+    let mut features = Vec::new();
+    for &e in &followed {
+        for w in t.edge_points[e].windows(2) {
+            if w[0] != w[1] {
+                features.push((w[0], w[1]));
+            }
+        }
+    }
+    let relaxed: Vec<(usize, usize)> = classified
+        .iter()
+        .filter(|e| {
+            e.class == EdgeClass::Relax && sharp.contains(&e.id) && !followed.contains(&e.id)
+        })
+        .filter_map(|e| t.edge_points.get(e.id))
+        .flat_map(|pts| {
+            pts.windows(2)
+                .filter(|w| w[0] != w[1])
+                .map(|w| (w[0], w[1]))
+        })
+        .collect();
+    let relaxed_ids: Vec<usize> = classified
+        .iter()
+        .filter(|e| {
+            e.class == EdgeClass::Relax && sharp.contains(&e.id) && !followed.contains(&e.id)
+        })
+        .map(|e| e.id)
+        .collect();
+    let relaxed_curves = ExactCurves::new(
+        relaxed_ids
+            .iter()
+            .map(|&e| brep.edges[e].curve.clone())
+            .collect(),
+    );
+    let curves = ExactCurves::new(
+        followed
+            .iter()
+            .map(|&e| brep.edges[e].curve.clone())
+            .collect(),
+    );
+    Ok(StepWall {
+        vertices: t.points.iter().map(|&p| to_core(p)).collect(),
+        triangles: t.triangles.clone(),
+        face_of: t.face_of.clone(),
+        group: t.face_of.iter().map(|&f| patch(f)).collect(),
+        features,
+        relaxed,
+        edges: classified,
+        followed,
+        faces: ExactFaces(set),
+        relaxed_curves,
+        curves,
+        tessellation: t,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remesh::{ExactSource, RemeshOptions, remesh_exact, remesh_features};
+    use mesh_geometry::step::read_step;
+
+    fn fixture(path: &str) -> StepBrep {
+        let p = format!("{}/../../test-fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
+        read_step(&std::fs::read(&p).unwrap()).unwrap()
+    }
+
+    /// The largest distance from the exact faces of the wall's vertices and
+    /// of 7 points in each facet.
+    fn exact_deviation(faces: &ExactFaces, v: &[Vec3], t: &[[usize; 3]]) -> (f64, f64) {
+        let on = v
+            .iter()
+            .map(|&p| faces.closest(p).map_or(f64::INFINITY, |x| x.1))
+            .fold(0.0, f64::max);
+        let inside = t
+            .iter()
+            .flat_map(|tri| crate::remesh::samples(tri.map(|i| v[i])))
+            .map(|p| faces.closest(p).map_or(f64::INFINITY, |x| x.1))
+            .fold(0.0, f64::max);
+        (on, inside)
+    }
+
+    // Keep rule (SW-18): remeshed onto the exact faces, every wall vertex
+    // lies on a CAD face (to rounding), every facet within the chord
+    // tolerance of the faces, and the vertices of the kept CAD edges on
+    // their curves; remeshed onto the start mesh's triangles instead, the
+    // vertices lie off the CAD faces by the start mesh's chord, which is
+    // far more. Breaks when the remesher projects onto the start triangles
+    // (the `exact` source dropped) or measures its deviation against them.
+    #[test]
+    fn a_wall_remeshed_on_exact_faces_lies_on_them() {
+        for (name, tol) in [
+            ("block-bench/barrel_chamber.step", 2e-4),
+            ("block-bench/elbow.step", 1e-4),
+        ] {
+            let b = fixture(name);
+            let d = {
+                let pts: Vec<Vec3> = b.edges.iter().flat_map(|e| e.ends).map(to_core).collect();
+                let lo = pts.iter().fold(pts[0], |a, p| {
+                    Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z))
+                });
+                let hi = pts.iter().fold(pts[0], |a, p| {
+                    Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z))
+                });
+                (hi - lo).length()
+            };
+            // a coarse start mesh: 1/100 of the size off the faces
+            let start = TessOptions {
+                chord: 1e-2 * d,
+                angle_deg: 30.0,
+                max_edge: Some(0.2 * d),
+            };
+            let cell = 0.03 * d;
+            let wall = step_wall(&b, &[], &start, cell, &|_| 0, &[], &[]).unwrap();
+            let opts = RemeshOptions {
+                tolerance: tol * d,
+                min_size: 0.2 * cell,
+                max_size: cell,
+                ..Default::default()
+            };
+            let keep = vec![false; wall.triangles.len()];
+            let src = ExactSource {
+                surface: &wall.faces,
+                lines: &wall.curves,
+                relaxed: &wall.relaxed,
+            };
+            let r = remesh_exact(
+                &wall.vertices,
+                &wall.triangles,
+                &keep,
+                &wall.group,
+                opts,
+                None,
+                &[],
+                Some(&wall.features),
+                &[],
+                Some(src),
+            )
+            .unwrap();
+            let (on, inside) = exact_deviation(&wall.faces, &r.vertices, &r.triangles);
+            assert!(on <= 1e-9 * d, "{name}: vertices {on:e} off the faces");
+            assert!(
+                inside <= opts.tolerance * 1.01,
+                "{name}: facets {inside:e} off, tolerance {:e}",
+                opts.tolerance
+            );
+            assert!(r.stats.max_deviation <= opts.tolerance * 1.01);
+            // vertices of the kept edges lie on their curves
+            if !wall.curves.is_empty() {
+                let on_lines = r
+                    .vertices
+                    .iter()
+                    .filter(|&&p| wall.curves.closest(p).is_some_and(|x| x.1 < 1e-3 * cell))
+                    .map(|&p| wall.curves.closest(p).map_or(0.0, |x| x.1))
+                    .fold(0.0, f64::max);
+                assert!(
+                    on_lines <= 1e-9 * d,
+                    "{name}: line vertices {on_lines:e} off"
+                );
+            }
+            // the same remesh on the start triangles stays off the faces
+            let tri = remesh_features(
+                &wall.vertices,
+                &wall.triangles,
+                &keep,
+                &wall.group,
+                opts,
+                None,
+                &[],
+                Some(&wall.features),
+                &[],
+            )
+            .unwrap();
+            let (on_tri, _) = exact_deviation(&wall.faces, &tri.vertices, &tri.triangles);
+            assert!(
+                on_tri > 100.0 * on.max(1e-12 * d),
+                "{name}: {on_tri:e} vs {on:e}"
+            );
+        }
+    }
+
+    // Keep rule (SW-18): the barrel chamber's sharp CAD edges are kept
+    // (followed) and its open start mesh is refused with the count of
+    // open edges. Breaks when the keep/relax rules are not applied to the
+    // CAD edges (nothing followed) or an open start mesh is remeshed.
+    #[test]
+    fn sharp_cad_edges_are_followed_and_open_models_refused() {
+        let b = fixture("block-bench/barrel_chamber.step");
+        let wall = step_wall(&b, &[], &TessOptions::coarse(0.3), 0.01, &|_| 0, &[], &[]).unwrap();
+        assert_eq!(wall.followed.len(), 12, "{:?}", wall.followed);
+        assert!(!wall.features.is_empty());
+        let err = step_wall(
+            &b,
+            &[0, 1, 2],
+            &TessOptions::coarse(0.3),
+            0.01,
+            &|_| 0,
+            &[],
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("open"), "{err}");
+        // a patch per face follows every edge
+        let all = step_wall(&b, &[], &TessOptions::coarse(0.3), 0.01, &|f| f, &[], &[]).unwrap();
+        assert_eq!(
+            all.followed.len(),
+            b.edges.iter().filter(|e| e.faces.len() == 2).count()
+        );
+    }
+}

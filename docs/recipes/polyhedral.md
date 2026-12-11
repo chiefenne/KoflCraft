@@ -18,6 +18,7 @@ not exist yet (IO003: delete or rename the old one).
 | 64 | [Refine where you say](#grading) |
 | 70 | [Add a baffle or a plate](#shells) |
 | 146 | [Give a rotor its own cell zone](#zones) |
+| STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
 
@@ -141,3 +142,30 @@ the patch there). A shaft that leaves the zone through its top: split the
 shaft wall in the STL at the zone's top; the interface stops there. Application [A4](../applications.md#stirred-tank);
 settings in [mesh.md](../mesh.md#rotor-and-stator-zones).
 
+
+<a id="step"></a>
+## Mesh a STEP part on its exact faces
+
+The test elbow (`test-fixtures/block-bench/elbow.step`, a pipe bend with
+two flat ends). Name its patches on the STEP file itself, as for a bare
+STL:
+
+```json
+{"surface": "elbow.step", "output": "proposed.json"}
+```
+
+```
+kofl call patch.propose --input propose.json
+kofl call patch.set_role --input inlet.json
+kofl call patch.set_role --input outlet.json
+kofl mesh elbow.step mesh-elbow --patches elbow.patches.json
+```
+
+with `inlet.json` = `{"surface": "elbow.step", "patches": "proposed.json",
+"name": "opening_1", "role": "inlet", "output": "inlet-set.json"}` and
+`outlet.json` the same for `opening_2` into `elbow.patches.json`. The mesh
+has 19,279 cells at coarse, none failing the solver rules; the wall lies
+within the chord tolerance of the exact CAD faces (`report.json`:
+`scaffold.wall_deviation`, `measured_against` "the exact STEP faces"), and
+the ports keep the area of their faces. Each CAD face goes whole to one
+patch. Details in [mesh.md](../mesh.md#step-files).

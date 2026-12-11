@@ -22,7 +22,11 @@
 //! it is left for the topology-first method of Zhou et al. (2026), which
 //! the maintainer chose for such faces.
 
-use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, DefaultHasher};
+
+/// A fixed hasher: the start mesh, and so the facet numbers patch maps
+/// refer to, is the same in every run.
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
 
 use crate::Vec3;
 use crate::cad::CadSurface;
@@ -82,7 +86,7 @@ impl Tessellation {
     /// The edges of the triangles used by other than two triangles, as
     /// point pairs: empty when the tessellation is closed.
     pub fn open_edges(&self) -> Vec<[usize; 2]> {
-        let mut count: HashMap<(usize, usize), i32> = HashMap::new();
+        let mut count: HashMap<(usize, usize), i32> = HashMap::default();
         for t in &self.triangles {
             for i in 0..3 {
                 let (a, b) = (t[i], t[(i + 1) % 3]);
@@ -270,7 +274,7 @@ pub fn tessellate(brep: &StepBrep, faces: &[usize], o: &TessOptions) -> Tessella
         .min(1e-3 * diagonal);
     let mut welder = Welder {
         tol,
-        cells: HashMap::new(),
+        cells: HashMap::default(),
     };
     // 1. the vertices: the ends of the open edges, welded
     let used: Vec<bool> = {
@@ -693,7 +697,7 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
         let [a, b, c] = cdt.tris[t].map(|v| cdt.points[v]);
         [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0]
     };
-    let mut region_in: HashMap<usize, bool> = HashMap::new();
+    let mut region_in: HashMap<usize, bool> = HashMap::default();
     for t in 0..cdt.tris.len() {
         if cdt.alive[t] && !region_in.contains_key(&cdt.region[t]) {
             let corner = cdt.tris[t].iter().any(|&v| v < CORNERS);
@@ -797,7 +801,7 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
         ));
     }
     // 8. into the tessellation
-    let mut id_of: HashMap<(u8, usize), usize> = HashMap::new();
+    let mut id_of: HashMap<(u8, usize), usize> = HashMap::default();
     for t in tris {
         let mut ids = [0usize; 3];
         let mut uvs = [[0.0; 2]; 3];
@@ -953,6 +957,29 @@ mod tests {
         }
     }
 
+    // Keep rule (SW-18): the same file gives the same start mesh, point
+    // for point and triangle for triangle, because patch maps name facets
+    // by number. Breaks when the tessellator's output depends on a hash
+    // map's iteration order (a random hasher seed per map).
+    #[test]
+    fn the_same_file_gives_the_same_start_mesh() {
+        let b = fixture("heat-exchanger/SHELL_TUBE_HX.step");
+        let opts = TessOptions::coarse(diagonal(&b));
+        let first = tessellate(&b, &[], &opts);
+        for _ in 0..3 {
+            let again = tessellate(&b, &[], &opts);
+            assert_eq!(again.triangles, first.triangles);
+            assert_eq!(again.face_of, first.face_of);
+            assert!(
+                again
+                    .points
+                    .iter()
+                    .zip(&first.points)
+                    .all(|(a, b)| a.x == b.x && a.y == b.y && a.z == b.z)
+            );
+        }
+    }
+
     // Keep rule (SW-18): a CAD edge shared by two faces is cut once: each
     // piece of it is an edge of exactly one triangle of each face, and its
     // ends are the vertices. Breaks when a face cuts its own copy of an
@@ -962,7 +989,7 @@ mod tests {
     fn every_shared_edge_is_cut_once_for_both_faces() {
         let b = fixture("heat-exchanger/SHELL_TUBE_HX.step");
         let t = tessellate(&b, &[], &TessOptions::coarse(diagonal(&b)));
-        let mut by_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        let mut by_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::default();
         for (k, tri) in t.triangles.iter().enumerate() {
             for i in 0..3 {
                 let (a, c) = (tri[i], tri[(i + 1) % 3]);

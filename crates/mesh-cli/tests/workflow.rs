@@ -1605,3 +1605,69 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
     );
     assert!(run["mesh"]["cells"].as_integer().unwrap() > 1000);
 }
+
+/// Keep rule (SW-18). Invariant (STEP route 2, STP-05; card 2026-12-11):
+/// a STEP file is meshed by `kofl mesh` like an STL, its patches named
+/// with the same tools on its start mesh, every CAD face going whole to
+/// one patch, and its wall remeshed onto the exact faces: the report
+/// measures the wall against the exact STEP faces, within the chord
+/// tolerance, and the ports keep the area of their faces. A route that
+/// meshes the start mesh as an STL (deviation against its facets), or
+/// lets a patch take part of a face (a stray facet of the map), fails
+/// here; the crate tests check the remesher, not the command.
+#[test]
+fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("elbow.step"),
+        include_bytes!("../../../test-fixtures/block-bench/elbow.step"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("propose.json"),
+        r#"{"surface": "elbow.step", "output": "proposed.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "patch.propose", "--input", "propose.json"]);
+    let mut map = read_json(&work.path().join("proposed.json"));
+    let names: Vec<String> = map["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["opening_1", "opening_2", "walls"]);
+    map["patches"][0]["role"] = "inlet".into();
+    map["patches"][1]["role"] = "outlet".into();
+    // one facet of the inlet face handed to the walls by mistake: the
+    // face still goes whole to the inlet
+    let facet = map["facet_patch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|p| p == 0)
+        .unwrap();
+    map["facet_patch"][facet] = 2.into();
+    fs::write(
+        work.path().join("elbow.patches.json"),
+        serde_json::to_vec(&map).unwrap(),
+    )
+    .unwrap();
+    let out = work.run(&["mesh", "elbow.step", "mesh", "--level", "coarse"]);
+    let report = &out["report"];
+    let deviation = &report["scaffold"]["wall_deviation"];
+    assert_eq!(deviation["measured_against"], "the exact STEP faces");
+    let tolerance = report["scaffold"]["build"]["settings"]["tolerance"]
+        .as_f64()
+        .unwrap();
+    let to_faces = deviation["max_scaffold_to_stl"].as_f64().unwrap();
+    assert!(to_faces <= 1.01 * tolerance, "{to_faces} vs {tolerance}");
+    // the ports are discs of radius 0.05: area within the polygon's loss
+    let disc = std::f64::consts::PI * 0.05 * 0.05;
+    for port in ["inlet", "outlet"] {
+        let a = report["patch_areas"][port].as_f64().unwrap();
+        assert!((a / disc - 1.0).abs() < 4e-3, "{port}: {a} vs {disc}");
+    }
+    let evidence = read_json(&work.path().join("mesh/mesh-evidence.json"));
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
+}

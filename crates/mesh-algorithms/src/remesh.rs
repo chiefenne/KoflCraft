@@ -132,6 +132,35 @@ pub struct RemeshStats {
     pub max_edge: f64,
 }
 
+/// Closest points on the geometry a wall is projected onto: the source
+/// triangles ([`ClosestSet`]) or the exact faces and edge curves of a CAD
+/// model (`crate::exact_source`).
+pub trait Closest: Sync {
+    /// The closest point to `p` and its distance.
+    fn closest(&self, p: Vec3) -> Option<(Vec3, f64)>;
+}
+
+impl Closest for ClosestSet {
+    fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+        ClosestSet::closest(self, p)
+    }
+}
+
+/// The exact geometry of a CAD model for [`remesh_exact`]: wall vertices
+/// are projected onto `surface` (the trimmed faces), vertices of feature
+/// lines onto `lines` (the curves of the kept CAD edges and of the edges
+/// between patches), and the deviation is measured against `surface`.
+#[derive(Clone, Copy)]
+pub struct ExactSource<'a> {
+    pub surface: &'a dyn Closest,
+    pub lines: &'a dyn Closest,
+    /// Start-mesh edges along the relaxed sharp CAD edges: beside them
+    /// the chord tolerance grows as beside a relaxed sharp source edge. A
+    /// start mesh turns sharply also inside smooth faces (near singular
+    /// points), so its angles do not tell these edges.
+    pub relaxed: &'a [(usize, usize)],
+}
+
 /// Closest-point queries on triangles or segments.
 pub struct ClosestSet {
     items: Vec<Primitive>,
@@ -309,8 +338,8 @@ struct Work<'a> {
     feature: HashSet<(usize, usize)>,
     /// Feature edges of marked lines (see [`remesh_lines`]) and their label.
     marked: HashMap<(usize, usize), usize>,
-    surface: &'a ClosestSet,
-    lines: &'a ClosestSet,
+    surface: &'a dyn Closest,
+    lines: &'a dyn Closest,
     size: &'a WeightedSet,
     /// A size field given by the user (datum objects, regions; GRD-02/03).
     field: Option<&'a SizeField>,
@@ -1018,6 +1047,31 @@ pub fn remesh_features(
     features: Option<&[(usize, usize)]>,
     local: &[([Vec3; 2], f64)],
 ) -> Result<Remeshed, String> {
+    remesh_exact(
+        vertices, triangles, keep, group, opts, field, lines, features, local, None,
+    )
+}
+
+/// [`remesh_features`] onto exact geometry (route 2 of the STEP hand-over,
+/// STP-05): `vertices` and `triangles` are only a start mesh (a STEP
+/// tessellation) for the connectivity and the curvature sizes; with
+/// `exact` every wall vertex is projected onto the exact faces, every
+/// vertex of a feature line onto the exact curves, and the deviation pass
+/// and `max_deviation` measure the distance to the exact faces. Without
+/// `exact` it is [`remesh_features`].
+#[allow(clippy::too_many_arguments)]
+pub fn remesh_exact(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    keep: &[bool],
+    group: &[usize],
+    opts: RemeshOptions,
+    field: Option<&SizeField>,
+    lines: &[((usize, usize), usize)],
+    features: Option<&[(usize, usize)]>,
+    local: &[([Vec3; 2], f64)],
+    exact: Option<ExactSource<'_>>,
+) -> Result<Remeshed, String> {
     if local.iter().any(|&(_, h)| !(h > 0.0 && h.is_finite())) {
         return Err("invalid local wall size".into());
     }
@@ -1096,6 +1150,7 @@ pub fn remesh_features(
             }
         }
         if given.is_some()
+            && exact.is_none()
             && !keep[f]
             && !keep[g]
             && e.angle > opts.feature_angle
@@ -1120,8 +1175,19 @@ pub fn remesh_features(
     if wall.is_empty() {
         return Err("no wall facets to remesh".into());
     }
-    let surface = ClosestSet::new(wall);
-    let lines = ClosestSet::new(line_items);
+    let surface_tris = ClosestSet::new(wall);
+    let line_segments = ClosestSet::new(line_items);
+    let (surface, lines): (&dyn Closest, &dyn Closest) = match exact {
+        Some(x) => (x.surface, x.lines),
+        None => (&surface_tris, &line_segments),
+    };
+    if let Some(x) = exact {
+        for &(a, b) in x.relaxed {
+            if a != b && a.max(b) < vertices.len() {
+                relaxed_items.push(Primitive::Segment([vertices[a], vertices[b]]));
+            }
+        }
+    }
     let relaxed = (!relaxed_items.is_empty()).then(|| ClosestSet::new(relaxed_items));
     let size = WeightedSet::new(sizes);
     // FE-06: the wall beside these segments (the lines of a narrow ring)
@@ -1194,9 +1260,9 @@ pub fn remesh_features(
         locked,
         feature,
         marked,
-        surface: &surface,
+        surface,
         field,
-        lines: &lines,
+        lines,
         size: &size,
         thin: thin.as_ref(),
         local: local.as_ref(),
