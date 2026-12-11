@@ -7,6 +7,7 @@
 //! (MIT or Apache-2.0).
 
 pub mod cad;
+pub mod check;
 pub mod exact;
 pub mod planar;
 mod predicates;

@@ -46,4 +46,23 @@ fn main() {
     for (f, why) in t.refused.iter().take(20) {
         println!("  face {f} ({}): {why}", brep.faces[*f].surface.kind());
     }
+    if let Some(cell) = std::env::var("STEP_CHECK_CELL")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        let problems = mesh_step::check::check(&brep, cell, Some(&t));
+        println!("problems for cells of {cell} m: {}", problems.len());
+        for p in problems.iter().take(30) {
+            println!("  {} stop={} {}", p.kind.code(), p.stops_mesh, p.words());
+        }
+        let mut fixed = brep.clone();
+        let matched = mesh_step::check::match_edges(&mut fixed);
+        let t2 = tessellate(&fixed, &[], &o);
+        println!(
+            "matched {} edge pairs: open edges {} -> {}",
+            matched.len(),
+            t.open_edges().len(),
+            t2.open_edges().len()
+        );
+    }
 }
