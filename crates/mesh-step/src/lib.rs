@@ -8,7 +8,10 @@
 
 pub mod cad;
 pub mod exact;
+pub mod planar;
+mod predicates;
 pub mod step;
+pub mod tessellate;
 pub mod trimmed;
 mod vec3;
 
