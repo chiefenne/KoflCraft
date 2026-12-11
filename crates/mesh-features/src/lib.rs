@@ -29,6 +29,7 @@ pub mod fixtures;
 pub mod heal;
 mod intersect;
 mod propose;
+pub mod repair;
 mod small;
 mod surface;
 
@@ -43,6 +44,10 @@ pub use heal::{
 pub use propose::{
     Class, Mark, NarrowFace, Proposal, ProposeOptions, Reason, hand_marks, proposal_edge_lines,
     propose,
+};
+pub use repair::{
+    Opening, RepairError, Repaired, fill_hole, flatten, flip, opening, orient_outward, remove,
+    remove_fin, remove_pieces, split_non_manifold, weld,
 };
 pub use small::{Action, Kind, SmallFeature, SmallOptions, small_features};
 pub use surface::{CellSize, Edge, Error, NONE, Point, Surface};

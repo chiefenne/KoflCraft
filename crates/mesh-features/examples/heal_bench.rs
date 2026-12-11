@@ -65,4 +65,39 @@ fn main() {
             r.len()
         );
     }
+
+    // repairs
+    let t0 = Instant::now();
+    let w = mesh_features::weld(&p, &t, 1e-9);
+    println!(
+        "weld: {:.3} s ({} points left)",
+        t0.elapsed().as_secs_f64(),
+        w.points.len()
+    );
+    let some: Vec<u32> = (0..w.triangles.len() as u32).step_by(10).collect();
+    let t0 = Instant::now();
+    let _ = mesh_features::remove(&w.points, &w.triangles, &some).expect("remove");
+    println!("remove 10 %: {:.3} s", t0.elapsed().as_secs_f64());
+    let t0 = Instant::now();
+    let _ = mesh_features::flip(&w.points, &w.triangles, &some).expect("flip");
+    println!("flip 10 %: {:.3} s", t0.elapsed().as_secs_f64());
+    // a hole of 1,000 border points: a sphere of 1,000 segments, cap cut
+    let (sp, st) = mesh_features::fixtures::uv_sphere(40, 1000);
+    let st: Vec<[u32; 3]> = st
+        .into_iter()
+        .filter(|tri| tri.iter().map(|&v| sp[v as usize][2]).sum::<f64>() / 3.0 < 0.99)
+        .collect();
+    let report = check(&sp, &st, &HealOptions::default()).expect("check");
+    let hole = &report.holes[0];
+    for fill in [mesh_features::Fill::Flat, mesh_features::Fill::Smooth] {
+        let t0 = Instant::now();
+        let r = mesh_features::fill_hole(&sp, &st, &hole.points, fill).expect("fill");
+        println!(
+            "fill {:?} hole of {} points: {:.3} s, {} new triangles",
+            fill,
+            hole.points.len(),
+            t0.elapsed().as_secs_f64(),
+            r.triangles.len() - st.len()
+        );
+    }
 }

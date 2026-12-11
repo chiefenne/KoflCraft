@@ -42,6 +42,12 @@ pub(crate) fn crossing(a: [Point; 3], b: [Point; 3]) -> Option<(Point, Point)> {
     if db == [0.0; 3] || da == [0.0; 3] {
         return coplanar(a, b, na).then_some((a[0], a[0]));
     }
+    // an edge of each lying in the other's plane: they touch along it
+    // (two bodies on one edge), they do not cross
+    let zeros = |d: [f64; 3]| d.iter().filter(|&&x| x == 0.0).count();
+    if zeros(da) == 2 && zeros(db) == 2 {
+        return None;
+    }
     let sa = segment_on_plane(a, da)?;
     let sb = segment_on_plane(b, db)?;
     // both segments lie on the line where the planes meet

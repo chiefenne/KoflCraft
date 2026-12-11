@@ -146,6 +146,46 @@ pub fn box_with_almost_flat_top() -> (Vec<Point>, Vec<[u32; 3]>, Vec<i32>) {
     (p, t, patches)
 }
 
+/// A closed sphere of radius 1 about the origin, `rings` from pole to
+/// pole and `segments` round, outward.
+pub fn uv_sphere(rings: u32, segments: u32) -> Soup {
+    let mut points = vec![[0.0, 0.0, -1.0]];
+    for i in 1..rings {
+        let th =
+            std::f64::consts::PI * f64::from(i) / f64::from(rings) - std::f64::consts::FRAC_PI_2;
+        for j in 0..segments {
+            let ph = std::f64::consts::TAU * f64::from(j) / f64::from(segments);
+            points.push([th.cos() * ph.cos(), th.cos() * ph.sin(), th.sin()]);
+        }
+    }
+    points.push([0.0, 0.0, 1.0]);
+    let top = points.len() as u32 - 1;
+    let at = |i: u32, j: u32| 1 + (i - 1) * segments + j % segments;
+    let mut triangles = Vec::new();
+    for j in 0..segments {
+        triangles.push([0, at(1, j + 1), at(1, j)]);
+        triangles.push([top, at(rings - 1, j), at(rings - 1, j + 1)]);
+    }
+    for i in 1..rings - 1 {
+        for j in 0..segments {
+            triangles.push([at(i, j), at(i, j + 1), at(i + 1, j + 1)]);
+            triangles.push([at(i, j), at(i + 1, j + 1), at(i + 1, j)]);
+        }
+    }
+    (points, triangles)
+}
+
+/// The sphere of [`uv_sphere`] (16 rings, 32 segments) with its top cap
+/// above z = 0.8 cut away: a round hole on a curved wall.
+pub fn sphere_with_hole() -> Soup {
+    let (p, t) = uv_sphere(16, 32);
+    let t = t
+        .into_iter()
+        .filter(|tri| tri.iter().map(|&v| p[v as usize][2]).sum::<f64>() / 3.0 < 0.8)
+        .collect();
+    (p, t)
+}
+
 /// Every fixture by name, for the example that writes them.
 pub fn all() -> Vec<(&'static str, Soup)> {
     vec![
@@ -158,6 +198,7 @@ pub fn all() -> Vec<(&'static str, Soup)> {
         ("box-with-duplicate", box_with_duplicate()),
         ("box-with-loose-piece", box_with_loose_piece()),
         ("box-with-wrong-cavity", box_with_wrong_cavity()),
+        ("sphere-with-hole", sphere_with_hole()),
         ("box-with-almost-flat-top", {
             let (p, t, _) = box_with_almost_flat_top();
             (p, t)

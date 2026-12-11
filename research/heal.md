@@ -40,6 +40,23 @@ from a hash map's iteration order).
 | self-intersections | box pairs from a bounding-volume tree; the triangle test of Möller ("A fast triangle-triangle intersection test", JGT 1997); coplanar pairs in the plane; neighbours across an edge never count, across a point only when an edge away from it crosses; crossing triangles that touch are one place | |
 | almost planar patches | least-squares plane of each patch (Jacobi rotations on the covariance), largest distance between 1e-9 and 1 % of the patch size | |
 
+## Repairs
+
+`mesh_features::repair`: each call returns `Repaired` (the new points and
+triangles, `point_from` and `triangle_from`, [`NONE`] for what the repair
+made).
+
+| Repair | Method | Source |
+|---|---|---|
+| weld | the check's clustering; collapsed triangles dropped | |
+| remove, remove_fin, remove_pieces, flip | by triangle number | |
+| orient_outward | the check's winding walk and nesting rule, applied | Jacobson, Kavan and Sorkine-Hornung 2013 |
+| opening, fill_hole (flat) | ear clipping of the loop projected on its Newell plane, then Lawson's flips to a constrained Delaunay cap; the loop turned so the cap is wound like the walls | Lawson 1977; Newell's method |
+| fill_hole (smooth) | the flat cap refined by centroid splits where a triangle is larger than the edge lengths around ask (Liepa's density rule, factor sqrt 2), Delaunay flips in 3D (opposite angles), then the new points moved to a thin-plate surface (bi-Laplacian with Liepa's scale-dependent umbrella weights) with the loop and its ring of walls held | Liepa, "Filling holes in meshes", SGP 2003 |
+| split_non_manifold | triangles around the edge in angular order; one that runs the edge backward is paired with the next counter-clockwise that runs it forward (the solid between them); every fan around an end point gets its own copy of the point | Guéziec, Taubin, Lazarus and Horn, "Cutting and stitching", IEEE TVCG 2001 |
+| flatten | points of the patch projected on its least-squares plane | |
+| repair_intersections | cut along the crossing first, fill where the cut fails (maintainer's card, 2026-12-11) | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016 |
+
 ## Speed
 
 `cargo run --release --example heal_bench` on a made-up torus soup of
@@ -47,7 +64,9 @@ from a hash map's iteration order).
 core of the cloud machine: every check except self-intersections 1.10 s
 (weld 0.58 s, duplicates 0.23 s, edges 0.17 s), self-intersections 1.53 s
 more. The hand-over's targets are under 1 s and under 3 s on one core of
-the maintainer's iMac.
+the maintainer's iMac. Repairs: weld 0.62 s (target 300 ms), remove and
+flip of 10 % of the triangles under 10 ms, flat fill of a hole of 1,000
+border points 4 ms, smooth fill 0.51 s (target 200 ms).
 
 ## Defaults: what stops the mesh
 
