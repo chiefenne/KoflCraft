@@ -400,6 +400,11 @@ pub struct HealOptions<'a> {
     pub almost_planar: f64,
     /// Run the self-intersection check (the slowest).
     pub self_intersections: bool,
+    /// Join equal and near points before the topology checks (as a file
+    /// read from an STL needs). Off: the triangles' point numbers are
+    /// taken as they are, so points that `split_non_manifold` copied stay
+    /// apart; no near-points item then.
+    pub weld: bool,
     /// A patch number per triangle, for the almost-planar check.
     pub patches: Option<&'a [i32]>,
     /// A CAD face number per triangle (STEP), copied onto the items.
@@ -417,6 +422,7 @@ impl Default for HealOptions<'_> {
             small_piece: 0.01,
             almost_planar: 0.01,
             self_intersections: true,
+            weld: true,
             patches: None,
             cad_faces: None,
             control: Control::default(),
@@ -963,7 +969,15 @@ pub fn check(
     control.step(0.0)?;
 
     // 1. near-equal points
-    let weld = weld_points(points, tol);
+    let weld = if options.weld {
+        weld_points(points, tol)
+    } else {
+        Weld {
+            rep: (0..points.len() as u32).collect(),
+            near_groups: Vec::new(),
+            equal: 0,
+        }
+    };
     let rep = &weld.rep;
     report.equal_points = weld.equal;
     for group in &weld.near_groups {
