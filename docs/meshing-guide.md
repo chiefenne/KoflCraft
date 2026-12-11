@@ -73,7 +73,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 |---|---|---|
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
-| surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a gap too thin for three cells stops the run by name |
+| surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
@@ -91,7 +91,8 @@ written out: edit it and run again with `--settings`). `--paraview` and
    lines proposed to keep stay (sharp, long and connected), the rest is
    meshed over, narrow rings between sharp lines (chamfers, seats) get
    wall cells of their width and layers that taper to 5 percent of it, and thin
-   gaps get three cells across or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   gaps get three cells across, are capped when they end blind and are
+   narrower than a cell, or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
    Use it when a surface with facet noise, narrow rings or chamfers stops
    in the wall recovery.
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is

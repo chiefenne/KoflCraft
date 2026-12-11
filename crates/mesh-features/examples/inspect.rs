@@ -8,6 +8,9 @@
 //! the smallest cell allowed in a gap. With a fourth argument the lines
 //! are written as a legacy VTK file (cell data `class`: 1 keep, 2 relax;
 //! `reason`: the code of `Reason`) for a look in MurmelCraft or ParaView.
+//! The thin gaps it would cap are tried and printed;
+//! `INSPECT_ALL_GAPS=1` tries every gap narrower than a cell, and
+//! `INSPECT_CAPPED=FILE.stl` writes the surface with the caps.
 
 use mesh_features::{
     Action, CellSize, Class, DetectOptions, Kind, ProposeOptions, SmallOptions, Surface, detect,
@@ -170,6 +173,7 @@ fn main() -> Result<(), String> {
             Action::Relax => "relax",
             Action::Resolve { .. } => "resolve",
             Action::Stop => "STOP",
+            Action::Cap => "cap",
         };
         let entry = by_kind
             .entry(format!("{kind:11}  {action:7}"))
@@ -189,6 +193,49 @@ fn main() -> Result<(), String> {
         }
     }
 
+    let gaps: Vec<_> = small
+        .iter()
+        .filter(|f| f.kind == Kind::ThinGap && f.size < f.cell)
+        .filter(|f| f.action == Action::Cap || std::env::var_os("INSPECT_ALL_GAPS").is_some())
+        .map(|f| (f.location, f.size))
+        .collect();
+    let capping = mesh_features::cap_gaps(&surface, &gaps, &mesh_features::CapOptions::default())
+        .map_err(|e| e.to_string())?;
+    // INSPECT_CAPPED=FILE.stl: the surface with the caps, as binary STL
+    if let Some(file) = std::env::var_os("INSPECT_CAPPED") {
+        let capped = mesh_features::apply_caps(&capping);
+        let mut stl = vec![0u8; 80];
+        stl.extend((capped.triangles.len() as u32).to_le_bytes());
+        for t in &capped.triangles {
+            stl.extend([0u8; 12]);
+            for &p in t {
+                for c in capped.points[p as usize] {
+                    stl.extend((c as f32).to_le_bytes());
+                }
+            }
+            stl.extend([0u8; 2]);
+        }
+        std::fs::write(&file, stl).map_err(|e| e.to_string())?;
+    }
+    for (g, cap) in gaps.iter().zip(&capping.caps) {
+        match cap {
+            Ok(c) => println!(
+                "  cap at ({:.1}, {:.1}, {:.1}) width {:.3}: {} triangles out ({:.2}), {} in ({:.2})",
+                g.0[0],
+                g.0[1],
+                g.0[2],
+                c.width,
+                c.removed.len(),
+                c.removed_area,
+                c.added.len(),
+                c.added_area
+            ),
+            Err(why) => println!(
+                "  no cap at ({:.1}, {:.1}, {:.1}): {why:?}",
+                g.0[0], g.0[1], g.0[2]
+            ),
+        }
+    }
     if let Some(out) = args.get(3) {
         let mut vtk =
             String::from("# vtk DataFile Version 3.0\nfeature lines\nASCII\nDATASET POLYDATA\n");

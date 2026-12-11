@@ -209,3 +209,89 @@ fn a_narrow_ring_is_resolved_and_reaches_the_mesher_through_the_file() {
     assert_eq!(narrow[0]["action"], "relax");
     assert!(marks.rings.is_empty());
 }
+
+/// Fluid: a box 10 x 10 x 10 with a blind slot 0.6 x 6 x 2 on its top, as
+/// ASCII STL.
+fn slotted_box() -> Vec<u8> {
+    let xs = [0.0, 2.0, 4.0, 4.6, 6.0, 8.0, 10.0];
+    let ys = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let zs = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let (slot_x, slot_y, slot_z) = ([4.0, 4.6], [2.0, 4.0, 6.0, 8.0], [10.0, 11.0, 12.0]);
+    let mut triangles: Vec<[[f64; 3]; 3]> = Vec::new();
+    let mut grid = |at: &dyn Fn(f64, f64) -> [f64; 3], us: &[f64], vs: &[f64], hole: bool| {
+        for i in 0..us.len() - 1 {
+            for j in 0..vs.len() - 1 {
+                let (u0, u1, v0, v1) = (us[i], us[i + 1], vs[j], vs[j + 1]);
+                let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+                if hole && (4.0..4.6).contains(&um) && (2.0..8.0).contains(&vm) {
+                    continue;
+                }
+                triangles.push([at(u0, v0), at(u1, v0), at(u1, v1)]);
+                triangles.push([at(u0, v0), at(u1, v1), at(u0, v1)]);
+            }
+        }
+    };
+    grid(&|u, v| [v, u, 0.0], &ys, &xs, false);
+    grid(&|u, v| [u, v, 10.0], &xs, &ys, true);
+    grid(&|u, v| [u, 0.0, v], &xs, &zs, false);
+    grid(&|u, v| [v, 10.0, u], &zs, &xs, false);
+    grid(&|u, v| [0.0, v, u], &zs, &ys, false);
+    grid(&|u, v| [10.0, u, v], &ys, &zs, false);
+    grid(&|u, v| [u, v, 12.0], &slot_x, &slot_y, false);
+    grid(&|u, v| [4.0, v, u], &slot_z, &slot_y, false);
+    grid(&|u, v| [4.6, u, v], &slot_y, &slot_z, false);
+    grid(&|u, v| [u, 2.0, v], &slot_x, &slot_z, false);
+    grid(&|u, v| [v, 8.0, u], &slot_z, &slot_x, false);
+    let mut text = String::from("solid slotted\n");
+    for t in triangles {
+        text.push_str("facet normal 0 0 0\nouter loop\n");
+        for v in t {
+            text.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid slotted\n");
+    text.into_bytes()
+}
+
+/// Keep rule (FE-06, card "Cap the dead-end gaps", 2026-12-11).
+/// Invariant: a blind slot narrower than one cell is listed with the
+/// action `cap`, the file hands it to the mesher as a gap to cap, and the
+/// mesher's surface is then the box alone, closed, every facet keeping the
+/// patch of the wall it comes from. Breaks when the tools stop marking
+/// dead-end gaps, the file loses the action, or the cap leaves the surface
+/// open; the crate's own tests do not see the file or the patches.
+#[test]
+fn a_blind_slot_is_capped_on_its_way_through_the_file() {
+    let mut file = features::open(&slotted_box(), None).unwrap();
+    let options = features::settings_of(&file).unwrap().detect;
+    features::detect(&mut file, options).unwrap();
+    features::propose(&mut file, Some(2.0), Some(0.1)).unwrap();
+    let gaps: Vec<serde_json::Value> = features::listing(&file).unwrap()["small_features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "thin gap")
+        .cloned()
+        .collect();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0]["action"], "cap");
+    let marks = features::stored_marks(&features::to_bytes(&file).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(marks.caps.len(), 1);
+    assert!((marks.caps[0].1 - 0.6).abs() < 1e-9);
+
+    let surface = mesh_geometry::import_closed_stl(&slotted_box(), Default::default()).unwrap();
+    let patches = vec![7; surface.facets().len()];
+    let (capped, patches, report) = features::cap_gaps(&surface, &patches, &marks.caps).unwrap();
+    assert!(
+        (capped.volume() - 1000.0).abs() < 1e-9,
+        "{}",
+        capped.volume()
+    );
+    assert_eq!(patches.len(), capped.facets().len());
+    assert!(patches.iter().all(|&p| p == 7));
+    assert_eq!(report.len(), 1);
+    assert!((report[0]["cap_area"].as_f64().unwrap() - 3.6).abs() < 1e-9);
+}

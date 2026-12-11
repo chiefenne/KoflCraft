@@ -6,6 +6,8 @@
 //!   in the open: relaxed, and listed for a person to look at
 //!   (maintainer's card of 2026-12-10);
 //! - a **narrow face** between lines, narrower than one cell: relaxed;
+//! - a **thin gap** narrower than one local cell that ends blind (a
+//!   clearance groove): capped at its mouth ([`crate::cap_gaps`]);
 //! - a **thin gap** (fluid between two walls that face each other) and a
 //!   **thin wall** (solid between them), narrower than `gap_cells` local
 //!   cells: resolved with `gap_cells` cells across when that size is not
@@ -47,6 +49,9 @@ pub enum Action {
     /// Too small to resolve with the smallest cell: the run stops and
     /// names it until a person decides.
     Stop,
+    /// A dead-end thin gap narrower than one cell: closed at its mouth by
+    /// a new wall ([`crate::cap_gaps`]; card "Cap the dead-end gaps").
+    Cap,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +83,8 @@ pub struct SmallOptions {
     pub facing_deg: f64,
     /// Measure thin walls (solid side) too.
     pub walls: bool,
+    /// Cap a thin gap narrower than one local cell when it ends blind.
+    pub cap_dead_ends: bool,
 }
 
 impl Default for SmallOptions {
@@ -87,6 +94,7 @@ impl Default for SmallOptions {
             min_size: 0.0,
             facing_deg: 30.0,
             walls: true,
+            cap_dead_ends: true,
         }
     }
 }
@@ -250,6 +258,23 @@ pub fn small_features(
                     Action::Stop
                 },
             });
+        }
+    }
+    if options.cap_dead_ends {
+        let candidates: Vec<usize> = (0..out.len())
+            .filter(|&i| out[i].kind == Kind::ThinGap && out[i].size < out[i].cell)
+            .collect();
+        let gaps: Vec<(Point, f64)> = candidates
+            .iter()
+            .map(|&i| (out[i].location, out[i].size))
+            .collect();
+        let caps = crate::cap::cap_gaps(surface, &gaps, &crate::cap::CapOptions::default())
+            .map(|c| c.caps)
+            .unwrap_or_default();
+        for (&i, cap) in candidates.iter().zip(caps) {
+            if cap.is_ok() {
+                out[i].action = Action::Cap;
+            }
         }
     }
     out

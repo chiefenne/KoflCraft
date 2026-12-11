@@ -13,17 +13,20 @@
 //!    corners and loose ends, and the evidence of each;
 //! 2. [`propose`]: `keep` or `relax` per line, with the reason;
 //! 3. [`small_features`]: short lines, narrow faces, thin gaps and thin
-//!    walls, each with an action.
+//!    walls, each with an action;
+//! 4. [`cap_gaps`]: a dead-end thin gap closed at its mouth.
 //!
 //! Method notes and sources: `research/feature-lines.md`.
 #![forbid(unsafe_code)]
 
 mod bvh;
+mod cap;
 mod detect;
 mod propose;
 mod small;
 mod surface;
 
+pub use cap::{Cap, CapOptions, Capped, Capping, NotCapped, apply_caps, cap_gaps};
 pub use detect::{
     DetectOptions, Detection, EDGE_FIXED, EDGE_NONE, EDGE_STRONG, EDGE_WEAK, End, Line, detect,
     edge_lines,

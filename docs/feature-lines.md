@@ -54,7 +54,13 @@ angles (`strong_deg` 40, `weak_deg` 20).
   gives up its weakest line, so the mesh goes over it; keep that line by
   hand and both lines stay.
 - **Small features:** short lines, sharp lines with a loose end and
-  slivers are relaxed; narrow rings are resolved (above). A thin gap or wall gets three cells across
+  slivers are relaxed; narrow rings are resolved (above). A thin gap
+  narrower than one cell that ends blind (a clearance groove, a blind
+  slot) is `cap`: `kofl mesh` closes it with a flat wall across its mouth
+  before meshing (the wall around it is split where the cap meets it, the
+  cap takes the patch of that wall; `capped_gaps` in the report). A gap
+  open at both ends (a passage of the flow) is never capped. Any other
+  thin gap or wall gets three cells across
   (`resolve` with the cell size). A gap thinner than three of the
   smallest cells (`min_size`, a sixth of the cell size unless given) is
   `stop`: `kofl mesh` stops before meshing and names it. Then allow
@@ -105,7 +111,7 @@ and connected, 4 kept by hand, 9 stub, 10 shallow, 11 shorter than the
 cells, 12 facet of a curved face, 13 beside a narrow face, 14 ends in the
 open, 20 relaxed by hand; 0 not proposed yet. Small feature kinds:
 `short_line`, `loose_sharp_line`, `narrow_face`, `thin_gap`, `thin_wall`;
-actions `relax`, `resolve`, `stop`.
+actions `relax`, `resolve`, `stop`, `cap`.
 
 A mark by hand is the pair `edge_origin` 1 and `edge_class` 1 or 2 on a
 line. A program that changes a mark sets these two (and reason 4 or 20)

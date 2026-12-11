@@ -326,7 +326,13 @@ prepared file is meshed with its own marks and needs no setting.
   number of candidate and kept lines, every relaxed line with its reason, and
   the small features (short lines, narrow faces, thin gaps, thin walls) with
   the action taken.
-- Thin gaps get three cells across. A gap thinner than three of the smallest
+- A thin gap narrower than a cell that ends blind (a clearance groove at a
+  valve stem guide, a blind slot) is capped: a flat wall closes its mouth
+  before meshing, so no cells of a fraction of its width are needed
+  (`capped_gaps` in the report: place, width, removed and cap area). A gap
+  open at both ends is never capped. `feature.small` with `relax` keeps a
+  gap open.
+- Other thin gaps get three cells across. A gap thinner than three of the smallest
   cells stops the run before any meshing and is named with its number, its
   size and the cell size that would resolve it. Allow that size with
   `advanced.thickness.min_size`, or close the gap in the geometry.

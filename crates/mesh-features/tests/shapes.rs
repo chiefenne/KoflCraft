@@ -6,8 +6,9 @@
 //! edges of a known shape are edges), not a tuned number.
 
 use mesh_features::{
-    Action, CellSize, Class, DetectOptions, End, Kind, Point, ProposeOptions, Reason, SmallOptions,
-    Surface, detect, hand_marks, propose, small_features,
+    Action, CapOptions, CellSize, Class, DetectOptions, End, Kind, NONE, Point, ProposeOptions,
+    Reason, SmallOptions, Surface, apply_caps, cap_gaps, detect, hand_marks, propose,
+    small_features,
 };
 use std::collections::HashMap;
 
@@ -87,6 +88,28 @@ impl Build {
                 );
                 self.triangle(ring(i, z0), ring(i + 1, z0), ring(i + 1, z1));
                 self.triangle(ring(i, z0), ring(i + 1, z1), ring(i, z1));
+            }
+        }
+    }
+
+    /// A face over a grid of parameter breaks, `at(u, v)` its points
+    /// (the normal is along d at/du x d at/dv), without the cells `skip`
+    /// names by their middle.
+    fn grid(
+        &mut self,
+        at: impl Fn(f64, f64) -> Point,
+        us: &[f64],
+        vs: &[f64],
+        skip: impl Fn(f64, f64) -> bool,
+    ) {
+        for i in 0..us.len() - 1 {
+            for j in 0..vs.len() - 1 {
+                let (u0, u1, v0, v1) = (us[i], us[i + 1], vs[j], vs[j + 1]);
+                if skip(0.5 * (u0 + u1), 0.5 * (v0 + v1)) {
+                    continue;
+                }
+                self.triangle(at(u0, v0), at(u1, v0), at(u1, v1));
+                self.triangle(at(u0, v0), at(u1, v1), at(u0, v1));
             }
         }
     }
@@ -359,6 +382,7 @@ fn a_slot_is_one_thin_gap_resolved_or_stopped_by_the_smallest_cell() {
             Action::Resolve { size } => assert!(!stops && (size - 0.3).abs() < 1e-9),
             Action::Stop => assert!(stops),
             Action::Relax => panic!("a gap is never relaxed"),
+            Action::Cap => panic!("the flat box is all gap: nothing to cap it against"),
         }
         assert!(
             small.iter().all(|f| f.kind != Kind::ThinWall),
@@ -577,4 +601,103 @@ fn broken_surfaces_are_refused() {
             .iter()
             .all(|m| (m.class, m.reason) == (Class::Keep, Reason::Border))
     );
+}
+
+/// Fluid: a box 10 x 10 x 10 with a slot 0.6 x 6 x 2 on its top (x 4 to
+/// 4.6, y 2 to 8, z 10 to 12); with `through` a second box on top that the
+/// slot joins to the first.
+fn slotted(through: bool) -> Surface {
+    let xs = [0.0, 2.0, 4.0, 4.6, 6.0, 8.0, 10.0];
+    let ys = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let za = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let zb = [12.0, 14.0, 16.0, 18.0, 20.0, 22.0];
+    let zs = [10.0, 11.0, 12.0];
+    let (sx, sy) = ([4.0, 4.6], [2.0, 4.0, 6.0, 8.0]);
+    let hole = |x: f64, y: f64| (4.0..4.6).contains(&x) && (2.0..8.0).contains(&y);
+    let none = |_: f64, _: f64| false;
+    let mut b = Build::default();
+    let cuboid = |b: &mut Build, zz: &[f64], bottom_hole: bool, top_hole: bool| {
+        let (z0, z1) = (zz[0], zz[zz.len() - 1]);
+        b.grid(
+            |u, v| [v, u, z0],
+            &ys,
+            &xs,
+            |u, v| bottom_hole && hole(v, u),
+        );
+        b.grid(|u, v| [u, v, z1], &xs, &ys, |u, v| top_hole && hole(u, v));
+        b.grid(|u, v| [u, 0.0, v], &xs, zz, none);
+        b.grid(|u, v| [v, 10.0, u], zz, &xs, none);
+        b.grid(|u, v| [0.0, v, u], zz, &ys, none);
+        b.grid(|u, v| [10.0, u, v], &ys, zz, none);
+    };
+    cuboid(&mut b, &za, false, true);
+    if through {
+        cuboid(&mut b, &zb, true, false);
+    } else {
+        b.grid(|u, v| [u, v, 12.0], &sx, &sy, none);
+    }
+    b.grid(|u, v| [4.0, v, u], &zs, &sy, none);
+    b.grid(|u, v| [4.6, u, v], &sy, &zs, none);
+    b.grid(|u, v| [u, 2.0, v], &sx, &zs, none);
+    b.grid(|u, v| [v, 8.0, u], &zs, &sx, none);
+    b.surface()
+}
+
+/// Invariant: a thin gap narrower than one cell that ends blind (a slot
+/// into a wall) is capped flat at its mouth, and the capped surface is
+/// the box without the slot, closed and outward (card "Cap the dead-end
+/// gaps", 2026-12-11). Breaks when the dead-end test, the mouth plane or
+/// the fill changes; the engine tests only see the file entry.
+#[test]
+fn a_dead_end_slot_narrower_than_a_cell_is_capped_at_its_mouth() {
+    let surface = slotted(false);
+    assert!((surface.signed_volume() - (1000.0 + 0.6 * 6.0 * 2.0)).abs() < 1e-9);
+    let (_, _, small) = steps(&surface, 2.0, 0.1);
+    let gaps: Vec<_> = small.iter().filter(|f| f.kind == Kind::ThinGap).collect();
+    assert_eq!(gaps.len(), 1, "{small:?}");
+    assert!((gaps[0].size - 0.6).abs() < 1e-9);
+    assert_eq!(gaps[0].action, Action::Cap);
+
+    let capping = cap_gaps(&surface, &[(gaps[0].location, 0.6)], &CapOptions::default())
+        .expect("a valid surface");
+    let cap = capping.caps[0].as_ref().expect("capped");
+    assert!(
+        (cap.added_area - 0.6 * 6.0).abs() < 1e-9,
+        "{}",
+        cap.added_area
+    );
+    let capped = apply_caps(&capping);
+    let closed = Surface::new(capped.points, capped.triangles).expect("a valid surface");
+    assert!(closed.edges.iter().all(|e| !e.is_border()), "closed");
+    assert!(
+        (closed.signed_volume() - 1000.0).abs() < 1e-9,
+        "the box alone"
+    );
+    assert!(
+        capped
+            .origin
+            .iter()
+            .zip(&capped.cap_of)
+            .all(|(&o, &c)| (o == NONE) != (c == NONE)),
+        "every triangle comes from the input or from the cap"
+    );
+}
+
+/// Invariant: a thin gap open at both ends (a slot joining two boxes) is
+/// a channel and is never capped, however thin. Breaks when the mouth test
+/// lets a passage of the flow be closed.
+#[test]
+fn a_slot_that_joins_two_spaces_is_not_capped() {
+    let surface = slotted(true);
+    let (_, _, small) = steps(&surface, 2.0, 0.1);
+    let gaps: Vec<_> = small.iter().filter(|f| f.kind == Kind::ThinGap).collect();
+    assert_eq!(gaps.len(), 1, "{small:?}");
+    assert!(
+        matches!(gaps[0].action, Action::Resolve { .. }),
+        "{:?}",
+        gaps[0].action
+    );
+    let capping = cap_gaps(&surface, &[(gaps[0].location, 0.6)], &CapOptions::default())
+        .expect("a valid surface");
+    assert!(capping.caps[0].is_err(), "{:?}", capping.caps[0]);
 }

@@ -79,3 +79,19 @@ No source code was read for this crate.
 
 With layers of half the ring width the layers of the 0.5 mm step at the cylinder top fanned into its corner and the laminar FoehnCraft run diverged there. Two ways were tried. Ending the layers at the ring (the ring as a patch without layers, the walls beside it sliding along it) builds the cells, but at a step with one convex rim the ring plane is pushed over the layers of the wall below and the patch area check refuses the mesh (222 against 170 mm2). Tapering the layers to 5 percent of the ring width at its lines, growing back at 0.3 per length, keeps every patch and needs no new cell type: the step no longer fails in the flow run. The run still diverges, now at the two stem guide gaps (0.55 mm resolved with 3 cells of 0.18), which hold most of the skewed and highly non-orthogonal cells; that is a gap question, not a ring question.
 
+### Capping dead-end gaps (2026-12-11)
+
+With the layers tapered the flow run moved on to the two stem guide tops. There each valve pocket ends in an annular groove 0.6 mm wide and 0.7 mm deep: a gap that ends blind. Resolving it with three cells of 0.18 filled it with cells of a tenth of the wall spacing, and the skewed and very non-orthogonal cells of the mesh gathered there. An engineer closes such a groove by hand before meshing (card "Cap the dead-end gaps").
+
+Method (`mesh-features`, `cap_gaps`):
+
+1. The walls of the gap are found again from the stored place and width: the triangles whose inward ray meets a facing triangle within 2 widths, joined where they touch or face each other.
+2. The triangles around the walls are split by longest-edge bisection (Rivara 1984) to half a width, so the mouth does not hang on a long facet of the wall across; no point moves.
+3. Ends and floor join the walls where all their corners lie between them. The gap is dead-end when walls, ends and floor are one piece of surface whose border (one or two loops) lies within 2.5 widths of the border across: a gap open at both ends is either two pieces or has borders a passage length apart.
+4. The direction of the gap is the axis of least spread of the walls' normals (eigenvector of their second moment), refined by the floor's normal. The mouth is the plane across it at the depth where nine tenths of the walls' border lie shallower; everything deeper that is joined to the floor goes, the triangles the plane crosses are split along it.
+5. The mouth is filled with the triangulation of least area of its (planar) border, two loops joined by a bridge first (Liepa 2003, "Filling holes in meshes", area weight only), without flat triangles and without triangles that turn against the floor.
+
+On the case both grooves are capped with about 25 mm² each (removing 80 mm² of groove wall); the valve seat gaps (1.45 mm, open to the cylinder) are passages and stay. The mesh has 241,947 cells instead of 271,734 and builds in 4.5 min. The cells above 85 degrees non-orthogonality at the stem tops fell by half or more, and the laminar FoehnCraft run went to iteration 60 instead of 16 to 18 before it diverged, still in a stem pocket, now in cells of fair quality (non-orthogonality up to 65 degrees, the solver's own evidence for cell quality 0.49). Below the cap the cone of the stem top and the bore are still 0.6 to 1.1 apart, so that short ring keeps its small cells.
+
+Limits: the cap is one plane (a groove that bends along its depth is cut where its walls end); the search for ends and floor is quadratic in the number of wall triangles (about 4 s for a stem groove of the case after the split).
+

@@ -714,6 +714,7 @@ fn feature_lines(
                     Action::Relax => json!("relax"),
                     Action::Resolve { size } => json!({"resolve": size}),
                     Action::Stop => json!("stop"),
+                    Action::Cap => json!("cap"),
                 };
                 entry
             })
@@ -923,7 +924,19 @@ pub fn generate_with(
         }
         stage = Instant::now();
     };
-    let (surface, patches, mut names) = prepare(data, patch_map, plan)?;
+    let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
+    // FE-06: dead-end gaps the file marks for capping are closed first, so
+    // every later step (scaffold, checks, areas) sees the capped wall
+    let mut capped_gaps = Vec::new();
+    if let Some(caps) = stored_marks
+        .as_ref()
+        .map(|m| &m.caps)
+        .filter(|c| !c.is_empty())
+    {
+        let (s, p, report) = crate::features::cap_gaps(&surface, &patches, caps)?;
+        (surface, patches, capped_gaps) = (s, p, report);
+        lap("cap dead-end gaps");
+    }
     // the STL's own patches; shells built into the scaffold follow them
     let stl_patches = names.len();
     let median_dual = plan
@@ -1440,6 +1453,7 @@ pub fn generate_with(
         "stl_patch_areas": {"inlet":source_areas[0],"outlet":source_areas[1],"walls":walls_of(&source_areas)},
         "patches": patch_list,
         "source_facets": full_source.facets().len(),
+        "capped_gaps": capped_gaps,
         "tetrahedra": tetrahedra,
         "polyhedra": polyhedra,
         "layer_polyhedra": layer_polyhedra,

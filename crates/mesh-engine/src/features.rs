@@ -510,6 +510,7 @@ fn action_value(action: Action) -> Value {
         Action::Relax => json!("relax"),
         Action::Resolve { size } => json!({"resolve": size}),
         Action::Stop => json!("stop"),
+        Action::Cap => json!("cap"),
     }
 }
 
@@ -597,6 +598,9 @@ pub struct StoredMarks {
     /// The kept lines of the narrow rings to resolve, with the ring's
     /// width (FE-06).
     pub rings: Vec<([[f64; 3]; 2], f64)>,
+    /// The dead-end gaps to cap: place and width (FE-06, card "Cap the
+    /// dead-end gaps").
+    pub caps: Vec<([f64; 3], f64)>,
     pub lines: usize,
     pub kept_lines: usize,
 }
@@ -643,10 +647,94 @@ pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
             );
         }
     }
+    marks.caps = small
+        .iter()
+        .filter(|s| s.feature.kind == Kind::ThinGap && s.feature.action == Action::Cap)
+        .map(|s| (s.feature.location, s.feature.size))
+        .collect();
     marks.relaxed_small = small
         .iter()
         .filter(|s| s.by_hand && s.feature.action == Action::Relax)
         .map(|s| s.feature.location)
         .collect();
     Ok(Some(marks))
+}
+
+/// Caps the dead-end gaps `caps` (place and width, from the file) in the
+/// surface the mesher works on: the gap is closed flat at its mouth, the
+/// wall around it split where the cap meets it (FE-06). `patches` holds
+/// the mesher's patch of every facet; a cap facet takes the patch of the
+/// wall it closes. Returns the new surface and patches and one report entry
+/// per cap; a gap that cannot be capped again stops the run by name.
+pub fn cap_gaps(
+    surface: &mesh_geometry::ClosedSurface,
+    patches: &[usize],
+    caps: &[([f64; 3], f64)],
+) -> Result<(mesh_geometry::ClosedSurface, Vec<usize>, Vec<Value>), EngineError> {
+    use mesh_core::geometry::Vec3;
+    use mesh_geometry::SurfaceTriangle;
+    let points: Vec<[f64; 3]> = surface.vertices().iter().map(|p| [p.x, p.y, p.z]).collect();
+    let corners: Vec<[u32; 3]> = surface
+        .facets()
+        .iter()
+        .map(|f| f.triangle.vertices.map(|v| v as u32))
+        .collect();
+    let input = Surface::new(points, corners).map_err(|e| invalid(e.to_string()))?;
+    let capping = mesh_features::cap_gaps(&input, caps, &mesh_features::CapOptions::default())
+        .map_err(|e| invalid(e.to_string()))?;
+    let mut report = Vec::new();
+    // the wall each cap closes: the facet of the input it removes first
+    let mut wall_of = Vec::with_capacity(caps.len());
+    for (k, (cap, &(place, width))) in capping.caps.iter().zip(caps).enumerate() {
+        let cap = cap.as_ref().map_err(|why| {
+            invalid(format!(
+                "the dead-end gap {} of width {width:.4} at ({:.3}, {:.3}, {:.3}) cannot be capped again ({why:?}); let it go with feature.small (relax) or prepare the file again",
+                k + 1,
+                place[0],
+                place[1],
+                place[2]
+            ))
+        })?;
+        let first = cap
+            .removed
+            .first()
+            .map(|&t| capping.parent[t as usize] as usize)
+            .ok_or_else(|| invalid("an empty cap"))?;
+        wall_of.push(first);
+        report.push(json!({
+            "location": place,
+            "width": width,
+            "removed_area": cap.removed_area,
+            "cap_area": cap.added_area,
+        }));
+    }
+    let capped = mesh_features::apply_caps(&capping);
+    let from = |i: usize| {
+        let o = capped.origin[i];
+        if o == mesh_features::NONE {
+            wall_of[capped.cap_of[i] as usize]
+        } else {
+            o as usize
+        }
+    };
+    let facets = surface.facets();
+    let triangles: Vec<SurfaceTriangle> = capped
+        .triangles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| SurfaceTriangle {
+            vertices: t.map(|v| v as usize),
+            patch: facets[from(i)].triangle.patch,
+        })
+        .collect();
+    let new_patches: Vec<usize> = (0..triangles.len()).map(|i| patches[from(i)]).collect();
+    let vertices: Vec<Vec3> = capped
+        .points
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]))
+        .collect();
+    let closed =
+        mesh_geometry::ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
+            .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
+    Ok((closed, new_patches, report))
 }
