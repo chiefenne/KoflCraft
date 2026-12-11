@@ -320,6 +320,7 @@ version = "0.6.0"
 dependencies = [
  "mesh-core",
  "mesh-geometry",
+ "mesh-step",
 ]
 
 [[package]]
