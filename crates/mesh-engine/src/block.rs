@@ -835,8 +835,18 @@ impl TopologyFile {
                         s.name
                     )));
                 }
-                loaded.push((s.name.clone(), set.sample_points(), Vec::new()));
-                exact.push((s.name.clone(), Exact(std::sync::Arc::new(set))));
+                let samples = set
+                    .sample_points()
+                    .into_iter()
+                    .map(mesh_geometry::step_exact::to_core)
+                    .collect();
+                loaded.push((s.name.clone(), samples, Vec::new()));
+                exact.push((
+                    s.name.clone(),
+                    Exact(std::sync::Arc::new(
+                        mesh_geometry::step_exact::StepExact::new(set),
+                    )),
+                ));
                 continue;
             }
             let SurfaceShape::Stl {
@@ -1080,7 +1090,7 @@ pub fn inspect_step(bytes: &[u8]) -> Result<Value, EngineError> {
     let brep = mesh_geometry::step::read_step(bytes).map_err(invalid)?;
     let all: Vec<usize> = (0..brep.faces.len()).collect();
     let set = mesh_geometry::trimmed::FaceSet::new(&brep, &all);
-    let a3 = |v: Vec3| [v.x, v.y, v.z];
+    let a3 = |v: mesh_geometry::step::Vec3| [v.x, v.y, v.z];
     let faces: Vec<Value> = brep
         .faces
         .iter()

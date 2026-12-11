@@ -366,10 +366,10 @@ name = "mesh-geometry"
 version = "0.6.0"
 dependencies = [
  "mesh-core",
+ "mesh-step",
  "serde",
  "serde_json",
  "sha2",
- "step-io",
 ]
 
 [[package]]
@@ -400,6 +400,16 @@ name = "mesh-quality"
 version = "0.6.0"
 dependencies = [
  "mesh-core",
+]
+
+[[package]]
+name = "mesh-step"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "step-io",
 ]
 
 [[package]]
