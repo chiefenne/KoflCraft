@@ -18,6 +18,9 @@ pub struct Measurements {
     pub minimum_kernel_clearance: f64,
     /// The solver rules, counted beside the strict checks.
     pub solver_rules: SolverRules,
+    /// The cells merged across poor faces, when asked
+    /// ([`super::Scaffold::merge_above`]).
+    pub merge: Option<super::MergeStats>,
 }
 
 /// Cells counted against the validity rules of production finite-volume
@@ -514,7 +517,7 @@ pub(super) struct FaceTable {
 }
 
 impl FaceTable {
-    fn canon(&self) -> Option<&[usize]> {
+    pub(super) fn canon(&self) -> Option<&[usize]> {
         self.canon.as_deref()
     }
 
@@ -560,7 +563,7 @@ impl FaceTable {
 
     /// The first cell other than `id` that uses the face, as the hand-off
     /// pairs it.
-    fn other(&self, ring: &[usize], id: usize) -> Option<usize> {
+    pub(super) fn other(&self, ring: &[usize], id: usize) -> Option<usize> {
         self.users(ring).iter().copied().find(|&c| c != id)
     }
 
@@ -621,10 +624,10 @@ struct Exported {
 }
 
 /// The rules of one cell that need no neighbour, and its largest warping.
-struct Verdict {
+pub(super) struct Verdict {
     open: bool,
     volume: f64,
-    centre: Vec3,
+    pub(super) centre: Vec3,
     pyramids_ok: bool,
     tangled: bool,
     warping: f64,
@@ -634,7 +637,22 @@ impl Verdict {
     fn nonpositive(&self) -> bool {
         self.volume.is_nan() || self.volume <= 0.0
     }
-    fn bad(&self) -> bool {
+    /// The first rule the cell fails, in words.
+    pub(super) fn failure(&self) -> Option<&'static str> {
+        if self.open {
+            Some("open (or two faces to one neighbour that are not one polygon)")
+        } else if self.nonpositive() {
+            Some("volume")
+        } else if !self.pyramids_ok {
+            Some("a face pyramid on the centre")
+        } else if self.tangled {
+            Some("tangled")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn bad(&self) -> bool {
         self.open || self.nonpositive() || !self.pyramids_ok || self.tangled
     }
 }
@@ -713,7 +731,7 @@ impl Exported {
 /// The angle in degrees between the owner-to-neighbour (or centre-to-face)
 /// vector and the face normal, and whether the face points back (90° or
 /// more, or no angle at all).
-fn non_orthogonality(d: Vec3, area: Vec3) -> (f64, bool) {
+pub(super) fn non_orthogonality(d: Vec3, area: Vec3) -> (f64, bool) {
     let cos = d.dot(area) / (d.length() * area.length());
     let degrees = if cos.is_finite() {
         cos.clamp(-1.0, 1.0).acos().to_degrees()
@@ -859,7 +877,83 @@ fn solver_rules_on(
 
 /// A merged face: the cell across (none on the boundary), area vector and
 /// centre.
-type MergedFace = (Option<usize>, Vec3, Vec3);
+pub(super) type MergedFace = (Option<usize>, Vec3, Vec3);
+
+/// One cell as the solver sees it after the hand-off: its verdict and its
+/// faces, those it shares with one neighbour merged into one polygon.
+pub(super) fn exported_cell(
+    p: &[Vec3],
+    table: &FaceTable,
+    cells: &[Cell],
+    id: usize,
+) -> (Verdict, Vec<MergedFace>) {
+    let mut exported = Exported::default();
+    let verdict = exported.evaluate(p, table, id, &cells[id].element);
+    let faces = exported
+        .across
+        .iter()
+        .zip(&exported.geometry)
+        .map(|(&n, &(area, c))| (n, area, c))
+        .collect();
+    (verdict, faces)
+}
+
+/// The interior faces of a mesh as exported (once per cell pair) whose
+/// non-orthogonality is above a limit, with every cell's centre.
+pub(super) struct FaceScan {
+    pub centres: Vec<Vec3>,
+    /// (degrees, owner, neighbour, face centre), largest first.
+    pub above: Vec<(f64, usize, usize, Vec3)>,
+    /// Largest non-orthogonality of an interior face, degrees.
+    pub worst: f64,
+}
+
+/// See [`FaceScan`]; on all cores.
+pub(super) fn scan_faces(
+    p: &[Vec3],
+    cells: &[Cell],
+    table: &FaceTable,
+    above: f64,
+) -> Result<FaceScan, String> {
+    let parts = chunked(cells.len(), CHECK_CHUNK, |range| {
+        let mut exported = Exported::default();
+        let mut centres = Vec::with_capacity(range.len());
+        let mut shared = Vec::new();
+        for id in range {
+            let verdict = exported.evaluate(p, table, id, &cells[id].element);
+            centres.push(verdict.centre);
+            for (n, &(area, c)) in exported.across.iter().zip(&exported.geometry) {
+                if let Some(other) = *n
+                    && other > id
+                {
+                    shared.push((id, other, area, c));
+                }
+            }
+        }
+        (centres, shared)
+    })?;
+    let mut centres = Vec::with_capacity(cells.len());
+    let mut shared = Vec::new();
+    for (c, s) in parts {
+        centres.extend(c);
+        shared.extend(s);
+    }
+    let mut worst = 0.0_f64;
+    let mut out = Vec::new();
+    for (a, b, area, c) in shared {
+        let (degrees, _) = non_orthogonality(centres[b] - centres[a], area);
+        worst = worst.max(degrees);
+        if degrees > above {
+            out.push((degrees, a, b, c));
+        }
+    }
+    out.sort_unstable_by(|x, y| y.0.total_cmp(&x.0));
+    Ok(FaceScan {
+        centres,
+        above: out,
+        worst,
+    })
+}
 
 /// The solver rules on the mesh as exported, kept up to date while cells
 /// are split: after a change only the cells whose verdict can change are
@@ -904,6 +998,27 @@ impl ExportedCheck {
 
     pub(super) fn failing(&self) -> &BTreeMap<usize, Vec<usize>> {
         &self.failing
+    }
+
+    /// The face table of the mesh as it is now.
+    pub(super) fn table(&self) -> &FaceTable {
+        &self.table
+    }
+
+    /// One cell as exported now: see [`exported_cell`].
+    pub(super) fn exported_cell(
+        &self,
+        p: &[Vec3],
+        cells: &[Cell],
+        id: usize,
+    ) -> (Verdict, Vec<MergedFace>) {
+        exported_cell(p, &self.table, cells, id)
+    }
+
+    /// The cells that share a face with cell `id` now, ascending.
+    pub(super) fn neighbours_of(&self, cells: &[Cell], id: usize) -> Vec<usize> {
+        self.table
+            .neighbours(id, &cells[id].element, &mut Rings::default())
     }
 
     /// Call with the old element before cell `id` changes.
@@ -1494,6 +1609,7 @@ pub(super) fn check_with_interface_count(
         normal_thickness_ranges,
         minimum_kernel_clearance,
         solver_rules,
+        merge: None,
     })
 }
 

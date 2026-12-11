@@ -277,6 +277,11 @@ pub struct AdvancedSettings {
     pub wall_join: Option<WallJoinKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hex_core: Option<HexCoreConfig>,
+    /// Two cells whose shared face is more non-orthogonal than this
+    /// (degrees) become one cell, where that makes the faces around them
+    /// better. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_cells_above: Option<f64>,
 }
 
 /// The partition a build runs on, the settings with every choice written
@@ -561,6 +566,14 @@ fn resolve_surface(
     scaffold.lloyd_iterations = a.lloyd_iterations;
     scaffold.wall_join = a.wall_join.unwrap_or_default();
     scaffold.hex_core = a.hex_core;
+    if let Some(v) = a.merge_cells_above
+        && !(v.is_finite() && v > 0.0 && v < 90.0)
+    {
+        return Err(invalid(format!(
+            "advanced.merge_cells_above ({v}) must lie between 0 and 90 degrees"
+        )));
+    }
+    scaffold.merge_cells_above = a.merge_cells_above;
     // the openings setup lists without layers (a symmetry plane or several
     // inlets or outlets) stay; layers.none_on adds patches
     for name in &s.layers.none_on {
@@ -851,6 +864,7 @@ fn written_out(
             lloyd_iterations: scaffold.lloyd_iterations,
             wall_join: Some(scaffold.wall_join),
             hex_core: scaffold.hex_core,
+            merge_cells_above: scaffold.merge_cells_above,
         },
     })
 }

@@ -96,7 +96,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above` |
 
 Unknown keys are refused, so a typo never passes silently.
 
@@ -302,6 +302,31 @@ The MCP server has the same command as the tool `mesh.build`: `geometry`,
 `output`, and optionally `patches`, `settings`, `level`, `mesher`,
 `min_size`, `max_size`, `handoff`, `paraview`, `gmsh` and `plan`
 ([tools.md](tools.md)).
+
+## Merging cells across poor faces
+
+A face whose two cell centres lie almost in its plane (non-orthogonality
+near 90 degrees) is hard on a finite-volume solver. With
+
+```json
+{"advanced": {"merge_cells_above": 80}}
+```
+
+`kofl mesh` merges the two cells of every interior face above 80 degrees
+into one polyhedron, worst face first, where that makes the faces around
+them better; no point moves. A merge that would make a cell fail the
+solver rules, or a face worse than the worst before, is not kept; a cell
+next to the pair that makes a merge fail may join it, up to four cells in
+one. Two wall layer cells are never merged with each other. The setting
+is off by default and works with the median dual and hex cores
+(`mesher.core: voronoi` refuses it).
+
+- The report lists the outcome under `merged_cells`: merges and cells
+  removed, the interior faces above the angle and the worst angle before and
+  after, the refusals, and the 20 worst faces left with their place.
+- Merging removes poor faces; it does not move them. Where a pocket is
+  full of squeezed cells (a narrow dead-end gap), faces above the angle can
+  remain; the report says where.
 
 ## Feature lines: follow only the lines worth keeping
 

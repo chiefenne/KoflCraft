@@ -33,6 +33,10 @@ pub struct Scaffold {
     /// shorter than the points: no limit there; 1 where a point has none): the layers on a narrow ring
     /// between two kept lines are limited by its width (FE-06).
     pub layer_limit: Vec<f64>,
+    /// Merge the two cells of an interior face more than this many degrees
+    /// non-orthogonal into one where that makes the faces around them
+    /// better ([`super::merge`]); none: no merge.
+    pub merge_above: Option<f64>,
 }
 
 #[derive(Default)]
@@ -1958,19 +1962,50 @@ fn build_dual_once(
         exported.recheck(p, &front.cells)?;
     }
     lap("split again");
+    // one face between a layer cell and the core per wall triangle corner
+    // and its two half edges, less or more where a merge changed them
+    let mut interfaces = patches.iter().filter(|&&p| is_wall(p)).count() * 6;
+    let mut merged = None;
+    if let Some(above) = scaffold.merge_above {
+        let (stats, change) = super::merge::merge_across(
+            p,
+            &mut front.cells,
+            &mut front.boundary,
+            &mut exported,
+            above,
+        )?;
+        interfaces = interfaces
+            .checked_add_signed(change)
+            .ok_or("the merges removed more layer-to-core faces than there were")?;
+        if crate::trace_enabled() {
+            eprintln!(
+                "kofl trace: merge above {above}°: {} merges, faces above {} -> {}, worst {:.2}° -> {:.2}°, {} refused, {} between layer cells",
+                stats.merged,
+                stats.faces_above[0],
+                stats.faces_above[1],
+                stats.worst[0],
+                stats.worst[1],
+                stats.refused,
+                stats.between_layer_cells
+            );
+        }
+        merged = Some(stats);
+        lap("merge");
+    }
     // the splits above re-add the dual triangles on the shell as boundary
     front.boundary.retain(|b| !is_hex(b.patch));
     compact_points(p, &mut front.cells, &mut front.boundary);
     lap("compact");
-    let measurements = verify::check_with_interface_count(
+    let mut measurements = verify::check_with_interface_count(
         &surface,
         &patches,
         p,
         &front.cells,
         &front.boundary,
         steps.len(),
-        patches.iter().filter(|&&p| is_wall(p)).count() * 6,
+        interfaces,
     )?;
+    measurements.merge = merged;
     lap("final check");
     Ok(Attempt::Built(Box::new((
         DuctMesh {

@@ -44,6 +44,7 @@ route yet. **helper**: prepares input or checks.
 | &nbsp;&nbsp;core `median_dual` | dual of the tet scaffold; the most robust | | `mesher.core` | default |
 | &nbsp;&nbsp;core `voronoi` | clipped Voronoi cells relaxed by Lloyd; rounder cells | | `mesher.core` | opt-in |
 | &nbsp;&nbsp;core `hex_core` | octree cubes in the bulk | | `mesher.core` | experimental |
+| &nbsp;&nbsp;merge across poor faces | two or more cells become one where a face is more non-orthogonal than an angle | | `advanced.merge_cells_above` | opt-in |
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
@@ -225,6 +226,7 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface` |
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface |
 | prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
+| `advanced.merge_cells_above` | yes | no | ? | ? | – | Voronoi refuses it; auto: in the polyhedral part, untested |
 | STEP geometry | no | no | no | no | yes | polyhedral and auto: export an STL first |
 | ParaView / Gmsh output | yes | yes | yes | yes | yes | Gmsh writes polyhedra as pyramids and tetrahedra |
 | meshes of a motion bundle | yes | ? | ? | ? | yes | `case: mesh` takes any cells; `case: stl` uses your `kofl mesh` settings |
@@ -265,6 +267,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
+| `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
 | layers on a shell; two touching shells; a shell over an opening | not built | separate, non-touching shells |
 | more than one rotor; zones with Voronoi or hex core | refused | one rotor, median dual |
