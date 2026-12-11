@@ -604,10 +604,10 @@ requirements = ["STP-01", "STP-02", "STP-03", "STP-04", "STP-07", "STP-08", "STP
 grade = "partial"
 how = "read_step parses the file with the pinned step-io 0.4.0 (MIT OR Apache-2.0, public API only) and returns the project's own B-rep: the length unit and uncertainty in metres, the product structure flattened with composed occurrence placements, bodies (solids and surface models, names made unique), faces with their exact surface (plane, cylinder, cone, sphere, torus in STEP form, every other kind as a rational B-spline), sense and edges, edges as exact rational B-splines with their ends and faces; faces and edges without an exact form are listed, never dropped silently; files over 1 GiB are refused, assemblies deeper than 64 levels stop. Closest points: closed forms for the analytic surfaces (cone foot on the generator), Newton point inversion from sampled starts on NURBS curves and surfaces (Piegl and Tiller A2.1, A2.3, 6.1). The heat exchanger reads as its README lists it (mm, uncertainty 1e-5 m, 13 bodies, 117 faces: 41 planes, 64 cylinders, 4 cones, 4 tori, 4 B-spline faces; the closed file adds the 4 caps as surface bodies on their planes); every edge, at its ends and 7 points between, lies on its faces within the file's uncertainty (worst 5.9 micrometres) (research/step-cad-surfaces.md)"
 tests = [
-  "crates/mesh-geometry/src/step.rs::the_heat_exchanger_reads_as_listed",
-  "crates/mesh-geometry/src/cad.rs::a_rational_quarter_circle_is_exact",
-  "crates/mesh-geometry/src/cad.rs::nurbs_surfaces_find_their_feet",
-  "crates/mesh-geometry/src/cad.rs::analytic_feet_are_normal_projections",
+  "crates/mesh-step/src/step.rs::the_heat_exchanger_reads_as_listed",
+  "crates/mesh-step/src/cad.rs::a_rational_quarter_circle_is_exact",
+  "crates/mesh-step/src/cad.rs::nurbs_surfaces_find_their_feet",
+  "crates/mesh-step/src/cad.rs::analytic_feet_are_normal_projections",
 ]
 commands = ["cargo test --release -p mesh-geometry --lib -- step:: cad:: --nocapture"]
 gaps = "Reached from kofl through block surfaces of kind step (feature block-step-faces); keep/relax classification of edges is feature block-edge-keep-relax; no tessellation (STP-05), healing (STP-06), material properties (STP-13), colours or layers; mapped-item assemblies (MAPPED_ITEM) are not walked; the STEP reader is not in the broken-input corpus yet (STP-08)"
@@ -619,12 +619,12 @@ requirements = ["BS-07", "STP-07", "STP-10"]
 grade = "partial"
 how = "A surfaces entry {kind: step, file, bodies, faces} (also block.set_surface) puts block faces on exact STEP faces; step.inspect lists bodies and numbered faces (kind, size, a point, box). mesh_geometry::trimmed classifies points in each face's parameter plane: loops read as the face runs them, closed edges started where the loop meets them, angles unwrapped, loops that wrap a periodic direction (seamless bands, caps, torus segments, closed B-spline fillets) handled by signed ray crossings (Hormann and Agathos 2001) with the winding number at the ray's end read off the extreme loop point; right-handed parameterisations (tested) give the face's side from same_sense. Closest point = foot inside the loops, else nearest boundary curve; nearest face of the set. Edges between two faces of the set sharper than 30 degrees are chained into exact feature curves: nodes slide along them, straight block edges with both ends on one follow it (follows cad_edge), others are projected (cad_surface). The faces stand in for an STL surface behind TriSurface (mesh_core::block::ExactSurface), so TFI, the variational smoother, the check and the report (surface_deviation kind step) work unchanged. Elbow on elbow.step (mm, seamless faces): TFI identical to the analytic elbow (1e-12 m), variational 13.6 degrees as analytic, wall nodes 1e-16 m off; barrel chamber (6 faces, 12 sharp edges, two circular arcs): 28.6 -> 13.1 degrees, 124 nodes slide on the sharp edges, 9e-15 m off; every heat-exchanger face holds exactly one side of each edge (research/step-cad-surfaces.md)"
 tests = [
-  "crates/mesh-geometry/src/trimmed.rs::a_square_with_a_hole_holds_its_ring",
-  "crates/mesh-geometry/src/trimmed.rs::wrapping_loops_bound_bands_caps_and_segments",
-  "crates/mesh-geometry/src/trimmed.rs::heat_exchanger_faces_hold_one_side_of_each_edge",
-  "crates/mesh-geometry/src/trimmed.rs::the_elbow_faces_are_the_elbow",
-  "crates/mesh-geometry/src/trimmed.rs::the_barrel_chamber_has_twelve_sharp_edges",
-  "crates/mesh-geometry/src/cad.rs::surface_parameters_are_right_handed",
+  "crates/mesh-step/src/trimmed.rs::a_square_with_a_hole_holds_its_ring",
+  "crates/mesh-step/src/trimmed.rs::wrapping_loops_bound_bands_caps_and_segments",
+  "crates/mesh-step/src/trimmed.rs::heat_exchanger_faces_hold_one_side_of_each_edge",
+  "crates/mesh-step/src/trimmed.rs::the_elbow_faces_are_the_elbow",
+  "crates/mesh-step/src/trimmed.rs::the_barrel_chamber_has_twelve_sharp_edges",
+  "crates/mesh-step/src/cad.rs::surface_parameters_are_right_handed",
   "crates/mesh-engine/src/block.rs::step_walls_grid_like_their_analytic_elbow",
   "crates/mesh-engine/src/block.rs::step_creases_follow_the_barrel_roof",
 ]
@@ -638,7 +638,7 @@ requirements = ["BS-07", "STP-07", "BS-09"]
 grade = "partial"
 how = "Every edge between two faces of a STEP surface (and every crease of an STL surface) gets keep or relax from its angle and size (mesh_algorithms::block::edges): seams, split lines (both faces on one surface), tangent edges and edges up to 30 degrees are relaxed; sharper ones are kept unless their chain of sharp edges is shorter than the grid's cell there (sliver) or one of their faces is narrower than it (2 x area / perimeter: Green's theorem in the parameter plane times the mean area element); the cell is the spacing of the nearest block face on the surface. The engineer's keep/relax lists in the surface entry override (block.set_edges by edge numbers or by face group, auto to undo; unknown ids and both-lists are refused by the check). Kept edges are the feature curves: straight block edges with both ends on one follow it, arcs and splines lying on it keep their nodes on it, and their nodes slide only along it in the variational grid (BlockGrid::curve_nodes, also on tangent kept edges); relaxed edges are crossed. block.check lists every edge with class, reason, angle, length, faces, cell and the share block edges run along, with warnings for kept edges without block edges; the mesh report adds grid_faces (quad-centre distance overall and beside each relaxed edge). Split chamber (STEP: split roof and floor, 10 mm chamfer): 14 kept, 7 relaxed (2 split lines, 3 narrow face, 2 sliver), 2 warnings; keeping the chamfer's top edge moves 31 nodes from held to sliding (held 39 -> 8), faces 5 mm off across the relaxed chamfer; elbow seams kept by the engineer hold their 40 ring nodes on the circles to 1e-12 m (research/step-cad-surfaces.md)"
 tests = [
-  "crates/mesh-geometry/src/trimmed.rs::edges_carry_angles_lengths_widths_and_split_lines",
+  "crates/mesh-step/src/trimmed.rs::edges_carry_angles_lengths_widths_and_split_lines",
   "crates/mesh-algorithms/src/block/edges.rs::rules_give_each_kind_of_edge_its_class",
   "crates/mesh-algorithms/src/block/edges.rs::the_engineer_overrides_and_the_nearest_cell_counts",
   "crates/mesh-engine/src/block.rs::split_chamber_edges_have_classes_reasons_and_warnings",
@@ -659,10 +659,10 @@ tests = [
   "crates/mesh-engine/src/block.rs::revolutions_hold_the_grid_on_meridian_planes",
   "crates/mesh-engine/src/block_edit.rs::revolutions_follow_block_edits",
   "crates/mesh-algorithms/src/block/attach.rs::a_narrow_wedge_of_exact_faces_is_no_seam",
-  "crates/mesh-geometry/src/trimmed.rs::a_face_set_finds_the_nearest_face_it_skips_to",
-  "crates/mesh-geometry/src/trimmed.rs::slabs_classify_every_point_as_the_plain_scan_does",
-  "crates/mesh-geometry/src/trimmed.rs::a_hinted_query_finds_the_point_of_the_whole_search",
-  "crates/mesh-geometry/src/cad.rs::bezier_lines_are_lines_at_any_degree",
+  "crates/mesh-step/src/trimmed.rs::a_face_set_finds_the_nearest_face_it_skips_to",
+  "crates/mesh-step/src/trimmed.rs::slabs_classify_every_point_as_the_plain_scan_does",
+  "crates/mesh-step/src/trimmed.rs::a_hinted_query_finds_the_point_of_the_whole_search",
+  "crates/mesh-step/src/cad.rs::bezier_lines_are_lines_at_any_degree",
 ]
 commands = ["python3 tools/checks/block_head.py"]
 gaps = "No mapping of the template onto another head (parked by the maintainer on 2026-12-08, no second head at hand); the descent stays just above its stopping rule; the check runs 1,000 steps (7.9 min on 4 cores with the ports since the warm start, was 28; min scaled Jacobian 0.046 at the intake stem collars, mid-descent: a notch strip passes 0.18 there and one run with an earlier projection tangled a cell) and 4,000 steps reach 0.099 (89 min before the warm start); the projection keeps Newton from the nearest sample so the grid stays the same to the bit, a Newton start at the last foot would save more but changes the last digits; the notch tip corners stay near 0.11 and the stem collars near 0.10 scaled Jacobian; the layer down to the piston is not held (the piston plane is not normal to the valve axes); the template is written by a script, not by block.* tools; no viewer"

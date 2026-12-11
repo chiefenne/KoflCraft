@@ -400,20 +400,20 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 
 ### STEP input, step 1: bodies, faces on exact surfaces and edges on exact curves, in metres (mesh_geometry::step, mesh_geometry::cad)
 
-- `the_heat_exchanger_reads_as_listed` in [crates/mesh-geometry/src/step.rs](../crates/mesh-geometry/src/step.rs)
-- `a_rational_quarter_circle_is_exact` in [crates/mesh-geometry/src/cad.rs](../crates/mesh-geometry/src/cad.rs)
-- `nurbs_surfaces_find_their_feet` in [crates/mesh-geometry/src/cad.rs](../crates/mesh-geometry/src/cad.rs)
-- `analytic_feet_are_normal_projections` in [crates/mesh-geometry/src/cad.rs](../crates/mesh-geometry/src/cad.rs)
+- `the_heat_exchanger_reads_as_listed` in [crates/mesh-step/src/step.rs](../crates/mesh-step/src/step.rs)
+- `a_rational_quarter_circle_is_exact` in [crates/mesh-step/src/cad.rs](../crates/mesh-step/src/cad.rs)
+- `nurbs_surfaces_find_their_feet` in [crates/mesh-step/src/cad.rs](../crates/mesh-step/src/cad.rs)
+- `analytic_feet_are_normal_projections` in [crates/mesh-step/src/cad.rs](../crates/mesh-step/src/cad.rs)
 - `cargo test --release -p mesh-geometry --lib -- step:: cad:: --nocapture` (CI)
 
 ### Block grids on trimmed STEP faces: surfaces of kind step, sharp CAD edges as creases, step.inspect (B2, step 2 of block grids on CAD)
 
-- `a_square_with_a_hole_holds_its_ring` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `wrapping_loops_bound_bands_caps_and_segments` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `heat_exchanger_faces_hold_one_side_of_each_edge` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `the_elbow_faces_are_the_elbow` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `the_barrel_chamber_has_twelve_sharp_edges` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `surface_parameters_are_right_handed` in [crates/mesh-geometry/src/cad.rs](../crates/mesh-geometry/src/cad.rs)
+- `a_square_with_a_hole_holds_its_ring` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `wrapping_loops_bound_bands_caps_and_segments` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `heat_exchanger_faces_hold_one_side_of_each_edge` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `the_elbow_faces_are_the_elbow` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `the_barrel_chamber_has_twelve_sharp_edges` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `surface_parameters_are_right_handed` in [crates/mesh-step/src/cad.rs](../crates/mesh-step/src/cad.rs)
 - `step_walls_grid_like_their_analytic_elbow` in [crates/mesh-engine/src/block.rs](../crates/mesh-engine/src/block.rs)
 - `step_creases_follow_the_barrel_roof` in [crates/mesh-engine/src/block.rs](../crates/mesh-engine/src/block.rs)
 - `python3 tools/checks/block_step.py` (CI)
@@ -421,7 +421,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 
 ### Keep or relax edges of STL and STEP block surfaces (virtual topology, B2 step 3 of block grids on CAD): automatic class with reason in block.check, block.set_edges to confirm or flip
 
-- `edges_carry_angles_lengths_widths_and_split_lines` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
+- `edges_carry_angles_lengths_widths_and_split_lines` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
 - `rules_give_each_kind_of_edge_its_class` in [crates/mesh-algorithms/src/block/edges.rs](../crates/mesh-algorithms/src/block/edges.rs)
 - `the_engineer_overrides_and_the_nearest_cell_counts` in [crates/mesh-algorithms/src/block/edges.rs](../crates/mesh-algorithms/src/block/edges.rs)
 - `split_chamber_edges_have_classes_reasons_and_warnings` in [crates/mesh-engine/src/block.rs](../crates/mesh-engine/src/block.rs)
@@ -435,10 +435,10 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `revolutions_hold_the_grid_on_meridian_planes` in [crates/mesh-engine/src/block.rs](../crates/mesh-engine/src/block.rs)
 - `revolutions_follow_block_edits` in [crates/mesh-engine/src/block_edit.rs](../crates/mesh-engine/src/block_edit.rs)
 - `a_narrow_wedge_of_exact_faces_is_no_seam` in [crates/mesh-algorithms/src/block/attach.rs](../crates/mesh-algorithms/src/block/attach.rs)
-- `a_face_set_finds_the_nearest_face_it_skips_to` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `slabs_classify_every_point_as_the_plain_scan_does` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `a_hinted_query_finds_the_point_of_the_whole_search` in [crates/mesh-geometry/src/trimmed.rs](../crates/mesh-geometry/src/trimmed.rs)
-- `bezier_lines_are_lines_at_any_degree` in [crates/mesh-geometry/src/cad.rs](../crates/mesh-geometry/src/cad.rs)
+- `a_face_set_finds_the_nearest_face_it_skips_to` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `slabs_classify_every_point_as_the_plain_scan_does` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `a_hinted_query_finds_the_point_of_the_whole_search` in [crates/mesh-step/src/trimmed.rs](../crates/mesh-step/src/trimmed.rs)
+- `bezier_lines_are_lines_at_any_degree` in [crates/mesh-step/src/cad.rs](../crates/mesh-step/src/cad.rs)
 - `python3 tools/checks/block_head.py` (CI)
 
 ### Block-structured variant MB1e: block.* edit tools (list, counts, laws, curves, vertices, blocks, split, patches)
