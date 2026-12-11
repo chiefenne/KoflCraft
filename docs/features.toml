@@ -1050,3 +1050,30 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-engine --test merge"]
 gaps = "Off by default; on the maintainer's case 402 faces above 80 degrees stay at the two stem guide pockets, where most merged cells are not star-shaped from their centre, and FoehnCraft still diverges there (iteration 71 instead of 60); the hex core and auto are not tested with it; no merge in the Voronoi core; two wall layer cells are never merged"
+
+[[feature]]
+id = "heal-checks"
+title = "Heal checks on a triangle soup in the shared crate `mesh-features` (HEAL-01, HEAL-02, HEAL-11, HEAL-12)"
+requirements = ["HEAL-01", "HEAL-02", "HEAL-11", "HEAL-12"]
+grade = "partial"
+how = "On made-up broken boxes (written also as STL files that a test keeps equal to the shapes): the closed box gives no item; the box without its top one flat hole of 4 points that stops the mesh; corners 1e-7 apart one near-points item and a closed box after the weld, a crack without it; the box wound inward one inward shell; one turned triangle a winding item with exactly that triangle; a sheet on an edge one non-manifold edge and one fin; two boxes that cross one place of 6 crossing pairs 3.0 long; a duplicate triangle one item with the extra triangle; a small loose box one piece removed by default; a cavity wound like the outside one inward shell, and none when it is turned; a lifted corner one almost planar patch; a flat sliver one zero-area item. The report is the same on every run, round-trips through JSON and stops on the cancel flag. On a made-up torus of 1 M triangles (3 M points) all checks but self-intersections take 1.10 s and self-intersections 1.53 s on one core of the cloud machine"
+tests = [
+  "crates/mesh-features/tests/heal.rs::a_closed_box_has_nothing_to_heal",
+  "crates/mesh-features/tests/heal.rs::a_box_without_its_top_has_one_flat_hole",
+  "crates/mesh-features/tests/heal.rs::near_points_are_found_and_welded_in_the_check",
+  "crates/mesh-features/tests/heal.rs::an_inward_box_is_an_inward_shell",
+  "crates/mesh-features/tests/heal.rs::one_turned_triangle_is_a_winding_item_with_that_triangle",
+  "crates/mesh-features/tests/heal.rs::a_fin_is_a_non_manifold_edge_and_a_fin",
+  "crates/mesh-features/tests/heal.rs::crossing_boxes_cross_in_one_place",
+  "crates/mesh-features/tests/heal.rs::a_duplicate_triangle_is_listed_once",
+  "crates/mesh-features/tests/heal.rs::a_small_loose_box_is_removed_by_default",
+  "crates/mesh-features/tests/heal.rs::a_cavity_wound_like_the_outside_is_inward",
+  "crates/mesh-features/tests/heal.rs::an_almost_flat_patch_is_listed_with_its_distance",
+  "crates/mesh-features/tests/heal.rs::zero_area_and_needles_are_told_apart",
+  "crates/mesh-features/tests/heal.rs::the_check_is_deterministic_and_cancels",
+  "crates/mesh-features/tests/heal.rs::the_report_round_trips_through_json",
+  "crates/mesh-features/tests/heal.rs::the_stl_fixtures_are_the_shapes_of_the_crate",
+]
+commands = ["cargo test --release -p mesh-features --test heal", "cargo run --release -p mesh-features --example heal_bench"]
+gaps = "Repairs, openings, gap width, funnels, per-zone min size, stored JSON types and the run report are not built yet (HEAL-03 to HEAL-10); no `kofl` tool runs the checks yet; on the cloud machine the checks take 1.10 s for 1 M triangles against the 1 s target (the iMac is not measured); single-threaded"
+

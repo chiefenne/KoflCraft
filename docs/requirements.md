@@ -275,6 +275,25 @@ Requested by the maintainer on 2026-12-10 and decided on seven decision cards th
 
 Order of work (card "KoflCraft automatic first"): the shared crate, then the surface file 1.1 and the automatic route of `kofl mesh` proven on the case, with MurmelCraft recording its requirements and preparing the panel in parallel.
 
+## 4e. Heal: broken triangle soups
+
+Asked by MurmelCraft's hand-over of 2026-12-11 (its PM-14 to PM-20) and started on the maintainer's go the same day. MurmelCraft shows a Heal panel before "Prepare for meshing"; both tools find and repair broken input with one code in `mesh-features` (FE-13). Method and numbers: [`research/heal.md`](../research/heal.md). Test shapes are made up only.
+
+| ID | Status | Requirement | Implementation note |
+|---|---|---|---|
+| HEAL-01 | L | **Checks on a triangle soup**, borrowed, without copying: near-equal points, duplicate triangles, zero-area and needle triangles, winding (pairs wound against each other, inward shells), holes and open borders (loops with length and planarity), non-manifold edges and fins, loose pieces (area, closed or not), self-intersections (pairs grouped into places), almost planar patches. | Built 2026-12-11 (`heal::check`) |
+| HEAL-02 | L | **Data on every item**: number, kind, size, the cell size it is judged against, a point and a box, its triangles, points and lines, the default and the taken option, whether it stops the mesh and why (a stable code plus its numbers), CAD face and edge ids for STEP. | `HealItem`, codes `HEAL01` to `HEAL13`, words by `HealItem::words` |
+| HEAL-03 | L | **Repairs as separate calls**, each returning the new surface and maps from new to old triangles and points: weld, remove, flip, orient outward, fill a hole (flat or smooth), split non-manifold edges, remove a fin, remove pieces, flatten a patch, and repairing self-intersections only as its own explicit call. | Not built |
+| HEAL-04 | L | **A hole as an opening**: its best plane and flat cap triangles, so the cap can be a patch with a role. | Not built |
+| HEAL-05 | L | **Gap width per triangle** (the width of the fluid in front of it), public. | Not built |
+| HEAL-06 | L | **A feature's triangles** on every small feature, **funnels** beside caps and resolved rings, **the wall each cap closes**. | Not built |
+| HEAL-07 | L | **A min size per zone** (`CellSize` beside `Uniform`). | Not built |
+| HEAL-08 | L | **Stored JSON types in the crate**: `feature_settings`, `small_features` with `cap`, `heal_log`. | Not built |
+| HEAL-09 | L | **`kofl mesh` reads from the surface file** a hand-set cell size of a small feature and the min size (or warns when its own differs). | Not built |
+| HEAL-10 | L | **Run report** `<mesh>.report.toml` beside the mesh (FE-10, FE-11). | Not built |
+| HEAL-11 | L | **Speed on 1 M triangles, one core**: all checks but self-intersections under 1 s, self-intersections under 3 s, one repair under 300 ms; `Send + Sync`, no global state, cancel flag and progress on every call over 200 ms; deterministic. | Checks: 1.10 s and 1.53 s on the cloud machine (made-up torus) |
+| HEAL-12 | D | **Made-up broken fixtures** in the crate and as STL files: a box with a hole, near-equal points, inward, a turned triangle, a fin, two crossing boxes, a duplicate, a loose piece, a wrong cavity, an almost flat top. | `fixtures.rs`, `crates/mesh-features/fixtures/heal/` with provenance |
+
 ## 5. Data model and quality
 
 | ID | Status | Requirement | Details |
