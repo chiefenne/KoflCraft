@@ -1102,3 +1102,18 @@ tests = [
 commands = ["cargo test --release -p mesh-features --test repair", "cargo run --release -p mesh-features --example heal_bench"]
 gaps = "The intersection cut gives up (and fills) where three surfaces meet in a point, where triangles overlap in one plane and where a crossing piece is open; it keeps the union of the solids (a deliberate inner wall that crosses is lost); the weld takes 0.62 s for 1 M triangles on the cloud machine against the 300 ms target, the smooth fill 0.51 s for a 1,000-point hole against 200 ms; split points lie on the originals, so a check of the split soup must run with `weld: false`; the smooth fill spaces its points at least 1/100 of the loop's length; a loop whose projection on its plane crosses itself is refused, not filled"
 
+[[feature]]
+id = "heal-zones"
+title = "Gap width per triangle, feature triangles, funnels and the wall of each cap in `mesh-features` (HEAL-05, HEAL-06)"
+requirements = ["HEAL-05", "HEAL-06"]
+grade = "partial"
+how = "On the slotted box built from coordinates: every wall of the 0.6 slot has a gap width of 0.6 with the one ray and within 0.05 with a cone of 8 rays; after the slot's wall moved out by 0.2, the update gives exactly what a new measure gives; the thin gap lists the slot walls as its triangles, and its cap names a slot wall as the wall it closes (which `kofl mesh` now takes for the cap's patch); the six reasons a gap is not capped keep their codes CAP01 to CAP06 and their JSON names; beside a seed at the slot's mouth the slot is one funnel 0.6 wide and 6 long with its middle in the middle of the gap, and none beside a seed far away. On the made-up 1 M torus the gap width takes 2.26 s on the cloud machine and 0.04 s again after 200 points moved"
+tests = [
+  "crates/mesh-features/tests/shapes.rs::the_slot_walls_are_as_wide_as_the_slot_and_updates_match",
+  "crates/mesh-features/tests/shapes.rs::a_thin_gap_names_its_walls_and_its_cap_names_its_wall",
+  "crates/mesh-features/tests/shapes.rs::the_reasons_for_no_cap_are_stable",
+  "crates/mesh-features/tests/shapes.rs::the_slot_beside_a_seed_is_one_funnel",
+]
+commands = ["cargo test --release -p mesh-features --test shapes"]
+gaps = "The gap width takes 2.26 s for 1 M triangles on the cloud machine against the 2 s target; the update after a change re-measures by a box around the moved points, so a change that renumbers triangles needs a new measure; the funnel's length is the longest extent along the directions the walls' normals hardly spread in (a ring: its axis; a flat slot: its long side)"
+

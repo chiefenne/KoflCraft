@@ -27,6 +27,7 @@ mod bvh;
 mod cap;
 mod detect;
 pub mod fixtures;
+mod gaps;
 pub mod heal;
 mod intersect;
 mod propose;
@@ -40,6 +41,7 @@ pub use detect::{
     DetectOptions, Detection, EDGE_FIXED, EDGE_NONE, EDGE_STRONG, EDGE_WEAK, End, Line, detect,
     edge_lines,
 };
+pub use gaps::{Funnel, FunnelOptions, GapOptions, GapWidth, funnels, ring_points};
 pub use heal::{
     Control, Fill, HealError, HealItem, HealKind, HealOptions, HealReport, Repair, check,
 };

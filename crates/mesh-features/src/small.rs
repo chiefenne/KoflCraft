@@ -67,6 +67,10 @@ pub struct SmallFeature {
     pub area: f64,
     /// The lines of the proposal it concerns.
     pub lines: Vec<u32>,
+    /// Its triangles: the walls of a thin gap or wall, the face of a
+    /// narrow face; empty for a line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triangles: Vec<u32>,
     #[serde(flatten)]
     pub action: Action,
 }
@@ -122,6 +126,7 @@ pub fn small_features(
                 location: surface.points[middle as usize],
                 area: 0.0,
                 lines: vec![i as u32],
+                triangles: Vec::new(),
                 action: Action::Relax,
             });
         }
@@ -136,6 +141,7 @@ pub fn small_features(
                 location: surface.points[middle as usize],
                 area: 0.0,
                 lines: vec![i as u32],
+                triangles: Vec::new(),
                 action: Action::Relax,
             });
         }
@@ -148,6 +154,7 @@ pub fn small_features(
             location: face.location,
             area: face.area,
             lines: face.lines.clone(),
+            triangles: face.face.clone(),
             action: match face.resolve {
                 Some(size) => Action::Resolve { size },
                 None => Action::Relax,
@@ -222,12 +229,14 @@ pub fn small_features(
         }
         let mut thinnest_of = vec![NONE; n];
         let mut area_of = vec![0.0; n];
+        let mut members: Vec<Vec<u32>> = vec![Vec::new(); n];
         for t in 0..n {
             if !thickness[t].is_finite() {
                 continue;
             }
             let root = find(&mut parent, t as u32) as usize;
             area_of[root] += surface.areas[t];
+            members[root].push(t as u32);
             let best = thinnest_of[root];
             if best == NONE || thickness[t] < thickness[best as usize] {
                 thinnest_of[root] = t as u32;
@@ -252,6 +261,7 @@ pub fn small_features(
                 location,
                 area,
                 lines: Vec::new(),
+                triangles: std::mem::take(&mut members[root]),
                 action: if resolved >= options.min_size {
                     Action::Resolve { size: resolved }
                 } else {

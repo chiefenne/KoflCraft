@@ -127,6 +127,9 @@ pub struct NarrowFace {
     /// A point on the face (the centroid of one of its triangles).
     pub location: Point,
     pub triangles: usize,
+    /// Its triangles, so a view can colour exactly the face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face: Vec<u32>,
     /// The lines of the proposal that were relaxed for it; for a
     /// resolved ring, its kept lines.
     pub lines: Vec<u32>,
@@ -156,6 +159,14 @@ struct Faces {
     perimeter: Vec<f64>,
     count: Vec<usize>,
     sample: Vec<u32>,
+}
+
+impl Faces {
+    fn triangles_of(&self, f: u32) -> Vec<u32> {
+        (0..self.of.len() as u32)
+            .filter(|&t| self.of[t as usize] == f)
+            .collect()
+    }
 }
 
 /// The faces of the surface between the edges that still separate.
@@ -408,6 +419,7 @@ pub fn propose(
                                     cell: cell[*i],
                                     location: surface.centroid(fs.sample[f as usize] as usize),
                                     triangles: fs.count[f as usize],
+                                    face: fs.triangles_of(f),
                                     lines: Vec::new(),
                                     resolve: None,
                                 },
@@ -534,6 +546,7 @@ pub fn propose(
                             cell: here,
                             location: surface.centroid(fs.sample[f as usize] as usize),
                             triangles: fs.count[f as usize],
+                            face: fs.triangles_of(f),
                             lines: vec![i as u32],
                             resolve: Some(fs.width(f as usize)),
                         },

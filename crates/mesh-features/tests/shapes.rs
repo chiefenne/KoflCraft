@@ -701,3 +701,162 @@ fn a_slot_that_joins_two_spaces_is_not_capped() {
         .expect("a valid surface");
     assert!(capping.caps[0].is_err(), "{:?}", capping.caps[0]);
 }
+
+/// Invariant: the gap width of a wall of the slot is the slot's width,
+/// with the one ray and with the cone, and an update after points moved
+/// gives what a new measure gives. Breaks when the width map and the caps
+/// stop sharing one definition or the refit misses a moved triangle.
+#[test]
+fn the_slot_walls_are_as_wide_as_the_slot_and_updates_match() {
+    use mesh_features::{GapOptions, GapWidth, heal::Control};
+    let surface = slotted(false);
+    let o = GapOptions {
+        reach: 20.0,
+        ..GapOptions::default()
+    };
+    let g = GapWidth::new(&surface, &o, Control::default()).unwrap();
+    let in_slot = |t: usize| {
+        let c = surface.centroid(t);
+        c[2] > 10.0 && c[2] < 12.0 && (c[0] - 4.0).abs() < 1e-9 || (c[0] - 4.6).abs() < 1e-9
+    };
+    let walls: Vec<usize> = (0..surface.triangles.len())
+        .filter(|&t| in_slot(t) && surface.normals[t][0].abs() > 0.99)
+        .collect();
+    assert!(!walls.is_empty());
+    for &t in &walls {
+        assert!((g.width[t] - 0.6).abs() < 1e-9, "{}", g.width[t]);
+    }
+    let cone = GapWidth::new(
+        &surface,
+        &GapOptions { cone_rays: 8, ..o },
+        Control::default(),
+    )
+    .unwrap();
+    for &t in &walls {
+        assert!((cone.width[t] - 0.6).abs() < 0.05, "{}", cone.width[t]);
+    }
+    // move the slot's wall x = 4.6 out by 0.2 (its points above z = 10)
+    let mut moved_surface = surface.clone();
+    let moved: Vec<u32> = (0..surface.points.len() as u32)
+        .filter(|&p| {
+            let q = surface.points[p as usize];
+            (q[0] - 4.6).abs() < 1e-9
+                && q[2] > 10.0 + 1e-9
+                && q[1] > 2.0 + 1e-9
+                && q[1] < 8.0 - 1e-9
+        })
+        .collect();
+    assert!(!moved.is_empty());
+    for &p in &moved {
+        moved_surface.points[p as usize][0] += 0.2;
+    }
+    let moved_surface =
+        Surface::new(moved_surface.points, moved_surface.triangles).expect("a valid surface");
+    let mut g2 = GapWidth::new(&surface, &o, Control::default()).unwrap();
+    g2.update(&moved_surface, &moved);
+    let fresh = GapWidth::new(&moved_surface, &o, Control::default()).unwrap();
+    assert_eq!(g2.width, fresh.width);
+    assert_eq!(g2.across, fresh.across);
+}
+
+/// Invariant: a thin gap lists exactly the walls that face across it as
+/// its triangles, and its cap names a wall of the slot as the wall it
+/// closes. Breaks when the zone colour or the cap patch of MurmelCraft's
+/// preview would differ from the mesh.
+#[test]
+fn a_thin_gap_names_its_walls_and_its_cap_names_its_wall() {
+    let surface = slotted(false);
+    let (_, _, small) = steps(&surface, 2.0, 0.1);
+    let gap = small.iter().find(|f| f.kind == Kind::ThinGap).unwrap();
+    assert!(!gap.triangles.is_empty());
+    for &t in &gap.triangles {
+        let c = surface.centroid(t as usize);
+        assert!(c[2] > 10.0 && c[2] <= 12.0, "a slot wall: {c:?}");
+    }
+    let capping = cap_gaps(
+        &surface,
+        &[(gap.location, gap.size)],
+        &CapOptions::default(),
+    )
+    .unwrap();
+    let cap = capping.caps[0].as_ref().unwrap();
+    let wall = surface.centroid(cap.wall as usize);
+    assert!(wall[2] > 10.0 && wall[2] < 12.0, "{wall:?}");
+}
+
+/// Invariant: the reasons a gap is not capped keep their names and
+/// codes (MurmelCraft shows each in words). Breaks when a variant is
+/// renamed, renumbered or dropped.
+#[test]
+fn the_reasons_for_no_cap_are_stable() {
+    use mesh_features::NotCapped;
+    let all = [
+        (NotCapped::NotFound, "CAP01", r#"{"why":"not_found"}"#),
+        (NotCapped::Open, "CAP02", r#"{"why":"open"}"#),
+        (
+            NotCapped::Border { loops: 3 },
+            "CAP03",
+            r#"{"why":"border","loops":3}"#,
+        ),
+        (
+            NotCapped::Channel { distance: 1.5 },
+            "CAP04",
+            r#"{"why":"channel","distance":1.5}"#,
+        ),
+        (
+            NotCapped::TooLarge { points: 9 },
+            "CAP05",
+            r#"{"why":"too_large","points":9}"#,
+        ),
+        (NotCapped::Fold, "CAP06", r#"{"why":"fold"}"#),
+    ];
+    for (v, code, json) in all {
+        assert_eq!(v.code(), code);
+        assert_eq!(serde_json::to_string(&v).unwrap(), json);
+        assert!(!v.words().is_empty());
+    }
+}
+
+/// Invariant: a gap narrower than two cells beside a seed (a cap or a
+/// ring) is one funnel with the gap's width and its length along the gap
+/// (a flat slot: its long side); far from every seed there is none. Breaks
+/// when the funnel zones stop following the width map.
+#[test]
+fn the_slot_beside_a_seed_is_one_funnel() {
+    use mesh_features::{FunnelOptions, GapOptions, GapWidth, funnels, heal::Control};
+    let surface = slotted(false);
+    let g = GapWidth::new(
+        &surface,
+        &GapOptions {
+            reach: 20.0,
+            ..GapOptions::default()
+        },
+        Control::default(),
+    )
+    .unwrap();
+    let size = CellSize::Uniform(1.0);
+    let near = funnels(
+        &surface,
+        &g,
+        size,
+        &[[4.3, 5.0, 10.0]],
+        &FunnelOptions::default(),
+    );
+    assert_eq!(near.len(), 1, "{near:?}");
+    let f = &near[0];
+    assert!((f.width - 0.6).abs() < 1e-9);
+    assert!((f.length - 6.0).abs() < 1e-9, "{}", f.length);
+    assert!(
+        (f.at[0] - 4.3).abs() < 1e-9,
+        "the middle of the gap: {:?}",
+        f.at
+    );
+    let far = funnels(
+        &surface,
+        &g,
+        size,
+        &[[0.0, 0.0, 0.0]],
+        &FunnelOptions::default(),
+    );
+    assert!(far.is_empty());
+}

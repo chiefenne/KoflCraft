@@ -117,4 +117,33 @@ fn main() {
         places.iter().map(|p| p.fix).collect::<Vec<_>>(),
         r.triangles.len()
     );
+    // gap width per triangle on the welded torus (closed), and again
+    // after a local move
+    let surface =
+        mesh_features::Surface::new(w.points.clone(), w.triangles.clone()).expect("surface");
+    let o = mesh_features::GapOptions {
+        reach: 0.7,
+        ..mesh_features::GapOptions::default()
+    };
+    let t0 = Instant::now();
+    let mut g = mesh_features::GapWidth::new(&surface, &o, mesh_features::Control::default())
+        .expect("gap width");
+    println!(
+        "gap width, {} triangles: {:.3} s",
+        surface.triangles.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    let mut moved_surface = surface.clone();
+    let moved: Vec<u32> = (0..200u32).collect();
+    for &p in &moved {
+        moved_surface.points[p as usize][2] += 1e-4;
+    }
+    let o2 = mesh_features::GapOptions { reach: 0.01, ..o };
+    g.options = o2;
+    let t0 = Instant::now();
+    g.update(&moved_surface, &moved);
+    println!(
+        "gap width again after moving 200 points (reach 0.01): {:.3} s",
+        t0.elapsed().as_secs_f64()
+    );
 }

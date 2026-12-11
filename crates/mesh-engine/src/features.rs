@@ -695,12 +695,11 @@ pub fn cap_gaps(
                 place[2]
             ))
         })?;
-        let first = cap
-            .removed
-            .first()
-            .map(|&t| capping.parent[t as usize] as usize)
-            .ok_or_else(|| invalid("an empty cap"))?;
-        wall_of.push(first);
+        // the crate names it (`Cap::wall`), so a preview agrees
+        if cap.wall == mesh_features::NONE {
+            return Err(invalid("an empty cap"));
+        }
+        wall_of.push(cap.wall as usize);
         report.push(json!({
             "location": place,
             "width": width,

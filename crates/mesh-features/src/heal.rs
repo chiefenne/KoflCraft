@@ -681,25 +681,19 @@ pub(crate) fn loop_plane(points: &[Point], ids: &[u32]) -> (Point, Point, f64) {
     (c, nrm, d)
 }
 
-/// The least-squares plane of a point set (smallest eigenvector of the
-/// covariance, by Jacobi rotations): centre, unit normal, largest
-/// distance.
-pub(crate) fn best_plane(points: &[Point], ids: &[u32]) -> (Point, Point, f64) {
-    let m = ids.len().max(1) as f64;
-    let mut c = [0.0; 3];
-    for &p in ids {
-        c = add(c, points[p as usize]);
-    }
-    c = scale(c, 1.0 / m);
-    let mut a = [[0.0f64; 3]; 3];
-    for &p in ids {
-        let d = sub(points[p as usize], c);
-        for i in 0..3 {
-            for j in 0..3 {
-                a[i][j] += d[i] * d[j];
-            }
-        }
-    }
+/// The unit eigenvector of the smallest eigenvalue of a symmetric 3x3
+/// matrix (Jacobi rotations).
+pub(crate) fn smallest_eigenvector(a: [[f64; 3]; 3]) -> Point {
+    let (values, vectors) = eigen(a);
+    let k = (0..3)
+        .min_by(|&i, &j| values[i].total_cmp(&values[j]))
+        .unwrap_or(2);
+    vectors[k]
+}
+
+/// The eigenvalues and unit eigenvectors of a symmetric 3x3 matrix
+/// (Jacobi rotations).
+pub(crate) fn eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [Point; 3]) {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..50 {
         let off = a[0][1].abs() + a[0][2].abs() + a[1][2].abs();
@@ -732,16 +726,41 @@ pub(crate) fn best_plane(points: &[Point], ids: &[u32]) -> (Point, Point, f64) {
             }
         }
     }
-    let k = (0..3)
-        .min_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
-        .unwrap_or(2);
-    let mut nrm = [v[0][k], v[1][k], v[2][k]];
-    let l = norm(nrm);
-    nrm = if l > 0.0 {
-        scale(nrm, 1.0 / l)
-    } else {
-        [0.0, 0.0, 1.0]
+    let column = |k: usize| {
+        let c = [v[0][k], v[1][k], v[2][k]];
+        let l = norm(c);
+        if l > 0.0 {
+            scale(c, 1.0 / l)
+        } else {
+            [0.0, 0.0, 1.0]
+        }
     };
+    (
+        [a[0][0], a[1][1], a[2][2]],
+        [column(0), column(1), column(2)],
+    )
+}
+
+/// The least-squares plane of a point set (smallest eigenvector of the
+/// covariance, by Jacobi rotations): centre, unit normal, largest
+/// distance.
+pub(crate) fn best_plane(points: &[Point], ids: &[u32]) -> (Point, Point, f64) {
+    let m = ids.len().max(1) as f64;
+    let mut c = [0.0; 3];
+    for &p in ids {
+        c = add(c, points[p as usize]);
+    }
+    c = scale(c, 1.0 / m);
+    let mut a = [[0.0f64; 3]; 3];
+    for &p in ids {
+        let d = sub(points[p as usize], c);
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    let nrm = smallest_eigenvector(a);
     let d = ids
         .iter()
         .map(|&p| dot(sub(points[p as usize], c), nrm).abs())

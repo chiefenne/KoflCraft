@@ -57,6 +57,26 @@ made).
 | flatten | points of the patch projected on its least-squares plane | |
 | repair_intersections | maintainer's card of 2026-12-11, "cut first, fill if the cut fails". Cut: crossing segments (Möller's test), their ends shared by every triangle they lie on (neighbours across an edge too), each crossing triangle triangulated again in its plane (points inserted one by one, Lawson's flips, the segments recovered by flips as in Sloan 1993, a check that the parts tile the triangle); then a triangle of a crossing piece is kept when the winding number (signed ray crossings) is 0 just outside it and at least 1 just inside: the union of the solids. The check runs again on the cut; a place that still crosses, has a hole or a non-manifold edge, or whose piece is open or whose triangles overlap in one plane, is removed and filled smoothly instead, and the report says why | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016; Sloan, Computers and Structures 47 (1993) |
 
+## Gap width, feature triangles, funnels
+
+`GapWidth` measures along the inward normal of every triangle to the
+first facing triangle: the shape diameter function of Shapira, Shamir and
+Cohen-Or (Visual Computer 2008) on the fluid side. By default it uses the
+one central ray that the gap caps use, and `cap_gaps` now measures with
+this same code, so a width map and the caps agree; with `cone_rays` the
+paper's cone is used (the median of the facing hits, scaled to the
+distance across). `update` refits the tree after points moved and
+measures again every triangle within reach of a moved one.
+
+Small features carry their triangles (the walls of a thin gap or wall,
+the face of a narrow face). A funnel is a set of triangles narrower than
+two local cells that starts within two cells of a seed (the points of the
+caps, the kept lines of resolved rings), joined where they touch or face
+each other; its length is the longest extent along the directions the
+walls' normals hardly spread in (as `cap.rs` finds a groove's axis).
+`Cap::wall` names the input triangle the first removed triangle is part of,
+the wall whose patch the cap takes in `kofl mesh`.
+
 ## Speed
 
 `cargo run --release --example heal_bench` on a made-up torus soup of

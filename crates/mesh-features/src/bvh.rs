@@ -156,6 +156,36 @@ impl Bvh {
         best
     }
 
+    /// Fits the boxes again after points moved (same triangles).
+    pub(crate) fn refit(&mut self, points: &[Point], triangles: &[[u32; 3]]) {
+        // children come after their parent: go backwards
+        for i in (0..self.nodes.len()).rev() {
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            let node = &self.nodes[i];
+            if node.leaf {
+                for &t in &self.order[node.a as usize..(node.a + node.b) as usize] {
+                    for v in triangles[t as usize] {
+                        let p = points[v as usize];
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(p[k]);
+                            hi[k] = hi[k].max(p[k]);
+                        }
+                    }
+                }
+            } else {
+                for c in [node.a, node.b] {
+                    let child = &self.nodes[c as usize];
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(child.lo[k]);
+                        hi[k] = hi[k].max(child.hi[k]);
+                    }
+                }
+            }
+            self.nodes[i].lo = lo;
+            self.nodes[i].hi = hi;
+        }
+    }
+
     /// Every triangle a ray meets beyond its origin, except `skip`: their
     /// distances and numbers, nearest first.
     pub(crate) fn hits(

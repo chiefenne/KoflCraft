@@ -23,7 +23,6 @@
 //! The new triangles keep the orientation of the removed piece, so the
 //! surface stays closed with outward normals.
 
-use crate::bvh::Bvh;
 use crate::surface::{NONE, Point, Surface, add, cross, dot, norm, scale, sub};
 use std::collections::{BTreeMap, HashMap};
 
@@ -72,10 +71,16 @@ pub struct Cap {
     pub added_area: f64,
     /// The widest width of the walls that were removed.
     pub width: f64,
+    /// The wall the cap closes: the input triangle the first removed
+    /// triangle is part of. `kofl mesh` gives the cap that wall's patch,
+    /// so a preview that does the same agrees with the mesh.
+    pub wall: u32,
 }
 
-/// Why a gap is not capped.
-#[derive(Clone, Debug, PartialEq)]
+/// Why a gap is not capped. The variants and their codes are stable:
+/// MurmelCraft shows each in words (a test pins them).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "why")]
 pub enum NotCapped {
     /// No walls were found at the place.
     NotFound,
@@ -91,6 +96,38 @@ pub enum NotCapped {
     /// A triangle of the fill turns against the removed piece (its walls
     /// end at different depths, so the cap would fold).
     Fold,
+}
+
+impl NotCapped {
+    /// A stable code for each variant.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound => "CAP01",
+            Self::Open => "CAP02",
+            Self::Border { .. } => "CAP03",
+            Self::Channel { .. } => "CAP04",
+            Self::TooLarge { .. } => "CAP05",
+            Self::Fold => "CAP06",
+        }
+    }
+
+    /// Why, in words.
+    pub fn words(&self) -> String {
+        match self {
+            Self::NotFound => "no walls of a gap were found at the place".into(),
+            Self::Open => "the gap is open at its ends: it joins two spaces".into(),
+            Self::Border { loops } => {
+                format!("the gap's walls have {loops} border loops (a cap needs one or two)")
+            }
+            Self::Channel { distance } => format!(
+                "the gap's border reaches {distance:.3} from the border across: it is a channel"
+            ),
+            Self::TooLarge { points } => {
+                format!("the cap's border has {points} points, more than a cap takes")
+            }
+            Self::Fold => "a cap would fold: the gap's walls end at different depths".into(),
+        }
+    }
 }
 
 /// The gaps of [`cap_gaps`], each capped or not, on the surface they
@@ -144,7 +181,12 @@ pub fn cap_gaps(
     let field = Field::new(&fine, gaps, options);
     let caps = gaps
         .iter()
-        .map(|&(place, width)| cap_one(&fine, &field, place, width, options))
+        .map(|&(place, width)| {
+            cap_one(&fine, &field, place, width, options).map(|mut c| {
+                c.wall = c.removed.first().map_or(NONE, |&t| parent[t as usize]);
+                c
+            })
+        })
         .collect();
     Ok(Capping {
         surface: fine,
@@ -162,38 +204,31 @@ struct Field {
 }
 
 impl Field {
+    /// The gap width of [`crate::GapWidth`] with the central ray, out to
+    /// the widest mouth asked for: the same numbers a width map shows.
     fn new(surface: &Surface, gaps: &[(Point, f64)], options: &CapOptions) -> Self {
-        let bvh = Bvh::new(surface);
         let reach = gaps
             .iter()
             .map(|g| options.mouth * g.1)
             .fold(0.0f64, f64::max);
-        let outward = if surface.signed_volume() < 0.0 {
-            -1.0
-        } else {
-            1.0
+        let gap_options = crate::gaps::GapOptions {
+            reach,
+            facing_deg: options.facing_deg,
+            cone_rays: 0,
+            cone_deg: 0.0,
         };
-        let cos_facing = -options.facing_deg.to_radians().cos();
-        let n = surface.triangles.len();
-        let mut thickness = vec![f64::INFINITY; n];
-        let mut across = vec![NONE; n];
-        for t in 0..n {
-            if surface.areas[t] <= 0.0 {
-                continue;
-            }
-            let direction = scale(surface.normals[t], -outward);
-            if let Some((d, hit)) =
-                bvh.nearest(surface, surface.centroid(t), direction, reach, t as u32)
-                && dot(surface.normals[t], surface.normals[hit as usize]) <= cos_facing
-            {
-                thickness[t] = d;
-                across[t] = hit;
-            }
-        }
-        Self {
-            thickness,
-            across,
-            outward,
+        match crate::gaps::GapWidth::new(surface, &gap_options, crate::heal::Control::default()) {
+            Ok(g) => Self {
+                thickness: g.width,
+                across: g.across,
+                outward: g.outward,
+            },
+            // no cancel flag is given: cannot fail
+            Err(_) => Self {
+                thickness: vec![f64::INFINITY; surface.triangles.len()],
+                across: vec![NONE; surface.triangles.len()],
+                outward: 1.0,
+            },
         }
     }
 }
@@ -768,6 +803,7 @@ fn cap_one(
         removed_area,
         added_area,
         width: widest,
+        wall: NONE,
     })
 }
 
@@ -994,6 +1030,22 @@ pub struct Capped {
     pub triangles: Vec<[u32; 3]>,
     pub origin: Vec<u32>,
     pub cap_of: Vec<u32>,
+}
+
+impl Capped {
+    /// The points of the cap triangles: seeds for [`crate::funnels`].
+    pub fn cap_points(&self) -> Vec<Point> {
+        let mut ids: Vec<u32> = self
+            .triangles
+            .iter()
+            .zip(&self.origin)
+            .filter(|(_, o)| **o == NONE)
+            .flat_map(|(t, _)| *t)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.iter().map(|&p| self.points[p as usize]).collect()
+    }
 }
 
 pub fn apply_caps(capping: &Capping) -> Capped {
