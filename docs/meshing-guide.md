@@ -196,7 +196,10 @@ and `feature.small` show them, `edge.set` and `feature.small` with
 `cell_size` gives a thin gap or wall a cell size of your choice. All of
 it is stored in the surface file (format 1.1), which MurmelCraft opens
 and `kofl mesh` follows without a setting, including the file's smallest
-gap cell, its zones with smaller cells and the cell sizes set by hand.
+gap cell, its zones with smaller cells and the cell sizes set by hand. Each run leaves a run report
+(`foehncraft.report.toml` beside the mesh, `OUT.report.toml` when it
+fails) that names every small feature and line by number with what the
+mesh did there ([mesh.md](mesh.md#the-run-report)).
 
 ### Moving meshes ([reference](motion-bundle.md))
 

@@ -21,6 +21,7 @@ The output directory holds what a solver needs:
 | `report.json` | sizes, cell counts, layer thicknesses, volume and patch areas against the STL |
 | `mesh-evidence.json` | the validation: closed cells, matching faces, no inverted face, no tangled cell (two faces of a cell passing through each other), digests of every file |
 | `settings.json` | the settings of this mesh with every choice written out |
+| `foehncraft.report.toml` | the run report for people and MurmelCraft ([below](#the-run-report)): per small feature what was done, the cells and the worst faces near it, poor places away from every feature, whether the wall follows each kept line |
 | `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
@@ -371,3 +372,21 @@ prepared file is meshed with its own marks and needs no setting.
   local cell; the wall deviation check allows that much with this setting.
 - An opening up to 0.01 percent of its size out of plane (single-precision
   STL) is laid flat for every build.
+
+## The run report
+
+Every polyhedral run writes one TOML file a person can read (FE-10,
+FE-11, HEAL-10). A built mesh has it beside the solver mesh as
+`<mesh>.report.toml` (`foehncraft.report.toml`); a run that fails writes
+`OUT.report.toml` beside the output directory `OUT` (which is not
+created), replacing the report an earlier failed run left there. Block
+meshes and the sweeps of `--mesher auto` write no run report yet.
+
+| Key | What it says |
+| --- | --- |
+| `outcome`, `surface_blake3`, `marks` | meshed or failed; the BLAKE3 of the input file; where the lines came from (the surface file, the automatic proposal, or every edge over the feature angle) |
+| `[mesh]` | cells, interior faces, worst non-orthogonality and skewness, faces over 70° and 80° |
+| `[[small_features]]` | by number (the surface file's when the file lists them) and place: kind, size, action and cell size, set by hand or not; `cell_size_reached` (median cube root of the core cell volumes within the feature's size), `wall_layers` there, and `near`: the cells within two cell sizes, their worst non-orthogonality and skewness and faces over 70° and 80° |
+| `[[poor_places]]` | up to 20 places with faces over 70° farther than two cell sizes from every small feature, worst first |
+| `[[lines]]` | per marked line: a kept line `follows` when its points and segment middles lie within twice the chord tolerance of a mesh edge; a relaxed line gets the largest distance of the mesh boundary from it |
+| on failure | `code`, `message`, `after_stage` (the last stage that finished), the place the message names (`at`) and the `nearest_small_feature` and `nearest_line` by number, with all small features of the file |

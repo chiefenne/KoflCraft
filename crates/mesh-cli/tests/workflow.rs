@@ -1258,6 +1258,7 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     assert_eq!(
         files,
         [
+            "foehncraft.report.toml",
             "foehncraft.vtkhdf",
             "mesh-evidence.json",
             "report.json",
@@ -1410,6 +1411,21 @@ fn a_prepared_surface_file_is_meshed_with_its_marks() {
     // with all 12 lines the remesh has 448 feature edges; the curve's
     // 33 are gone
     assert!(build["feature_edges"].as_u64().unwrap() < 430, "{build}");
+    // FE-10: the run report gives how far the wall passes the relaxed
+    // curve (the curve is sharp, so the wall cuts it by a little)
+    let run: toml::Table = toml::from_str(
+        &fs::read_to_string(work.path().join("mesh/foehncraft.report.toml")).unwrap(),
+    )
+    .unwrap();
+    let relaxed: Vec<_> = run["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["class"].as_str() == Some("relax"))
+        .collect();
+    assert_eq!(relaxed.len(), 1, "{run}");
+    let d = relaxed[0]["max_distance"].as_float().unwrap();
+    assert!(d > 0.0 && d < 0.12, "{run}");
     assert!(
         out["report"]["core_sphericity"]["minimum"]
             .as_f64()
@@ -1504,7 +1520,10 @@ fn tjunction_half_model_meshes_from_the_surface_file() {
 /// sizes); after `feature.small` resolves it by hand with 0.07 the same
 /// run meshes and reports the gap as resolved by hand with 0.07. Breaks
 /// when the mesher ignores the file's sizes or the hand-set size is lost
-/// on the way. About 50 seconds.
+/// on the way. Both runs leave their run report (HEAL-10): the stopped one
+/// beside the output with the nearest small feature by the file's number,
+/// the built one beside the mesh with the gap and all 12 kept lines
+/// followed. About 50 seconds.
 #[test]
 fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
     let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
@@ -1526,6 +1545,29 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("small feature 0"), "{error}");
     assert!(message.contains("surface file"), "{error}");
+    // HEAL-10: the failed run's report beside where the mesh would be
+    let failed: toml::Table =
+        toml::from_str(&fs::read_to_string(work.path().join("stopped.report.toml")).unwrap())
+            .unwrap();
+    assert_eq!(failed["outcome"].as_str(), Some("failed"), "{failed}");
+    assert_eq!(
+        failed["code"].as_str(),
+        Some("validation_failed"),
+        "{failed}"
+    );
+    assert_eq!(
+        failed["nearest_small_feature"]["number"].as_integer(),
+        Some(0),
+        "{failed}"
+    );
+    assert_eq!(
+        failed["surface_blake3"].as_str(),
+        Some(
+            blake3::hash(&fs::read(work.path().join("p.vtkhdf")).unwrap())
+                .to_hex()
+                .as_str()
+        )
+    );
     let small = call(
         "feature.small",
         serde_json::json!({"surface": "p.vtkhdf", "output": "r.vtkhdf",
@@ -1543,4 +1585,23 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
     let gap = &lines["small_features"][0];
     assert_eq!(gap["action"]["resolve"], 0.07, "{gap}");
     assert_eq!(gap["action"]["set"], "by hand", "{gap}");
+    // HEAL-10: the run report beside the mesh
+    let run: toml::Table = toml::from_str(
+        &fs::read_to_string(work.path().join("mesh/foehncraft.report.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(run["outcome"].as_str(), Some("meshed"));
+    assert_eq!(run["marks"].as_str(), Some("the surface file"));
+    let small = run["small_features"].as_array().unwrap();
+    assert_eq!(small.len(), 1, "{run}");
+    assert_eq!(small[0]["by_hand"].as_bool(), Some(true));
+    assert_eq!(small[0]["cell_size"].as_float(), Some(0.07));
+    assert!(small[0]["near"]["cells"].as_integer().unwrap() > 0, "{run}");
+    let lines = run["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 12, "{run}");
+    assert!(
+        lines.iter().all(|l| l["follows"].as_bool() == Some(true)),
+        "every kept line is followed: {run}"
+    );
+    assert!(run["mesh"]["cells"].as_integer().unwrap() > 1000);
 }

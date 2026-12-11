@@ -17,6 +17,7 @@ pub mod progress;
 pub mod proposals;
 pub mod regions;
 mod report;
+mod run_report;
 pub mod settings;
 pub mod sizing;
 pub mod skeleton;

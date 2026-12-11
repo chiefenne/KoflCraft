@@ -637,6 +637,19 @@ pub struct StoredMarks {
     /// the box of the feature's walls (its place when the file names no
     /// walls), the cell size, its place and its thickness (HEAL-09).
     pub resolved: Vec<HandResolved>,
+    /// Every marked line of the file by its number, kept or relaxed, for
+    /// the run report (FE-10).
+    pub marked: Vec<MarkedLine>,
+    /// The file's small features with their numbers, for the run report.
+    pub small: Vec<StoredSmall>,
+}
+
+/// A line of the file marked keep or relax, with its points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkedLine {
+    pub number: usize,
+    pub keep: bool,
+    pub points: Vec<[f64; 3]>,
 }
 
 /// A thin gap or wall a person set to resolve with their own cell size.
@@ -664,7 +677,14 @@ pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
         lines: f.lines.len(),
         ..Default::default()
     };
-    for (line, &class) in f.lines.iter().zip(&f.class) {
+    for (number, (line, &class)) in f.lines.iter().zip(&f.class).enumerate() {
+        if class == 1 || class == 2 {
+            marks.marked.push(MarkedLine {
+                number,
+                keep: class == 1,
+                points: line.iter().map(|&p| file.points[p]).collect(),
+            });
+        }
         if class == 1 {
             marks.kept_lines += 1;
             marks.kept.extend(
@@ -741,6 +761,7 @@ pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
         .filter(|s| s.by_hand && s.feature.action == Action::Relax)
         .map(|s| s.feature.location)
         .collect();
+    marks.small = small;
     Ok(Some(marks))
 }
 

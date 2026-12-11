@@ -95,6 +95,16 @@ impl Tool {
         {
             files.push(motion::work_dir(output, None));
         }
+        // a polyhedral run that fails leaves its run report beside the
+        // output directory (HEAL-10)
+        if self.id == "mesh.build"
+            && input["geometry"]
+                .as_str()
+                .is_some_and(|g| !g.to_ascii_lowercase().ends_with(".json"))
+            && let Some(output) = input["output"].as_str()
+        {
+            files.push(format!("{}.report.toml", output.trim_end_matches('/')));
+        }
         files
     }
 }

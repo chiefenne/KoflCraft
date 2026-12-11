@@ -91,7 +91,10 @@ over `advanced.feature_angle`), or with the automatic proposal made
 inside the mesher when `advanced.feature_lines` is set
 ([mesh.md](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
 In both cases the mesh report lists the outcome under
-`scaffold.build.feature_lines`.
+`scaffold.build.feature_lines`. The run report `foehncraft.report.toml` (or
+`OUT.report.toml` on failure) names each small feature and marked line by
+its number in the file, with the cells near it and whether the wall follows
+it ([mesh.md](mesh.md#the-run-report)).
 
 ## Surface file 1.1
 

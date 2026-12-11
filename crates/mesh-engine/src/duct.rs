@@ -539,6 +539,9 @@ struct KeptLines {
     /// limited by it (FE-06).
     rings: Vec<([mesh_core::geometry::Vec3; 2], f64)>,
     report: Value,
+    /// Every line kept or relaxed, by number (the file's, else the
+    /// proposal's), for the run report's line check (FE-10).
+    lines: Vec<crate::run_report::LinePoints>,
 }
 
 /// Share of a narrow ring's width that the wall layers may fill at the
@@ -811,10 +814,37 @@ fn feature_lines(
             })
             .collect::<Vec<_>>(),
     });
+    let lines = match stored {
+        Some(m) => m
+            .marked
+            .iter()
+            .map(|l| crate::run_report::LinePoints {
+                number: l.number,
+                keep: l.keep,
+                points: l.points.clone(),
+            })
+            .collect(),
+        None => proposal
+            .lines
+            .iter()
+            .zip(&proposal.marks)
+            .enumerate()
+            .map(|(number, (line, mark))| crate::run_report::LinePoints {
+                number,
+                keep: mark.class == Class::Keep,
+                points: line
+                    .points
+                    .iter()
+                    .map(|&p| surface.points[p as usize])
+                    .collect(),
+            })
+            .collect(),
+    };
     Ok(KeptLines {
         edges,
         rings,
         report,
+        lines,
     })
 }
 
@@ -989,7 +1019,11 @@ pub fn generate(
 }
 
 /// [`generate`] with only the `extra` viewer files beside the solver mesh,
-/// `report.json` and `mesh-evidence.json`.
+/// `report.json` and `mesh-evidence.json`. Every run also writes its run
+/// report (FE-10, FE-11, HEAL-10): beside the solver mesh as
+/// `<mesh>.report.toml` when it is built, beside the output directory as
+/// `<name>.report.toml` when it fails (replacing one an earlier failed run
+/// left there).
 #[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     data: &[u8],
@@ -1000,13 +1034,77 @@ pub fn generate_with(
     handoff_format: HandoffFormat,
     extra: ExtraFiles,
 ) -> Result<Value, EngineError> {
+    let stage = std::cell::Cell::new("start");
+    let result = generate_run(
+        data,
+        patch_map,
+        plan,
+        dir,
+        name,
+        handoff_format,
+        extra,
+        &stage,
+    );
+    let Err(error) = result else {
+        return result;
+    };
+    // the failure's own report; the run's error stays the answer, also
+    // when the report cannot be written
+    let marks = crate::features::stored_marks(data).ok().flatten();
+    let places = marks.as_ref().map_or(Vec::new(), |m| {
+        m.small
+            .iter()
+            .map(crate::run_report::Place::of_stored)
+            .collect()
+    });
+    let lines: Vec<crate::run_report::LinePoints> = marks.as_ref().map_or(Vec::new(), |m| {
+        m.marked
+            .iter()
+            .map(|l| crate::run_report::LinePoints {
+                number: l.number,
+                keep: l.keep,
+                points: l.points.clone(),
+            })
+            .collect()
+    });
+    let code = serde_json::to_value(error.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    if let Ok(text) = crate::run_report::failure(
+        &mesh_io::file_digest(data),
+        &code,
+        &error.message,
+        stage.get(),
+        places,
+        &lines,
+    ) {
+        let mut file = name.to_os_string();
+        file.push(".report.toml");
+        let _ = dir.write_replace(&file, text.as_bytes());
+    }
+    Err(error)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_run(
+    data: &[u8],
+    patch_map: &PatchMap,
+    plan: &Partition,
+    dir: &MeshDirectory,
+    name: &OsStr,
+    handoff_format: HandoffFormat,
+    extra: ExtraFiles,
+    stage_done: &std::cell::Cell<&'static str>,
+) -> Result<Value, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     // a prepared surface file is meshed with its own marks (FE-03)
     let stored_marks = crate::features::stored_marks(data)?;
     let start = Instant::now();
     // KOFL_TRACE=1: the wall-clock seconds of each stage on standard error
     let mut stage = Instant::now();
-    let mut lap = |name: &str| {
+    let mut lap = |name: &'static str| {
+        stage_done.set(name);
         if mesh_algorithms::trace_enabled() {
             eprintln!(
                 "kofl trace: stage {name}: {:.1} s",
@@ -1586,6 +1684,17 @@ pub fn generate_with(
         "opening_slabs": slab_setup.as_ref().map(|s| s.report(&names)),
         "generation_seconds": start.elapsed().as_secs_f64()
     });
+    let mut report = report;
+    let line_points = report["scaffold"]["build"]["feature_lines"]
+        .as_object_mut()
+        .and_then(|o| o.remove("line_points"));
+    let line_points = line_points.map_or(Vec::new(), |v| crate::run_report::lines_from_json(&v));
+    let line_follow = report["scaffold"]["build"]["feature_lines"]["line_follow"].as_f64();
+    let line_reach = report["scaffold"]["build"]["feature_lines"]["line_reach"].as_f64();
+    if let Some(o) = report["scaffold"]["build"]["feature_lines"].as_object_mut() {
+        o.remove("line_follow");
+        o.remove("line_reach");
+    }
     let report_json = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
     lap("report");
@@ -1655,6 +1764,55 @@ pub fn generate_with(
         })
         .map_err(fail)?;
     lap("hand-off file");
+    // FE-10: the run report beside the solver mesh
+    let places: Vec<crate::run_report::Place> = match &stored_marks {
+        Some(m) => m
+            .small
+            .iter()
+            .map(crate::run_report::Place::of_stored)
+            .collect(),
+        None => report["scaffold"]["build"]["feature_lines"]["small_features"]
+            .as_array()
+            .map_or(Vec::new(), |a| {
+                a.iter()
+                    .filter_map(crate::run_report::Place::of_report)
+                    .collect()
+            }),
+    };
+    // the hand-off keeps the cells' order unless zones renumber them
+    let layers: Vec<usize> = if split.is_none() {
+        mesh.cells.iter().map(|c| c.layer).collect()
+    } else {
+        Vec::new()
+    };
+    let run_report = crate::run_report::success(
+        &mesh_io::file_digest(data),
+        if stored_marks.is_some() {
+            "the surface file"
+        } else if report["scaffold"]["build"]["feature_lines"].is_object() {
+            "automatic proposal"
+        } else {
+            "every edge over the feature angle"
+        },
+        &handoff,
+        &layers,
+        places,
+        &line_points,
+        line_follow.unwrap_or(0.0),
+        line_reach.unwrap_or(0.0),
+    )
+    .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
+    let report_name = format!(
+        "{}.report.toml",
+        handoff_format
+            .file_name()
+            .rsplit_once('.')
+            .map_or(handoff_format.file_name(), |(stem, _)| stem)
+    );
+    bundle
+        .stream(&report_name, |w| w.write_all(run_report.as_bytes()))
+        .map_err(fail)?;
+    lap("run report");
     let evidence = crate::handoff::evidence(&handoff, &generator, bundle.files())?;
     lap("evidence");
     bundle
@@ -3070,6 +3228,12 @@ fn load_scaffold(
     if let Some(k) = &kept_lines {
         report["feature_lines"] = k.report.clone();
         report["feature_lines"]["layers_limited_at_rings"] = json!(ring_limited);
+        // FE-10: the lines travel with the report to the run report, which
+        // checks them against the mesh's boundary (taken out again before
+        // report.json is written)
+        report["feature_lines"]["line_points"] = crate::run_report::lines_to_json(&k.lines);
+        report["feature_lines"]["line_follow"] = json!(2.0 * tolerance);
+        report["feature_lines"]["line_reach"] = json!(b.max_size);
     }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({

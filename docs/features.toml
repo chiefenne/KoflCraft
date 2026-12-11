@@ -1174,3 +1174,19 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-cli --test workflow a_cell_size_set_by_hand", "cargo test --release -p mesh-engine --lib gap_min_size"]
 gaps = "The wall remesh clamps gap cells at the smallest size anywhere (zones included), so a gap relaxed by hand outside a zone may get cells below the settings' smallest size; a hand-set gap is matched by place (within its size or the box of its walls); zones are set only by MurmelCraft (no KoflCraft tool yet); the achieved cell sizes at a hand-set gap are not reported yet (HEAL-10)"
+
+[[feature]]
+id = "run-report"
+title = "Run report `<mesh>.report.toml` of `kofl mesh` (FE-10, FE-11, HEAL-10)"
+requirements = ["HEAL-10", "FE-10", "FE-11"]
+grade = "partial"
+how = "On the T-junction prepared with a gap resolved by hand, the built mesh has foehncraft.report.toml with the gap by its file number (by hand, cell size 0.07, cells near it) and all 12 kept lines followed; the same file with the gap left to stop leaves stopped.report.toml beside the output with outcome failed, code validation_failed, the surface's BLAKE3 and the gap as nearest small feature; with the junction curve relaxed by hand the report gives how far the wall passes it (between 0 and one cell). A kept line along a triangle edge is followed and one across a triangle is not; a relaxed line 0.1 above a square is 0.1 away; a report of a failed run replaces the older one and never a directory"
+tests = [
+  "crates/mesh-cli/tests/workflow.rs::a_cell_size_set_by_hand_in_the_file_resolves_the_gap",
+  "crates/mesh-cli/tests/workflow.rs::a_prepared_surface_file_is_meshed_with_its_marks",
+  "crates/mesh-engine/src/run_report.rs::lines_on_edges_are_followed",
+  "crates/mesh-engine/src/run_report.rs::a_message_names_its_place",
+  "crates/mesh-io/src/directory.rs::write_replace_replaces_a_file_but_not_a_directory",
+]
+commands = ["cargo test --release -p mesh-cli --test workflow a_cell_size_set_by_hand a_prepared_surface_file", "cargo test --release -p mesh-engine --lib run_report"]
+gaps = "Only the polyhedral path writes it (not block meshes, not the sweeps of auto); without a surface file the small features and lines are the mesher's own proposal, numbered by it; the failure's nearest feature comes from the first point the message names (none when it names none); cell_size_reached is the median cube root of cell volumes, smaller than the edge length of a polyhedron"
