@@ -3,6 +3,7 @@ pub mod cap_mesh;
 pub mod clipping;
 pub mod delaunay;
 pub mod duct;
+pub mod exact_source;
 pub mod fields;
 pub mod hexcore;
 pub mod neighbours;

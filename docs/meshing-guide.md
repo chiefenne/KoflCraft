@@ -40,7 +40,7 @@ route yet. **helper**: prepares input or checks.
 
 | Tool family | What it makes | Input | How you call it | Kind |
 |---|---|---|---|---|
-| Polyhedral mesher | polyhedral core + prism wall layers, conformal | closed STL, MurmelCraft `.vtkhdf` | `kofl mesh model.stl out` | default |
+| Polyhedral mesher | polyhedral core + prism wall layers, conformal | closed STL, MurmelCraft `.vtkhdf`, STEP (`.step`, `.stp`) | `kofl mesh model.stl out` | default |
 | &nbsp;&nbsp;core `median_dual` | dual of the tet scaffold; the most robust | | `mesher.core` | default |
 | &nbsp;&nbsp;core `voronoi` | clipped Voronoi cells relaxed by Lloyd; rounder cells | | `mesher.core` | opt-in |
 | &nbsp;&nbsp;core `hex_core` | octree cubes in the bulk | | `mesher.core` | experimental |
@@ -77,6 +77,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
+| CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
 | stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
@@ -98,6 +99,11 @@ written out: edit it and run again with `--settings`). `--paraview` and
    in the wall recovery.
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is
    meshed with exactly its marks: [feature-lines.md](feature-lines.md).
+   A STEP file is tessellated into a start mesh (the patch tools work on
+   it as on an STL); the wall is then remeshed onto the exact CAD faces,
+   follows the sharp CAD edges and the edges between patches on their
+   exact curves, and the report measures the wall against the exact faces
+   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)).
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
    recovered, refined toward the interior at the grading rate.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
@@ -229,7 +235,7 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface |
 | prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
 | `advanced.merge_cells_above` | yes | no | ? | ? | – | Voronoi refuses it; auto: in the polyhedral part, untested |
-| STEP geometry | no | no | no | no | yes | polyhedral and auto: export an STL first |
+| STEP geometry | yes | ? | ? | ? | yes | polyhedral: wall on the exact faces, patches snapped to whole CAD faces; Voronoi, hex core and auto share that wall but are untested; sweeps of auto follow the start mesh |
 | ParaView / Gmsh output | yes | yes | yes | yes | yes | Gmsh writes polyhedra as pyramids and tetrahedra |
 | meshes of a motion bundle | yes | ? | ? | ? | yes | `case: mesh` takes any cells; `case: stl` uses your `kofl mesh` settings |
 
@@ -258,6 +264,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
 | hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
 | block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
+| polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
@@ -275,7 +282,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | more than one rotor; zones with Voronoi or hex core | refused | one rotor, median dual |
 | elliptic grid with T-junctions or revolutions | refused | TFI or variational |
 | marks by hand with `advanced.feature_lines` on a plain STL; `kofl mesh` writing the prepared file itself | not built | `edge.propose` writes the file, `kofl mesh` reads it |
-| STEP straight into the polyhedral mesher | not built | export an STL, or block-mesh on the STEP faces |
+| STEP faces the tessellator refuses; open STEP shells; keep/relax lists for STEP edges in `kofl mesh` | refused with the face number / not built | heal the CAD; the sharp-edge rules choose by themselves |
 | curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
 
