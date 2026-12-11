@@ -36,8 +36,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mesh_core::block::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
-use mesh_core::geometry::Vec3;
+use crate::Vec3;
+use crate::exact::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
 
 use crate::cad::{CadSurface, NurbsCurve};
 use crate::step::StepBrep;
@@ -1181,7 +1181,7 @@ mod tests {
     }
 
     /// The chains of the edges sharper than `deg`.
-    fn sharp_chains(set: &FaceSet, deg: f64) -> Vec<mesh_core::block::ExactChain> {
+    fn sharp_chains(set: &FaceSet, deg: f64) -> Vec<crate::exact::ExactChain> {
         let ids: Vec<usize> = set
             .edges()
             .iter()

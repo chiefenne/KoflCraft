@@ -16,6 +16,7 @@ license = "MIT"
 [workspace.dependencies]
 mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
+mesh-step = { path = "crates/mesh-step" }
 mesh-geometry = { path = "crates/mesh-geometry" }
 mesh-algorithms = { path = "crates/mesh-algorithms" }
 mesh-quality = { path = "crates/mesh-quality" }

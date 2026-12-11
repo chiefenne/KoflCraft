@@ -20,6 +20,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("mesh-core", 0),
     // shared with MurmelCraft (FE-13): no workspace dependency at all
     ("mesh-features", 0),
+    ("mesh-step", 0),
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),

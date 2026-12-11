@@ -300,7 +300,8 @@ koflcraft/
   crates/
     L0 mesh-core/        # geometry and indexed cell/face data          (exists)
     L0 mesh-features/    # feature lines, keep/relax, small features; shared with MurmelCraft, no workspace dependency (FE-13) (exists)
-    L1 mesh-geometry/    # STL import and surface checks; later STEP     (exists)
+    L0 mesh-step/        # STEP reader, exact CAD faces and edges, trimming; shared with MurmelCraft, only step-io as dependency (STP-01..06) (exists)
+    L1 mesh-geometry/    # STL import and surface checks; STEP through mesh-step (exists)
     L1 mesh-quality/     # validation, geometric/FVM quality             (exists)
     L2 mesh-algorithms/  # Voronoi clipping, sweeps, duct layers, dual   (exists)
     L2 mesh-io/          # VTU / Gmsh / later OpenFOAM writers, readers  (exists)
