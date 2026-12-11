@@ -333,7 +333,8 @@ prepared file is meshed with its own marks and needs no setting.
 - A narrow ring between sharp lines (a chamfer, a valve seat, a step
   narrower than a cell but at least as wide as the smallest cell allowed in
   gaps) keeps its lines: the wall there gets cells of the ring's width and
-  the wall layers at most half the width (`resolved_ring_edges`,
+  the wall layers taper to 5 percent of the width at the ring's lines, so
+  they do not fan into the corner of a small step (`resolved_ring_edges`,
   `narrowest_resolved_ring` and `layers_limited_at_rings` in the report).
 - Across a relaxed sharp line the wall mesh cuts the corner by up to half a
   local cell; the wall deviation check allows that much with this setting.

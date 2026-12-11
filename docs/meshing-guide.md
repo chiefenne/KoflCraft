@@ -90,7 +90,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
    edges stay as feature lines. With `advanced.feature_lines` only the
    lines proposed to keep stay (sharp, long and connected), the rest is
    meshed over, narrow rings between sharp lines (chamfers, seats) get
-   wall cells of their width and layers of at most half of it, and thin
+   wall cells of their width and layers that taper to 5 percent of it, and thin
    gaps get three cells across or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
    Use it when a surface with facet noise, narrow rings or chamfers stops
    in the wall recovery.

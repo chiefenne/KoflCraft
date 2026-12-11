@@ -25,7 +25,7 @@ fn read_stl(bytes: &[u8]) -> Result<Triangles, String> {
         bytes.len() == 84 + 50 * count
     };
     if binary {
-        for facet in bytes[84..].chunks_exact(50) {
+        for facet in bytes[84..].as_chunks::<50>().0 {
             for k in 0..3 {
                 let mut p = [0.0; 3];
                 for (c, slot) in p.iter_mut().enumerate() {
@@ -65,7 +65,7 @@ fn read_stl(bytes: &[u8]) -> Result<Triangles, String> {
     let mut index: HashMap<[u64; 3], u32> = HashMap::new();
     let mut points = Vec::new();
     let mut triangles = Vec::with_capacity(corners.len() / 3);
-    for facet in corners.chunks_exact(3) {
+    for facet in corners.as_chunks::<3>().0 {
         let mut t = [0u32; 3];
         for (slot, p) in t.iter_mut().zip(facet) {
             let key = p.map(|c| (c + 0.0).to_bits());

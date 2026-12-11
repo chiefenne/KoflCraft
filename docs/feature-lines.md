@@ -49,8 +49,8 @@ angles (`strong_deg` 40, `weak_deg` 20).
   when it is at least as wide as the smallest cell (`min_size`) and at
   least four cells long. It is listed as a narrow face with the action
   `resolve` and its width: `kofl mesh` gives the wall there cells of that
-  width, and the wall layers on it at most half the width, growing back
-  to their height along the wall. A narrower or shorter face (a sliver)
+  width, and the wall layers taper to 5 percent of the width at the
+  ring's lines, growing back to their height along the wall. A narrower or shorter face (a sliver)
   gives up its weakest line, so the mesh goes over it; keep that line by
   hand and both lines stay.
 - **Small features:** short lines, sharp lines with a loose end and

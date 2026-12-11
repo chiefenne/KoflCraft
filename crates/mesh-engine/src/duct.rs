@@ -467,8 +467,11 @@ struct KeptLines {
     report: Value,
 }
 
-/// Share of a narrow ring's width that the wall layers on it may fill.
-const RING_SHARE: f64 = 0.5;
+/// Share of a narrow ring's width that the wall layers may fill at the
+/// ring's lines: the layers taper to it at a small step (card "Taper the
+/// layers at the step"); at half the width they fanned into the step's
+/// corner and the flow run diverged there.
+const RING_SHARE: f64 = 0.05;
 /// Growth of that limit per unit length away from the ring's lines.
 const RING_GROWTH: f64 = 0.3;
 
@@ -2887,22 +2890,7 @@ fn load_scaffold(
     if let Some(k) = kept_lines.as_ref().filter(|k| !k.rings.is_empty())
         && layer_height > 0.0
     {
-        use mesh_algorithms::sizing::surface::{Primitive, Weighted, WeightedSet};
-        let set = WeightedSet::new(
-            k.rings
-                .iter()
-                .map(|&(segment, width)| Weighted {
-                    primitive: Primitive::Segment(segment),
-                    size: RING_SHARE * width,
-                    reach: 0.0,
-                })
-                .collect(),
-        );
-        scaffold.layer_limit = scaffold
-            .points
-            .iter()
-            .map(|&p| set.envelope(p, RING_GROWTH, 0.0, layer_height) / layer_height)
-            .collect();
+        scaffold.layer_limit = ring_layer_limit(&k.rings, &scaffold.points, layer_height);
         let mut on_wall = vec![false; scaffold.points.len()];
         for (t, tag) in &scaffold.boundary {
             if duct::is_wall(*tag) {
@@ -3391,5 +3379,50 @@ impl Partition {
             None => vec![None; self.shells.len()],
         };
         Ok(list_shells(&self.shells, sizes))
+    }
+}
+
+/// The share of the layer height that each point may take beside narrow
+/// rings (FE-06): `RING_SHARE` of the ring's width at its lines, growing back
+/// at `RING_GROWTH` per length up to the full height (1).
+fn ring_layer_limit(
+    rings: &[([mesh_core::geometry::Vec3; 2], f64)],
+    points: &[mesh_core::geometry::Vec3],
+    layer_height: f64,
+) -> Vec<f64> {
+    use mesh_algorithms::sizing::surface::{Primitive, Weighted, WeightedSet};
+    let set = WeightedSet::new(
+        rings
+            .iter()
+            .map(|&(segment, width)| Weighted {
+                primitive: Primitive::Segment(segment),
+                size: RING_SHARE * width,
+                reach: 0.0,
+            })
+            .collect(),
+    );
+    points
+        .iter()
+        .map(|&p| set.envelope(p, RING_GROWTH, 0.0, layer_height) / layer_height)
+        .collect()
+}
+
+#[cfg(test)]
+mod ring_taper_tests {
+    use super::*;
+    use mesh_core::geometry::Vec3;
+
+    #[test]
+    fn layers_taper_to_a_few_percent_of_the_ring_width_at_its_lines() {
+        let ring = ([Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)], 0.5);
+        let points = [
+            Vec3::new(5.0, 0.0, 0.0),
+            Vec3::new(5.0, 1.0, 0.0),
+            Vec3::new(5.0, 20.0, 0.0),
+        ];
+        let limit = ring_layer_limit(&[ring], &points, 1.0);
+        assert!((limit[0] - 0.025).abs() < 1e-9, "{limit:?}");
+        assert!(limit[1] > limit[0] && limit[1] < 1.0, "{limit:?}");
+        assert!((limit[2] - 1.0).abs() < 1e-9, "{limit:?}");
     }
 }

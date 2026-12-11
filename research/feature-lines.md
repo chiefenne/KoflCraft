@@ -74,3 +74,8 @@ The poor cells did not go down: 1,669 below sphericity 0.2 (before 1,528), 511 b
 - T. Möller, B. Trumbore, *Fast, Minimum Storage Ray-Triangle Intersection*, Journal of Graphics Tools 2(1), 1997.
 
 No source code was read for this crate.
+
+### Layers taper at a small step (2026-12-11)
+
+With layers of half the ring width the layers of the 0.5 mm step at the cylinder top fanned into its corner and the laminar FoehnCraft run diverged there. Two ways were tried. Ending the layers at the ring (the ring as a patch without layers, the walls beside it sliding along it) builds the cells, but at a step with one convex rim the ring plane is pushed over the layers of the wall below and the patch area check refuses the mesh (222 against 170 mm2). Tapering the layers to 5 percent of the ring width at its lines, growing back at 0.3 per length, keeps every patch and needs no new cell type: the step no longer fails in the flow run. The run still diverges, now at the two stem guide gaps (0.55 mm resolved with 3 cells of 0.18), which hold most of the skewed and highly non-orthogonal cells; that is a gap question, not a ring question.
+
