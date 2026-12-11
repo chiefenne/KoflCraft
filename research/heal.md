@@ -96,13 +96,31 @@ file written before reads unchanged. The HDF5 layer stays with each tool.
 
 `cargo run --release --example heal_bench` on a made-up torus soup of
 998,284 triangles (2,994,852 points, three per triangle as in an STL), one
-core of the cloud machine: every check except self-intersections 1.10 s
-(weld 0.58 s, duplicates 0.23 s, edges 0.17 s), self-intersections 1.53 s
-more. The hand-over's targets are under 1 s and under 3 s on one core of
-the maintainer's iMac. Repairs: weld 0.62 s (target 300 ms), remove and
-flip of 10 % of the triangles under 10 ms, flat fill of a hole of 1,000
-border points 4 ms, smooth fill 0.51 s (target 200 ms). Intersection repair of two crossing
-spheres of 249,000 triangles each: 5.8 s (no target; it is an explicit
+core of the cloud machine, after the speed step of 2026-12-11:
+
+| Call | Cloud core | Target (one iMac core) |
+|---|---|---|
+| every check but self-intersections | 0.85 to 0.91 s (was 1.10) | under 1 s |
+| self-intersections, more | 1.8 s | under 3 s |
+| weld | 0.37 s (was 0.62) | under 300 ms |
+| remove, flip 10 % | under 10 ms | under 300 ms |
+| flat fill, hole of 1,000 points | 3 ms | under 200 ms |
+| smooth fill, same hole | 0.21 s (was 0.51) | under 200 ms |
+| gap width | 2.05 s (was 2.26) | under 2 s |
+| gap width after 200 points moved | 0.03 to 0.04 s | under 200 ms |
+| `cap_gaps` + `apply_caps` for 20 gaps, `small_features` with caps | not timed on 1 M triangles | 500 ms, 2 s |
+
+What changed: the near-point weld uses cells of 16 tolerances and looks
+into a neighbouring cell only when the point lies within the tolerance of
+its wall (most points look at one cell; the cells are runs of one sorted
+list, no hash map). The smooth fill minimises the scale-dependent
+thin-plate energy sum K_v |L(x)_v|^2 (Liepa 2003's umbrella with 1/length
+weights) by Jacobi-preconditioned conjugate gradients, all three
+coordinates in one sweep over a compressed neighbour list, to a relative
+residual of 1e-6; Gauss-Seidel on the umbrella bi-Laplacian needed up to
+2000 sweeps. The ray queries of the gap width visit the nearer child box
+first and keep their stack on the stack. Intersection repair of two
+crossing spheres of 249,000 triangles each: 5.5 s (no target; an explicit
 call with progress and cancel).
 
 A lesson from the spheres: two coplanar triangles that share one point

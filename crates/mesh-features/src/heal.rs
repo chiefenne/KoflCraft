@@ -673,59 +673,78 @@ pub(crate) fn weld_points(points: &[Point], tol: f64) -> Weld {
     drop(first_at);
     let mut near_pairs: Vec<(u32, u32)> = Vec::new();
     if tol > 0.0 {
-        // a grid of cells of the tolerance: near points are in the same
-        // or a neighbouring cell; each pair of cells is looked at once
-        let key = |p: &Point| p.map(|c| (c / tol).floor() as i64);
+        // a grid of cells of 16 tolerances: a point is compared with the
+        // later points of its own cell and with the cells beside it only
+        // where it lies within the tolerance of their wall, so most points
+        // look at one cell (a grid of the tolerance itself looked at 14
+        // cells a point and took most of the weld)
+        let cell = 16.0 * tol;
+        let key = |p: &Point| p.map(|c| (c / cell).floor() as i64);
         let mut keyed: Vec<([i64; 3], u32)> = unique
             .iter()
             .map(|&p| (key(&points[p as usize]), p))
             .collect();
         keyed.sort_unstable();
-        let mut grid: HashMap<[i64; 3], (u32, u32), FastHash> =
-            HashMap::with_capacity_and_hasher(keyed.len(), FastHash);
-        let mut i = 0;
-        while i < keyed.len() {
-            let mut j = i + 1;
-            while j < keyed.len() && keyed[j].0 == keyed[i].0 {
-                j += 1;
-            }
-            grid.insert(keyed[i].0, (i as u32, j as u32));
-            i = j;
-        }
+        // the points of a cell are a run of the sorted list
+        let cell_of = |c: [i64; 3]| {
+            let start = keyed.partition_point(|x| x.0 < c);
+            let end = start + keyed[start..].partition_point(|x| x.0 == c);
+            (start as u32, end as u32)
+        };
         let cell_points = |r: (u32, u32)| keyed[r.0 as usize..r.1 as usize].iter().map(|x| x.1);
         let tol2 = tol * tol;
-        let mut forward: Vec<[i64; 3]> = Vec::with_capacity(13);
-        for dx in -1..=1i64 {
-            for dy in -1..=1i64 {
-                for dz in -1..=1i64 {
-                    if (dx, dy, dz) > (0, 0, 0) {
-                        forward.push([dx, dy, dz]);
-                    }
+        // a little more than the tolerance, against rounding of the walls
+        let margin = tol * (1.0 + 1e-9);
+        let mut own_end = 0u32;
+        for (idx, &(k, p)) in keyed.iter().enumerate() {
+            let pp = points[p as usize];
+            let mut near = |q: u32| {
+                let d = sub(points[q as usize], pp);
+                if dot(d, d) <= tol2 {
+                    near_pairs.push((p.min(q), p.max(q)));
+                }
+            };
+            if idx as u32 >= own_end {
+                own_end = idx as u32 + 1;
+                while (own_end as usize) < keyed.len() && keyed[own_end as usize].0 == k {
+                    own_end += 1;
                 }
             }
-        }
-        for (idx, &(k, p)) in keyed.iter().enumerate() {
-            {
-                let pp = points[p as usize];
-                let mut near = |q: u32| {
-                    let d = sub(points[q as usize], pp);
-                    if dot(d, d) <= tol2 {
-                        near_pairs.push((p.min(q), p.max(q)));
-                    }
-                };
-                let own = grid.get(&k).copied().unwrap_or((0, 0));
-                for q in cell_points((idx as u32 + 1, own.1)) {
-                    near(q);
+            for q in cell_points((idx as u32 + 1, own_end)) {
+                near(q);
+            }
+            let mut steps = [[0i64; 3]; 3];
+            let mut counts = [1usize; 3];
+            for d in 0..3 {
+                let low = k[d] as f64 * cell;
+                if pp[d] - low <= margin {
+                    steps[d][counts[d]] = -1;
+                    counts[d] += 1;
                 }
-                for d in &forward {
-                    if let Some(&other) = grid.get(&[k[0] + d[0], k[1] + d[1], k[2] + d[2]]) {
-                        for q in cell_points(other) {
+                if low + cell - pp[d] <= margin {
+                    steps[d][counts[d]] = 1;
+                    counts[d] += 1;
+                }
+            }
+            if counts == [1, 1, 1] {
+                continue;
+            }
+            for &dx in &steps[0][..counts[0]] {
+                for &dy in &steps[1][..counts[1]] {
+                    for &dz in &steps[2][..counts[2]] {
+                        if (dx, dy, dz) == (0, 0, 0) {
+                            continue;
+                        }
+                        for q in cell_points(cell_of([k[0] + dx, k[1] + dy, k[2] + dz])) {
                             near(q);
                         }
                     }
                 }
             }
         }
+        // a pair across a wall is found from both sides
+        near_pairs.sort_unstable();
+        near_pairs.dedup();
         near_pairs.sort_unstable();
         for &(p, q) in &near_pairs {
             dsu.join(p, q);

@@ -667,45 +667,120 @@ pub fn fill_hole(
         .collect();
     let total: Vec<f64> = nbr.iter().map(|l| l.iter().map(|x| x.1).sum()).collect();
     let mut x: Vec<Point> = keys.iter().map(|&v| pts[v as usize]).collect();
-    let lap = |x: &[Point], i: usize| -> Point {
-        let mut s = [0.0; 3];
-        for &(j, k) in &nbr[i] {
-            s = add(s, scale(x[j], k));
-        }
-        sub(scale(s, 1.0 / total[i]), x[i])
-    };
     let new_ids: Vec<u32> = (first_new..pts.len() as u32).collect();
     let free: Vec<usize> = new_ids.iter().map(|v| local[v]).collect();
-    let diag: Vec<f64> = free
-        .iter()
-        .map(|&i| {
-            1.0 + nbr[i]
-                .iter()
-                .map(|&(j, k)| {
-                    let back = nbr[j].iter().find(|x| x.0 == i).map_or(0.0, |x| x.1);
-                    k * back / (total[i] * total[j])
-                })
-                .sum::<f64>()
+    // the thin-plate energy sum_v K_v |L(x)_v|^2 with the umbrella L of
+    // the 1/length weights K: its minimum over the new points solves
+    // S D^-1 S x = 0 on their rows (S = W - D, symmetric, D = diag K), a
+    // positive definite system that conjugate gradients solve per
+    // coordinate (Gauss-Seidel on the umbrella bi-Laplacian needed up to
+    // 2000 sweeps)
+    let n = keys.len();
+    let mut is_free = vec![false; n];
+    for &i in &free {
+        is_free[i] = true;
+    }
+    // the neighbours as one flat list (compressed rows), for speed
+    let mut start = Vec::with_capacity(n + 1);
+    let mut adj: Vec<(u32, f64)> = Vec::new();
+    for list in &nbr {
+        start.push(adj.len());
+        adj.extend(list.iter().map(|&(j, k)| (j as u32, k)));
+    }
+    start.push(adj.len());
+    let apply_s = |v: &[Point], out: &mut [Point]| {
+        for (i, o) in out.iter_mut().enumerate() {
+            let mut s = scale(v[i], -total[i]);
+            for &(j, k) in &adj[start[i]..start[i + 1]] {
+                let w = v[j as usize];
+                s = [s[0] + k * w[0], s[1] + k * w[1], s[2] + k * w[2]];
+            }
+            *o = s;
+        }
+    };
+    let mut y = vec![[0.0; 3]; n];
+    let mut z = vec![[0.0; 3]; n];
+    // A v for v zero outside the free points, kept on the free points
+    let mut apply_a = |v: &[Point], out: &mut [Point]| {
+        apply_s(v, &mut y);
+        for i in 0..n {
+            y[i] = scale(y[i], 1.0 / total[i].max(1e-300));
+        }
+        apply_s(&y, &mut z);
+        for i in 0..n {
+            out[i] = if is_free[i] { z[i] } else { [0.0; 3] };
+        }
+    };
+    // Jacobi preconditioner: the cap grades from the loop's spacing to
+    // its own, which the diagonal evens out
+    let inv_diag: Vec<f64> = (0..n)
+        .map(|i| {
+            if !is_free[i] {
+                return 0.0;
+            }
+            let d = total[i]
+                + nbr[i]
+                    .iter()
+                    .map(|&(j, k)| k * k / total[j].max(1e-300))
+                    .sum::<f64>();
+            if d > 0.0 { 1.0 / d } else { 0.0 }
         })
         .collect();
-    let stop = 1e-7 * sigma.values().sum::<f64>() / sigma.len().max(1) as f64;
-    for _ in 0..FAIR_ITERS {
-        let mut moved = 0.0f64;
-        // Gauss-Seidel on the bi-Laplacian: F = sum_w k_vw L(x)_w / K_v -
-        // L(x)_v = 0 at every new point, one Newton step on x_v each
-        for (f, &i) in free.iter().enumerate() {
-            let own = lap(&x, i);
-            let mut rhs = [0.0; 3];
-            for &(j, k) in &nbr[i] {
-                rhs = add(rhs, scale(lap(&x, j), k / total[i]));
+    let dot3 = |a: &[Point], b: &[Point]| {
+        let mut s = [0.0; 3];
+        for (p, q) in a.iter().zip(b) {
+            for c in 0..3 {
+                s[c] += p[c] * q[c];
             }
-            let r = sub(rhs, own);
-            moved = moved.max(norm(r) / diag[f]);
-            x[i] = sub(x[i], scale(r, 1.0 / diag[f]));
         }
-        if moved < stop {
+        s
+    };
+    // r = b - A u0 with b = -A x_fixed: r = -A x (x the whole cap as
+    // refined, fixed points included), u0 = the refined free points
+    let mut r = vec![[0.0; 3]; n];
+    apply_a(&x, &mut r);
+    for v in r.iter_mut() {
+        *v = scale(*v, -1.0);
+    }
+    let mut q: Vec<Point> = (0..n).map(|i| scale(r[i], inv_diag[i])).collect();
+    let mut p = q.clone();
+    let mut rq = dot3(&r, &q);
+    let first = dot3(&r, &r).map(|v| v.max(1e-300));
+    let stop = 1e-6f64;
+    let mut ap = vec![[0.0; 3]; n];
+    let mut done = [false; 3];
+    for _ in 0..FAIR_ITERS {
+        let rr = dot3(&r, &r);
+        for c in 0..3 {
+            done[c] = done[c] || rr[c] <= stop * stop * first[c];
+        }
+        if done == [true; 3] {
             break;
         }
+        apply_a(&p, &mut ap);
+        let pap = dot3(&p, &ap);
+        let alpha: [f64; 3] = std::array::from_fn(|c| {
+            if done[c] || pap[c].abs() <= 1e-300 {
+                0.0
+            } else {
+                rq[c] / pap[c]
+            }
+        });
+        for i in 0..n {
+            for c in 0..3 {
+                x[i][c] += alpha[c] * p[i][c];
+                r[i][c] -= alpha[c] * ap[i][c];
+            }
+            q[i] = scale(r[i], inv_diag[i]);
+        }
+        let next = dot3(&r, &q);
+        for i in 0..n {
+            for c in 0..3 {
+                let beta = if rq[c] > 0.0 { next[c] / rq[c] } else { 0.0 };
+                p[i][c] = q[i][c] + beta * p[i][c];
+            }
+        }
+        rq = next;
     }
     for (&v, &i) in new_ids.iter().zip(&free) {
         pts[v as usize] = x[i];

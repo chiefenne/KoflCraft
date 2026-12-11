@@ -109,9 +109,8 @@ impl Bvh {
         let inverse = direction.map(|d| 1.0 / d);
         let mut best: Option<(f64, u32)> = None;
         let mut limit = reach;
-        let mut stack = vec![0u32];
-        while let Some(i) = stack.pop() {
-            let node = &self.nodes[i as usize];
+        // where the ray enters a box, if it does before `limit`
+        let enter = |node: &Node, limit: f64| {
             let (mut near, mut far) = (0.0f64, limit);
             for k in 0..3 {
                 let (t0, t1) = (
@@ -123,12 +122,44 @@ impl Bvh {
                 near = near.max(t0.min(t1));
                 far = far.min(t0.max(t1));
             }
-            if near > far {
+            (near <= far).then_some(near)
+        };
+        // nearer child first, so the limit shrinks early; a stack on the
+        // stack (the tree is balanced, far under 64 deep)
+        let mut stack = [(0u32, 0.0f64); 64];
+        let mut top = 0usize;
+        if enter(&self.nodes[0], limit).is_some() {
+            top = 1;
+        }
+        while top > 0 {
+            top -= 1;
+            let (i, at) = stack[top];
+            if at > limit {
                 continue;
             }
+            let node = &self.nodes[i as usize];
             if !node.leaf {
-                stack.push(node.a);
-                stack.push(node.b);
+                let ea = enter(&self.nodes[node.a as usize], limit);
+                let eb = enter(&self.nodes[node.b as usize], limit);
+                let mut push = |child: u32, e: f64| {
+                    if top < stack.len() {
+                        stack[top] = (child, e);
+                        top += 1;
+                    }
+                };
+                match (ea, eb) {
+                    (Some(x), Some(y)) if x <= y => {
+                        push(node.b, y);
+                        push(node.a, x);
+                    }
+                    (Some(x), Some(y)) => {
+                        push(node.a, x);
+                        push(node.b, y);
+                    }
+                    (Some(x), None) => push(node.a, x),
+                    (None, Some(y)) => push(node.b, y),
+                    (None, None) => {}
+                }
                 continue;
             }
             for &t in &self.order[node.a as usize..(node.a + node.b) as usize] {
