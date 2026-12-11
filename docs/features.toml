@@ -1036,3 +1036,17 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-features"]
 gaps = "`kofl mesh` does not write the prepared file itself and takes no marks by hand with `advanced.feature_lines` on a plain STL; no report per kept line and no error that names a line (FE-10, FE-11); resolved rings are not covered by a meshing test in the repository (only the proposal, the file and the wall size are), and on the maintainer's case they did not reduce the poor cells at the valves; with the layers tapered at rings the step at the cylinder top no longer fails in a flow run, the stem guide grooves (0.55 mm, blind) are now capped and the flow run gets further, but it still diverges at a stem pocket top; capping is a flat plane cut (a groove that curves along its depth is cut where its walls end), its search is quadratic in the gap's facets (about 4 s for each stem groove of the case), there is no choice to resolve a blind gap instead of capping it other than letting it go (`relax`), and no meshing test in the repository runs a cap; the proposal in the file uses one cell size, the mesher's own uses local sizes; small holes and bosses are not found; the wall remesh is about twice as slow with kept lines; single-threaded; the maintainer's case is confidential, so its numbers are in the research note only"
+
+[[feature]]
+id = "merge-poor-faces"
+title = "Cells merged across poor faces in the polyhedral mesher (`advanced.merge_cells_above`, CORE-11)"
+requirements = ["CORE-11"]
+grade = "partial"
+how = "After the last split pass of the median-dual build, every interior face more non-orthogonal than the angle is tried worst first: its two cells become one polyhedron when the merged shell is a sphere, the merged cell and its neighbours pass the solver rules as exported, the degrees above the angle around it drop and no face there gets worse; a cell that makes the try fail may join, up to four cells. On cubes built from coordinates two cells merge into one box without their shared face, and the eighth cube of a ring, which would close a torus, is refused. On the elbow at 50 degrees 10 merges take the faces above the angle from 45 to 40 and the worst from 83.3 to 76.8 degrees, the mesh has as many fewer cells as reported and hands over to itself exactly. On the maintainer's confidential case at 80 degrees 673 merges take the interior faces above 80 degrees from 1,473 to 655 (worst 89.8 to 88.7) in 20 s, every cell passing the solver rules (research/merge-poor-faces.md). A bad angle and the Voronoi core are refused"
+tests = [
+  "crates/mesh-algorithms/src/duct/merge.rs::two_cells_merge_into_one_sphere_without_their_shared_face",
+  "crates/mesh-engine/tests/merge.rs::the_elbow_merges_cells_across_its_poor_faces",
+  "crates/mesh-engine/tests/merge.rs::a_merge_angle_outside_its_range_or_on_the_voronoi_core_is_refused",
+]
+commands = ["cargo test --release -p mesh-engine --test merge"]
+gaps = "Off by default; on the maintainer's case 402 faces above 80 degrees stay at the two stem guide pockets, where most merged cells are not star-shaped from their centre, and FoehnCraft still diverges there (iteration 71 instead of 60); the hex core and auto are not tested with it; no merge in the Voronoi core; two wall layer cells are never merged"

@@ -842,6 +842,7 @@ pub fn build_with_shells(
             fixed_rims: false,
             weld_sides: Vec::new(),
             layer_limit: Vec::new(),
+            merge_above: None,
         },
         stats,
     ))

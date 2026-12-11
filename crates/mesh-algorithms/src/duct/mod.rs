@@ -5,6 +5,7 @@ mod convex;
 mod front;
 mod hex_join;
 mod intersection;
+mod merge;
 pub mod opening_slab;
 mod polyhedral;
 pub(crate) mod shell;
@@ -14,6 +15,7 @@ mod volume_dual;
 mod voronoi_core;
 mod wall_seeds;
 mod yield_layers;
+pub use merge::{MAX_PARTS as MAX_MERGED_PARTS, MergeStats};
 pub use volume_dual::{
     CrackStats, Scaffold, build_volume_dual, build_volume_dual_hex, crack_shells, prism_sectors,
 };

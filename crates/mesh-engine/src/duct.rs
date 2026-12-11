@@ -293,6 +293,11 @@ pub struct ScaffoldConfig {
     /// Settings of the hex core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hex_core: Option<HexCoreConfig>,
+    /// Merge the two cells of an interior face more non-orthogonal than
+    /// this (degrees) into one where that makes the faces around them
+    /// better; none: no merge. The median dual and hex cores only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_cells_above: Option<f64>,
 }
 
 /// How the wall layers meet the Voronoi core.
@@ -1209,6 +1214,14 @@ pub fn generate_with(
             "build": built,
             "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1]},
         }));
+        if let Some(above) = spec.merge_cells_above {
+            if spec.core == CoreKind::Voronoi {
+                return Err(invalid(
+                    "advanced.merge_cells_above works with the median dual and hex cores, not with mesher.core voronoi",
+                ));
+            }
+            input.merge_above = Some(above);
+        }
         let retry_input = input.clone();
         let (mesh, shell) = match spec.core {
             CoreKind::MedianDual => duct::build_volume_dual(input, &steps).map_err(validated)?,
@@ -1458,6 +1471,17 @@ pub fn generate_with(
         "polyhedra": polyhedra,
         "layer_polyhedra": layer_polyhedra,
         "core_sphericity": m.core_sphericity.map(|[min,p05,median]| json!({"minimum":min,"p05":p05,"median":median})),
+        "merged_cells": m.merge.as_ref().map(|s| json!({
+            "above_deg": s.above,
+            "merges": s.merged,
+            "cells_removed": s.removed,
+            "faces_above": {"before": s.faces_above[0], "after": s.faces_above[1]},
+            "worst_deg": {"before": s.worst[0], "after": s.worst[1]},
+            "refused": s.refused,
+            "between_layer_cells": s.between_layer_cells,
+            "most_cells_per_merge": duct::MAX_MERGED_PARTS,
+            "worst_left": s.left.iter().map(|(at, deg)| json!({"at": at, "deg": deg})).collect::<Vec<_>>(),
+        })),
         "polyhedron_face_range": (polyhedra > 0).then_some(face_range),
         "prism_core_faces":m.prism_core_faces,
         "prisms": prisms,
@@ -1755,6 +1779,7 @@ pub(crate) fn mesh_surface(
         lloyd_iterations: None,
         wall_join: WallJoinKind::default(),
         hex_core: None,
+        merge_cells_above: None,
     };
     let (mut input, built, _, _) =
         load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None, None)?;
@@ -2163,6 +2188,7 @@ pub fn setup(
             lloyd_iterations: None,
             wall_join: WallJoinKind::default(),
             hex_core: None,
+            merge_cells_above: None,
         }),
         first_thickness: round(first_thickness),
         growth,
