@@ -13,7 +13,7 @@ same file MurmelCraft opens, shows and edits.
 | 1 Detect | `edge.detect` | finds the lines (chains of sharp edges, open or closed) and stores them unmarked |
 | 2 Keep or relax | `edge.propose` | proposes a class for every line for the cell size of the mesh and lists the small features |
 | look | `edge.list`, `feature.small` | every line with class, who set it, reason, length, turn and place; every small feature with what the mesh does |
-| by hand | `edge.set`, `feature.small` with `relax` or `auto` | marks lines keep, relax or back to automatic; lets the mesh go over a small feature |
+| by hand | `edge.set`, `feature.small` with `relax`, `resolve` + `cell_size` or `auto` | marks lines keep, relax or back to automatic; lets the mesh go over a small feature, or gives a thin gap or wall a cell size of your choice |
 | 3 Mesh | `kofl mesh prepared.vtkhdf out` | follows exactly the kept lines of the file |
 
 ```sh
@@ -67,7 +67,23 @@ angles (`strong_deg` 40, `weak_deg` 20).
   smaller cells (`advanced.thickness.min_size`), close the gap in the
   geometry, or let the mesh go over it:
   `{"surface": "a.vtkhdf", "output": "b.vtkhdf", "relax": [26]}` for
-  `feature.small`.
+  `feature.small`, or resolve it with a cell size of your choice:
+  `{"surface": "a.vtkhdf", "output": "b.vtkhdf", "resolve": [26],
+  "cell_size": 0.05}` (thin gaps and walls only).
+
+`kofl mesh` of a prepared file takes from it (HEAL-07, HEAL-09):
+
+- the smallest gap cell `feature_settings.min_size`: the smaller of it
+  and the settings' (`advanced.thickness.min_size`) is used, and the
+  report names both with a warning when they differ
+  (`scaffold.build.feature_lines.gap_min_size`);
+- the zones `feature_settings.min_size_zones` (a ball or box with its own,
+  smaller smallest cell): a gap inside a zone is compared with the zone's
+  size;
+- a cell size set by hand on a thin gap or wall: the gap no longer stops
+  the run, and the box around its walls gets that cell size in the wall
+  and the volume (the gap is matched by place, so a remesh of the file
+  finds it again).
 
 A file with marked lines is meshed with these marks; no setting is
 needed. An STL or a file without lines is meshed as before (every edge
@@ -100,10 +116,21 @@ open a 1.1 file (checked with VTK 9.7.2).
     edge_reason  i16        the reason code; -1 on a triangle
   FieldData
     feature_settings [1]    JSON: {"detect": {...}, "propose": {...},
-                            "cell_size": x, "min_size": x}
+                            "cell_size": x, "min_size": x,
+                            "min_size_zones": [{"shape": "ball",
+                            "centre": p, "radius": r, "min_size": x} or
+                            {"shape": "box", "lo": p, "hi": p,
+                            "min_size": x}]}
     small_features [1]      JSON: [{"number", "kind", "size", "cell",
-                            "location", "area", "lines", "action",
-                            "cell_size" (with action resolve), "by_hand"}]
+                            "location", "area", "lines", "triangles",
+                            "action", "cell_size" (with action resolve),
+                            "by_hand", "cap": {"wall", "area",
+                            "removed_area"}, "not_capped": {"why", ...}}]
+    heal_log [1]            JSON (MurmelCraft writes it): {"source",
+                            "entries": [{"step", "repair", "item", "kind",
+                            "at", "bounds", "points": [before, after],
+                            "triangles": [before, after], "by_hand",
+                            "note"}]}
 ```
 
 Reason codes: 1 open border, 2 border between two patches, 3 sharp, long
@@ -118,6 +145,11 @@ line. A program that changes a mark sets these two (and reason 4 or 20)
 and may leave everything else; KoflCraft proposes the dependent lines
 again when it next runs `edge.propose` or `edge.set` on the file. The
 strings in the field data are variable-length, as in format 1.0.
+
+The JSON of these strings is defined once, in `mesh-features`
+(`FeatureSettings`, `StoredSmall`, `HealLog`); every key after
+`lines` in `small_features`, the zones and the heal log are optional, so
+older files read unchanged.
 
 Detection, the proposal and the small-feature finder are the crate
 `mesh-features` of this repository, which depends on nothing but `serde`

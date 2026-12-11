@@ -1495,3 +1495,52 @@ fn tjunction_half_model_meshes_from_the_surface_file() {
         assert!(s["cells"].as_u64().unwrap() > 0, "{s}");
     }
 }
+
+/// Keep rule (HEAL-09). Invariant: `kofl mesh` takes the smallest gap
+/// cell and a cell size set by hand from the prepared surface file. The
+/// T-junction prepared with smallest cell 0.1 lists a thin gap of about
+/// 0.21 that stops the run when the settings allow 0.09 (the message
+/// names the file's setting as a way out, and the report names both
+/// sizes); after `feature.small` resolves it by hand with 0.07 the same
+/// run meshes and reports the gap as resolved by hand with 0.07. Breaks
+/// when the mesher ignores the file's sizes or the hand-set size is lost
+/// on the way. About 50 seconds.
+#[test]
+fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    let call = |tool: &str, input: serde_json::Value| {
+        fs::write(work.path().join("input.json"), input.to_string()).unwrap();
+        work.run(&["call", tool, "--input", "input.json"])
+    };
+    call(
+        "edge.propose",
+        serde_json::json!({"surface": "tjunction.vtkhdf", "output": "p.vtkhdf",
+                           "cell_size": 0.12, "min_size": 0.1}),
+    );
+    fs::write(
+        work.path().join("s.json"),
+        r#"{"advanced": {"thickness": {"across": 3, "min_size": 0.09}}}"#,
+    )
+    .unwrap();
+    let error = work.fail(&["mesh", "p.vtkhdf", "stopped", "--settings", "s.json"]);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("small feature 0"), "{error}");
+    assert!(message.contains("surface file"), "{error}");
+    let small = call(
+        "feature.small",
+        serde_json::json!({"surface": "p.vtkhdf", "output": "r.vtkhdf",
+                           "resolve": [0], "cell_size": 0.07}),
+    );
+    assert_eq!(
+        small["result"]["small_features"][0]["action"]["resolve"], 0.07,
+        "{small}"
+    );
+    let out = work.run(&["mesh", "r.vtkhdf", "mesh", "--settings", "s.json"]);
+    let lines = &out["report"]["scaffold"]["build"]["feature_lines"];
+    assert_eq!(lines["gap_min_size"]["surface_file"], 0.1, "{lines}");
+    assert_eq!(lines["gap_min_size"]["used"], 0.09, "{lines}");
+    assert!(lines["gap_min_size"]["warning"].is_string(), "{lines}");
+    let gap = &lines["small_features"][0];
+    assert_eq!(gap["action"]["resolve"], 0.07, "{gap}");
+    assert_eq!(gap["action"]["set"], "by hand", "{gap}");
+}

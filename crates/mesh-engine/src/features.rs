@@ -454,6 +454,46 @@ pub fn set_small(
     Ok(())
 }
 
+/// Resolve thin gaps or walls `numbers` with a cell size a person chose
+/// (HEAL-09): the run does not stop at them and `kofl mesh` gives the
+/// walls of each that cell size. Stays through a new proposal; `auto`
+/// ([`set_small`] with `relax` false) hands it back to the rule.
+pub fn set_small_size(
+    file: &mut SurfaceFile,
+    numbers: &[usize],
+    cell_size: f64,
+) -> Result<(), EngineError> {
+    if !(cell_size.is_finite() && cell_size > 0.0) {
+        return Err(invalid("cell_size must be a positive number"));
+    }
+    let mut small = small_of(file)?;
+    if small.is_empty() {
+        return Err(invalid(
+            "the surface file lists no small features: run edge.propose first",
+        ));
+    }
+    for &n in numbers {
+        let count = small.len();
+        let Some(entry) = small.get_mut(n) else {
+            return Err(invalid(format!(
+                "there is no small feature {n}; the file has 0 to {}",
+                count - 1
+            )));
+        };
+        if !matches!(entry.feature.kind, Kind::ThinGap | Kind::ThinWall) {
+            return Err(invalid(format!(
+                "small feature {n} is not a thin gap or wall: only those take a cell size"
+            )));
+        }
+        entry.by_hand = true;
+        entry.feature.action = Action::Resolve { size: cell_size };
+    }
+    if let Some(f) = file.features.as_mut() {
+        f.small_features = serde_json::to_string(&small).map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn class_name(code: i8) -> &'static str {
     match code {
         1 => "keep",
@@ -589,6 +629,24 @@ pub struct StoredMarks {
     pub caps: Vec<([f64; 3], f64)>,
     pub lines: usize,
     pub kept_lines: usize,
+    /// The smallest cell size the file was prepared with
+    /// (`feature_settings.min_size`, HEAL-09) and its zones.
+    pub min_size: Option<f64>,
+    pub min_size_zones: Vec<mesh_features::SizeZone>,
+    /// Thin gaps and walls a person set to resolve with a cell size:
+    /// the box of the feature's walls (its place when the file names no
+    /// walls), the cell size, its place and its thickness (HEAL-09).
+    pub resolved: Vec<HandResolved>,
+}
+
+/// A thin gap or wall a person set to resolve with their own cell size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandResolved {
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    pub cell_size: f64,
+    pub location: [f64; 3],
+    pub size: f64,
 }
 
 pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
@@ -615,7 +673,47 @@ pub fn stored_marks(data: &[u8]) -> Result<Option<StoredMarks>, EngineError> {
             );
         }
     }
+    let settings = settings_of(&file)?;
+    marks.min_size = settings.min_size;
+    marks.min_size_zones = settings.min_size_zones;
     let small = small_of(&file)?;
+    for s in &small {
+        let Action::Resolve { size } = s.feature.action else {
+            continue;
+        };
+        if !s.by_hand || !matches!(s.feature.kind, Kind::ThinGap | Kind::ThinWall) {
+            continue;
+        }
+        if !(size.is_finite() && size > 0.0) {
+            return Err(invalid(format!(
+                "small feature {}: the cell size set by hand must be a positive number",
+                s.number
+            )));
+        }
+        let (mut lo, mut hi) = (s.feature.location, s.feature.location);
+        for &t in &s.feature.triangles {
+            let Some(tri) = file.triangles.get(t as usize) else {
+                return Err(invalid(format!(
+                    "small feature {}: triangle {t} is not in the file",
+                    s.number
+                )));
+            };
+            for &v in tri {
+                let p = file.points[v];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+        marks.resolved.push(HandResolved {
+            lo,
+            hi,
+            cell_size: size,
+            location: s.feature.location,
+            size: s.feature.size,
+        });
+    }
     for s in &small {
         let Action::Resolve { size } = s.feature.action else {
             continue;

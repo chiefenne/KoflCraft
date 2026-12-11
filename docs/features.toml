@@ -1161,3 +1161,16 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-features --test stored --test shapes"]
 gaps = "`kofl mesh` reads neither the zones nor a hand-set cell size from the file yet (HEAL-09); the engine fills `cap` and `not_capped` only when a later step writes them; the heal log is a type only, KoflCraft writes none"
+
+[[feature]]
+id = "heal-file-sizes"
+title = "`kofl mesh` takes the smallest gap cell, its zones and cell sizes set by hand from the surface file (HEAL-09)"
+requirements = ["HEAL-09"]
+grade = "partial"
+how = "The T-junction surface file prepared with smallest cell 0.1 lists a thin gap of about 0.21; with settings allowing 0.09 the run stops naming small feature 0 and the surface file's setting as a way out; after `feature.small` resolves it by hand with 0.07 the same run meshes, reports the gap as resolved by hand with 0.07 and names both smallest sizes with a warning. On the same case a hand-set 0.035 gives 45,888 cells against 41,457 with 0.07. The smaller of the settings' and the file's smallest size wins, and a zone lowers it only inside"
+tests = [
+  "crates/mesh-cli/tests/workflow.rs::a_cell_size_set_by_hand_in_the_file_resolves_the_gap",
+  "crates/mesh-engine/src/duct.rs::the_smaller_smallest_size_wins_and_zones_lower_it_locally",
+]
+commands = ["cargo test --release -p mesh-cli --test workflow a_cell_size_set_by_hand", "cargo test --release -p mesh-engine --lib gap_min_size"]
+gaps = "The wall remesh clamps gap cells at the smallest size anywhere (zones included), so a gap relaxed by hand outside a zone may get cells below the settings' smallest size; a hand-set gap is matched by place (within its size or the box of its walls); zones are set only by MurmelCraft (no KoflCraft tool yet); the achieved cell sizes at a hand-set gap are not reported yet (HEAL-10)"

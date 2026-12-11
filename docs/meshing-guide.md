@@ -74,7 +74,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 |---|---|---|
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
-| surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name |
+| surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
@@ -192,9 +192,11 @@ and blocks fit.
 `edge.detect` finds the lines, `edge.propose` marks each keep or relax
 for the cell size of the mesh and lists the small features, `edge.list`
 and `feature.small` show them, `edge.set` and `feature.small` with
-`relax` change them by hand. All of it is stored in the surface file
-(format 1.1), which MurmelCraft opens and `kofl mesh` follows without a
-setting.
+`relax` change them by hand; `feature.small` with `resolve` and
+`cell_size` gives a thin gap or wall a cell size of your choice. All of
+it is stored in the surface file (format 1.1), which MurmelCraft opens
+and `kofl mesh` follows without a setting, including the file's smallest
+gap cell, its zones with smaller cells and the cell sizes set by hand.
 
 ### Moving meshes ([reference](motion-bundle.md))
 

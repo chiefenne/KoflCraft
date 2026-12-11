@@ -232,6 +232,11 @@ pub struct SmallInput {
     /// Small features (by number) handed back to the rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto: Vec<usize>,
+    /// Thin gaps or walls (by number) resolved with `cell_size`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_size: Option<f64>,
 }
 
 /// List the small features, or set what the mesh does with some (FE-05,
@@ -239,12 +244,21 @@ pub struct SmallInput {
 pub(crate) fn small(input: Value, ctx: &Context) -> Run {
     let i: SmallInput = decode(input)?;
     let mut file = open(ctx, &i.surface, None)?;
-    let changes = !i.relax.is_empty() || !i.auto.is_empty();
+    let changes = !i.relax.is_empty() || !i.auto.is_empty() || !i.resolve.is_empty();
     if changes != i.output.is_some() {
         return Err(Diagnostic::new(
             "invalid_arguments",
-            "give `output` together with `relax` or `auto`; without them the tool only lists",
+            "give `output` together with `relax`, `auto` or `resolve`; without them the tool only lists",
         ));
+    }
+    if i.resolve.is_empty() == i.cell_size.is_some() {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            "give `cell_size` together with `resolve`",
+        ));
+    }
+    if let Some(size) = i.cell_size {
+        features::set_small_size(&mut file, &i.resolve, size)?;
     }
     if !i.relax.is_empty() {
         features::set_small(&mut file, &i.relax, true)?;

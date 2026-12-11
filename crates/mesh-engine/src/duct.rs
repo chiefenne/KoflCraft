@@ -461,6 +461,75 @@ fn default_wedge_angle() -> f64 {
 /// Cells across a gap with `feature_lines` (FE-06).
 const GAP_CELLS: f64 = 3.0;
 
+/// The smallest cell size allowed in thin gaps: the settings'
+/// (`advanced.thickness.min_size`, else the build's `min_size`), the
+/// prepared file's (`feature_settings.min_size`) and the file's zones
+/// (HEAL-07, HEAL-09). The smaller of the two wins: both say how small
+/// a gap's cells may get.
+struct GapMinSize {
+    settings: f64,
+    file: Option<f64>,
+    used: f64,
+    zones: Vec<mesh_features::SizeZone>,
+}
+
+impl GapMinSize {
+    fn new(b: &ScaffoldBuild, stored: Option<&crate::features::StoredMarks>) -> Self {
+        let settings = b.thickness.map_or(b.min_size, |t| t.min_size);
+        let file = stored
+            .and_then(|m| m.min_size)
+            .filter(|m| m.is_finite() && *m > 0.0);
+        let zones = stored.map_or(Vec::new(), |m| {
+            m.min_size_zones
+                .iter()
+                .copied()
+                .filter(|z| z.min_size.is_finite() && z.min_size > 0.0)
+                .collect()
+        });
+        Self {
+            settings,
+            file,
+            used: file.map_or(settings, |f| f.min(settings)),
+            zones,
+        }
+    }
+
+    /// The smallest size anywhere: the remesh may go down to it, since a
+    /// gap outside a zone that would need it stops the run first.
+    fn smallest(&self) -> f64 {
+        self.zones
+            .iter()
+            .map(|z| z.min_size)
+            .fold(self.used, f64::min)
+    }
+
+    fn at(&self, p: [f64; 3]) -> f64 {
+        self.zones
+            .iter()
+            .filter(|z| z.shape.contains(p))
+            .map(|z| z.min_size)
+            .fold(self.used, f64::min)
+    }
+
+    fn report(&self) -> Value {
+        let mut r = json!({"settings": self.settings, "used": self.used});
+        if let Some(f) = self.file {
+            r["surface_file"] = json!(f);
+            if (f - self.settings).abs() > 1e-12 * f.max(self.settings) {
+                r["warning"] = json!(format!(
+                    "the surface file allows cells of {f} in gaps, the settings {}: the smaller, {}, is used",
+                    self.settings, self.used
+                ));
+            }
+        }
+        if !self.zones.is_empty() {
+            r["zones"] = json!(self.zones.len());
+            r["smallest_in_a_zone"] = json!(self.smallest());
+        }
+        r
+    }
+}
+
 /// The source edges the wall follows and what was decided about the
 /// lines and small features of the surface (FE-10).
 struct KeptLines {
@@ -491,9 +560,10 @@ fn feature_lines(
     keep: &[bool],
     group: &[usize],
     options: &remesh::RemeshOptions,
-    gap_min_size: f64,
+    gap_sizes: &GapMinSize,
     stored: Option<&crate::features::StoredMarks>,
 ) -> Result<KeptLines, String> {
+    let gap_min_size = gap_sizes.used;
     use mesh_features::{Action, CellSize, Class, Kind};
     let points: Vec<[f64; 3]> = vertices.iter().map(|p| [p.x, p.y, p.z]).collect();
     let corners: Vec<[u32; 3]> = triangles.iter().map(|t| t.map(|v| v as u32)).collect();
@@ -555,6 +625,7 @@ fn feature_lines(
         &mesh_features::SmallOptions {
             gap_cells: GAP_CELLS,
             min_size: gap_min_size,
+            min_size_zones: gap_sizes.zones.clone(),
             ..Default::default()
         },
     );
@@ -648,13 +719,25 @@ fn feature_lines(
             .map(|&([a, b], width)| ([v(a), v(b)], width))
             .collect();
     }
-    let let_go = |f: &mesh_features::SmallFeature| {
-        stored.is_some_and(|m| {
-            m.relaxed_small.iter().any(|p| {
-                let d: f64 = (0..3).map(|k| (p[k] - f.location[k]).powi(2)).sum();
-                d.sqrt() <= f.size.max(f.cell)
+    let near = |p: &[f64; 3], f: &mesh_features::SmallFeature| {
+        let d: f64 = (0..3).map(|k| (p[k] - f.location[k]).powi(2)).sum();
+        d.sqrt() <= f.size.max(f.cell)
+    };
+    // a gap a person set to resolve with their own cell size (HEAL-09)
+    let by_hand = |f: &mesh_features::SmallFeature| {
+        stored.and_then(|m| {
+            // the finder here may name another place of the same gap: a
+            // place within the box of the gap's walls counts too
+            m.resolved.iter().find(|r| {
+                let pad = f.size.max(f.cell);
+                near(&r.location, f)
+                    || (0..3)
+                        .all(|k| f.location[k] >= r.lo[k] - pad && f.location[k] <= r.hi[k] + pad)
             })
         })
+    };
+    let let_go = |f: &mesh_features::SmallFeature| {
+        stored.is_some_and(|m| m.relaxed_small.iter().any(|p| near(p, f))) || by_hand(f).is_some()
     };
     let stops: Vec<(usize, &mesh_features::SmallFeature)> = small
         .iter()
@@ -679,9 +762,10 @@ fn feature_lines(
             .map(|(i, f)| format!("{i}: {:.4} at {}", f.size, place(f)))
             .collect();
         return Err(format!(
-            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({gap_min_size}){}. Allow cells of {:.3} there (advanced.thickness.min_size), let the mesh go over it (feature.small with relax) or close the gap in the geometry",
+            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({}){}. Allow cells of {:.3} there (advanced.thickness.min_size, or min_size in the surface file's feature settings), let the mesh go over it (feature.small with relax) or close the gap in the geometry",
             first.size,
             place(first),
+            gap_sizes.at(first.location),
             if others.is_empty() {
                 String::new()
             } else {
@@ -692,6 +776,7 @@ fn feature_lines(
     }
     let report = json!({
         "marks": if stored.is_some() { "the surface file" } else { "automatic proposal" },
+        "gap_min_size": gap_sizes.report(),
         "candidate_lines": stored.map_or(detection.lines.len(), |m| m.lines),
         "kept_lines": kept,
         "kept_edges": edges.len(),
@@ -715,11 +800,12 @@ fn feature_lines(
                     "cell": f.cell,
                     "location": f.location,
                 });
-                entry["action"] = match f.action {
-                    Action::Relax => json!("relax"),
-                    Action::Resolve { size } => json!({"resolve": size}),
-                    Action::Stop => json!("stop"),
-                    Action::Cap => json!("cap"),
+                entry["action"] = match (f.action, by_hand(f)) {
+                    (_, Some(r)) => json!({"resolve": r.cell_size, "set": "by hand"}),
+                    (Action::Relax, _) => json!("relax"),
+                    (Action::Resolve { size }, _) => json!({"resolve": size}),
+                    (Action::Stop, _) => json!("stop"),
+                    (Action::Cap, _) => json!("cap"),
                 };
                 entry
             })
@@ -2584,7 +2670,7 @@ fn load_scaffold(
     {
         return Err(invalid("invalid scaffold build settings"));
     }
-    let field = build_field(b, surface, shells)?;
+    let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
     let triangles: Vec<[usize; 3]> = surface
         .facets()
@@ -2675,6 +2761,9 @@ fn load_scaffold(
     // tolerance; the volume mesh's own check stays the judge
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
+    // HEAL-09: the smallest cell size in gaps is the smaller of the
+    // settings' and the prepared file's; zones of the file lower it there
+    let gap_sizes = GapMinSize::new(b, stored);
     let options = |tolerance: f64| remesh::RemeshOptions {
         tolerance,
         min_size: b.min_size,
@@ -2690,7 +2779,7 @@ fn load_scaffold(
             } else {
                 t.across
             },
-            min_size: t.min_size,
+            min_size: gap_sizes.smallest().min(t.min_size),
             wedge_angle: t.wedge_angle.to_radians(),
         }),
     };
@@ -2703,7 +2792,7 @@ fn load_scaffold(
                 source_keep,
                 source_group,
                 &options(tolerance),
-                b.thickness.map_or(b.min_size, |t| t.min_size),
+                &gap_sizes,
                 stored,
             )
             .map_err(validated)?,
@@ -3139,12 +3228,14 @@ fn build_field(
     b: &ScaffoldBuild,
     surface: &mesh_geometry::ClosedSurface,
     shells: &[ShellConfig],
+    stored: Option<&crate::features::StoredMarks>,
 ) -> Result<Option<mesh_algorithms::sizing::SizeField>, EngineError> {
     use mesh_algorithms::sizing::{
         Frame, Shape, SizeField, SizeSource, SourceKind, surface::WeightedSet,
     };
     let grading = b.grading.as_ref().map(|g| g.field(b)).transpose()?;
-    if shells.is_empty() {
+    let resolved = stored.map_or(&[][..], |m| m.resolved.as_slice());
+    if shells.is_empty() && resolved.is_empty() {
         return Ok(grading);
     }
     let invalid = |m: String| EngineError::new(ErrorCode::InvalidArguments, m);
@@ -3184,6 +3275,24 @@ fn build_field(
             frame: Frame::GLOBAL,
             size,
             distance: 0.0,
+            growth: None,
+        });
+    }
+    // HEAL-09: a thin gap or wall a person set to resolve with their own
+    // cell size gets it over the box of its walls
+    for (k, r) in resolved.iter().enumerate() {
+        let size = r.cell_size.min(b.max_size);
+        min_size = min_size.min(size);
+        sources.push(SizeSource {
+            name: format!("small feature by hand {}", k + 1),
+            kind: SourceKind::Datum,
+            shape: Shape::Box {
+                min: vector(r.lo),
+                max: vector(r.hi),
+            },
+            frame: Frame::GLOBAL,
+            size,
+            distance: size,
             growth: None,
         });
     }
@@ -3464,5 +3573,47 @@ mod ring_taper_tests {
         assert!((limit[0] - 0.025).abs() < 1e-9, "{limit:?}");
         assert!(limit[1] > limit[0] && limit[1] < 1.0, "{limit:?}");
         assert!((limit[2] - 1.0).abs() < 1e-9, "{limit:?}");
+    }
+}
+
+#[cfg(test)]
+mod gap_min_size_tests {
+    use super::*;
+
+    /// HEAL-07, HEAL-09: the smaller of the settings' and the file's
+    /// smallest gap cell wins, a zone lowers it where it lies, and a
+    /// difference is named in the report.
+    #[test]
+    fn the_smaller_smallest_size_wins_and_zones_lower_it_locally() {
+        let b: ScaffoldBuild = serde_json::from_value(json!({
+            "tolerance": 0.01, "min_size": 0.01, "max_size": 1.0, "rate": 0.3,
+            "thickness": {"across": 3.0, "min_size": 0.09}
+        }))
+        .unwrap();
+        let none = GapMinSize::new(&b, None);
+        assert_eq!(none.used, 0.09);
+        assert!(none.report().get("warning").is_none());
+        let marks = crate::features::StoredMarks {
+            min_size: Some(0.05),
+            min_size_zones: vec![mesh_features::SizeZone {
+                shape: mesh_features::ZoneShape::Ball {
+                    centre: [0.0; 3],
+                    radius: 1.0,
+                },
+                min_size: 0.02,
+            }],
+            ..Default::default()
+        };
+        let g = GapMinSize::new(&b, Some(&marks));
+        assert_eq!(g.used, 0.05);
+        assert_eq!(g.smallest(), 0.02);
+        assert_eq!(g.at([0.5, 0.0, 0.0]), 0.02);
+        assert_eq!(g.at([5.0, 0.0, 0.0]), 0.05);
+        assert!(g.report()["warning"].as_str().unwrap().contains("0.05"));
+        let larger = crate::features::StoredMarks {
+            min_size: Some(0.2),
+            ..Default::default()
+        };
+        assert_eq!(GapMinSize::new(&b, Some(&larger)).used, 0.09);
     }
 }

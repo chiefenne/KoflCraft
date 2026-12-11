@@ -335,15 +335,17 @@ pub static TOOLS: &[Tool] = &[
         id: "feature.small",
         version: 1,
         action: Action::WriteFiles,
-        summary: "List the small features of a surface file (short lines, sharp lines with a loose end, narrow faces, thin gaps, thin walls) with size, place and what the mesh does: relax, resolve with a cell size, or stop. With `relax` (numbers) the mesh may go over them, so a thin gap no longer stops the run; `auto` hands them back to the rule; both write a new surface file to `output` (FE-05, FE-06).",
+        summary: "List the small features of a surface file (short lines, sharp lines with a loose end, narrow faces, thin gaps, thin walls) with size, place and what the mesh does: relax, resolve with a cell size, or stop. With `relax` (numbers) the mesh may go over them, so a thin gap no longer stops the run; `resolve` (numbers of thin gaps or walls) with `cell_size` gives their walls that cell size and they no longer stop the run; `auto` hands them back to the rule; each writes a new surface file to `output` (FE-05, FE-06, HEAL-09).",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
                 json!({"surface": schemas::path(), "output": schemas::path(),
                        "relax": {"type": "array", "items": {"type": "integer", "minimum": 0}},
-                       "auto": {"type": "array", "items": {"type": "integer", "minimum": 0}}}),
-                &["output", "relax", "auto"],
+                       "auto": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "resolve": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0}}),
+                &["output", "relax", "auto", "resolve", "cell_size"],
             )
         },
         output_schema: schemas::open_object,
