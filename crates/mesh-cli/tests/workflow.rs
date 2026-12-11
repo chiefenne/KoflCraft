@@ -1543,6 +1543,7 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
     let gap = &lines["small_features"][0];
     assert_eq!(gap["action"]["resolve"], 0.07, "{gap}");
     assert_eq!(gap["action"]["set"], "by hand", "{gap}");
+}
 
 /// Keep rule (SW-18). Invariant (STEP route 2, STP-05; card 2026-12-11):
 /// a STEP file is meshed by `kofl mesh` like an STL, its patches named
