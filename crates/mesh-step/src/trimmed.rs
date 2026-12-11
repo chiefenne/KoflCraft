@@ -298,7 +298,7 @@ impl TrimmedFace {
 
     /// The periods of the surface's parameters; a NURBS that closes on
     /// itself along a direction (a B-spline cylinder) is periodic there.
-    fn periods_of(s: &CadSurface) -> [Option<f64>; 2] {
+    pub(crate) fn periods_of(s: &CadSurface) -> [Option<f64>; 2] {
         let CadSurface::Nurbs(n) = s else {
             return s.periods();
         };
@@ -335,7 +335,11 @@ impl TrimmedFace {
     /// apex) the angle of the previous point is kept.
     /// The parameters of loop points `pts`, unwrapped along the loop, and
     /// the largest distance of a point to its foot.
-    fn unwrap(s: &CadSurface, pts: &[Vec3], periods: [Option<f64>; 2]) -> (Vec<[f64; 2]>, f64) {
+    pub(crate) fn unwrap(
+        s: &CadSurface,
+        pts: &[Vec3],
+        periods: [Option<f64>; 2],
+    ) -> (Vec<[f64; 2]>, f64) {
         let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
         let mut stray: f64 = 0.0;
         let mut hint = None;
