@@ -59,10 +59,30 @@ pub enum HealKind {
     SelfIntersection,
     /// A patch or opening that is almost, but not exactly, flat.
     AlmostPlanar,
+    // STEP models (feature `step`, from `mesh_step::check`):
+    /// An edge of a solid that only one CAD face uses.
+    UnsharedEdge,
+    /// Two edges of different CAD faces that lie on each other but are not
+    /// one edge in the file.
+    UnmatchedEdges,
+    /// A CAD edge of more than two faces.
+    NonManifoldEdge,
+    /// A CAD edge farther from its face than the file's uncertainty.
+    EdgeGap,
+    /// A CAD face narrower than the cell size.
+    SliverFace,
+    /// A CAD edge shorter than a tenth of the cell size.
+    TinyEdge,
+    /// A solid whose faces do not close.
+    OpenShell,
+    /// A CAD face the tessellation could not mesh in its parameter plane.
+    FaceNotMeshed,
+    /// Something the STEP reader skipped.
+    StepSkipped,
 }
 
 impl HealKind {
-    pub const ALL: [HealKind; 13] = [
+    pub const ALL: [HealKind; 22] = [
         Self::NearPoints,
         Self::DuplicateTriangles,
         Self::ZeroArea,
@@ -76,6 +96,15 @@ impl HealKind {
         Self::LoosePiece,
         Self::SelfIntersection,
         Self::AlmostPlanar,
+        Self::UnsharedEdge,
+        Self::UnmatchedEdges,
+        Self::NonManifoldEdge,
+        Self::EdgeGap,
+        Self::SliverFace,
+        Self::TinyEdge,
+        Self::OpenShell,
+        Self::FaceNotMeshed,
+        Self::StepSkipped,
     ];
 
     /// A stable code; MurmelCraft shows the words of [`HealItem::words`].
@@ -94,6 +123,15 @@ impl HealKind {
             Self::LoosePiece => "HEAL11",
             Self::SelfIntersection => "HEAL12",
             Self::AlmostPlanar => "HEAL13",
+            Self::UnsharedEdge => "HEAL14",
+            Self::UnmatchedEdges => "HEAL15",
+            Self::NonManifoldEdge => "HEAL16",
+            Self::EdgeGap => "HEAL17",
+            Self::SliverFace => "HEAL18",
+            Self::TinyEdge => "HEAL19",
+            Self::OpenShell => "HEAL20",
+            Self::FaceNotMeshed => "HEAL21",
+            Self::StepSkipped => "HEAL22",
         }
     }
 }
@@ -126,6 +164,9 @@ pub enum Repair {
     RemovePieces,
     Flatten,
     RepairIntersections,
+    /// Make two CAD edges that lie on each other one edge
+    /// (`mesh_step::check::match_edges`, STEP models).
+    MatchEdges,
     /// Leave it: it does no harm to the mesh.
     Keep,
     /// No automatic repair: a person fixes it in the CAD model.
@@ -172,6 +213,12 @@ impl HealItem {
     /// What it is and why it matters, in words.
     pub fn words(&self) -> String {
         let n = |i: usize| self.numbers.get(i).copied().unwrap_or(f64::NAN);
+        let list = |v: &[u32]| {
+            v.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let stop = if self.stops_mesh {
             " The mesh cannot be made until it is repaired."
         } else {
@@ -248,6 +295,55 @@ impl HealItem {
                 n(1),
                 n(2)
             ),
+            HealKind::UnsharedEdge => format!(
+                "CAD edge {} is used by face {} only: the solid is open there ({:.3e} long).",
+                list(&self.cad_edge),
+                list(&self.cad_face),
+                n(0)
+            ),
+            HealKind::UnmatchedEdges => format!(
+                "CAD edges {} of faces {} lie on each other (within {:.3e}) but are not one edge; matching them closes the model.",
+                list(&self.cad_edge),
+                list(&self.cad_face),
+                n(0)
+            ),
+            HealKind::NonManifoldEdge => format!(
+                "CAD edge {} is used by {} faces ({}).",
+                list(&self.cad_edge),
+                n(0),
+                list(&self.cad_face)
+            ),
+            HealKind::EdgeGap => format!(
+                "CAD edge {} lies up to {:.3e} off face {}, more than the file's uncertainty {:.3e}.",
+                list(&self.cad_edge),
+                n(0),
+                list(&self.cad_face),
+                n(1)
+            ),
+            HealKind::SliverFace => format!(
+                "CAD face {} is {:.3e} wide, narrower than the cell size {:.3e}.",
+                list(&self.cad_face),
+                n(0),
+                n(1)
+            ),
+            HealKind::TinyEdge => format!(
+                "CAD edge {} is {:.3e} long, shorter than a tenth of the cell size {:.3e}.",
+                list(&self.cad_edge),
+                n(0),
+                n(1)
+            ),
+            HealKind::OpenShell => format!(
+                "A solid of {} faces is not closed: {} of its edges are used by one face only.",
+                self.cad_face.len(),
+                n(0)
+            ),
+            HealKind::FaceNotMeshed => format!(
+                "CAD face {} could not be triangulated in its parameter plane.",
+                list(&self.cad_face)
+            ),
+            HealKind::StepSkipped => {
+                "The STEP reader skipped a face or an edge without an exact form.".to_string()
+            }
         };
         format!("{what}{stop}")
     }
@@ -279,6 +375,10 @@ pub struct HealReport {
     pub intersections_checked: bool,
     pub self_intersections: Vec<HealItem>,
     pub almost_planar: Vec<HealItem>,
+    /// The problems of a STEP model (kinds `UnsharedEdge` to `StepSkipped`,
+    /// feature `step`), sorted by kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_problems: Vec<HealItem>,
 }
 
 impl HealReport {
@@ -298,9 +398,16 @@ impl HealReport {
             HealKind::LoosePiece => &self.loose_pieces,
             HealKind::SelfIntersection => &self.self_intersections,
             HealKind::AlmostPlanar => &self.almost_planar,
+            step => {
+                let lo = self.step_problems.partition_point(|i| i.kind < step);
+                let hi = self.step_problems.partition_point(|i| i.kind <= step);
+                &self.step_problems[lo..hi]
+            }
         }
     }
 
+    /// The list of one triangle kind; the STEP kinds share
+    /// [`Self::step_problems`].
     pub(crate) fn list_mut(&mut self, kind: HealKind) -> &mut Vec<HealItem> {
         match kind {
             HealKind::NearPoints => &mut self.near_points,
@@ -316,6 +423,7 @@ impl HealReport {
             HealKind::LoosePiece => &mut self.loose_pieces,
             HealKind::SelfIntersection => &mut self.self_intersections,
             HealKind::AlmostPlanar => &mut self.almost_planar,
+            _ => &mut self.step_problems,
         }
     }
 
@@ -341,10 +449,18 @@ impl HealReport {
     pub(crate) fn number(&mut self) {
         let mut n = 0;
         for k in HealKind::ALL {
+            if k >= HealKind::UnsharedEdge {
+                break;
+            }
             for item in self.list_mut(k) {
                 n += 1;
                 item.number = n;
             }
+        }
+        self.step_problems.sort_by_key(|i| i.kind);
+        for item in &mut self.step_problems {
+            n += 1;
+            item.number = n;
         }
     }
 }

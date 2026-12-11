@@ -357,6 +357,7 @@ dependencies = [
 name = "mesh-features"
 version = "0.6.0"
 dependencies = [
+ "mesh-step",
  "serde",
  "serde_json",
 ]
