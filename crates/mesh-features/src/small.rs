@@ -75,13 +75,45 @@ pub struct SmallFeature {
     pub action: Action,
 }
 
+/// Where a zone lies.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "shape")]
+pub enum ZoneShape {
+    Ball { centre: Point, radius: f64 },
+    Box { lo: Point, hi: Point },
+}
+
+impl ZoneShape {
+    pub fn contains(&self, p: Point) -> bool {
+        match self {
+            Self::Ball { centre, radius } => {
+                let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= radius * radius
+            }
+            Self::Box { lo, hi } => (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]),
+        }
+    }
+}
+
+/// A zone with its own smallest cell size ("allow smaller cells" here
+/// only): it may only lower the smallest size, not raise it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SizeZone {
+    #[serde(flatten)]
+    pub shape: ZoneShape,
+    pub min_size: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SmallOptions {
     /// Cells across a gap or wall; one thinner than this many local
     /// cells is a small feature.
     pub gap_cells: f64,
     /// The smallest cell size the mesh may use.
     pub min_size: f64,
+    /// Zones where the smallest cell size is smaller (HEAL-07).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub min_size_zones: Vec<SizeZone>,
     /// Two walls face each other when their normals are within this
     /// angle (degrees) of opposite.
     pub facing_deg: f64,
@@ -91,11 +123,24 @@ pub struct SmallOptions {
     pub cap_dead_ends: bool,
 }
 
+impl SmallOptions {
+    /// The smallest cell size at a point: the smallest of `min_size` and
+    /// of every zone that holds the point.
+    pub fn min_size_at(&self, p: Point) -> f64 {
+        self.min_size_zones
+            .iter()
+            .filter(|z| z.shape.contains(p))
+            .map(|z| z.min_size)
+            .fold(self.min_size, f64::min)
+    }
+}
+
 impl Default for SmallOptions {
     fn default() -> Self {
         Self {
             gap_cells: 3.0,
             min_size: 0.0,
+            min_size_zones: Vec::new(),
             facing_deg: 30.0,
             walls: true,
             cap_dead_ends: true,
@@ -262,7 +307,7 @@ pub fn small_features(
                 area,
                 lines: Vec::new(),
                 triangles: std::mem::take(&mut members[root]),
-                action: if resolved >= options.min_size {
+                action: if resolved >= options.min_size_at(location) {
                     Action::Resolve { size: resolved }
                 } else {
                     Action::Stop

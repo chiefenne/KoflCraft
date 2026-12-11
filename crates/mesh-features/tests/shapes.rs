@@ -860,3 +860,68 @@ fn the_slot_beside_a_seed_is_one_funnel() {
     );
     assert!(far.is_empty());
 }
+
+/// Invariant: a zone with a smaller smallest cell size turns the slot's
+/// stop into a resolve when it holds the gap's middle, and changes
+/// nothing when it lies elsewhere; a zone never raises the smallest size
+/// (HEAL-07). Breaks when the zone is ignored or applied everywhere.
+#[test]
+fn a_zone_with_smaller_cells_resolves_the_gap_it_holds() {
+    use mesh_features::{SizeZone, ZoneShape};
+    let mut b = Build::default();
+    b.cuboid([0.0; 3], [20.0, 20.0, 0.9], 2.0);
+    let surface = b.surface();
+    let detection = detect(&surface, &DetectOptions::default(), None);
+    let size = CellSize::Uniform(2.0);
+    let proposal = propose(&surface, &detection, size, None, &ProposeOptions::default());
+    let gap_action = |zones: Vec<SizeZone>| {
+        let small = small_features(
+            &surface,
+            &proposal,
+            size,
+            &SmallOptions {
+                min_size: 0.5,
+                min_size_zones: zones,
+                ..SmallOptions::default()
+            },
+        );
+        let gaps: Vec<_> = small.iter().filter(|f| f.kind == Kind::ThinGap).collect();
+        assert_eq!(gaps.len(), 1, "{small:?}");
+        gaps[0].action
+    };
+    let ball = |centre, min_size| SizeZone {
+        shape: ZoneShape::Ball {
+            centre,
+            radius: 1.0,
+        },
+        min_size,
+    };
+    assert_eq!(gap_action(vec![]), Action::Stop);
+    let middle = small_features(
+        &surface,
+        &proposal,
+        size,
+        &SmallOptions {
+            min_size: 0.5,
+            ..SmallOptions::default()
+        },
+    )
+    .into_iter()
+    .find(|f| f.kind == Kind::ThinGap)
+    .map(|f| f.location)
+    .expect("the gap");
+    match gap_action(vec![ball(middle, 0.25)]) {
+        Action::Resolve { size } => assert!((size - 0.3).abs() < 1e-9),
+        other => panic!("the zone holds the gap: {other:?}"),
+    }
+    assert_eq!(gap_action(vec![ball([100.0, 0.0, 0.0], 0.25)]), Action::Stop);
+    assert_eq!(gap_action(vec![ball(middle, 1.0)]), Action::Stop);
+    let boxed = SizeZone {
+        shape: ZoneShape::Box {
+            lo: [-1.0, -1.0, -1.0],
+            hi: [21.0, 21.0, 2.0],
+        },
+        min_size: 0.2,
+    };
+    assert!(matches!(gap_action(vec![boxed]), Action::Resolve { .. }));
+}

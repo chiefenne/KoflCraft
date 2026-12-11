@@ -33,6 +33,7 @@ mod intersect;
 mod propose;
 pub mod repair;
 mod small;
+pub mod stored;
 mod surface;
 
 pub use arrange::{IntersectionFix, PlaceRepair, repair_intersections};
@@ -53,5 +54,6 @@ pub use repair::{
     Opening, RepairError, Repaired, fill_hole, flatten, flip, opening, orient_outward, remove,
     remove_fin, remove_pieces, split_non_manifold, weld,
 };
-pub use small::{Action, Kind, SmallFeature, SmallOptions, small_features};
+pub use small::{Action, Kind, SizeZone, SmallFeature, SmallOptions, ZoneShape, small_features};
+pub use stored::{FeatureSettings, HealLog, HealLogEntry, StoredCap, StoredSmall};
 pub use surface::{CellSize, Edge, Error, NONE, Point, Surface};

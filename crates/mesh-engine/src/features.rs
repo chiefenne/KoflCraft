@@ -11,8 +11,8 @@
 //! again with the stored settings, and marks by hand always win.
 
 use mesh_features::{
-    Action, CellSize, Class, DetectOptions, Detection, Kind, Proposal, ProposeOptions, Reason,
-    SmallFeature, SmallOptions, Surface,
+    Action, CellSize, Class, DetectOptions, Detection, Kind, Proposal, Reason, SmallFeature,
+    SmallOptions, Surface,
 };
 use mesh_io::handoff::Patch;
 use mesh_io::surface_file::{FeatureLines, SurfaceFile};
@@ -40,30 +40,10 @@ fn invalid(m: impl Into<String>) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, m.into())
 }
 
-/// The settings a file was prepared with (`feature_settings`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    pub detect: DetectOptions,
-    pub propose: ProposeOptions,
-    /// The cell size the proposal compared lines and faces with; `None`
-    /// while the lines are only detected.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cell_size: Option<f64>,
-    /// The smallest cell size allowed in thin gaps.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_size: Option<f64>,
-}
-
-/// A small feature as stored (`small_features`): the finder's entry and
-/// whether a person set its action.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StoredSmall {
-    pub number: usize,
-    #[serde(flatten)]
-    pub feature: SmallFeature,
-    #[serde(default)]
-    pub by_hand: bool,
-}
+/// The settings a file was prepared with (`feature_settings`) and a
+/// small feature as stored (`small_features`): the shared crate's types
+/// (HEAL-08), so MurmelCraft and KoflCraft read the same JSON.
+pub use mesh_features::{FeatureSettings as Settings, StoredCap, StoredSmall};
 
 /// The surface file of an STL or a surface file in `data`. An STL takes
 /// its patches from `patches` (one patch `surface` without); a surface
@@ -279,6 +259,7 @@ pub fn propose(
         &SmallOptions {
             gap_cells: GAP_CELLS,
             min_size: min,
+            min_size_zones: settings.min_size_zones.clone(),
             ..Default::default()
         },
     );
@@ -302,11 +283,16 @@ pub fn propose(
                         ..feature
                     },
                     by_hand: true,
+                    // a cap belongs to the old place: the cap step finds it again
+                    cap: None,
+                    not_capped: None,
                 },
                 None => StoredSmall {
                     number,
                     feature,
                     by_hand: false,
+                    cap: None,
+                    not_capped: None,
                 },
             }
         })
