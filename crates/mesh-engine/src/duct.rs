@@ -911,7 +911,7 @@ pub fn generate_with(
 ) -> Result<Value, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     // a prepared surface file is meshed with its own marks (FE-03)
-    let stored_marks = crate::features::stored_marks(data)?;
+    let mut stored_marks = crate::features::stored_marks(data)?;
     let start = Instant::now();
     // KOFL_TRACE=1: the wall-clock seconds of each stage on standard error
     let mut stage = Instant::now();
@@ -928,13 +928,12 @@ pub fn generate_with(
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
-    if let Some(caps) = stored_marks
-        .as_ref()
-        .map(|m| &m.caps)
-        .filter(|c| !c.is_empty())
-    {
-        let (s, p, report) = crate::features::cap_gaps(&surface, &patches, caps)?;
-        (surface, patches, capped_gaps) = (s, p, report);
+    if let Some(marks) = stored_marks.as_mut().filter(|m| !m.caps.is_empty()) {
+        let capped = crate::features::cap_gaps(&surface, &patches, &marks.caps)?;
+        (surface, patches, capped_gaps) = (capped.surface, capped.patches, capped.report);
+        // the rim where a cap meets the wall is a sharp edge: the wall
+        // follows it, so the layers turn the corner there
+        marks.kept.extend(capped.rims);
         lap("cap dead-end gaps");
     }
     // the STL's own patches; shells built into the scaffold follow them

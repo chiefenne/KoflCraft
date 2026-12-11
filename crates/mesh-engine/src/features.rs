@@ -670,7 +670,7 @@ pub fn cap_gaps(
     surface: &mesh_geometry::ClosedSurface,
     patches: &[usize],
     caps: &[([f64; 3], f64)],
-) -> Result<(mesh_geometry::ClosedSurface, Vec<usize>, Vec<Value>), EngineError> {
+) -> Result<CappedSurface, EngineError> {
     use mesh_core::geometry::Vec3;
     use mesh_geometry::SurfaceTriangle;
     let points: Vec<[f64; 3]> = surface.vertices().iter().map(|p| [p.x, p.y, p.z]).collect();
@@ -736,5 +736,38 @@ pub fn cap_gaps(
     let closed =
         mesh_geometry::ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
             .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
-    Ok((closed, new_patches, report))
+    // the rim of every cap: the edges between a cap triangle and the wall,
+    // a sharp edge the wall remesh must keep
+    let mut sides: std::collections::HashMap<(u32, u32), [bool; 2]> = Default::default();
+    for (i, t) in capped.triangles.iter().enumerate() {
+        let cap = capped.origin[i] == mesh_features::NONE;
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let seen = sides.entry((a.min(b), a.max(b))).or_default();
+            seen[usize::from(cap)] = true;
+        }
+    }
+    let mut rims: Vec<[[f64; 3]; 2]> = sides
+        .into_iter()
+        .filter(|(_, seen)| seen[0] && seen[1])
+        .map(|((a, b), _)| [capped.points[a as usize], capped.points[b as usize]])
+        .collect();
+    rims.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(CappedSurface {
+        surface: closed,
+        patches: new_patches,
+        report,
+        rims,
+    })
+}
+
+/// A surface with its dead-end gaps capped ([`cap_gaps`]).
+pub struct CappedSurface {
+    pub surface: mesh_geometry::ClosedSurface,
+    /// The patch of every facet.
+    pub patches: Vec<usize>,
+    /// One entry per cap for the mesh report (`capped_gaps`).
+    pub report: Vec<Value>,
+    /// The rims of the caps as segments: kept feature lines.
+    pub rims: Vec<[[f64; 3]; 2]>,
 }

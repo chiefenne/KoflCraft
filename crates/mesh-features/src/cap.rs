@@ -41,6 +41,14 @@ pub struct CapOptions {
     /// The most border points a cap may have (the fill takes the cube of
     /// it in time).
     pub max_border: usize,
+    /// The smallest angle (degrees) between a cap triangle and the wall it
+    /// meets at the border: no knife edges.
+    pub min_wedge_deg: f64,
+    /// Where the cap may sit, as shares of the rim's border points that
+    /// lie less deep than it, tried in order: the first that closes the
+    /// gap is taken. 0.5 puts it halfway up a slanted rim, 0.9 just
+    /// inside the deepest tenth.
+    pub levels: [f64; 5],
 }
 
 impl Default for CapOptions {
@@ -50,6 +58,8 @@ impl Default for CapOptions {
             mouth: 2.5,
             facing_deg: 30.0,
             max_border: 1500,
+            min_wedge_deg: 25.0,
+            levels: [0.5, 0.6, 0.7, 0.8, 0.9],
         }
     }
 }
@@ -72,6 +82,10 @@ pub struct Cap {
     pub added_area: f64,
     /// The widest width of the walls that were removed.
     pub width: f64,
+    /// Points of the surface on the cap's border that lay within a
+    /// twentieth of the width of its plane, put onto it: the cap is
+    /// exactly flat and its rim has no tiny edges.
+    pub moved: Vec<(u32, Point)>,
 }
 
 /// Why a gap is not capped.
@@ -119,11 +133,23 @@ pub fn cap_gaps(
             caps: Vec::new(),
         });
     }
+    // a gap of no width (two facets that touch) is no gap to cap: it would
+    // ask for endless refinement
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for q in &surface.points {
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let tiny = 1e-6 * norm(sub(hi, lo));
+    let real = |width: f64| width > tiny;
     // the walls on the input give the zones to split: a mouth must not
     // hang on a long facet of the wall across
     let field = Field::new(surface, gaps, options);
     let zones: Vec<([f64; 3], [f64; 3], f64)> = gaps
         .iter()
+        .filter(|g| real(g.1))
         .filter_map(|&(place, width)| {
             let walls = walls_of(surface, &field, place, options.ratio * width)?;
             let pad = 2.0 * options.ratio * width;
@@ -144,7 +170,23 @@ pub fn cap_gaps(
     let field = Field::new(&fine, gaps, options);
     let caps = gaps
         .iter()
-        .map(|&(place, width)| cap_one(&fine, &field, place, width, options))
+        .map(|&(place, width)| {
+            if !real(width) {
+                return Err(NotCapped::NotFound);
+            }
+            // as far up the gap as a cap still closes it: a slanted rim
+            // leaves a funnel beside a cap at its deep end
+            let mut first = None;
+            for &level in &options.levels {
+                match cap_one(&fine, &field, place, width, level, options) {
+                    Ok(cap) => return Ok(cap),
+                    Err(why) => {
+                        first.get_or_insert(why);
+                    }
+                }
+            }
+            Err(first.unwrap_or(NotCapped::NotFound))
+        })
         .collect();
     Ok(Capping {
         surface: fine,
@@ -353,6 +395,7 @@ fn cap_one(
     field: &Field,
     place: Point,
     width: f64,
+    level: f64,
     options: &CapOptions,
 ) -> Result<Cap, NotCapped> {
     let limit = options.ratio * width;
@@ -502,18 +545,51 @@ fn cap_one(
             loops: border.len(),
         });
     }
-    // the mouth is a plane across the gap, parallel to its floor, just
-    // deeper than the walls' border: the cap is flat,
-    // and everything deeper that is joined to the floor goes
+    // the mouth is a plane across the gap that fits the rim of the outer
+    // wall (a bore that ends on a slant: the plane leans with it), at the
+    // given share of the border's depths: the cap is flat, and everything
+    // deeper that is joined to the floor goes
+    let middle = {
+        let all = border.iter().flatten().count().max(1) as f64;
+        scale(
+            border
+                .iter()
+                .flatten()
+                .fold([0.0; 3], |a, &p| add(a, surface.points[p as usize])),
+            1.0 / all,
+        )
+    };
+    let reach_of = |l: &Vec<u32>| {
+        l.iter()
+            .map(|&p| {
+                let d = sub(surface.points[p as usize], middle);
+                norm(sub(d, scale(deep, dot(d, deep))))
+            })
+            .sum::<f64>()
+            / l.len().max(1) as f64
+    };
+    let rim: Vec<Point> = border
+        .iter()
+        .max_by(|a, b| reach_of(a).total_cmp(&reach_of(b)))
+        .into_iter()
+        .flatten()
+        .map(|&p| surface.points[p as usize])
+        .collect();
+    let deep = match fitted_normal(&rim, deep) {
+        Some(tilted) if dot(tilted, deep) > 0.9 => tilted,
+        _ => deep,
+    };
     let mut ends: Vec<f64> = border
         .iter()
         .flatten()
         .map(|&p| dot(surface.points[p as usize], deep))
         .collect();
     ends.sort_by(f64::total_cmp);
-    // (a tenth of the border may lie deeper: a wall facet that missed the
-    // ray test does not push the cap into the gap)
-    let cut = ends[(9 * ends.len()) / 10] + 1e-6 * width;
+    // (the rest of the border lies deeper: on a slanted rim the cap
+    // crosses the wall, and a wall facet that missed the ray test does not
+    // push the cap into the gap)
+    let at_level = ((level * ends.len() as f64) as usize).min(ends.len() - 1);
+    let cut = ends[at_level];
     let base = surface.points.len() as u32;
     let mut extra: Vec<Point> = Vec::new();
     let position = |p: u32, extra: &[Point]| {
@@ -523,9 +599,10 @@ fn cap_one(
             extra[(p - base) as usize]
         }
     };
-    // a point closer to the plane than a thousandth of the width is on it:
-    // no sliver beside it
-    let snap = 1e-3 * width;
+    // a point closer to the plane than a twentieth of the width is put on
+    // it (see `Cap::moved`): no sliver beside it, and no rim edge much
+    // shorter than that, which the wall layers could not follow
+    let snap = 0.05 * width;
     let level = |p: u32, extra: &[Point]| {
         let d = dot(position(p, extra), deep) - cut;
         if d.abs() < snap { 0.0 } else { d }
@@ -745,11 +822,51 @@ fn cap_one(
         let [a, b, c] = t.map(at);
         facing = add(facing, cross(sub(b, a), sub(c, a)));
     }
+    // the wall beside each border edge: a cap triangle must not fold back
+    // onto it (a knife edge of the surface)
+    let mut border_edges: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for l in &loops {
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()]);
+            border_edges.insert((p.min(q), p.max(q)));
+        }
+    }
+    let mut beside_normal: HashMap<(u32, u32), Point> = HashMap::new();
+    let kept = (0..n)
+        .filter(|&t| !gone_set[t])
+        .map(|t| surface.triangles[t])
+        .chain(added.iter().copied());
+    for tri in kept {
+        for i in 0..3 {
+            let (p, q) = (tri[i], tri[(i + 1) % 3]);
+            let key = (p.min(q), p.max(q));
+            if border_edges.contains(&key) {
+                let [a, b, c] = tri.map(at);
+                let normal = cross(sub(b, a), sub(c, a));
+                let length = norm(normal);
+                if length > 0.0 {
+                    beside_normal.insert(key, scale(normal, 1.0 / length));
+                }
+            }
+        }
+    }
+    let knife = -options.min_wedge_deg.to_radians().cos();
     let cap = fill(
         &polygon,
         at,
         |p, q| taken.contains(&(p.min(q), p.max(q))),
-        |n| dot(n, facing) > 0.0,
+        |corners, n| {
+            if dot(n, facing) <= 0.0 {
+                return false;
+            }
+            let unit = scale(n, 1.0 / norm(n));
+            (0..3).all(|i| {
+                let (p, q) = (corners[i], corners[(i + 1) % 3]);
+                beside_normal
+                    .get(&(p.min(q), p.max(q)))
+                    .is_none_or(|&w| dot(unit, w) > knife)
+            })
+        },
     )
     .ok_or(NotCapped::Fold)?;
     let area = |t: &[u32; 3]| {
@@ -760,7 +877,20 @@ fn cap_one(
     let added_area = cap.iter().map(area).sum();
     origin.extend(std::iter::repeat_n(NONE, cap.len()));
     added.extend(cap);
+    let moved = polygon
+        .iter()
+        .copied()
+        .filter(|&p| p < base)
+        .collect::<std::collections::BTreeSet<u32>>()
+        .into_iter()
+        .filter_map(|p| {
+            let q = surface.points[p as usize];
+            let d = dot(q, deep) - cut;
+            (d != 0.0 && d.abs() <= snap).then(|| (p, sub(q, scale(deep, d))))
+        })
+        .collect();
     Ok(Cap {
+        moved,
         removed,
         points: extra,
         added,
@@ -786,6 +916,32 @@ fn groove_axis(surface: &Surface, walls: &[usize], net: Point) -> Point {
             }
         }
     }
+    let (values, axes) = eigen_sym(m);
+    let largest = values.iter().copied().fold(0.0f64, f64::max);
+    let column = |k: usize| axes[k];
+    let mut best: Option<(f64, Point)> = None;
+    for (k, &value) in values.iter().enumerate() {
+        if value > 0.25 * largest {
+            continue;
+        }
+        let axis = column(k);
+        let along = dot(axis, net);
+        if best.is_none_or(|b| along.abs() > b.0) {
+            best = Some((
+                along.abs(),
+                if along < 0.0 { scale(axis, -1.0) } else { axis },
+            ));
+        }
+    }
+    match best {
+        Some((along, axis)) if along > 0.5 => axis,
+        _ => net,
+    }
+}
+
+/// Eigenvalues and unit eigenvectors of a symmetric 3 x 3 matrix
+/// (Jacobi's method).
+fn eigen_sym(mut m: [[f64; 3]; 3]) -> ([f64; 3], [Point; 3]) {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _sweep in 0..50 {
         let off = m[0][1].abs() + m[0][2].abs() + m[1][2].abs();
@@ -816,54 +972,86 @@ fn groove_axis(surface: &Surface, walls: &[usize], net: Point) -> Point {
         }
     }
     let values = [m[0][0], m[1][1], m[2][2]];
-    let largest = values.iter().copied().fold(0.0f64, f64::max);
     // the eigenvectors are the columns of v
     let column = |k: usize| [v[0][k], v[1][k], v[2][k]];
-    let mut best: Option<(f64, Point)> = None;
-    for (k, &value) in values.iter().enumerate() {
-        if value > 0.25 * largest {
-            continue;
-        }
-        let axis = column(k);
-        let along = dot(axis, net);
-        if best.is_none_or(|b| along.abs() > b.0) {
-            best = Some((
-                along.abs(),
-                if along < 0.0 { scale(axis, -1.0) } else { axis },
-            ));
+    (values, [column(0), column(1), column(2)])
+}
+
+/// The normal of the plane that fits the points best (least squares),
+/// signed along `like`.
+fn fitted_normal(points: &[Point], like: Point) -> Option<Point> {
+    if points.len() < 3 {
+        return None;
+    }
+    let c = scale(
+        points.iter().fold([0.0; 3], |a, &q| add(a, q)),
+        1.0 / points.len() as f64,
+    );
+    let mut m = [[0.0f64; 3]; 3];
+    for &q in points {
+        let d = sub(q, c);
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, value) in row.iter_mut().enumerate() {
+                *value += d[i] * d[j];
+            }
         }
     }
-    match best {
-        Some((along, axis)) if along > 0.5 => axis,
-        _ => net,
-    }
+    let (values, axes) = eigen_sym(m);
+    let k = (0..3).min_by(|&a, &b| values[a].total_cmp(&values[b]))?;
+    let normal = axes[k];
+    Some(if dot(normal, like) < 0.0 {
+        scale(normal, -1.0)
+    } else {
+        normal
+    })
 }
 
 /// Triangles of a convex polygon (points may lie on its sides): a fan
-/// from the corner that gives the fewest flat triangles.
+/// from the corner that gives the fewest turned or flat triangles (a fan
+/// from a point on a side turns a sliver over where rounding puts the
+/// point just outside).
 fn fan(polygon: &[u32], at: impl Fn(u32) -> Point) -> Vec<[u32; 3]> {
     let k = polygon.len();
     if k < 3 {
         return Vec::new();
     }
-    let area = |a: u32, b: u32, c: u32| norm(cross(sub(at(b), at(a)), sub(at(c), at(a))));
+    let first = at(polygon[0]);
+    let mut normal = [0.0; 3];
+    for i in 1..k - 1 {
+        normal = add(
+            normal,
+            cross(sub(at(polygon[i]), first), sub(at(polygon[i + 1]), first)),
+        );
+    }
+    let length = norm(normal);
+    if length <= 0.0 {
+        return Vec::new();
+    }
+    let normal = scale(normal, 1.0 / length);
+    let signed = |a: u32, b: u32, c: u32| dot(cross(sub(at(b), at(a)), sub(at(c), at(a))), normal);
     let scale_of = (0..k)
         .map(|i| norm(sub(at(polygon[(i + 1) % k]), at(polygon[i]))))
         .fold(0.0f64, f64::max);
     let flat = 1e-9 * scale_of * scale_of;
-    let mut best = (usize::MAX, 0);
+    let mut best = (usize::MAX, usize::MAX, 0);
     for c in 0..k {
-        let count = (1..k - 1)
-            .filter(|&j| area(polygon[c], polygon[(c + j) % k], polygon[(c + j + 1) % k]) <= flat)
-            .count();
-        if count < best.0 {
-            best = (count, c);
+        let (mut turned, mut flats) = (0, 0);
+        for j in 1..k - 1 {
+            let a = signed(polygon[c], polygon[(c + j) % k], polygon[(c + j + 1) % k]);
+            if a < -flat {
+                turned += 1;
+            } else if a <= flat {
+                flats += 1;
+            }
+        }
+        if (turned, flats) < (best.0, best.1) {
+            best = (turned, flats, c);
         }
     }
-    let c = best.1;
+    let c = best.2;
     (1..k - 1)
         .map(|j| [polygon[c], polygon[(c + j) % k], polygon[(c + j + 1) % k]])
-        .filter(|t| area(t[0], t[1], t[2]) > flat)
+        .filter(|t| signed(t[0], t[1], t[2]).abs() > flat)
         .collect()
 }
 
@@ -914,7 +1102,7 @@ fn fill(
     polygon: &[u32],
     at: impl Fn(u32) -> Point,
     taken: impl Fn(u32, u32) -> bool,
-    facing: impl Fn(Point) -> bool,
+    facing: impl Fn([u32; 3], Point) -> bool,
 ) -> Option<Vec<[u32; 3]>> {
     let m = polygon.len();
     if m < 3 {
@@ -948,11 +1136,11 @@ fn fill(
                 }
                 let normal = cross(sub(at(q), pi), sub(pj, pi));
                 // no flat triangle: its height above its longest side is
-                // at least a millionth of that side
+                // at least a ten-thousandth of that side
                 let longest = norm(sub(at(q), pi))
                     .max(norm(sub(pj, pi)))
                     .max(norm(sub(pj, at(q))));
-                if norm(normal) <= 1e-6 * longest * longest || !facing(normal) {
+                if norm(normal) <= 1e-4 * longest * longest || !facing([p, q, r], normal) {
                     continue;
                 }
                 let c = a + b + 0.5 * norm(normal);
@@ -1009,6 +1197,9 @@ pub fn apply_caps(capping: &Capping) -> Capped {
         }
         for &t in &c.removed {
             removed[t as usize] = true;
+        }
+        for &(p, q) in &c.moved {
+            all_points[p as usize] = q;
         }
         let offset = all_points.len() as u32;
         all_points.extend(&c.points);

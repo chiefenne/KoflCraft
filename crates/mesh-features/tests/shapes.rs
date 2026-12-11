@@ -683,6 +683,54 @@ fn a_dead_end_slot_narrower_than_a_cell_is_capped_at_its_mouth() {
     );
 }
 
+/// Invariant: a blind slot whose mouth is slanted (the top face of the
+/// box leans across it) is capped on the slanted rim itself, not flat at
+/// the deep end of the rim: no wedge of the slot is left beside the cap,
+/// so the capped surface is the box alone (card "Cap the pocket deeper",
+/// 2026-12-11). Breaks when the cap stops leaning with the rim or stops
+/// trying the levels up the gap.
+#[test]
+fn a_blind_slot_under_a_slanted_face_is_capped_on_its_rim() {
+    let flat = slotted(false);
+    // the face z = 10 leans by 0.15 per unit of y; the floor of the slot
+    // (z = 12) stays level, so the slot is deeper at one end
+    let lean = |q: Point| {
+        if (q[2] - 10.0).abs() < 1e-12 {
+            [q[0], q[1], 10.0 + 0.15 * (q[1] - 5.0)]
+        } else {
+            q
+        }
+    };
+    let surface = Surface::new(
+        flat.points.iter().map(|&q| lean(q)).collect(),
+        flat.triangles.clone(),
+    )
+    .expect("a valid surface");
+    let (_, _, small) = steps(&surface, 2.0, 0.1);
+    let gaps: Vec<_> = small.iter().filter(|f| f.kind == Kind::ThinGap).collect();
+    assert_eq!(gaps.len(), 1, "{small:?}");
+    assert_eq!(gaps[0].action, Action::Cap);
+
+    let capping = cap_gaps(&surface, &[(gaps[0].location, 0.6)], &CapOptions::default())
+        .expect("a valid surface");
+    let cap = capping.caps[0].as_ref().expect("capped");
+    let rim = (6.0f64 * 6.0 + 0.9 * 0.9).sqrt();
+    assert!(
+        (cap.added_area - 0.6 * rim).abs() < 1e-6,
+        "the cap lies on the rim: {} against {}",
+        cap.added_area,
+        0.6 * rim
+    );
+    let capped = apply_caps(&capping);
+    let closed = Surface::new(capped.points, capped.triangles).expect("a valid surface");
+    assert!(closed.edges.iter().all(|e| !e.is_border()), "closed");
+    assert!(
+        (closed.signed_volume() - 1000.0).abs() < 1e-6,
+        "the box alone: {}",
+        closed.signed_volume()
+    );
+}
+
 /// Invariant: a thin gap open at both ends (a slot joining two boxes) is
 /// a channel and is never capped, however thin. Breaks when the mouth test
 /// lets a passage of the flow be closed.

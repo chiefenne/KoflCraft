@@ -258,7 +258,8 @@ fn slotted_box() -> Vec<u8> {
 /// Invariant: a blind slot narrower than one cell is listed with the
 /// action `cap`, the file hands it to the mesher as a gap to cap, and the
 /// mesher's surface is then the box alone, closed, every facet keeping the
-/// patch of the wall it comes from. Breaks when the tools stop marking
+/// patch of the wall it comes from, and the cap's rim is a kept line
+/// (card "Cap the pocket deeper"). Breaks when the tools stop marking
 /// dead-end gaps, the file loses the action, or the cap leaves the surface
 /// open; the crate's own tests do not see the file or the patches.
 #[test]
@@ -284,14 +285,23 @@ fn a_blind_slot_is_capped_on_its_way_through_the_file() {
 
     let surface = mesh_geometry::import_closed_stl(&slotted_box(), Default::default()).unwrap();
     let patches = vec![7; surface.facets().len()];
-    let (capped, patches, report) = features::cap_gaps(&surface, &patches, &marks.caps).unwrap();
+    let capped = features::cap_gaps(&surface, &patches, &marks.caps).unwrap();
+    let (surface, patches, report) = (&capped.surface, &capped.patches, &capped.report);
     assert!(
-        (capped.volume() - 1000.0).abs() < 1e-9,
+        (surface.volume() - 1000.0).abs() < 1e-9,
         "{}",
-        capped.volume()
+        surface.volume()
     );
-    assert_eq!(patches.len(), capped.facets().len());
+    assert_eq!(patches.len(), surface.facets().len());
     assert!(patches.iter().all(|&p| p == 7));
     assert_eq!(report.len(), 1);
     assert!((report[0]["cap_area"].as_f64().unwrap() - 3.6).abs() < 1e-9);
+    // the rim of the cap (0.6 by 6 at the mouth) is handed on as a kept
+    // line, so the wall keeps the corner where the cap meets it
+    let rim: f64 = capped
+        .rims
+        .iter()
+        .map(|[a, b]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+        .sum();
+    assert!((rim - 2.0 * (6.0 + 0.6)).abs() < 1e-9, "{rim}");
 }
