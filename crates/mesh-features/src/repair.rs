@@ -438,6 +438,15 @@ fn border_keys(ids: &[u32]) -> Vec<[u32; 2]> {
     border
 }
 
+/// [`lawson`] for the intersection cut.
+pub(crate) fn lawson_pub(
+    tris: Vec<[u32; 3]>,
+    border: &[[u32; 2]],
+    flip: impl Fn(u32, u32, u32, u32) -> bool,
+) -> Vec<[u32; 3]> {
+    lawson(tris, border, flip)
+}
+
 /// Edge flips driven by a queue: the inner edge a-b of triangles (a, b,
 /// c) and (b, a, d) becomes c-d when `flip(a, b, c, d)` says so; the
 /// four edges around are looked at again. Border edges never flip.

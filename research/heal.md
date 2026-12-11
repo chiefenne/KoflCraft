@@ -55,7 +55,7 @@ made).
 | fill_hole (smooth) | the flat cap refined by centroid splits where a triangle is larger than the edge lengths around ask (Liepa's density rule, factor sqrt 2), Delaunay flips in 3D (opposite angles), then the new points moved to a thin-plate surface (bi-Laplacian with Liepa's scale-dependent umbrella weights) with the loop and its ring of walls held | Liepa, "Filling holes in meshes", SGP 2003 |
 | split_non_manifold | triangles around the edge in angular order; one that runs the edge backward is paired with the next counter-clockwise that runs it forward (the solid between them); every fan around an end point gets its own copy of the point | Guéziec, Taubin, Lazarus and Horn, "Cutting and stitching", IEEE TVCG 2001 |
 | flatten | points of the patch projected on its least-squares plane | |
-| repair_intersections | cut along the crossing first, fill where the cut fails (maintainer's card, 2026-12-11) | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016 |
+| repair_intersections | maintainer's card of 2026-12-11, "cut first, fill if the cut fails". Cut: crossing segments (Möller's test), their ends shared by every triangle they lie on (neighbours across an edge too), each crossing triangle triangulated again in its plane (points inserted one by one, Lawson's flips, the segments recovered by flips as in Sloan 1993, a check that the parts tile the triangle); then a triangle of a crossing piece is kept when the winding number (signed ray crossings) is 0 just outside it and at least 1 just inside: the union of the solids. The check runs again on the cut; a place that still crosses, has a hole or a non-manifold edge, or whose piece is open or whose triangles overlap in one plane, is removed and filled smoothly instead, and the report says why | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016; Sloan, Computers and Structures 47 (1993) |
 
 ## Speed
 
@@ -66,7 +66,15 @@ core of the cloud machine: every check except self-intersections 1.10 s
 more. The hand-over's targets are under 1 s and under 3 s on one core of
 the maintainer's iMac. Repairs: weld 0.62 s (target 300 ms), remove and
 flip of 10 % of the triangles under 10 ms, flat fill of a hole of 1,000
-border points 4 ms, smooth fill 0.51 s (target 200 ms).
+border points 4 ms, smooth fill 0.51 s (target 200 ms). Intersection repair of two crossing
+spheres of 249,000 triangles each: 5.8 s (no target; it is an explicit
+call with progress and cancel).
+
+A lesson from the spheres: two coplanar triangles that share one point
+were reported as crossing (the ray test of an edge lying in the other's
+plane divides by almost zero). Coplanar pairs are now tested in the
+plane, and the ray test refuses rays within 1e-12 of the triangle's
+plane.
 
 ## Defaults: what stops the mesh
 

@@ -255,7 +255,9 @@ pub(crate) fn ray_triangle(
     let (e1, e2) = (sub(b, a), sub(c, a));
     let p = cross(direction, e2);
     let det = dot(e1, p);
-    if det.abs() < 1e-300 {
+    // a ray (almost) in the triangle's plane does not cross it
+    let scale = dot(e1, e1).sqrt() * dot(e2, e2).sqrt() * dot(direction, direction).sqrt();
+    if det.abs() <= 1e-12 * scale || det.abs() < 1e-300 {
         return None;
     }
     let s = sub(origin, a);

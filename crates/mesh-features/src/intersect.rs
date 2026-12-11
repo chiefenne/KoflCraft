@@ -12,7 +12,7 @@
 
 use crate::bvh::Bvh;
 use crate::heal::{Control, HealError, HealItem, HealKind, ItemMaker, Repair, Topology};
-use crate::surface::{Point, cross, dot, norm, sub};
+use crate::surface::{Point, cross, dot, norm, scale, sub};
 use std::collections::HashMap;
 
 /// The segment where two triangles cross, if they do.
@@ -148,6 +148,19 @@ fn crossing_at_point(
     b: [Point; 3],
     wb: [u32; 3],
 ) -> Option<(Point, Point)> {
+    // in one plane they cross only when they overlap with area
+    let na = cross(sub(a[1], a[0]), sub(a[2], a[0]));
+    let nb = cross(sub(b[1], b[0]), sub(b[2], b[0]));
+    let (la, lb) = (norm(na), norm(nb));
+    if la == 0.0 || lb == 0.0 {
+        return None;
+    }
+    let eps = 1e-10 * edge_max(a).max(edge_max(b));
+    let flat_b = b.iter().all(|&p| (dot(sub(p, a[0]), na) / la).abs() <= eps);
+    let flat_a = a.iter().all(|&p| (dot(sub(p, b[0]), nb) / lb).abs() <= eps);
+    if flat_a && flat_b {
+        return coplanar(a, b, scale(na, 1.0 / la)).then_some((a[0], a[0]));
+    }
     let shared = wa.iter().position(|v| wb.contains(v))?;
     let sb = wb.iter().position(|&v| v == wa[shared])?;
     // the edge of `a` opposite the shared point against `b`, and back
@@ -169,16 +182,25 @@ fn crossing_at_point(
     hit(a, eb.0, eb.1).map(|x| (a[shared], x))
 }
 
-/// The triangles of a place, its crossing pairs and their length.
-type Place = (Vec<u32>, usize, f64);
+/// Two triangles that cross, and the segment where they do (a point
+/// segment for a coplanar overlap).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Crossing {
+    pub a: u32,
+    pub b: u32,
+    pub p: Point,
+    pub q: Point,
+    pub coplanar: bool,
+}
 
-pub(crate) fn intersection_items(
+/// Every crossing pair of live triangles (`a < b`), sorted.
+pub(crate) fn crossing_pairs(
     points: &[Point],
     triangles: &[[u32; 3]],
     topo: &Topology,
-    make: &ItemMaker<'_>,
     control: Control<'_>,
-) -> Result<Vec<HealItem>, HealError> {
+    progress: (f64, f64),
+) -> Result<Vec<Crossing>, HealError> {
     let live: Vec<u32> = (0..triangles.len() as u32)
         .filter(|&t| topo.live[t as usize].is_some())
         .collect();
@@ -199,7 +221,7 @@ pub(crate) fn intersection_items(
         })
         .collect();
     let bvh = Bvh::build(points, &sub_tris);
-    let mut pairs: Vec<(u32, u32, f64)> = Vec::new();
+    let mut out: Vec<Crossing> = Vec::new();
     let chunk = 1 << 15;
     let n = live.len();
     let mut start = 0;
@@ -222,14 +244,27 @@ pub(crate) fn intersection_items(
                 crossing(a, b)
             };
             if let Some((p, q)) = seg {
-                pairs.push((ti, tj, norm(sub(q, p))));
+                let (x, y) = (ti.min(tj), ti.max(tj));
+                out.push(Crossing {
+                    a: x,
+                    b: y,
+                    p,
+                    q,
+                    coplanar: p == q,
+                });
             }
         });
-        control.step(0.9 + 0.1 * end as f64 / n.max(1) as f64)?;
+        control.step(progress.0 + (progress.1 - progress.0) * end as f64 / n.max(1) as f64)?;
         start = end;
     }
-    pairs.sort_unstable_by_key(|x| (x.0, x.1));
-    // places: crossing pairs that share a triangle
+    out.sort_unstable_by_key(|c| (c.a, c.b));
+    Ok(out)
+}
+
+/// Groups crossing pairs into places: pairs that share a triangle, and
+/// crossing triangles that share a welded point, are one place. Each
+/// place lists its pairs (indices into `pairs`), in order.
+pub(crate) fn places(pairs: &[Crossing], topo: &Topology) -> Vec<Vec<usize>> {
     let mut parent: HashMap<u32, u32> = HashMap::new();
     fn find(parent: &mut HashMap<u32, u32>, mut a: u32) -> u32 {
         while let Some(&p) = parent.get(&a) {
@@ -242,16 +277,17 @@ pub(crate) fn intersection_items(
         }
         a
     }
-    for &(a, b, _) in &pairs {
+    let join = |parent: &mut HashMap<u32, u32>, a: u32, b: u32| {
         parent.entry(a).or_insert(a);
         parent.entry(b).or_insert(b);
-        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        let (ra, rb) = (find(parent, a), find(parent, b));
         if ra != rb {
             parent.insert(ra.max(rb), ra.min(rb));
         }
+    };
+    for c in pairs {
+        join(&mut parent, c.a, c.b);
     }
-    // crossing triangles that share a welded point are one place too (a
-    // line of crossings runs across neighbours)
     let mut corner: Vec<(u32, u32)> = parent
         .keys()
         .flat_map(|&t| {
@@ -264,26 +300,36 @@ pub(crate) fn intersection_items(
     corner.sort_unstable();
     for w in corner.windows(2) {
         if w[0].0 == w[1].0 {
-            let (ra, rb) = (find(&mut parent, w[0].1), find(&mut parent, w[1].1));
-            if ra != rb {
-                parent.insert(ra.max(rb), ra.min(rb));
-            }
+            join(&mut parent, w[0].1, w[1].1);
         }
     }
-    let mut places: HashMap<u32, Place> = HashMap::new();
-    for &(a, b, len) in &pairs {
-        let r = find(&mut parent, a);
-        let e = places.entry(r).or_default();
-        e.0.push(a);
-        e.0.push(b);
-        e.1 += 1;
-        e.2 += len;
+    let mut by_root: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, c) in pairs.iter().enumerate() {
+        by_root.entry(find(&mut parent, c.a)).or_default().push(i);
     }
-    let mut places: Vec<(u32, Place)> = places.into_iter().collect();
-    places.sort_unstable_by_key(|p| p.0);
-    Ok(places
+    let mut out: Vec<Vec<usize>> = by_root.into_values().collect();
+    out.sort_unstable_by_key(|p| p[0]);
+    out
+}
+
+pub(crate) fn intersection_items(
+    points: &[Point],
+    triangles: &[[u32; 3]],
+    topo: &Topology,
+    make: &ItemMaker<'_>,
+    control: Control<'_>,
+) -> Result<Vec<HealItem>, HealError> {
+    let pairs = crossing_pairs(points, triangles, topo, control, (0.9, 1.0))?;
+    Ok(places(&pairs, topo)
         .into_iter()
-        .map(|(_, (tris, count, length))| {
+        .map(|place| {
+            let mut tris = Vec::new();
+            let mut length = 0.0;
+            for &i in &place {
+                tris.push(pairs[i].a);
+                tris.push(pairs[i].b);
+                length += norm(sub(pairs[i].q, pairs[i].p));
+            }
             make.item(
                 HealKind::SelfIntersection,
                 length,
@@ -292,7 +338,7 @@ pub(crate) fn intersection_items(
                 Vec::new(),
                 Repair::RepairIntersections,
                 true,
-                vec![count as f64, length],
+                vec![place.len() as f64, length],
             )
         })
         .collect())

@@ -22,6 +22,7 @@
 //! Method notes and sources: `research/feature-lines.md`.
 #![forbid(unsafe_code)]
 
+mod arrange;
 mod bvh;
 mod cap;
 mod detect;
@@ -33,6 +34,7 @@ pub mod repair;
 mod small;
 mod surface;
 
+pub use arrange::{IntersectionFix, PlaceRepair, repair_intersections};
 pub use cap::{Cap, CapOptions, Capped, Capping, NotCapped, apply_caps, cap_gaps};
 pub use detect::{
     DetectOptions, Detection, EDGE_FIXED, EDGE_NONE, EDGE_STRONG, EDGE_WEAK, End, Line, detect,

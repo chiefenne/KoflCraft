@@ -191,3 +191,115 @@ fn two_boxes_on_one_edge_come_apart_closed() {
     assert_eq!(h.loose_pieces.len(), 1);
     assert_eq!(h.loose_pieces[0].numbers[3], 1.0, "both closed");
 }
+
+fn volume(r: &Repaired) -> f64 {
+    r.triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| r.points[v as usize]);
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0
+        })
+        .sum()
+}
+
+#[test]
+fn crossing_boxes_are_cut_into_their_union() {
+    let (p, t) = crossing_boxes();
+    let (r, places) = repair_intersections(&p, &t, &HealOptions::default()).unwrap();
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].fix, IntersectionFix::Cut, "{}", places[0].reason);
+    let h = clean(&r);
+    assert!(
+        h.is_empty(),
+        "{:?}",
+        h.items().map(|i| i.kind).collect::<Vec<_>>()
+    );
+    // two unit boxes overlapping in a 0.5 cube
+    assert!((volume(&r) - 1.875).abs() < 1e-9, "{}", volume(&r));
+    maps_lead_back_to_planes(&r, &p, &t);
+}
+
+/// Every part of a cut triangle lies in the plane of the triangle it
+/// came from.
+fn maps_lead_back_to_planes(r: &Repaired, p: &[[f64; 3]], t: &[[u32; 3]]) {
+    for (k, &from) in r.triangle_from.iter().enumerate() {
+        if from == NONE {
+            continue;
+        }
+        let [a, b, c] = t[from as usize].map(|v| p[v as usize]);
+        let n = [
+            (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+            (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
+        ];
+        for v in r.triangles[k] {
+            let q = r.points[v as usize];
+            let d = n[0] * (q[0] - a[0]) + n[1] * (q[1] - a[1]) + n[2] * (q[2] - a[2]);
+            assert!(d.abs() < 1e-9, "part {k} off its plane by {d}");
+        }
+    }
+}
+
+#[test]
+fn an_open_sheet_through_a_box_is_removed_and_filled() {
+    // a square sheet z = 0.5 sticking through the box: not closed, so the
+    // cut cannot tell inside from outside and the place is filled
+    let (mut p, mut t) = unit_box();
+    let n = p.len() as u32;
+    p.extend([
+        [-0.5, 0.3, 0.5],
+        [1.5, 0.3, 0.5],
+        [1.5, 0.7, 0.5],
+        [-0.5, 0.7, 0.5],
+    ]);
+    t.push([n, n + 1, n + 2]);
+    t.push([n, n + 2, n + 3]);
+    let (_, places) = repair_intersections(&p, &t, &HealOptions::default()).unwrap();
+    assert_eq!(places.len(), 1);
+    assert_ne!(places[0].fix, IntersectionFix::Cut);
+    assert!(
+        places[0].reason.contains("not closed"),
+        "{}",
+        places[0].reason
+    );
+}
+
+#[test]
+fn a_box_without_crossings_is_left_as_it_is() {
+    let (p, t) = unit_box();
+    let (r, places) = repair_intersections(&p, &t, &HealOptions::default()).unwrap();
+    assert!(places.is_empty());
+    assert_eq!(r.triangles, t);
+}
+
+#[test]
+fn two_crossing_spheres_are_cut_into_one_closed_surface() {
+    let (mut p, mut t) = uv_sphere(24, 48);
+    let (q, s) = uv_sphere(24, 48);
+    let n = p.len() as u32;
+    // the second sphere moved by (0.8, 0.13, 0.07): no edge on an edge
+    p.extend(q.iter().map(|x| [x[0] + 0.8, x[1] + 0.13, x[2] + 0.07]));
+    t.extend(s.into_iter().map(|tri| tri.map(|v| v + n)));
+    let one = volume(&Repaired {
+        points: q.clone(),
+        triangles: uv_sphere(24, 48).1,
+        point_from: vec![],
+        triangle_from: vec![],
+    });
+    let (r, places) = repair_intersections(&p, &t, &HealOptions::default()).unwrap();
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].fix, IntersectionFix::Cut, "{}", places[0].reason);
+    let h = clean(&r);
+    assert!(
+        !h.stops_mesh(),
+        "{:?}",
+        h.items().map(|i| (i.kind, i.size)).collect::<Vec<_>>()
+    );
+    let v = volume(&r);
+    // the union: more than one sphere, less than two; the lens of two
+    // unit balls 0.81 apart is about 1.53
+    assert!(v > one && v < 2.0 * one - 1.3, "{v} vs {one}");
+    maps_lead_back_to_planes(&r, &p, &t);
+}

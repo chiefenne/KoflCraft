@@ -100,4 +100,21 @@ fn main() {
             r.triangles.len() - st.len()
         );
     }
+    // two crossing spheres, cut into their union
+    let (mut cp, mut ct) = mesh_features::fixtures::uv_sphere(250, 500);
+    let (q, s) = mesh_features::fixtures::uv_sphere(250, 500);
+    let n = cp.len() as u32;
+    cp.extend(q.iter().map(|x| [x[0] + 0.8, x[1] + 0.13, x[2] + 0.07]));
+    ct.extend(s.into_iter().map(|tri| tri.map(|v| v + n)));
+    let t0 = Instant::now();
+    let (r, places) =
+        mesh_features::repair_intersections(&cp, &ct, &HealOptions::default()).expect("repair");
+    println!(
+        "repair_intersections, two spheres of {} triangles: {:.3} s, {} places {:?}, {} triangles after",
+        ct.len() / 2,
+        t0.elapsed().as_secs_f64(),
+        places.len(),
+        places.iter().map(|p| p.fix).collect::<Vec<_>>(),
+        r.triangles.len()
+    );
 }
