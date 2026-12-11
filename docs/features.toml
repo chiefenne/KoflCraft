@@ -628,6 +628,21 @@ commands = ["cargo run --release -p mesh-step --example tessellate -- test-fixtu
 gaps = "No kofl tool or command uses it yet (the polyhedral remesher on exact faces is the next step); faces refused in the parameter plane are not meshed (topology-first method not built), so the result then has holes; edges of two faces that the file does not share (the closed heat exchanger's caps) are not matched; a face with more than two loops wrapping its surface is refused; refinement stops at 50,000 points per face and does not split triangles under 1/100 of the chord, so near a singular point a centre can stay above the chord (the engine-head fixture at 1/20,000: 5.7e-5 m for a 2.3e-5 m chord); single-threaded"
 
 [[feature]]
+id = "step-heal-items"
+title = "STEP problems as heal items: unshared, unmatched and non-manifold edges, edge gaps, narrow faces, short edges, open solids, faces not meshed, skipped entities (mesh_step::check, mesh_features::heal_step, codes HEAL14 to HEAL22)"
+requirements = ["STP-06", "GEO-05"]
+grade = "partial"
+how = "mesh_step::check counts how often the faces' loops run each edge (a seam that one face runs twice is not open): an edge of a solid run once is unshared, two such edges of different faces lying on each other within 10 times the file's uncertainty are one unmatched pair, an edge of more than two faces is non-manifold; edges farther from a face than the uncertainty (17 samples), faces narrower than the cell (2 x area / perimeter, area from the tessellation), edges shorter than a tenth of the cell, solids with unshared edges, faces the tessellation refused and what the reader skipped are listed with their CAD faces and edges, a point, a box and the numbers of their words; whether each stops the mesh. match_edges is the one repair: each unmatched pair becomes one edge, run the way the dropped one ran, numbers kept. mesh-features with feature step turns them into HealItems of the one heal report (HealReport::step_problems, numbered after the triangle checks, with the triangles of their faces or the points and pieces of their edges in the tessellation; default repair MatchEdges, Keep or ByHand), as the maintainer chose on a card. The public fixtures have nothing that stops a mesh (the closed heat exchanger's port caps are surface bodies, their borders are open by design); a barrel chamber with one edge copied for one face reports one unmatched pair and is closed again by match_edges; a split chamber with a face removed reports each of its edges and the open solid; its 10 mm chamfer is a narrow face for 20 mm cells (research/step-tessellation.md)"
+tests = [
+  "crates/mesh-step/src/check.rs::closed_fixtures_have_nothing_that_stops_a_mesh",
+  "crates/mesh-step/src/check.rs::an_edge_copied_for_one_face_is_matched_back",
+  "crates/mesh-step/src/check.rs::open_solids_narrow_faces_and_short_edges_are_found",
+  "crates/mesh-features/src/heal_step.rs::narrow_step_faces_are_heal_items_with_their_triangles",
+]
+commands = ["STEP_CHECK_CELL=0.003 cargo run --release -p mesh-step --example tessellate -- test-fixtures/heat-exchanger/SHELL_TUBE_HX.step"]
+gaps = "No kofl tool shows them yet (MurmelCraft calls mesh_features::heal_step::check_step); self-intersections of the start mesh are not checked for STEP (the triangle check of mesh-features can run on the tessellation); gaps are measured at 17 samples per edge; matching pairs edges only whole (an edge split differently on two faces is not matched); the unmatched-pair search compares every two open edges whose boxes overlap"
+
+[[feature]]
 id = "block-step-faces"
 title = "Block grids on trimmed STEP faces: surfaces of kind step, sharp CAD edges as creases, step.inspect (B2, step 2 of block grids on CAD)"
 requirements = ["BS-07", "STP-07", "STP-10"]

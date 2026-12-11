@@ -69,6 +69,23 @@ The 64 open edges of the closed-fluid file are where a port cap and its pipe
 each have their own circle in the file: the B-rep does not share that edge.
 Matching such edges is a heal item (STP-06), not done here.
 
+## STEP problems as heal items
+
+`mesh_step::check` lists what a STEP model has that a mesh must know about,
+each with its CAD faces and edges: edges of a solid that one face runs only
+once (unshared), two such edges of different faces lying on each other
+(unmatched: `match_edges` makes them one), edges of more than two faces,
+edges off their face by more than the file's uncertainty, faces narrower
+than the cell (2 × area / perimeter), edges shorter than a tenth of a cell,
+open solids, faces the tessellation refused and what the reader skipped.
+Edges are counted by how often the loops run them: a seam is run twice by
+one face and is not open (the first version called every seam of the heat
+exchanger open). `mesh-features` with its feature `step` turns them into
+items HEAL14 to HEAL22 of the one heal report (maintainer card,
+2026-12-11). The closed heat exchanger's 64 open tessellation edges are the
+borders of its port caps, which are surface bodies lying on the fluid's end
+faces: open by design, not a problem.
+
 ## Limits
 
 - No front end uses it yet; the polyhedral remesher on exact faces is the

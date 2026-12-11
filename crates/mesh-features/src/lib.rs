@@ -29,6 +29,8 @@ mod detect;
 pub mod fixtures;
 mod gaps;
 pub mod heal;
+#[cfg(feature = "step")]
+pub mod heal_step;
 mod intersect;
 mod propose;
 pub mod repair;
