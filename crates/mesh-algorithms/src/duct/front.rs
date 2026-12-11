@@ -315,14 +315,18 @@ pub(super) fn advance(
             direction[v] = direction[canon(v)];
         }
         free_edges_keep_their_line(surface, patches, &on_wall, &mut direction)?;
+        // the share of the height a vertex is limited to from the start
+        // (a narrow ring without layers between layered walls): the
+        // inside of a patch without layers moves only that far
+        let share = |v: usize| limit.map_or(1.0, |l| l[v].min(1.0));
         for &(v, _, _) in &slip_lines {
-            points[v] = original[v] + direction[v] * total;
+            points[v] = original[v] + direction[v] * (total * share(v));
         }
         for piece in &slip_inner {
             for &v in &piece.inner {
-                points[v] = original[v] + direction[v] * total;
+                points[v] = original[v] + direction[v] * (total * share(v));
             }
-            let moved = |v: usize| original[v] + direction[v] * total;
+            let moved = |v: usize| original[v] + direction[v] * (total * share(v));
             let folds: Vec<&[usize; 3]> = piece
                 .faces
                 .iter()

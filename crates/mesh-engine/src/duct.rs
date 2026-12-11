@@ -464,11 +464,134 @@ struct KeptLines {
     /// width: the wall there gets edges of the width and the layers are
     /// limited by it (FE-06).
     rings: Vec<([mesh_core::geometry::Vec3; 2], f64)>,
+    /// The source facets of those rings: they grow no layers, the layers
+    /// of the walls beside them end on them (card "Layers stop at step
+    /// corners").
+    ring_facets: Vec<bool>,
     report: Value,
 }
 
+/// The facets of the narrow rings: the faces of the source surface,
+/// bounded by kept edges and patch borders, whose every point lies
+/// within `RING_REACH` times the ring's width of the ring's lines. The
+/// big faces beside a ring reach far beyond it, so only the ring itself
+/// is found.
+fn ring_facets(
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    group: &[usize],
+    kept: &[(usize, usize)],
+    rings: &[([mesh_core::geometry::Vec3; 2], f64)],
+) -> Vec<bool> {
+    use mesh_algorithms::sizing::surface::{Primitive, Weighted, WeightedSet};
+    let mut out = vec![false; triangles.len()];
+    if rings.is_empty() {
+        return out;
+    }
+    // distance to the ring lines, scaled by each ring's width: below 1
+    // within the reach of a ring
+    let set = WeightedSet::new(
+        rings
+            .iter()
+            .map(|&(segment, width)| Weighted {
+                primitive: Primitive::Segment(segment),
+                size: 0.0,
+                reach: RING_REACH * width,
+            })
+            .collect(),
+    );
+    let near = |p: mesh_core::geometry::Vec3| set.envelope(p, 1.0, 0.0, 1.0) <= 0.0;
+    let key = |a: usize, b: usize| (a.min(b), a.max(b));
+    let border: std::collections::HashSet<(usize, usize)> =
+        kept.iter().map(|&(a, b)| key(a, b)).collect();
+    let mut by_edge: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
+    for (f, t) in triangles.iter().enumerate() {
+        for k in 0..3 {
+            by_edge
+                .entry(key(t[k], t[(k + 1) % 3]))
+                .or_default()
+                .push(f);
+        }
+    }
+    let mut seen = vec![false; triangles.len()];
+    for start in 0..triangles.len() {
+        if seen[start] || !triangles[start].iter().all(|&v| near(vertices[v])) {
+            continue;
+        }
+        // the face of `start`, given up as soon as a point lies too far
+        let mut face = vec![start];
+        let mut stack = vec![start];
+        seen[start] = true;
+        let mut ring = true;
+        while let Some(f) = stack.pop() {
+            let t = triangles[f];
+            if !t.iter().all(|&v| near(vertices[v])) {
+                ring = false;
+            }
+            for k in 0..3 {
+                let e = key(t[k], t[(k + 1) % 3]);
+                if border.contains(&e) {
+                    continue;
+                }
+                for &g in by_edge.get(&e).into_iter().flatten() {
+                    if !seen[g] && group[g] == group[f] {
+                        seen[g] = true;
+                        face.push(g);
+                        stack.push(g);
+                    }
+                }
+            }
+        }
+        // layers slide only on a face that bends gently (the rule of a
+        // patch without layers); a ring of folded facets keeps its layers
+        let normal = |f: usize| {
+            let [a, b, c] = triangles[f].map(|v| vertices[v]);
+            let n = (b - a).cross(c - a);
+            n / n.length().max(1e-300)
+        };
+        let mine: std::collections::HashSet<usize> = face.iter().copied().collect();
+        let gentle = face.iter().all(|&f| {
+            let t = triangles[f];
+            (0..3).all(|k| {
+                by_edge
+                    .get(&key(t[k], t[(k + 1) % 3]))
+                    .into_iter()
+                    .flatten()
+                    .all(|&g| {
+                        g == f || !mine.contains(&g) || normal(f).dot(normal(g)) >= RING_BEND_COS
+                    })
+            })
+        });
+        // a ring is long: a scrap of a few facets between two lines is not
+        let area: f64 = face
+            .iter()
+            .map(|&f| {
+                let [a, b, c] = triangles[f].map(|v| vertices[v]);
+                0.5 * (b - a).cross(c - a).length()
+            })
+            .sum();
+        let width = rings.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+        let long = area >= RING_MIN_LENGTH * width * width;
+        if ring && gentle && long {
+            for f in face {
+                out[f] = true;
+            }
+        }
+    }
+    out
+}
+
+/// How far from its lines (times its width) a ring's points may lie.
+const RING_REACH: f64 = 1.2;
+/// Cosine of the largest turn between two facets of a ring that grows no
+/// layers (25 degrees, as for any patch without layers).
+const RING_BEND_COS: f64 = 0.9;
+/// Least area of a ring without layers, in squares of the narrowest ring
+/// width (a ring at least this many widths long).
+const RING_MIN_LENGTH: f64 = 10.0;
+
 /// Share of a narrow ring's width that the wall layers on it may fill.
-const RING_SHARE: f64 = 0.5;
+const RING_SHARE: f64 = 0.2;
 /// Growth of that limit per unit length away from the ring's lines.
 const RING_GROWTH: f64 = 0.3;
 
@@ -716,9 +839,13 @@ fn feature_lines(
             })
             .collect::<Vec<_>>(),
     });
+    let mut report = report;
+    let ring_facets = ring_facets(vertices, triangles, group, &edges, &rings);
+    report["ring_facets"] = json!(ring_facets.iter().filter(|&&r| r).count());
     Ok(KeptLines {
         edges,
         rings,
+        ring_facets,
         report,
     })
 }
@@ -2668,6 +2795,25 @@ fn load_scaffold(
     } else {
         None
     };
+    // the ring faces grow no layers (a patch of their own without layers,
+    // of the same name, so the layers beside them end on them)
+    let ring_group: Option<Vec<usize>> = kept_lines
+        .as_ref()
+        .filter(|k| k.ring_facets.iter().any(|&r| r))
+        .map(|k| {
+            source_group
+                .iter()
+                .zip(&k.ring_facets)
+                .map(|(&g, &r)| {
+                    if r && duct::is_wall(g) {
+                        g + duct::SLIP
+                    } else {
+                        g
+                    }
+                })
+                .collect()
+        });
+    let source_group = ring_group.as_deref().unwrap_or(source_group);
     let wall = loop {
         let wall = remesh::remesh_features(
             source_v,
