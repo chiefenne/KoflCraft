@@ -1419,6 +1419,8 @@ pub fn check(
             Bvh::build(points, &[])
         };
         let direction = {
+            // a skewed ray direction, not Euler's constant
+            #[allow(clippy::approx_constant)]
             let d = [0.5772, 0.5774, 0.5776];
             scale(d, 1.0 / norm(d))
         };

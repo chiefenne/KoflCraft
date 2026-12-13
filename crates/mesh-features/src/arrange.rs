@@ -532,6 +532,8 @@ fn cut(
     }
     let bvh = Bvh::build(&all_points, &tris);
     let dir = {
+        // a skewed ray direction, not Euler's constant
+        #[allow(clippy::approx_constant)]
         let d = [0.5772, 0.5774, 0.5776];
         scale(d, 1.0 / norm(d))
     };
