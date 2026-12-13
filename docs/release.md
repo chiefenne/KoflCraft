@@ -33,7 +33,8 @@ and attaches them to the release:
 `koflcraft-<version>-linux-x86_64.tar.gz`,
 `koflcraft-<version>-linux-aarch64.tar.gz` (64-bit ARM),
 `koflcraft-<version>-windows-x86_64.zip` and `SHA256SUMS.txt`. It also
-attaches the `kraxn-*` files of MurmelCraft's latest release: Kraxn, the
+attaches the four `kraxn-<system>` files (no version in the name) of
+MurmelCraft's latest release: Kraxn, the
 installer of all three programs (`Kraxn.app` in a `.dmg`, a `.exe`, a
 `.tar.gz` for each Linux).
 
