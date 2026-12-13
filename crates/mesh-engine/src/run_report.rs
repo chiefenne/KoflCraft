@@ -458,6 +458,7 @@ const MOST_PLACES: usize = 20;
 
 /// The report of a mesh that was built. `layers` holds the layer step of
 /// every cell of `mesh` (0 in the core) or is empty when unknown.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn success(
     surface_blake3: &str,
     marks: &str,

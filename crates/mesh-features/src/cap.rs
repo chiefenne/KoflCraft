@@ -428,13 +428,13 @@ fn cap_one(
         best.0 <= limit && best.1 <= 1e-9 * limit.max(1.0)
     };
     let mut piece = walls.clone();
-    for t in 0..n {
-        if piece[t] || surface.areas[t] <= 0.0 {
+    for (t, in_piece) in piece.iter_mut().enumerate().take(n) {
+        if *in_piece || surface.areas[t] <= 0.0 {
             continue;
         }
         let corners = surface.triangles[t].map(|v| surface.points[v as usize]);
         if corners.iter().all(|&q| inside_box(q)) && corners.iter().all(|&q| between(q)) {
-            piece[t] = true;
+            *in_piece = true;
         }
     }
     // 3. one piece of surface, its border one or two loops at the mouth
@@ -839,6 +839,8 @@ fn groove_axis(surface: &Surface, walls: &[usize], net: Point) -> Point {
                 row[p] = c * mkp - s * mkq;
                 row[q] = s * mkp + c * mkq;
             }
+            // rows p and q change together, so index both
+            #[allow(clippy::needless_range_loop)]
             for k in 0..3 {
                 let (mpk, mqk) = (m[p][k], m[q][k]);
                 m[p][k] = c * mpk - s * mqk;
