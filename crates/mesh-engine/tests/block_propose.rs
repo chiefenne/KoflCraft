@@ -703,13 +703,16 @@ fn the_best_layout_is_recommended_and_the_template_wins_a_near_tie() {
 // it on every wall, and the proposal says what it reached
 // (`gate.wall_spacing`). Under the arc of a half round and along the flat
 // sides of a slot the blocks of the cross-field layout are up to 2.8 times
-// as thick between their edges as at them; the grid generator spaces every
-// grid line by its edges' law for the line's own length, so the wall cells
-// there are as tall as asked. Spacing set on the block edges alone (the
-// grids before December 2026) made them up to twice as tall (0.0098 for
-// 0.005 under the arc, 0.0089 median along the slot). The L duct's lines
-// run from wall to wall with the two-sided law, whose first cell is a
-// little taller than asked on short lines. The picture says it when a wall
+// as thick between their edges as at them; the grid generator sets the
+// wall cell of every grid line that leaves the wall to its edges' one, so
+// the wall cells there are as tall as asked. Spacing set on the block edges
+// alone (the grids before December 2026) made them up to twice as tall
+// (0.0098 for 0.005 under the arc, 0.0089 median along the slot). The L
+// duct's lines run from wall to wall with the two-sided law, which makes
+// its end cells as asked (its end slopes made them 0.0056 median, 0.0063
+// largest, before that law was corrected); the interpolated grid has them
+// all at 0.0050 and the variational smoother lifts a few by up to 10 %
+// (largest 0.0055, measured). The picture says it when a wall
 // cell is more than 1.5 times as tall as asked. No other test asks a
 // proposal for a wall spacing; the grid test of every grid line has one
 // block and no proposal.
@@ -724,7 +727,7 @@ fn the_wall_spacing_a_region_reached_is_reported() {
     for (name, d, median_in, largest_below) in [
         ("half_round", ducts::half_round(), (0.95, 1.05), 1.1),
         ("slot", ducts::slot(), (0.95, 1.05), 1.1),
-        ("l_duct", ducts::l_duct(), (1.0, 1.2), 1.3),
+        ("l_duct", ducts::l_duct(), (0.95, 1.05), 1.15),
     ] {
         let p = run_with(&format!("{name}-layers"), &d, &opts);
         let region = one_sweep(&p);

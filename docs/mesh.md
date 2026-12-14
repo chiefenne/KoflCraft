@@ -448,8 +448,8 @@ region what the trial grid reached (`gate.wall_spacing`: `asked`,
 0.0049 to 0.0051 tall), and the region's line in the picture says so when
 a wall cell is more than 1.5 times as tall as asked (`wall cells up to
 … tall (… asked)`). An edge from wall to wall has the two-sided law,
-whose first cell comes out taller than asked on short edges (the
-L-shaped duct: median 0.0056, largest 0.0063 for 0.005).
+which makes both end cells as asked (the L-shaped duct: median 0.0050,
+largest 0.0055 after the variational smoother, for 0.005).
 
 ## From an assistant
 

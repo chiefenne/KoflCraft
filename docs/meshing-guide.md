@@ -184,6 +184,8 @@ topo.json out`.
 | `elliptic` (+ `wall_sliding`) | TFI, then Thompson–Thames–Mastin smoothing with wall orthogonality |
 | `tfi` | transfinite interpolation only; an edge law with a spacing holds on every grid line between the edges that carry it |
 
+Edge laws (`block.set_distribution`): `uniform`, `geometric` (the cell at one end), `tanh` (the cells at both ends, each as long as given; before December 2026 they came out up to 90 % longer).
+
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.
 

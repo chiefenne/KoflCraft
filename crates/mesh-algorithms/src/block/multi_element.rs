@@ -43,6 +43,7 @@ use mesh_core::block::{
 };
 use mesh_core::geometry::Vec3;
 
+use super::distribution::Evaluator;
 use super::layout::LayoutOptions;
 use super::templates::{Section, Template, counts, positive};
 
@@ -1384,6 +1385,7 @@ pub fn multi_element_airfoil(
         surfaces: Vec::new(),
         meshes: Vec::new(),
     };
+    as_tuned(&mut topology)?;
     let unoptimised = topology.clone();
     // the corners, shapes and spacings of the blocks off the rings move
     // toward orthogonal cells; the rings (on the wall patches) stay
@@ -1453,6 +1455,50 @@ pub fn multi_element_airfoil(
         layout: Some(layout),
         unoptimised: Some(unoptimised),
     })
+}
+
+/// The template's spacings were chosen on the two-sided law as it was
+/// until December 2026, whose end spacings were the slopes of Vinokur's
+/// stretching function, so its end cells came out other than asked (1.6
+/// times as long on the outer lines through the gap behind the main
+/// element, a little shorter on the middle one). Since the law makes its
+/// end cells as asked, the gap between the main element and the flap
+/// folds in both cases with a flap (the flap's convex nose bulges past the
+/// thinner last cell) and the layout optimisation does not untangle it.
+/// So the template asks for the end cells the earlier law made: its grids
+/// are the ones it was tuned and tested on. Edges of one or two cells are
+/// the same under both.
+fn as_tuned(t: &mut BlockTopology) -> Result<(), String> {
+    let counts = super::check(t)
+        .map_err(|issues| {
+            issues
+                .iter()
+                .map(|i| i.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?
+        .edge_counts;
+    for i in 0..t.edges.len() {
+        let e = &t.edges[i];
+        let Distribution::Tanh { first, last } = e.distribution else {
+            continue;
+        };
+        let [a, b] = e.vertices;
+        let Some(&n) = counts.get(&(a.min(b), a.max(b))) else {
+            continue;
+        };
+        if n < 3 {
+            continue;
+        }
+        let length = Evaluator::new(t.vertices[a], t.vertices[b], &e.curve)?.length();
+        if let Ok(s) = super::distribution::vinokur(first / length, last / length, n) {
+            t.edges[i].distribution = Distribution::Tanh {
+                first: s[1] * length,
+                last: (1.0 - s[n - 1]) * length,
+            };
+        }
+    }
+    Ok(())
 }
 
 /// The last of `n` geometric cells from `h` that fill `length`.

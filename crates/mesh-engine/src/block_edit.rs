@@ -494,30 +494,8 @@ pub(crate) fn fitted_law(
             first: None,
             last: Some(last),
         },
-        _ => {
-            // Vinokur's end spacings are slopes, not cell lengths: correct
-            // them until the cells at the ends have the measured lengths
-            let total: f64 = s.iter().sum();
-            let n = s.len();
-            let (mut f, mut l) = (first, last);
-            for _ in 0..100 {
-                let Ok(x) = algo::distribution::fractions(
-                    mesh_core::block::Distribution::Tanh { first: f, last: l },
-                    n,
-                    total,
-                ) else {
-                    break;
-                };
-                let (af, al) = (x[1] * total, (1.0 - x[n - 1]) * total);
-                let (rf, rl) = (first / af, last / al);
-                if (rf - 1.0).abs() < 1e-12 && (rl - 1.0).abs() < 1e-12 {
-                    break;
-                }
-                f *= rf;
-                l *= rl;
-            }
-            DistributionFile::Tanh { first: f, last: l }
-        }
+        // the two-sided law makes its end cells as long as asked
+        _ => DistributionFile::Tanh { first, last },
     }
 }
 
