@@ -23,6 +23,14 @@ fn pipe_with_shells(core: &str) -> serde_json::Value {
     };
     let (plan, _) = duct::setup(&stl, &ducts, options).unwrap();
     let mut v = serde_json::to_value(&plan).unwrap();
+    {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        v.to_string().hash(&mut h);
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        stl.hash(&mut hs);
+        eprintln!("DIAG plan {:016x} stl {:016x}", h.finish(), hs.finish());
+    }
     v["volume_scaffold"]["build"]["thickness"] = serde_json::Value::Null;
     v["volume_scaffold"]["core"] = json!(core);
     // the coarse 48-gon wall is 0.19 % short of the STL volume before any
@@ -136,5 +144,7 @@ fn a_half_baffle_and_a_plate_in_the_scaffold() {
 // patches; the unit tests run on a hexahedral grid only.
 #[test]
 fn a_half_baffle_and_a_plate_cut_into_the_voronoi_core() {
+    // TEMPORARY diagnosis of a failure seen only on GitHub's runners
+    unsafe { std::env::set_var("KOFL_TRACE", "1") };
     pipe_with_shells("voronoi");
 }
