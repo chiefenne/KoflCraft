@@ -60,8 +60,7 @@ pub(crate) fn load_meshes(
             }
         }
     }
-    file.load_meshes(&bytes)
-        .map_err(|e| Diagnostic::from(e).with_path(path))
+    block::load_meshes(file, &bytes).map_err(|e| Diagnostic::from(e).with_path(path))
 }
 
 pub(crate) fn template(input: Value, ctx: &Context) -> Run {

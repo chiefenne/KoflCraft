@@ -3,3 +3,10 @@ name = "mesh-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+# feature `serde`: the patch role as files name it (`mesh-io`, `mesh-blocking`)
+serde = { workspace = true, optional = true }
+
+[features]
+serde = ["dep:serde"]

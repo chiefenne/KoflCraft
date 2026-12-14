@@ -334,7 +334,7 @@ Asked by MurmelCraft's hand-over of 2026-12-11 (its PM-14 to PM-20) and started 
 
 ## 6. Rust software architecture
 
-One Cargo workspace, with a domain engine reusable by all interfaces. The crates are in layers, lowest first; a crate may depend only on lower layers, and the front ends reach the engine only through the tool registry (SW-19, AG-12). Three same-layer uses are allowed and listed with their reason in `crates/xtask`: `mesh-quality` uses `mesh-geometry` (validation against the surface), `mesh-io` uses `mesh-algorithms` (the writers read the meshes the algorithms build), and `mesh-cli` uses `mesh-mcp` (`kofl mcp`). `exists` marks crates in the workspace on 2026-11-22.
+One Cargo workspace, with a domain engine reusable by all interfaces. The crates are in layers, lowest first; a crate may depend only on lower layers, and the front ends reach the engine only through the tool registry (SW-19, AG-12). Four same-layer uses are allowed and listed with their reason in `crates/xtask`: `mesh-quality` uses `mesh-geometry` (validation against the surface), `mesh-blocking` uses `mesh-algorithms` (the check and the edits of a block topology build its grid with the block algorithms), `mesh-io` uses `mesh-algorithms` (the writers read the meshes the algorithms build), and `mesh-cli` uses `mesh-mcp` (`kofl mcp`). `exists` marks crates in the workspace on 2026-11-22.
 
 ```text
 koflcraft/
@@ -345,6 +345,7 @@ koflcraft/
     L1 mesh-geometry/    # STL import and surface checks; STEP through mesh-step (exists)
     L1 mesh-quality/     # validation, geometric/FVM quality             (exists)
     L2 mesh-algorithms/  # Voronoi clipping, sweeps, duct layers, dual   (exists)
+    L2 mesh-blocking/    # block topology file, check, templates and edits; shared with MurmelCraft, no file access (SW-21) (exists)
     L2 mesh-io/          # VTU / Gmsh / later OpenFOAM writers, readers  (exists)
     L3 mesh-engine/      # operations, plans, orchestration, evidence    (exists)
     L4 mesh-tools/       # tool registry, journal, approvals (AG-12..16) (exists)
@@ -381,6 +382,7 @@ Boundary-layer code lives in `mesh-algorithms` (`sweep`, `channel`, `duct`); a s
 | SW-18 | D | Tests follow the keep rule: a test stays only if its invariant, a plausible change that breaks it, and why no other test catches it can be named. Assert relations (closure, volume partition, matching faces), not chosen constants or timings. A bug fix adds a test that fails without it; a crash fix adds its input to the corpus of SW-17. Never delete, weaken or skip a test to get green. | As ArtCraft `testing.md` and FoehnCraft D202. Geometric reference values (analytic volumes, port areas) are relations and stay |
 | SW-19 | D | `cargo xtask layering` checks the crate layers of section 6 and that the front ends call the engine only through `mesh-tools`; it runs in CI. Repository tasks are Rust `xtask` subcommands. | As FoehnCraft D203. Python stays allowed for user-side scripts and fixture preparation (OPEN-08) |
 | SW-20 | D | Machine output follows FoehnCraft's conventions: `--json` gives one JSON object on standard output, human text and errors go to standard error, no interactive prompts; every machine format carries `format` and `format_version` with only additive changes within a major version; dates come from `SOURCE_DATE_EPOCH` when set, so identical inputs give byte-identical files. | As FoehnCraft D79, D80, D84. Today: `schema_version` integers and JSON on stdout; extend, do not break |
+| SW-21 | D | **One block code for both tools.** The block topology file `koflcraft.block-topology` (BS-02), its check (BS-05), the templates (BS-03) and the edits (BS-04, with the triangle, tet and prism splits of BS-20) live in one crate of this repository, `mesh-blocking`. It reads and writes no file and registers no tool; `mesh-engine` builds on it, and MurmelCraft's blocking editor depends on a tagged version, so a check and an edit behave the same in `kofl`, in the window and for an agent. Every crate it reaches through its dependencies is listed in `crates/xtask`, and `cargo xtask layering` fails when one joins that is not listed, so no exact version pin of the engine (`toml`, `sha2`) and no file access (`mesh-io`) comes in unseen. | MurmelCraft's BE-02; the maintainer's go of 2026-12-14 for the blocking editor (stage K1 of its build order). Crate built 2026-12-14 by moving the code as it was: it reaches `mesh-core`, `mesh-algorithms`, `mesh-geometry`, `mesh-step`, `serde`, `serde_json` and `step-io`. The grid of a topology, the readers of its STL and STEP surfaces and the export stay in `mesh-engine` for now. The patch role moved from `mesh-io` to `mesh-core` for it. Tags: `mesh-blocking-k1` onward |
 
 ## 7. Agent-first operation (ArtCraft method, aligned with FoehnCraft)
 

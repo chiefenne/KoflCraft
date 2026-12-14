@@ -29,12 +29,12 @@ use mesh_core::block::{
 use mesh_core::geometry::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::EngineError;
-use crate::block::{BlockFile, CurveFile, DistributionFile, EdgeFile, JunctionFile, TopologyFile};
-use crate::block_edit::{
+use crate::BlockError;
+use crate::edit::{
     Change, a3, cut_spline, face_vertices, fitted_curve, fitted_law, key, refused, reversed_curve,
     reversed_law, v3,
 };
+use crate::{BlockFile, CurveFile, DistributionFile, EdgeFile, JunctionFile, TopologyFile};
 
 /// A corner flatter than this (degrees between its two in-plane edges)
 /// marks a block as a triangle.
@@ -95,7 +95,7 @@ pub(crate) fn edge_fractions(
     p: usize,
     q: usize,
     n: usize,
-) -> Result<(algo::distribution::Evaluator, Vec<f64>), EngineError> {
+) -> Result<(algo::distribution::Evaluator, Vec<f64>), BlockError> {
     let (curve, law) = edge_of(file, p, q);
     let ev = algo::distribution::Evaluator::new(
         v3(file.vertices[p]),
@@ -178,14 +178,14 @@ pub struct CountSolve {
 /// too, so the faces stay point-matched, and the new row of n_C cells is a
 /// sheet that runs from the column through the neighbouring blocks to the
 /// boundary.
-pub(crate) fn split_triangle(
+pub fn split_triangle(
     file: &mut TopologyFile,
     b0: usize,
     vertex: usize,
     along: Option<usize>,
     cells: Option<usize>,
     change: &mut Change,
-) -> Result<TriangleSplit, EngineError> {
+) -> Result<TriangleSplit, BlockError> {
     split_triangle_with(file, b0, vertex, along, cells, RowStop::Sheet, change)
 }
 
@@ -204,7 +204,7 @@ pub enum RowStop {
 }
 
 /// [`split_triangle`] with the choice of where the new row ends.
-pub(crate) fn split_triangle_with(
+pub fn split_triangle_with(
     file: &mut TopologyFile,
     b0: usize,
     vertex: usize,
@@ -212,7 +212,7 @@ pub(crate) fn split_triangle_with(
     cells: Option<usize>,
     stop: RowStop,
     change: &mut Change,
-) -> Result<TriangleSplit, EngineError> {
+) -> Result<TriangleSplit, BlockError> {
     let p = split_prisms(
         file,
         &[Start {
@@ -288,7 +288,7 @@ pub(crate) fn split_prisms(
     exclude: &BTreeSet<usize>,
     extra_row: &[(usize, usize, usize)],
     change: &mut Change,
-) -> Result<Prisms, EngineError> {
+) -> Result<Prisms, BlockError> {
     if stop == RowStop::Sheet && !file.junctions.is_empty() {
         return Err(refused(
             "the topology has T-junctions; split with stop t_junction (a sheet split does not handle them yet)",
@@ -798,7 +798,7 @@ pub(crate) fn split_edge(
     extra: usize,
     new_edges: &mut Vec<EdgeFile>,
     change: &mut Change,
-) -> Result<(usize, f64, Vec<Vec3>), EngineError> {
+) -> Result<(usize, f64, Vec<Vec3>), BlockError> {
     let n_c = extra;
     let (ev, fr) = edge_fractions(file, from, to, cells + n_c)?;
     let mut nodes: Vec<Vec3> = fr.iter().map(|&s| ev.at(s)).collect();
@@ -859,7 +859,7 @@ pub(crate) fn t_junctions(
     file: &mut TopologyFile,
     row: &BTreeMap<(usize, usize), RowEdge>,
     cells_before: usize,
-) -> Result<CountSolve, EngineError> {
+) -> Result<CountSolve, BlockError> {
     let mut used: BTreeSet<(usize, usize)> = BTreeSet::new();
     for b in &file.blocks {
         for (_, c) in block_edges() {
@@ -922,7 +922,7 @@ pub(crate) fn t_junctions(
     })
 }
 
-fn issues(issues: Vec<algo::Issue>) -> EngineError {
+fn issues(issues: Vec<algo::Issue>) -> BlockError {
     refused(
         issues
             .iter()
@@ -1019,7 +1019,7 @@ fn column(
     axis: usize,
     slot: usize,
     stop_at: &BTreeSet<usize>,
-) -> Result<Vec<usize>, EngineError> {
+) -> Result<Vec<usize>, BlockError> {
     let vertex = file.blocks[b0].vertices[slot];
     let mut c = corner_of(slot);
     c[axis] = 1 - c[axis];
@@ -1101,7 +1101,7 @@ pub struct FlatEdge {
 }
 
 /// The flat edges of every block (3D), flattest first.
-pub fn flat_edges(file: &TopologyFile, min_deg: f64) -> Result<Vec<FlatEdge>, EngineError> {
+pub fn flat_edges(file: &TopologyFile, min_deg: f64) -> Result<Vec<FlatEdge>, BlockError> {
     let grid = algo::build(&file.topology()?).map_err(issues)?;
     let mut out = Vec::new();
     for (b, block) in file.blocks.iter().enumerate() {
@@ -1135,7 +1135,7 @@ pub struct FlatCorner {
 
 /// The flat corners of the blocks of one layer (extruded topologies),
 /// flattest first.
-pub fn flat_corners(file: &TopologyFile, min_deg: f64) -> Result<Vec<FlatCorner>, EngineError> {
+pub fn flat_corners(file: &TopologyFile, min_deg: f64) -> Result<Vec<FlatCorner>, BlockError> {
     let grid = algo::build(&file.topology()?).map_err(issues)?;
     let mut out = Vec::new();
     for (b, block) in file.blocks.iter().enumerate() {
@@ -1206,12 +1206,12 @@ pub struct Injection {
 pub fn optimized(
     file: &TopologyFile,
     hold_growth: bool,
-) -> Result<(TopologyFile, LayoutReport), EngineError> {
+) -> Result<(TopologyFile, LayoutReport), BlockError> {
     let mut t = file.topology()?;
     let report = layout::optimize(
         &mut t,
         &LayoutOptions {
-            rigid_patches: crate::block::wall_patches(file),
+            rigid_patches: crate::wall_patches(file),
             hold_growth,
             ..LayoutOptions::default()
         },
@@ -1232,7 +1232,7 @@ pub fn optimized(
 pub fn optimize_layout(
     file: &TopologyFile,
     splits: bool,
-) -> Result<(TopologyFile, serde_json::Value), EngineError> {
+) -> Result<(TopologyFile, serde_json::Value), BlockError> {
     if splits && !file.revolutions.is_empty() {
         return Err(refused(
             "the topology has revolutions (blocks held on meridian planes); splits renumber blocks, so optimise without splits or remove the revolutions first",
@@ -1252,10 +1252,10 @@ pub fn optimize_layout(
         }
         Err(e) => return Err(e),
     };
-    let mut layout = crate::block::layout_report(&report);
+    let mut layout = crate::template::layout_report(&report);
     if splits {
         let injection = inject_triangle_splits(file, Some(&out), MAX_SPLITS)?;
-        crate::block::note_injection(&mut layout, &injection);
+        crate::template::note_injection(&mut layout, &injection);
         out = injection.file;
     }
     if let Some(r) = out.reference.as_mut() {
@@ -1270,12 +1270,12 @@ fn optimize_layout_3d(
     file: &TopologyFile,
     splits: bool,
     why: &str,
-) -> Result<(TopologyFile, serde_json::Value), EngineError> {
-    let options = crate::block_insert::InsertOptions {
+) -> Result<(TopologyFile, serde_json::Value), BlockError> {
+    let options = crate::insert::InsertOptions {
         max_splits: if splits { MAX_SPLITS } else { 0 },
         ..Default::default()
     };
-    let i = crate::block_insert::insert_prism_splits(file, &options)?;
+    let i = crate::insert::insert_prism_splits(file, &options)?;
     let layout = serde_json::json!({
         "mode": "3d",
         "layout_optimised": false,
@@ -1295,7 +1295,7 @@ fn optimize_layout_3d(
     Ok((out, layout))
 }
 
-fn measure(file: &TopologyFile) -> Result<(Orthogonality, Vec<BlockOrthogonality>), EngineError> {
+fn measure(file: &TopologyFile) -> Result<(Orthogonality, Vec<BlockOrthogonality>), BlockError> {
     let t = file.topology()?;
     Ok((
         layout::orthogonality(&t).map_err(refused)?,
@@ -1318,7 +1318,7 @@ pub fn inject_triangle_splits(
     raw: &TopologyFile,
     optimised: Option<&TopologyFile>,
     max_splits: usize,
-) -> Result<Injection, EngineError> {
+) -> Result<Injection, BlockError> {
     let mut cur_raw = raw.clone();
     let mut cur = match optimised {
         Some(f) => f.clone(),
@@ -1444,93 +1444,11 @@ fn trial(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::block::{PatchFile, TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, check};
-    use crate::block_edit::{Edit, apply};
-
-    /// Two blocks extruded along z: a triangle with a flat corner at
-    /// vertex 1 (171°) and a neighbour across its side 2–3.
-    pub(crate) fn wedge() -> TopologyFile {
-        let plane = [
-            [0.0, 0.0],
-            [1.0, -0.08],
-            [2.0, 0.0],
-            [1.0, 1.7],
-            [3.2, 0.0],
-            [2.4, 1.8],
-        ];
-        let mut vertices = Vec::new();
-        for z in [0.0, 0.1] {
-            for p in plane {
-                vertices.push([p[0], p[1], z]);
-            }
-        }
-        let b = |q: [usize; 4]| {
-            [
-                q[0],
-                q[1],
-                q[2],
-                q[3],
-                q[0] + 6,
-                q[1] + 6,
-                q[2] + 6,
-                q[3] + 6,
-            ]
-        };
-        let blocks = vec![
-            BlockFile {
-                vertices: b([0, 1, 2, 3]),
-                cells: [4, 4, 1],
-                domain: "fluid".into(),
-            },
-            BlockFile {
-                vertices: b([2, 4, 5, 3]),
-                cells: [5, 4, 1],
-                domain: "fluid".into(),
-            },
-        ];
-        let side = |p: usize, q: usize| [p, q, q + 6, p + 6];
-        let patches = vec![
-            PatchFile {
-                name: "wall".into(),
-                role: None,
-                faces: vec![side(0, 1), side(1, 2), side(3, 0)],
-            },
-            PatchFile {
-                name: "outlet".into(),
-                role: None,
-                faces: vec![side(2, 4), side(4, 5), side(5, 3)],
-            },
-            PatchFile {
-                name: "symmetry".into(),
-                role: None,
-                faces: blocks
-                    .iter()
-                    .flat_map(|x| {
-                        let v = x.vertices;
-                        [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]]
-                    })
-                    .collect(),
-            },
-        ];
-        TopologyFile {
-            revolutions: Vec::new(),
-            format: TOPOLOGY_FORMAT.into(),
-            format_version: TOPOLOGY_FORMAT_VERSION.into(),
-            vertices,
-            edges: Vec::new(),
-            blocks,
-            patches,
-            surfaces: Vec::new(),
-            junctions: Vec::new(),
-            interfaces: Vec::new(),
-            reference: None,
-            meshes: Vec::new(),
-            exact: Vec::new(),
-            proposal: None,
-        }
-    }
+    use crate::check;
+    use crate::edit::{Edit, apply};
+    use crate::fixtures::{turned, two_layers, wedge};
 
     fn area(file: &TopologyFile) -> f64 {
         let g = algo::build(&file.topology().unwrap()).unwrap();
@@ -1717,51 +1635,6 @@ pub(crate) mod tests {
         assert!(e.message.contains("not joined by an edge"), "{}", e.message);
     }
 
-    /// The wedge with a second layer of blocks on top (z 0.1 to 0.2).
-    pub(crate) fn two_layers() -> TopologyFile {
-        let mut g = wedge();
-        let top: Vec<[f64; 3]> = (6..12)
-            .map(|v| [g.vertices[v][0], g.vertices[v][1], 0.2])
-            .collect();
-        g.vertices.extend(top);
-        for b in 0..2 {
-            let mut upper = g.blocks[b].clone();
-            let v = upper.vertices;
-            upper.vertices = [
-                v[4],
-                v[5],
-                v[6],
-                v[7],
-                v[4] + 6,
-                v[5] + 6,
-                v[6] + 6,
-                v[7] + 6,
-            ];
-            g.blocks.push(upper);
-        }
-        // the old top faces are interior now; the new top faces are symmetry
-        let sym = g.patches.iter_mut().find(|p| p.name == "symmetry").unwrap();
-        sym.faces.retain(|f| f.iter().all(|&v| v < 6));
-        for b in &g.blocks[2..4] {
-            let v = b.vertices;
-            sym.faces.push([v[4], v[5], v[6], v[7]]);
-        }
-        let side = |p: usize, q: usize| [p + 6, q + 6, q + 12, p + 12];
-        for (name, sides) in [
-            ("wall", vec![side(0, 1), side(1, 2), side(3, 0)]),
-            ("outlet", vec![side(2, 4), side(4, 5), side(5, 3)]),
-        ] {
-            g.patches
-                .iter_mut()
-                .find(|p| p.name == name)
-                .unwrap()
-                .faces
-                .extend(sides);
-        }
-        check(&g).unwrap();
-        g
-    }
-
     /// Invariant (BS-03, BS-05, 3D): in a topology with two layers the
     /// triangle runs through the whole column along its flat edge: both
     /// stacked blocks become three, the row is a sheet that cuts both
@@ -1808,89 +1681,6 @@ pub(crate) mod tests {
             .map(|q| q.min_jacobian)
             .fold(f64::INFINITY, f64::min);
         assert!(jmin > 0.0, "{jmin}");
-    }
-
-    /// Invariant (BS-21): with `stop: t_junction` the row stops at the
-    /// neighbouring blocks: no block outside the triangle's column is cut,
-    /// the shared side edges get T-junctions, the count solve makes every
-    /// sum add up, and the grid conforms with the volume kept. A split that
-    /// still cuts the neighbours, leaves a junction out or skips the count
-    /// solve breaks it; the sheet tests above never make a T-junction.
-    #[test]
-    fn a_t_junction_split_keeps_the_neighbours_whole() {
-        let f = two_layers();
-        let mut g = f.clone();
-        let s = split_triangle_with(
-            &mut g,
-            2,
-            13,
-            Some(7),
-            Some(3),
-            RowStop::TJunction,
-            &mut Change::default(),
-        )
-        .unwrap();
-        assert!(s.row_blocks.is_empty(), "{:?}", s.row_blocks);
-        assert_eq!(g.blocks.len(), 4 + 4, "the column's two blocks become six");
-        let counts = s.counts.as_ref().unwrap();
-        assert_eq!(counts.junctions, 3, "one per layer of the shared side");
-        assert_eq!(g.junctions.len(), 3);
-        assert!(counts.sums >= 3 && counts.tied_sheets >= 3, "{counts:?}");
-        let checked = check(&g).unwrap();
-        let cells: usize = g
-            .blocks
-            .iter()
-            .map(|b| b.cells.iter().product::<usize>())
-            .sum();
-        assert_eq!(checked["cells"].as_u64().unwrap() as usize, cells);
-        assert_eq!(counts.cells_after, cells);
-        let (grid, _) = crate::block::grid(&g, &crate::block::VolumeAlgorithm::Tfi).unwrap();
-        let vol: f64 = grid.volumes().iter().sum();
-        let vol0: f64 = algo::build(&f.topology().unwrap())
-            .unwrap()
-            .volumes()
-            .iter()
-            .sum();
-        assert!((vol - vol0).abs() < 1e-12 * vol0, "{vol} {vol0}");
-        assert!((grid.boundary_volume() - vol).abs() < 1e-12 * vol);
-        let names: Vec<&str> = g.patches.iter().map(|p| p.name.as_str()).collect();
-        let mesh = mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names))
-            .expect("the cells conform across the T-junction faces");
-        assert_eq!(mesh.summary().inverted_faces, 0);
-        let jmin = grid
-            .quality()
-            .iter()
-            .map(|q| q.min_jacobian)
-            .fold(f64::INFINITY, f64::min);
-        assert!(jmin > 0.0, "{jmin}");
-        // fewer cells than the sheet split, which cuts the neighbours too
-        let mut h = f.clone();
-        split_triangle(&mut h, 2, 13, Some(7), Some(3), &mut Change::default()).unwrap();
-        let sheet: usize = h
-            .blocks
-            .iter()
-            .map(|b| b.cells.iter().product::<usize>())
-            .sum();
-        assert!(h.blocks.len() > g.blocks.len());
-        eprintln!(
-            "t_junction: {} blocks {cells} cells; sheet: {} blocks {sheet} cells; {counts:?}",
-            g.blocks.len(),
-            h.blocks.len()
-        );
-    }
-
-    /// The wedge turned so that its flat edge runs along x, with the
-    /// blocks' local frames turned too (k is no longer the edge).
-    pub(crate) fn turned(f: &TopologyFile) -> TopologyFile {
-        let mut g = f.clone();
-        for v in &mut g.vertices {
-            *v = [v[2], v[0], v[1]];
-        }
-        for b in &mut g.blocks {
-            *b = rotated(b, [2, 0, 1], [false; 3]);
-        }
-        check(&g).unwrap();
-        g
     }
 
     /// Invariant (BS-03, 3D): the split does not depend on the blocks'

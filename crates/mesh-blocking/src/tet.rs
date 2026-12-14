@@ -33,13 +33,13 @@ use mesh_core::block::{corner_slot, face_key};
 use mesh_core::geometry::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::EngineError;
-use crate::block::{BlockFile, TopologyFile};
-use crate::block_edit::{Change, a3, face_vertices, key, refused, v3};
-use crate::block_triangle::{
+use crate::BlockError;
+use crate::edit::{Change, a3, face_vertices, key, refused, v3};
+use crate::triangle::{
     CountSolve, RowStop, Start, corner_of, cross_angle, rotated, rotations, split_prisms,
     t_junctions,
 };
+use crate::{BlockFile, TopologyFile};
 
 /// A tet's flat corners must be flatter than this (degrees) for the
 /// detection; a split by hand accepts [`MIN_TET_CORNER`].
@@ -159,7 +159,7 @@ fn inner_jacobian(file: &TopologyFile, b: &BlockFile) -> f64 {
     (e[0].cross(e[1]).dot(e[2]) / l).abs()
 }
 
-fn grid(file: &TopologyFile) -> Result<algo::BlockGrid, EngineError> {
+fn grid(file: &TopologyFile) -> Result<algo::BlockGrid, BlockError> {
     algo::build(&file.topology()?).map_err(|i| {
         refused(
             i.iter()
@@ -179,7 +179,7 @@ fn add(file: &mut TopologyFile, p: Vec3, change: &mut Change) -> usize {
 
 /// The non-conformal split with the coarsest n0, from half the tet's
 /// largest count up, whose four hexahedra reach a worst scaled Jacobian of
-/// [`crate::block_insert::MIN_SCALED_JACOBIAN`] (card E of step 3, the
+/// [`crate::insert::MIN_SCALED_JACOBIAN`] (card E of step 3, the
 /// closest the piece's cells come to the neighbours' size at that
 /// quality); the best one tried when none does.
 fn non_conformal_count(
@@ -188,7 +188,7 @@ fn non_conformal_count(
     corner: Option<usize>,
     stop: RowStop,
     change: &mut Change,
-) -> Result<TetSplit, EngineError> {
+) -> Result<TetSplit, BlockError> {
     let Some(block) = file.blocks.get(b) else {
         return Err(refused(format!("there is no block {b}")));
     };
@@ -205,7 +205,7 @@ fn non_conformal_count(
             .iter()
             .map(|&x| per[x].min_scaled_jacobian)
             .fold(f64::INFINITY, f64::min);
-        let good = sj >= crate::block_insert::MIN_SCALED_JACOBIAN;
+        let good = sj >= crate::insert::MIN_SCALED_JACOBIAN;
         if best.as_ref().is_none_or(|x| sj > x.0) {
             best = Some((sj, f, c, split));
         }
@@ -223,7 +223,7 @@ fn non_conformal_count(
 
 /// The tet-shaped blocks of a topology whose flat corners are flatter
 /// than `min_deg`, flattest first.
-pub fn tet_blocks(file: &TopologyFile, min_deg: f64) -> Result<Vec<TetBlock>, EngineError> {
+pub fn tet_blocks(file: &TopologyFile, min_deg: f64) -> Result<Vec<TetBlock>, BlockError> {
     let g = grid(file)?;
     let mut out = Vec::new();
     for (b, block) in file.blocks.iter().enumerate() {
@@ -260,7 +260,7 @@ fn described(b: usize, r: &BlockFile, deg: f64) -> TetBlock {
 ///
 /// For now the three triangles at P0 must be boundary faces: a block that
 /// shares one of them, or one of the edges at P0, is refused.
-pub(crate) fn split_tet(
+pub fn split_tet(
     file: &mut TopologyFile,
     b: usize,
     corner: Option<usize>,
@@ -268,7 +268,7 @@ pub(crate) fn split_tet(
     stop: RowStop,
     join: Join,
     change: &mut Change,
-) -> Result<TetSplit, EngineError> {
+) -> Result<TetSplit, BlockError> {
     match join {
         Join::ConformalOnly => split_tet_with(file, b, corner, cells, stop, false, change),
         Join::NonConformal => split_tet_with(file, b, corner, cells, stop, true, change),
@@ -317,7 +317,7 @@ fn split_tet_with(
     stop: RowStop,
     non_conformal: bool,
     change: &mut Change,
-) -> Result<TetSplit, EngineError> {
+) -> Result<TetSplit, BlockError> {
     if non_conformal && cells.is_none() {
         return non_conformal_count(file, b, corner, stop, change);
     }
@@ -405,8 +405,7 @@ fn split_tet_with(
         let mut new_edges = Vec::new();
         let mut m0 = [0usize; 3];
         for (i, (q, n)) in [(p1, a), (p2, bb), (p3, c)].into_iter().enumerate() {
-            m0[i] =
-                crate::block_triangle::split_edge(file, q, p0, n, n0, &mut new_edges, change)?.0;
+            m0[i] = crate::triangle::split_edge(file, q, p0, n, n0, &mut new_edges, change)?.0;
         }
         file.edges.extend(new_edges);
         started = vec![None; 3];
@@ -544,14 +543,14 @@ fn split_tet_with(
                 if file.patches.iter().any(|p| p.name == *name) {
                     return Err(refused(format!("a patch is already named {name}")));
                 }
-                file.patches.push(crate::block::PatchFile {
+                file.patches.push(crate::PatchFile {
                     name: name.clone(),
-                    role: Some(mesh_io::handoff::PatchRole::Interface),
+                    role: Some(mesh_core::patch::PatchRole::Interface),
                     faces,
                 });
                 change.patches.push(name.clone());
             }
-            file.interfaces.push(crate::block::InterfaceFile {
+            file.interfaces.push(crate::InterfaceFile {
                 coarse: coarse.clone(),
                 fine: fine.clone(),
             });
@@ -598,67 +597,11 @@ fn split_tet_with(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::block::{PatchFile, TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, check};
-    use crate::block_edit::{Edit, apply};
-    use mesh_core::block::BLOCK_FACES;
-
-    /// A tetrahedron P0 = origin, P1 = x, P2 = y, P3 = z as one hex block;
-    /// the flat vertices and v6 are pushed 0.04 outward in their faces.
-    pub(crate) fn tet() -> TopologyFile {
-        let s = 0.04 / 2f64.sqrt();
-        let t = 0.04 / 3f64.sqrt();
-        let vertices = vec![
-            [0.0, 0.0, 0.0],                               // 0 P0
-            [1.0, 0.0, 0.0],                               // 1 P1
-            [0.5 + s, 0.5 + s, 0.0],                       // 2 m12
-            [0.0, 1.0, 0.0],                               // 3 P2
-            [0.0, 0.0, 1.0],                               // 4 P3
-            [0.5 + s, 0.0, 0.5 + s],                       // 5 m13
-            [1.0 / 3.0 + t, 1.0 / 3.0 + t, 1.0 / 3.0 + t], // 6 F0
-            [0.0, 0.5 + s, 0.5 + s],                       // 7 m23
-        ];
-        let block = BlockFile {
-            vertices: [0, 1, 2, 3, 4, 5, 6, 7],
-            cells: [4, 5, 6],
-            domain: "fluid".into(),
-        };
-        let faces: Vec<[usize; 4]> = (0..6).map(|f| face_vertices(&block.vertices, f)).collect();
-        TopologyFile {
-            revolutions: Vec::new(),
-            format: TOPOLOGY_FORMAT.into(),
-            format_version: TOPOLOGY_FORMAT_VERSION.into(),
-            vertices,
-            edges: Vec::new(),
-            blocks: vec![block],
-            patches: vec![
-                PatchFile {
-                    name: "wall".into(),
-                    role: None,
-                    faces: (0..6)
-                        .filter(|&g| BLOCK_FACES[g].1 == 0)
-                        .map(|g| faces[g])
-                        .collect(),
-                },
-                PatchFile {
-                    name: "outlet".into(),
-                    role: None,
-                    faces: (0..6)
-                        .filter(|&g| BLOCK_FACES[g].1 == 1)
-                        .map(|g| faces[g])
-                        .collect(),
-                },
-            ],
-            surfaces: Vec::new(),
-            junctions: Vec::new(),
-            interfaces: Vec::new(),
-            reference: None,
-            meshes: Vec::new(),
-            exact: Vec::new(),
-            proposal: None,
-        }
-    }
+    use crate::check;
+    use crate::edit::{Edit, apply};
+    use crate::fixtures::{tet, tet_on_slab};
 
     fn volume(file: &TopologyFile) -> f64 {
         let g = algo::build(&file.topology().unwrap()).unwrap();
@@ -685,7 +628,7 @@ pub(crate) mod tests {
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].corner, 0);
         }
-        let cube = crate::block_triangle::tests::two_layers();
+        let cube = crate::fixtures::two_layers();
         assert!(tet_blocks(&cube, FLAT_TET_CORNER).unwrap().is_empty());
     }
 
@@ -813,33 +756,6 @@ pub(crate) mod tests {
         assert!(after.min_scaled_jacobian > 0.4, "{after:?}");
     }
 
-    /// The tet with a slab under its triangle P0 P1 m12 P2 (z = 0), the
-    /// slab a prism along z.
-    pub(crate) fn tet_on_slab() -> TopologyFile {
-        let mut f = tet();
-        let base = f.vertices.len();
-        for i in [0, 1, 2, 3] {
-            let p = f.vertices[i];
-            f.vertices.push([p[0], p[1], -0.5]);
-        }
-        f.blocks.push(BlockFile {
-            vertices: [base, base + 1, base + 2, base + 3, 0, 1, 2, 3],
-            cells: [4, 5, 6],
-            domain: "fluid".into(),
-        });
-        let k0 = face_key([0, 1, 2, 3]);
-        for p in &mut f.patches {
-            p.faces.retain(|x| face_key(*x) != k0);
-        }
-        let slab: Vec<[usize; 4]> = (0..6)
-            .map(|g| face_vertices(&f.blocks[1].vertices, g))
-            .filter(|x| face_key(*x) != k0)
-            .collect();
-        f.patches[1].faces.extend(slab);
-        check(&f).unwrap();
-        f
-    }
-
     /// Invariant (BS-20, card 2026-11-27 "Conformal, prism columns"): a
     /// block on a triangle at P0 is split into three with the tet (a
     /// triangle split along its edge away from the tet, the new row's n0
@@ -881,92 +797,6 @@ pub(crate) mod tests {
             assert_eq!(after.folded_corners, 0, "{after:?}");
             assert!(after.min_scaled_jacobian > 0.4, "{after:?}");
         }
-    }
-
-    /// The tet on a box whose bottom is a real quadrilateral (no flat
-    /// corner), so the box cannot take a prism column.
-    pub(crate) fn tet_on_box() -> TopologyFile {
-        let mut f = tet_on_slab();
-        let base = f.vertices.len() - 4;
-        for (i, p) in [[-0.2, -0.2], [1.2, -0.2], [1.2, 1.2], [-0.2, 1.2]]
-            .iter()
-            .enumerate()
-        {
-            f.vertices[base + i] = [p[0], p[1], -0.5];
-        }
-        check(&f).unwrap();
-        f
-    }
-
-    /// Invariant (BS-16, card A of step 3 "Automatic fallback"): when the
-    /// neighbour on a triangle cannot take a prism column, the automatic
-    /// join leaves it whole and makes the shared face a non-conformal
-    /// interface; `conformal_only` refuses. The joined hand-off mesh closes
-    /// every cell, has no inverted face, conserves the volume and the
-    /// interface area, and only the cells at the interface are polyhedra.
-    #[test]
-    fn a_box_neighbour_joins_non_conformally() {
-        let f = tet_on_box();
-        let mut refused_copy = f.clone();
-        assert!(
-            split_tet(
-                &mut refused_copy,
-                0,
-                None,
-                None,
-                RowStop::Sheet,
-                Join::ConformalOnly,
-                &mut Change::default()
-            )
-            .is_err()
-        );
-        let mut g = f.clone();
-        let split = split_tet(
-            &mut g,
-            0,
-            None,
-            None,
-            RowStop::Sheet,
-            Join::Auto,
-            &mut Change::default(),
-        )
-        .unwrap();
-        assert_eq!(split.join, "non_conformal");
-        assert!(split.fallback.is_some());
-        assert_eq!(split.interfaces.len(), 1);
-        // cards C and E: the coarsest n0 from ceil(max(4, 5, 6) / 2) whose
-        // tet cells reach a scaled Jacobian of 0.4
-        assert_eq!(split.cells, 4);
-        assert_eq!(g.blocks.len(), 5);
-        assert_eq!(g.blocks[1].cells, [4, 5, 6], "the box stays as it was");
-        check(&g).unwrap();
-        let (grid, _) = crate::block::grid(&g, &crate::block::VolumeAlgorithm::Tfi).unwrap();
-        let (report, handoff, _) = crate::block::validate(&g, &grid).unwrap();
-        let joins = report["interfaces"].as_array().unwrap();
-        assert_eq!(joins.len(), 1);
-        let j = &joins[0];
-        assert_eq!(j["coarse_faces"].as_u64(), Some(4 * 5));
-        // snapping moves points by at most 2 % of a local edge, so a cell
-        // face's overlay pieces differ from it by about that much
-        assert!(j["max_area_error"].as_f64().unwrap() < 0.02, "{j}");
-        assert!(j["max_gap"].as_f64().unwrap() < 1e-12, "{j}");
-        let summary = handoff.summary();
-        assert_eq!(summary.inverted_faces, 0);
-        let hex_volume: f64 = grid.volumes().iter().sum();
-        let poly_volume: f64 = handoff.cell_volumes().iter().map(|x| x.0).sum();
-        assert!(
-            (poly_volume / hex_volume - 1.0).abs() < 1e-9,
-            "{poly_volume} {hex_volume}"
-        );
-        let poly = report["polyhedra"].as_u64().unwrap() as usize;
-        // the box's top layer and the tet cells on the triangle, at most
-        assert!(poly > 0 && poly <= 4 * 5 + 3 * 5 * 6 + 3 * 3 * 3, "{poly}");
-        assert!(
-            handoff
-                .patches
-                .iter()
-                .all(|p| !p.name.starts_with("interface"))
-        );
     }
 
     /// The new row runs on through a block that shares only an edge at P0

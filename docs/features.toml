@@ -578,7 +578,7 @@ tests = [
   "crates/mesh-engine/src/block.rs::stl_walls_grid_like_their_cylinder",
   "crates/mesh-cli/tests/kofl.rs::block_stl_walls_mesh_from_the_command_line",
   "crates/mesh-algorithms/src/block/tests.rs::misplaced_surfaces_are_refused",
-  "crates/mesh-engine/src/block_edit.rs::surfaces_are_set_moved_and_removed",
+  "crates/mesh-blocking/src/edit.rs::surfaces_are_set_moved_and_removed",
 ]
 commands = ["cargo test --release -p mesh-engine --lib -- stl_walls --nocapture"]
 gaps = "Creases inside a patch, straight block edges on the STL and the deviation per surface came with part 3 (block-b2-features); STEP faces are not entities yet; block edges with an explicit curve (arc, spline) keep it on an STL; the elliptic smoother does not slide on STL walls; no engine-head fixture on STL yet (B3)"
@@ -688,7 +688,7 @@ tests = [
   "crates/mesh-algorithms/src/block/tests.rs::meridian_holds_keep_every_azimuth",
   "crates/mesh-algorithms/src/block/variational.rs::gradient_of_tied_rings_matches_differences",
   "crates/mesh-engine/src/block.rs::revolutions_hold_the_grid_on_meridian_planes",
-  "crates/mesh-engine/src/block_edit.rs::revolutions_follow_block_edits",
+  "crates/mesh-blocking/src/edit.rs::revolutions_follow_block_edits",
   "crates/mesh-algorithms/src/block/attach.rs::a_narrow_wedge_of_exact_faces_is_no_seam",
   "crates/mesh-step/src/trimmed.rs::a_face_set_finds_the_nearest_face_it_skips_to",
   "crates/mesh-step/src/trimmed.rs::slabs_classify_every_point_as_the_plain_scan_does",
@@ -705,18 +705,33 @@ requirements = ["BS-04", "BS-05"]
 grade = "partial"
 how = "block.list reads a topology with vertices, blocks, edges, patches, surfaces and chains; block.set_count sets the count of the whole chain of opposite edges through one edge; block.set_distribution and block.set_edge_curve set one edge, given from either end and stored in the file's edge direction; block.move_vertex moves a vertex to a point or by an offset; block.set_patch renames a patch and sets its role; block.add_vertex, block.remove_vertex (unused only), block.add_block (open faces into a named patch, faces it closes leave their patches) and block.remove_block (opened faces into a named patch); block.split_block splits a block after a cell index and every block of its chain with it, new vertices on the TFI nodes and the halves' curves and laws fitted to the grid by arc length (pipe and channel splits keep every node to 3e-14, the NACA 2412 wall to 1.5e-8 chords). Each edit writes a new file that passed the check, or is refused with BLOCK001 and writes nothing; geometric edits remove the template's analytic reference; the chain replays from the journal"
 tests = [
-  "crates/mesh-engine/src/block_edit.rs::a_count_follows_its_chain",
-  "crates/mesh-engine/src/block_edit.rs::a_law_is_stored_in_the_edge_direction",
-  "crates/mesh-engine/src/block_edit.rs::moves_are_checked_and_drop_the_reference",
-  "crates/mesh-engine/src/block_edit.rs::patches_are_renamed_and_given_roles",
-  "crates/mesh-engine/src/block_edit.rs::a_split_follows_its_chain_and_keeps_the_grid",
-  "crates/mesh-engine/src/block_edit.rs::a_split_keeps_the_clustering",
-  "crates/mesh-engine/src/block_edit.rs::curved_walls_survive_a_split",
-  "crates/mesh-engine/src/block_edit.rs::blocks_are_added_and_removed",
+  "crates/mesh-blocking/src/edit.rs::a_count_follows_its_chain",
+  "crates/mesh-blocking/src/edit.rs::a_law_is_stored_in_the_edge_direction",
+  "crates/mesh-blocking/src/edit.rs::moves_are_checked_and_drop_the_reference",
+  "crates/mesh-blocking/src/edit.rs::patches_are_renamed_and_given_roles",
+  "crates/mesh-blocking/src/edit.rs::a_split_follows_its_chain_and_keeps_the_grid",
+  "crates/mesh-blocking/src/edit.rs::a_split_keeps_the_clustering",
+  "crates/mesh-blocking/src/edit.rs::curved_walls_survive_a_split",
+  "crates/mesh-blocking/src/edit.rs::blocks_are_added_and_removed",
   "crates/mesh-cli/tests/kofl.rs::block_edit_tools_chain_and_replay",
 ]
 commands = ["cargo m1 --require-gmsh --require-foehn"]
 gaps = "After a split, interior nodes follow the TFI of the new blocks, not of the whole (NACA 2412: up to 2.2e-3 chords; elbow: projected wall face interiors slide along the torus by 4.8e-5 at radius 0.5); a split whose chain reaches a block twice in different ways is refused; no tools for projection surfaces, merging blocks or collapsed blocks; a refused edit lists every follow-on issue of the check, not only the first cause"
+[[feature]]
+id = "block-shared-crate"
+title = "Block topology file, check, templates and edits in the shared crate `mesh-blocking`, for MurmelCraft's blocking editor (SW-21)"
+requirements = ["SW-21"]
+grade = "partial"
+how = "The file koflcraft.block-topology, block.check, the templates and the edits with their triangle, tet and prism splits were moved as they were from mesh-engine into the crate mesh-blocking; mesh-engine passes them on under their old names, so mesh-tools, kofl and the MCP server are unchanged. Every test of main is still there by name (555 before and after, 29 moved with the code). The kofl of main and the kofl of the branch gave byte-identical answers and files on 25 block calls: six templates, edits, triangle splits, the layout optimisation, four refusals and six mesh runs, 58 files (by hand, 2026-12-14). cargo xtask layering lists every crate mesh-blocking reaches (mesh-core, mesh-algorithms, mesh-geometry, mesh-step, serde, serde_json, step-io) and fails when one joins; a test keeps toml, sha2, cap-std, mesh-io and mesh-engine out whatever the list says"
+tests = [
+  "crates/mesh-blocking/src/file.rs::topology_file_round_trips",
+  "crates/mesh-blocking/src/edit.rs::blocks_are_added_and_removed",
+  "crates/xtask/src/main.rs::the_workspace_is_layered",
+  "crates/xtask/src/main.rs::a_shared_crate_stays_free_of_the_engines_pins",
+]
+commands = ["python3 tools/checks/shared_blocking_crate.py"]
+gaps = "MurmelCraft does not build on the crate yet (stage M1 of its blocking editor). The facets of STL surfaces and the faces of STEP surfaces are read by mesh-engine (block::load_meshes), so a program that uses the crate alone fills TopologyFile::meshes itself or checks topologies without such surfaces; the grid of a topology with its smoothers, the deviation reports and the export stay in mesh-engine. The file is still 1.0: corner ties, edge ways and block names (1.1) are the next stage"
+
 [[feature]]
 id = "block-mb1f-wall-sliding"
 title = "Block-structured variant MB1f: wall nodes slide along curved walls during elliptic smoothing (section contours, cylinder and torus surfaces)"
@@ -753,13 +768,13 @@ requirements = ["BS-03", "BS-05", "BS-13"]
 grade = "partial"
 how = "block.split_triangle splits a block with a corner of at least 120° into three blocks around a centre of valence 3 (side i-j gets n_i + n_j cells); the new count enters as a row that runs through the neighbouring blocks to the boundary (sheet insertion), new vertices on the edges' own curves and laws, halves fitted to the old grid, patches kept. block.optimize_layout runs the MB1g layout optimiser on any extruded topology and, by default, the trigger: every corner of 150° or more in the layout before optimisation is tried (split, then optimised with the growth held at the larger of 2 and the start growth) and kept only when its blocks' worst angle drops by 2° or more while the grid's worst angle, cells over 70°, folds and growth get no worse; kept and skipped corners are reported with the reason. The multi_element_airfoil template runs the trigger too. block::tri_center builds a prism as three hexahedra and a tetrahedron as four (edge midpoints, face centroids, body centroid; shared points made once, either orientation), with templates triangle and tetrahedron. A 171° triangle beside a quadrilateral: 61.9° after plain optimisation, 26.2° with the kept split, growth 2.0, 0.2 s; the nine MB1g airfoil cases have no 150° corner and stay unchanged (research/block-triangle-split.md). 3D (step 1 of the 3D insertion plan): the split works on any topology and any block frame; with `along` (or the flattest edge at the vertex) the flat block edge picks the prism's axis, every block stacked along it (its column) becomes three, and the new count is a sheet that runs from the column through the neighbouring blocks to the boundary; flat_edges finds prism-shaped blocks (an edge flatter than 150° at both ends)"
 tests = [
-  "crates/mesh-engine/src/block_triangle.rs::a_triangle_becomes_three_blocks_and_a_row",
-  "crates/mesh-engine/src/block_triangle.rs::the_trigger_keeps_a_split_that_helps",
-  "crates/mesh-engine/src/block_triangle.rs::the_trigger_leaves_a_layout_without_triangles_alone",
-  "crates/mesh-engine/src/block_triangle.rs::the_growth_hold_keeps_the_size_ratio",
-  "crates/mesh-engine/src/block_triangle.rs::a_split_is_refused_off_a_triangle",
-  "crates/mesh-engine/src/block_triangle.rs::a_triangle_runs_through_its_column",
-  "crates/mesh-engine/src/block_triangle.rs::the_split_works_in_any_frame",
+  "crates/mesh-blocking/src/triangle.rs::a_triangle_becomes_three_blocks_and_a_row",
+  "crates/mesh-blocking/src/triangle.rs::the_trigger_keeps_a_split_that_helps",
+  "crates/mesh-blocking/src/triangle.rs::the_trigger_leaves_a_layout_without_triangles_alone",
+  "crates/mesh-blocking/src/triangle.rs::the_growth_hold_keeps_the_size_ratio",
+  "crates/mesh-blocking/src/triangle.rs::a_split_is_refused_off_a_triangle",
+  "crates/mesh-blocking/src/triangle.rs::a_triangle_runs_through_its_column",
+  "crates/mesh-blocking/src/triangle.rs::the_split_works_in_any_frame",
   "crates/mesh-algorithms/src/block/tri_center.rs::a_tetrahedron_becomes_four_hexahedra",
   "crates/mesh-algorithms/src/block/tri_center.rs::two_tetrahedra_share_their_face",
   "crates/mesh-algorithms/src/block/tri_center.rs::a_triangle_becomes_a_prism_of_three_hexahedra",
@@ -775,9 +790,9 @@ requirements = ["BS-20", "BS-13"]
 grade = "partial"
 how = "block.optimize_layout on a topology that is not extruded along z (or has T-junctions) runs the 3D trigger instead of the 2D layout optimiser: candidates are the flat block edges (150 degrees or more at both ends), each is split with the T-junction stop and with the sheet, the TFI grid is measured in 3D (finite-volume non-orthogonality and growth across every inner hex face, scaled Jacobian of every corner, per block and whole), and a trial is kept when its blocks' worst angle drops by 2 degrees or more, their worst scaled Jacobian reaches 0.4 and is no worse, and the grid's worst angle, cells over 70 degrees, folds, growth and cell count (at most +10 %) stay in bounds; the better row end wins (gain, then fewer cells). The wedge turned off the z plane: 48.4 to 30.0 degrees, scaled Jacobian 0.16 to 0.52, T-junction end kept (126 cells against 150); with the default cap the same split is left because it adds 54 of 72 cells, and the report says so for both row ends (research/block-triangle-split.md)"
 tests = [
-  "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_keeps_a_prism_split_that_helps",
-  "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_respects_the_cell_cap",
-  "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_keeps_a_tet_split_that_helps",
+  "crates/mesh-engine/src/block.rs::the_3d_trigger_keeps_a_prism_split_that_helps",
+  "crates/mesh-blocking/src/insert.rs::the_3d_trigger_respects_the_cell_cap",
+  "crates/mesh-blocking/src/insert.rs::the_3d_trigger_keeps_a_tet_split_that_helps",
   "crates/mesh-algorithms/src/block/tests.rs::channel_measures_orthogonal_in_3d",
 ]
 commands = ["kofl call block.optimize_layout"]
@@ -790,12 +805,12 @@ requirements = ["BS-20", "BS-21", "BS-05"]
 grade = "partial"
 how = "block.split_tet finds the frame where three faces at a corner P0 are triangles with one flat corner each (150 degrees or more for the detection, 120 by hand, and nearly flat at v6) and splits the block into the four hexahedra of the tetrahedron: corner counts n1, n2, n3 are the block's counts, the face P1P2P3 keeps its grid, n0 (the mean of the counts when absent) is added to the three edges at P0, each triangle's centre sits at the mean of its three edge points (convex quads), the tet's centre at the mean of the face centres. Conformal (maintainer card 2026-11-27 \"Conformal, prism columns\"): a block on one of the three triangles is split into three with it, a triangle split along its edge away from the tet with every block stacked on it, all columns and the tet share one new row (block_triangle::split_prisms), which runs on through blocks on the edges at P0 as a sheet or stops there with T-junctions and the count solve. The 3D trigger of block.optimize_layout tries tet-shaped blocks too. Tet fixture: scaled Jacobian 0.04 to 0.49, worst angle 81.6 to 50.8 degrees, 33 cells over 70 degrees to none, 240 to 880 cells (tet on a slab); no folds (research/block-triangle-split.md)"
 tests = [
-  "crates/mesh-engine/src/block_tet.rs::a_tet_shaped_block_is_found",
-  "crates/mesh-engine/src/block_tet.rs::a_tet_becomes_four_hexahedra",
-  "crates/mesh-engine/src/block_tet.rs::a_neighbour_on_the_fourth_face_stays_conformal",
-  "crates/mesh-engine/src/block_tet.rs::a_neighbour_on_a_triangle_becomes_a_prism_column",
-  "crates/mesh-engine/src/block_tet.rs::the_row_runs_on_through_a_block_on_an_edge_at_p0",
-  "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_keeps_a_tet_split_that_helps",
+  "crates/mesh-blocking/src/tet.rs::a_tet_shaped_block_is_found",
+  "crates/mesh-blocking/src/tet.rs::a_tet_becomes_four_hexahedra",
+  "crates/mesh-blocking/src/tet.rs::a_neighbour_on_the_fourth_face_stays_conformal",
+  "crates/mesh-blocking/src/tet.rs::a_neighbour_on_a_triangle_becomes_a_prism_column",
+  "crates/mesh-blocking/src/tet.rs::the_row_runs_on_through_a_block_on_an_edge_at_p0",
+  "crates/mesh-blocking/src/insert.rs::the_3d_trigger_keeps_a_tet_split_that_helps",
 ]
 commands = ["kofl call block.split_tet", "kofl call block.optimize_layout"]
 gaps = "A block on a triangle must be prism-shaped along its edge away from the tet (its far corner 120 degrees or more); two columns that meet, or a row that would enter a block from both ends, are refused; the face and tet centres are straight averages (not projected onto a curved face); the cell cap of the trigger blocks the split on small fixtures; the split falls back to a non-conformal interface where a neighbour is not prism-shaped (block-non-conformal-join); not run on a swept or chamfered-corner fixture yet; not in the acceptance runner yet"
@@ -814,8 +829,8 @@ tests = [
   "crates/mesh-algorithms/src/block/overlay.rs::cells_with_edge_points_close_on_their_faces",
   "crates/mesh-algorithms/src/block/overlay.rs::snap_removes_near_coincident_slivers",
   "crates/mesh-algorithms/src/block/overlay.rs::different_regions_are_refused",
-  "crates/mesh-engine/src/block_tet.rs::a_box_neighbour_joins_non_conformally",
-  "crates/mesh-engine/src/block_insert.rs::the_3d_trigger_falls_back_to_a_non_conformal_tet_split",
+  "crates/mesh-engine/src/block.rs::a_box_neighbour_joins_non_conformally",
+  "crates/mesh-blocking/src/insert.rs::the_3d_trigger_falls_back_to_a_non_conformal_tet_split",
 ]
 commands = ["kofl call block.split_tet", "kofl call block.optimize_layout", "kofl mesh"]
 gaps = "Tet split only (the prism split is still conformal); the trigger's quality measure does not see the interface faces; coarse side must be one whole block face; only flat interface faces tested (curved faces carry a gap between the two sides, reported as max_gap); not in the acceptance runner yet"
@@ -833,7 +848,7 @@ tests = [
   "crates/mesh-algorithms/src/block/tests.rs::count_solve_makes_the_t_junction_add_up",
   "crates/mesh-algorithms/src/block/counts.rs::kernel_vectors_solve_the_sums",
   "crates/mesh-algorithms/src/block/counts.rs::lattice_fit_shares_out_the_mismatch",
-  "crates/mesh-engine/src/block_triangle.rs::a_t_junction_split_keeps_the_neighbours_whole",
+  "crates/mesh-engine/src/block.rs::a_t_junction_split_keeps_the_neighbours_whole",
 ]
 commands = ["kofl call block.split_triangle", "kofl call block.check", "kofl mesh"]
 gaps = "Strip covers only (no face split both ways, no vertex inside a coarse face); elliptic smoothing, the layout optimiser and the edits that add, remove or split blocks or set chain counts refuse T-junctions; the 2D trigger of extruded layouts does not try the T-junction split (the 3D trigger does); no tetrahedron insertion yet (part 3); not in the acceptance runner"

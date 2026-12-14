@@ -16,61 +16,9 @@ use std::io::{self, Write};
 use mesh_algorithms::duct::{FaceKey, KeyMap};
 use mesh_core::geometry::Vec3;
 use mesh_core::mesh::{FaceAdjacency, Mesh};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-/// The role of a boundary patch, mapped to a FoehnCraft boundary condition
-/// in `docs/foehncraft.md` (FC-04, GEO-06).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PatchRole {
-    Wall,
-    Inlet,
-    Outlet,
-    Symmetry,
-    Interface,
-    Unspecified,
-}
-
-impl PatchRole {
-    /// The role a patch name suggests: `inlet`, `outlet`, `wall`,
-    /// `symmetry` anywhere in the lower-case name, else unspecified.
-    pub fn from_name(name: &str) -> Self {
-        let n = name.to_ascii_lowercase();
-        if n.contains("inlet") {
-            Self::Inlet
-        } else if n.contains("outlet") {
-            Self::Outlet
-        } else if n.contains("wall") {
-            Self::Wall
-        } else if n.contains("symmetry") {
-            Self::Symmetry
-        } else if n.contains("interface") {
-            Self::Interface
-        } else {
-            Self::Unspecified
-        }
-    }
-
-    /// The FoehnCraft boundary-condition type a case would start from.
-    pub fn foehncraft_type(self) -> Option<&'static str> {
-        match self {
-            Self::Wall => Some("wall"),
-            Self::Inlet => Some("velocity-inlet"),
-            Self::Outlet => Some("static-pressure-outlet"),
-            Self::Symmetry => Some("symmetry"),
-            Self::Interface | Self::Unspecified => None,
-        }
-    }
-
-    /// The OpenFOAM patch type of the `boundary` file.
-    pub fn openfoam_type(self) -> &'static str {
-        match self {
-            Self::Wall => "wall",
-            Self::Symmetry => "symmetry",
-            _ => "patch",
-        }
-    }
-}
+pub use mesh_core::patch::PatchRole;
 
 /// A named boundary patch.
 #[derive(Clone, Debug, PartialEq, Serialize)]

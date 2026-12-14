@@ -9,6 +9,7 @@ mesh-core.workspace = true
 mesh-features = { workspace = true, features = ["step"] }
 mesh-geometry.workspace = true
 mesh-algorithms.workspace = true
+mesh-blocking.workspace = true
 mesh-quality.workspace = true
 mesh-io.workspace = true
 serde.workspace = true
@@ -17,3 +18,5 @@ sha2.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# the made-up topologies of the split tests that need the engine's grid
+mesh-blocking = { workspace = true, features = ["fixtures"] }
