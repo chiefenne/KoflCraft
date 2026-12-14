@@ -230,7 +230,64 @@ is not read yet. Until FoehnCraft has it, KoflCraft checks the pair itself
 (the same face set, node for node, under the rotation) and the full part by
 rotated copies is the mesh FoehnCraft reads.
 
-## 7. Sources also checked
+## 7. Built so far
+
+### Step 1a, part 1: blocks for swept ducts (engine)
+
+A pipe region of `regions.propose` gets the stations of the sweep fill
+(level sets of the flow potential with their wall loops, ring corners and
+the stations pinned to sharp wall edges across the flow). A section layout
+is carried along them and written as a block topology: one block per layout
+quadrilateral and segment, spline edges through the stations, the wall
+faces as one STL surface with the input's wall patches. The layouts are
+the two of the template catalogue: the O-grid for a round section and for
+a transition, one block for a section with four sharp corners, with the
+O-grid as its named alternative. The cross-field layout and its benchmark
+(BS-25) are the next part.
+
+A new segment starts at every station pinned to a sharp wall edge (a
+mitre), where the path starts or stops to bend, where the section starts
+or stops to change, and so that no piece turns more than about 30° (the
+rule of the elbow template) and no changing piece is longer than about one
+diameter.
+
+Each region passes the gate on a trial grid that is not written:
+`block.check`, the variational smoother without a fold, then the smallest
+scaled Jacobian. A region below 0.2 tries its next layout; when none
+passes it is listed as not blocked.
+
+| Scripted duct | Proposal | Bar | Trial grid: smallest scaled Jacobian, largest non-orthogonality |
+|---|---|---|---|
+| straight round pipe | 5 blocks, 1 segment | pipe template, same counts | 0.808, 8.2° (template 0.808, 8.2°) |
+| round pipe with a 90° bend (R/D 1.5) | 25 blocks: leg, three pieces of 30°, leg; breaks within 0.05 D of the bend's ends | elbow template, same counts | 0.806, 8.3° (template 0.807, 8.2°) |
+| reducer (cone between two pipes) | 15 blocks, breaks at both ends of the cone | none by hand | 0.808, 8.3° |
+| square to round | 20 blocks, ring corners on the square's corners, transition in two pieces | hand blocking of the benchmark set: 20 blocks | 0.707, 24.2° |
+| square duct with a mitre bend | 2 blocks, one per leg, break at the mitre plane; alternative O-grid 10 blocks | none by hand | 0.703, 24.3° (O-grid: 0.302, flagged) |
+| T-junction (square) | 3 arms blocked up to their cuts (66 % of the volume), junction not blocked | hand blocking: 29 blocks | arms 1.000, 0.2° |
+
+The numbers are for 16 cells around a section with uniform edges, built
+with the default variational grid. The T-junction and the cylinder in a
+duct of the benchmark set need the junction and body routes, which are not
+built; their proposals say so and are marked incomplete.
+
+Three findings on the way:
+
+- **Block corners belong on the smooth wall.** The grid slides on the
+  STL's facets curved by Phong tessellation, and `block.check` wants the
+  corners on that surface. A corner taken from a station's polygon, or
+  from the flat facets, is off it by the chord's sag: every wall point of
+  a proposal is projected onto the smooth surface.
+- **The path, not the stations, says where a bend starts.** The level sets
+  of the potential start to tilt about 0.7 diameters before a bend, so the
+  normals of the stations turn where the path is still straight. The turn
+  is taken from the centroids instead (chords over a quarter diameter to
+  each side, none across a mitre), and a bend starts where the rate
+  reaches half of the rate inside it.
+- **A tilted station is not a changed section.** Next to a mitre and
+  before a bend the stations cut the duct at an angle, which makes their
+  loops longer. The change of a section is measured across the path.
+
+## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
   and [SIGGRAPH 2026](https://kesen.realtimerendering.com/sig2026.html)

@@ -839,6 +839,30 @@ commands = ["kofl call block.split_triangle", "kofl call block.check", "kofl mes
 gaps = "Strip covers only (no face split both ways, no vertex inside a coarse face); elliptic smoothing, the layout optimiser and the edits that add, remove or split blocks or set chain counts refuse T-junctions; the 2D trigger of extruded layouts does not try the T-junction split (the 3D trigger does); no tetrahedron insertion yet (part 3); not in the acceptance runner"
 
 [[feature]]
+id = "block-rough-blocking-sweeps"
+title = "Automatic rough blocking, first step: a block topology proposed for swept ducts, with the gate (BS-22, BS-23, BS-30, BS-31)"
+requirements = ["BS-22", "BS-23", "BS-30", "BS-31"]
+grade = "partial"
+how = "The engine proposes a block topology for the pipe regions of a part (`mesh_engine::block_propose::propose`): the stations of the sweep fill, a section layout from the catalogue (O-grid for a round section, one block for four sharp corners) carried along them, spline edges through the stations, the wall faces on the STL's wall facets, patches named after the input's. On scripted ducts: a straight pipe is the five blocks of the pipe template and its trial grid has the template's quality at the same counts (scaled Jacobian 0.808, 8.2°); a pipe with a 90° bend breaks at both ends of the bend within 0.12 diameters and into three pieces of 30°, the 25 blocks of the elbow template, with its quality (0.806 against 0.807); a reducer breaks at both ends of its cone; the square to round transition has the 20 blocks of its hand blocking with the ring corners on the square's corners; a square duct with a mitre is one block per leg with the O-grid as named alternative, which one call selects and the gate flags (0.30); a T-junction's three arms are blocked up to their cuts and the junction is listed as not blocked with its reason, the proposal marked incomplete. Every region passes `block.check` and the variational smoother without a fold on a trial grid; the two levels of the gate (0.4, 0.2) are tested on their limits"
+tests = [
+  "crates/mesh-algorithms/src/block/propose.rs::straight_pipe_is_the_pipe_template",
+  "crates/mesh-algorithms/src/block/propose.rs::bend_breaks_where_it_starts_and_every_thirty_degrees",
+  "crates/mesh-algorithms/src/block/propose.rs::rectangular_duct_is_one_block_with_the_ogrid_as_alternative",
+  "crates/mesh-algorithms/src/block/propose.rs::open_layouts_are_refused",
+  "crates/mesh-algorithms/src/block/propose.rs::loop_parameter_holds_when_the_loop_starts_between_two_corners",
+  "crates/mesh-engine/src/block_propose.rs::gate_has_two_levels",
+  "crates/mesh-engine/src/block_propose.rs::port_files_and_bare_maps_become_patch_maps",
+  "crates/mesh-engine/tests/block_propose.rs::pipe_is_proposed_as_the_pipe_template",
+  "crates/mesh-engine/tests/block_propose.rs::reducer_breaks_at_the_cone",
+  "crates/mesh-engine/tests/block_propose.rs::square_to_round_has_the_blocks_of_the_hand_blocking",
+  "crates/mesh-engine/tests/block_propose.rs::bent_pipe_breaks_at_the_bend_and_every_thirty_degrees",
+  "crates/mesh-engine/tests/block_propose.rs::mitred_square_elbow_is_one_block_per_leg_with_an_alternative",
+  "crates/mesh-engine/tests/block_propose.rs::tee_blocks_its_arms_and_says_what_is_left",
+]
+commands = []
+gaps = "Engine only: no tool, no command, no picture and no confirm step yet (`block.propose`, `kofl mesh --mesher block --plan`, `--confirm` are the next pull request), so nothing here is reachable from the CLI or MCP. Sweeps only: junctions, chambers, bodies in the flow, revolved and periodic parts and solids are listed as not blocked. The section layouts are the two of the template catalogue; the cross-field layout and its benchmark against the catalogue and a medial axis layout (BS-25, ALG-16) are not built. Needs an inlet and an outlet (no closed loop such as a coil yet); STL input only. The trial grid of the gate is coarse (16 cells around) with uniform edges; the block operations (BS-27) and the geometry ties to feature lines (BS-29) are not built"
+
+[[feature]]
 id = "regions-field-proposal"
 title = "Field-guided region proposal for block-dominant meshing (regions.propose)"
 requirements = ["BS-18", "BS-17"]

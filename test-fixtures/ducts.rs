@@ -346,6 +346,76 @@ pub fn revolved(profile: &[(f64, f64)], sides: usize) -> Duct {
     d
 }
 
+/// A round tube through rings: each ring is its centre and two unit
+/// vectors that span its plane, `n1` x `n2` along the tube; `sides`
+/// segments around. The cap at the first ring is the inlet, the cap at the
+/// last the outlet.
+pub fn tube(rings: &[(Vec3, Vec3, Vec3)], radius: f64, sides: usize) -> Duct {
+    let mut d = Duct::default();
+    for &(c, n1, n2) in rings {
+        for i in 0..sides {
+            let a = std::f64::consts::TAU * i as f64 / sides as f64;
+            d.vertices
+                .push(c + n1 * (radius * a.cos()) + n2 * (radius * a.sin()));
+        }
+    }
+    let at = |j: usize, i: usize| j * sides + i % sides;
+    for j in 0..rings.len() - 1 {
+        for i in 0..sides {
+            let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+            d.triangles.extend([[a, b, c], [a, c, e]]);
+            d.roles.extend([0, 0]);
+        }
+    }
+    let last = rings.len() - 1;
+    for (j, role) in [(0, 1), (last, 2)] {
+        let centre = d.vertices.len();
+        d.vertices.push(rings[j].0);
+        for i in 0..sides {
+            let (a, b) = (at(j, i), at(j, i + 1));
+            d.triangles.push(if j == 0 {
+                [centre, b, a]
+            } else {
+                [centre, a, b]
+            });
+            d.roles.push(role);
+        }
+    }
+    d
+}
+
+/// A round pipe with a 90° bend: diameter 1, a leg of length 2 along x, a
+/// bend of centreline radius 1.5 in the xy plane and a leg of length 2
+/// along y; rings every 0.1 on the legs and every 3° in the bend, 48
+/// sides.
+pub fn bent_pipe() -> Duct {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut rings = Vec::new();
+    for j in 0..20 {
+        rings.push((
+            Vec3::new(j as f64 * 0.1, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            z,
+        ));
+    }
+    for j in 0..30 {
+        let phi = (3.0 * j as f64).to_radians();
+        rings.push((
+            Vec3::new(2.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
+            Vec3::new(-phi.sin(), phi.cos(), 0.0),
+            z,
+        ));
+    }
+    for j in 0..=20 {
+        rings.push((
+            Vec3::new(3.5, 1.5 + j as f64 * 0.1, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            z,
+        ));
+    }
+    tube(&rings, 0.5, 48)
+}
+
 /// A round concentric reducer: radius 0.5 over x = 0..3, a cone to radius
 /// 0.3 over x = 3..4, radius 0.3 over x = 4..7; rings every 0.1, 48 sides.
 pub fn reducer() -> Duct {

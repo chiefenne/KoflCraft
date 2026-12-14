@@ -1,0 +1,883 @@
+//! Automatic rough blocking (B4; BS-22, BS-23, BS-30, BS-31): a block
+//! topology proposed for a part, by "skeleton, sections, sweep"
+//! (`research/automatic-rough-blocking.md`).
+//!
+//! The regions and their fields are those of `regions.propose`. A sweep
+//! region gets the stations the sweep fill uses
+//! ([`mesh_algorithms::fields::sweep::skeleton`]) and a section layout
+//! carried along them ([`mesh_algorithms::block::propose`]): blocks with
+//! spline edges through the stations, the wall faces tied to the STL's wall
+//! facets, so the grid slides on the wall like one of a hand-written
+//! topology. Each region passes the gate on a trial grid that is not
+//! written: `block.check`, the variational smoother without a fold, and
+//! the smallest scaled Jacobian (0.4 good, 0.2 to 0.4 kept and flagged,
+//! below 0.2 the next layout or route).
+//!
+//! This first step blocks sweeps. Junctions, chambers and bodies in the
+//! flow are listed as not blocked, each with its reason (AG-08); their
+//! routes (templates, split pieces, polyhedra) are the next steps.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use mesh_algorithms::block::propose::{
+    self as carry, CarryOptions, FINISH, START, SectionLayout, Stations, SweptBlocks, WALL,
+};
+use mesh_algorithms::block::{attach, quality3d};
+use mesh_algorithms::fields::Role;
+use mesh_algorithms::fields::regions::{self, Kind};
+use mesh_algorithms::fields::sweep::{self, End, Skeleton, SweepOptions};
+use mesh_algorithms::remesh::ClosestSet;
+use mesh_algorithms::sizing::surface::Primitive;
+use mesh_core::geometry::Vec3;
+use mesh_io::handoff::PatchRole;
+use serde_json::{Value, json};
+
+use crate::block::{self, PatchFile, Reference, SurfaceFile, SurfaceShape, TopologyFile};
+use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
+use crate::regions::{Analysis, RegionOptions, analyse};
+use crate::{EngineError, ErrorCode};
+
+pub const PROPOSAL_FORMAT: &str = "koflcraft.block-proposal";
+pub const PROPOSAL_FORMAT_VERSION: &str = "1.0";
+pub const PROPOSAL_ALGORITHM: &str = "skeleton_sections_sweep_v1";
+/// The name of the proposal as the topology's `reference.template`.
+pub const PROPOSAL_REFERENCE: &str = "block.propose";
+
+/// The gate of BS-31 (maintainer card, 2026-12-14): the smallest scaled
+/// Jacobian of a region's trial grid.
+pub const GATE_GOOD: f64 = 0.4;
+pub const GATE_MINIMUM: f64 = 0.2;
+
+/// The surface of the topology that holds the wall facets.
+const WALL_SURFACE: &str = "wall";
+
+/// The settings of a proposal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposeOptions {
+    pub region: RegionOptions,
+    /// Cells around a section; the cell size along the wall and along the
+    /// sweep is the first section's perimeter over this.
+    pub cells_around: usize,
+    /// Height of the first cell at the wall; `None`: uniform edges (the
+    /// spacings are set on the proposal with `block.set_distribution`).
+    pub first_height: Option<f64>,
+    /// Largest growth from the wall cell to the core.
+    pub max_growth: f64,
+    /// The O-grid's core corners, as a share of the way from the centre.
+    pub core_fraction: f64,
+    /// Run the gate on a trial grid (default true). Off, every region is
+    /// kept unchecked.
+    pub gate: bool,
+    /// The names the topology gives the surface file and its patch map
+    /// (read relative to the topology file's folder).
+    pub surface_file: String,
+    pub patch_map_file: String,
+}
+
+impl Default for ProposeOptions {
+    fn default() -> Self {
+        let c = CarryOptions::default();
+        Self {
+            // as the sweep fill, whose stations these are
+            region: RegionOptions {
+                second_pass: false,
+                ..RegionOptions::default()
+            },
+            cells_around: c.cells_around,
+            first_height: None,
+            max_growth: c.max_growth,
+            core_fraction: c.core_fraction,
+            gate: true,
+            surface_file: "surface.stl".into(),
+            patch_map_file: "patches.json".into(),
+        }
+    }
+}
+
+/// A proposal.
+pub struct Proposed {
+    /// The report `koflcraft.block-proposal`.
+    pub report: Value,
+    /// The topology of every blocked region, its wall facets read; `None`
+    /// when no region could be blocked.
+    pub topology: Option<TopologyFile>,
+    /// The patches of the input as a `koflcraft.patch-map`, the file the
+    /// topology's wall surface names.
+    pub patch_map: PatchMap,
+}
+
+fn bad(code: ErrorCode, m: impl std::fmt::Display) -> EngineError {
+    EngineError::new(code, m)
+}
+
+fn r6(x: f64) -> f64 {
+    (x * 1e6).round() / 1e6
+}
+
+fn share(a: f64, b: f64) -> f64 {
+    if b > 0.0 {
+        ((a / b) * 1e4).round() / 1e4
+    } else {
+        0.0
+    }
+}
+
+/// The patch map of the input as a `koflcraft.patch-map`: a map is taken as
+/// it is, a port file (`default_patch`, `ports`) or a map without its
+/// header is written out with the STL's digest.
+pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, EngineError> {
+    let invalid = |m: String| bad(ErrorCode::InvalidPatchMap, m);
+    let role = |v: &Value| -> PatchRole {
+        serde_json::from_value(v.clone()).unwrap_or(PatchRole::Unspecified)
+    };
+    let name = |v: &Value, what: &str| -> Result<String, EngineError> {
+        v.as_str()
+            .map(str::to_string)
+            .ok_or_else(|| invalid(format!("{what} has no name")))
+    };
+    let (patches, facet_patch): (Vec<PatchDef>, Vec<usize>) =
+        if let (Some(ps), Some(fp)) = (map["patches"].as_array(), map["facet_patch"].as_array()) {
+            let patches = ps
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    Ok(PatchDef {
+                        name: name(&p["name"], &format!("patch {i}"))?,
+                        role: role(&p["role"]),
+                        source_name: p["source_name"].as_str().map(str::to_string),
+                    })
+                })
+                .collect::<Result<Vec<_>, EngineError>>()?;
+            let facet_patch = fp
+                .iter()
+                .enumerate()
+                .map(|(f, p)| {
+                    p.as_u64()
+                        .map(|p| p as usize)
+                        .filter(|&p| p < patches.len())
+                        .ok_or_else(|| invalid(format!("facet {f} has no valid patch")))
+                })
+                .collect::<Result<Vec<_>, EngineError>>()?;
+            (patches, facet_patch)
+        } else if let Some(ports) = map["ports"].as_array() {
+            let mut patches = vec![PatchDef {
+                name: name(&map["default_patch"]["name"], "the default patch")?,
+                role: role(&map["default_patch"]["role"]),
+                source_name: None,
+            }];
+            let mut facet_patch = vec![0; facets];
+            for (i, p) in ports.iter().enumerate() {
+                let range = (
+                    p["facet_range"][0].as_u64().map(|a| a as usize),
+                    p["facet_range"][1].as_u64().map(|b| b as usize),
+                );
+                let (Some(a), Some(b)) = range else {
+                    return Err(invalid(format!("port {i} has no valid facet_range")));
+                };
+                if a >= b || b > facets {
+                    return Err(invalid(format!("port {i} has no valid facet_range")));
+                }
+                patches.push(PatchDef {
+                    name: name(&p["name"], &format!("port {i}"))?,
+                    role: role(&p["role"]),
+                    source_name: None,
+                });
+                facet_patch[a..b].fill(patches.len() - 1);
+            }
+            (patches, facet_patch)
+        } else {
+            return Err(invalid(
+                "expected a patch map (patches, facet_patch) or a port file (ports)".into(),
+            ));
+        };
+    if facet_patch.len() != facets {
+        return Err(invalid(format!(
+            "the patch map has {} facets, the STL {facets}",
+            facet_patch.len()
+        )));
+    }
+    Ok(PatchMap {
+        format: PATCH_MAP_FORMAT.into(),
+        format_version: PATCH_MAP_FORMAT_VERSION.into(),
+        source_sha256: sha256.into(),
+        facet_count: facets,
+        patches,
+        facet_patch,
+    })
+}
+
+/// The facets of the input by patch, for naming the block faces.
+struct Patches<'a> {
+    map: &'a PatchMap,
+    /// Per patch of the map: the role its facets have in the fields and a
+    /// search set of them (`None` for a patch without facets).
+    sets: Vec<(Role, Option<ClosestSet>)>,
+    /// The wall facets, as the topology's wall surface reads them.
+    wall_vertices: Vec<Vec3>,
+    wall_triangles: Vec<[usize; 3]>,
+}
+
+impl<'a> Patches<'a> {
+    fn new(a: &Analysis, map: &'a PatchMap) -> Self {
+        let corners = |f: usize| {
+            a.surface.facets()[f]
+                .triangle
+                .vertices
+                .map(|v| a.surface.vertices()[v])
+        };
+        let mut items: Vec<Vec<Primitive>> = vec![Vec::new(); map.patches.len()];
+        let mut roles = vec![Role::Wall; map.patches.len()];
+        for (f, &p) in map.facet_patch.iter().enumerate() {
+            items[p].push(Primitive::Triangle(corners(f)));
+            roles[p] = a.roles[f];
+        }
+        let mut index = std::collections::HashMap::new();
+        let mut wall_vertices = Vec::new();
+        let mut wall_triangles = Vec::new();
+        for (f, facet) in a.surface.facets().iter().enumerate() {
+            if a.roles[f] != Role::Wall {
+                continue;
+            }
+            wall_triangles.push(facet.triangle.vertices.map(|v| {
+                *index.entry(v).or_insert_with(|| {
+                    wall_vertices.push(a.surface.vertices()[v]);
+                    wall_vertices.len() - 1
+                })
+            }));
+        }
+        Self {
+            map,
+            sets: roles
+                .into_iter()
+                .zip(items)
+                .map(|(r, i)| (r, (!i.is_empty()).then(|| ClosestSet::new(i))))
+                .collect(),
+            wall_vertices,
+            wall_triangles,
+        }
+    }
+
+    /// The patch of the map closest to `x` among those `keep` takes.
+    fn nearest(&self, x: Vec3, keep: impl Fn(Role) -> bool) -> Option<usize> {
+        let mut best: Option<(usize, f64)> = None;
+        for (p, (role, set)) in self.sets.iter().enumerate() {
+            if !keep(*role) {
+                continue;
+            }
+            if let Some((_, d)) = set.as_ref().and_then(|s| s.closest(x))
+                && best.is_none_or(|(_, b)| d < b)
+            {
+                best = Some((p, d));
+            }
+        }
+        best.map(|(p, _)| p)
+    }
+
+    /// The names of the patches whose facets are walls, in map order.
+    fn wall_names(&self) -> Vec<String> {
+        self.sets
+            .iter()
+            .zip(&self.map.patches)
+            .filter(|((r, s), _)| *r == Role::Wall && s.is_some())
+            .map(|(_, p)| p.name.clone())
+            .collect()
+    }
+}
+
+/// One sweep region carried with one layout, as a topology of its own.
+struct Carried {
+    file: TopologyFile,
+    swept: SweptBlocks,
+    /// The patch at the start and at the end.
+    end_patches: [String; 2],
+}
+
+fn centre(file: &TopologyFile, face: &[usize; 4]) -> Vec3 {
+    face.iter().fold(Vec3::ZERO, |s, &v| {
+        let p = file.vertices[v];
+        s + Vec3::new(p[0], p[1], p[2])
+    }) / 4.0
+}
+
+/// The topology of one carried region: its patches named after the
+/// input's, its wall faces on the wall surface.
+fn region_file(
+    region: usize,
+    sk: &Skeleton,
+    swept: SweptBlocks,
+    patches: &Patches,
+    opts: &ProposeOptions,
+) -> Result<Carried, EngineError> {
+    let mut file = TopologyFile::from_topology(&swept.topology, None);
+    let faces_of = |name: &str| -> Vec<[usize; 4]> {
+        swept
+            .topology
+            .patches
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.faces.clone())
+            .unwrap_or_default()
+    };
+    let mut out: Vec<PatchFile> = Vec::new();
+    let mut end_patches = [String::new(), String::new()];
+    let n = sk.rings.len();
+    for (e, (carried, ring)) in [(START, 0), (FINISH, n - 1)].into_iter().enumerate() {
+        let (name, role) = match sk.ends[e] {
+            End::Port => {
+                let p = patches
+                    .nearest(sk.rings[ring].centroid, |r| {
+                        matches!(r, Role::Inlet | Role::Outlet)
+                    })
+                    .ok_or_else(|| {
+                        bad(
+                            ErrorCode::InvalidPatchMap,
+                            "the map has no inlet or outlet facets",
+                        )
+                    })?;
+                let def = &patches.map.patches[p];
+                (def.name.clone(), def.role)
+            }
+            End::Cut => (
+                format!("cut_{region}_{}", if e == 0 { "start" } else { "end" }),
+                PatchRole::Interface,
+            ),
+        };
+        end_patches[e] = name.clone();
+        out.push(PatchFile {
+            name,
+            role: Some(role),
+            faces: faces_of(carried),
+        });
+    }
+    // the wall faces by the wall patch closest to each
+    let mut by_patch: BTreeMap<usize, Vec<[usize; 4]>> = BTreeMap::new();
+    for face in faces_of(WALL) {
+        let p = patches
+            .nearest(centre(&file, &face), |r| r == Role::Wall)
+            .ok_or_else(|| bad(ErrorCode::InvalidPatchMap, "the map has no wall facets"))?;
+        by_patch.entry(p).or_default().push(face);
+    }
+    for (p, faces) in by_patch {
+        let def = &patches.map.patches[p];
+        out.push(PatchFile {
+            name: def.name.clone(),
+            role: Some(def.role),
+            faces,
+        });
+    }
+    file.patches = out;
+    file.surfaces = vec![SurfaceFile {
+        name: WALL_SURFACE.into(),
+        shape: SurfaceShape::Stl {
+            file: opts.surface_file.clone(),
+            patch_map: Some(opts.patch_map_file.clone()),
+            patches: patches.wall_names(),
+        },
+        faces: swept.wall_faces.clone(),
+        edges: Default::default(),
+    }];
+    file.meshes = vec![(
+        WALL_SURFACE.into(),
+        patches.wall_vertices.clone(),
+        patches.wall_triangles.clone(),
+    )];
+    Ok(Carried {
+        file,
+        swept,
+        end_patches,
+    })
+}
+
+/// The verdict of the gate on a trial grid without and with folded
+/// corners: `good` from [`GATE_GOOD`] up, `flagged` (kept, for the engineer
+/// to look at) from [`GATE_MINIMUM`] up, else `next_route`.
+pub fn verdict(folded_corners: usize, min_scaled_jacobian: f64) -> &'static str {
+    if folded_corners > 0 || min_scaled_jacobian.is_nan() || min_scaled_jacobian < GATE_MINIMUM {
+        "next_route"
+    } else if min_scaled_jacobian < GATE_GOOD {
+        "flagged"
+    } else {
+        "good"
+    }
+}
+
+/// The gate of one region on a trial grid: the numbers and the verdict
+/// (`good`, `flagged`, `next_route`).
+fn gate(c: &Carried, region_volume: f64) -> (Value, &'static str) {
+    let failed = |step: &str, e: EngineError| {
+        (
+            json!({"verdict": "next_route", "failed": step, "reason": e.message}),
+            "next_route",
+        )
+    };
+    let checked = match block::check(&c.file) {
+        Ok(v) => v,
+        Err(e) => return failed("block.check", e),
+    };
+    let (grid, smoother) = match block::grid(&c.file, &crate::settings::default_block_algorithm()) {
+        Ok(g) => g,
+        Err(e) => return failed("variational smoother", e),
+    };
+    let (q, _) = quality3d::measure(&grid);
+    let verdict = verdict(q.folded_corners, q.min_scaled_jacobian);
+    let volume: f64 = grid.volumes().iter().sum();
+    (
+        json!({
+            "verdict": verdict,
+            "trial_cells": checked["cells"],
+            "folded_corners": q.folded_corners,
+            "min_scaled_jacobian": r6(q.min_scaled_jacobian),
+            "max_non_orthogonality_deg": r6(q.max_deg),
+            "max_growth": r6(q.max_growth),
+            "relative_volume_difference": if region_volume > 0.0 { r6(volume / region_volume - 1.0) } else { 0.0 },
+            "smoother_iterations": smoother["iterations"],
+            "wall": block::surface_deviation(&c.file, &grid),
+        }),
+        verdict,
+    )
+}
+
+/// Add the topology `part` to `whole`: its vertices after the others, its
+/// patches joined by name.
+fn append(whole: &mut TopologyFile, part: &TopologyFile) {
+    let base = whole.vertices.len();
+    let face = |f: &[usize; 4]| f.map(|v| v + base);
+    whole.vertices.extend(part.vertices.iter().copied());
+    whole.edges.extend(part.edges.iter().map(|e| {
+        let mut e = e.clone();
+        e.vertices = e.vertices.map(|v| v + base);
+        e
+    }));
+    whole.blocks.extend(part.blocks.iter().map(|b| {
+        let mut b = b.clone();
+        b.vertices = b.vertices.map(|v| v + base);
+        b
+    }));
+    for p in &part.patches {
+        let faces = p.faces.iter().map(face);
+        match whole.patches.iter_mut().find(|q| q.name == p.name) {
+            Some(q) => q.faces.extend(faces),
+            None => whole.patches.push(PatchFile {
+                name: p.name.clone(),
+                role: p.role,
+                faces: faces.collect(),
+            }),
+        }
+    }
+    for s in &part.surfaces {
+        let faces = s.faces.iter().map(face);
+        match whole.surfaces.iter_mut().find(|q| q.name == s.name) {
+            Some(q) => q.faces.extend(faces),
+            None => whole.surfaces.push(SurfaceFile {
+                faces: faces.collect(),
+                ..s.clone()
+            }),
+        }
+    }
+    if whole.meshes.is_empty() {
+        whole.meshes = part.meshes.clone();
+    }
+}
+
+fn why_not(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Sweep => "",
+        Kind::Junction => {
+            "a junction has no block route yet (junction templates are the next step of the rough blocking)"
+        }
+        Kind::Obstacle => {
+            "a body in the flow has no block route yet (O-grid around the body, H blocks beside it: a later step of the rough blocking)"
+        }
+        Kind::Box => {
+            "a chamber has no block route yet (box and revolved layouts are a later step of the rough blocking)"
+        }
+        Kind::Remainder => {
+            "no product structure was found; the polyhedral mesher takes this region (kofl mesh --mesher auto)"
+        }
+    }
+}
+
+/// Propose a block topology for an STL with its patch map. `choice` sets
+/// the layout of a region by its number in the report, by the name of one
+/// of the region's alternatives; an unknown region or name is refused.
+pub fn propose(
+    stl: &[u8],
+    map: &Value,
+    opts: &ProposeOptions,
+    choice: &BTreeMap<usize, String>,
+) -> Result<Proposed, EngineError> {
+    if opts.cells_around < 8 || !opts.cells_around.is_multiple_of(4) {
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            "cells_around must be a multiple of 4 and at least 8",
+        ));
+    }
+    let a: Analysis = analyse(stl, map, opts.region)?;
+    let patch_map = patch_map(map, a.facets, &a.sha)?;
+    let t1 = Instant::now();
+    let c = regions::classify(
+        &a.mesh,
+        &a.fem,
+        &a.adjacent,
+        &a.d,
+        &a.p,
+        opts.region.classify,
+    );
+    let classify_seconds = t1.elapsed().as_secs_f64();
+    for &id in choice.keys() {
+        match c.regions.get(id) {
+            None => {
+                return Err(bad(
+                    ErrorCode::InvalidArguments,
+                    format!(
+                        "the layout of region {id} was chosen, and the proposal of this part has regions 0 to {}",
+                        c.regions.len().saturating_sub(1)
+                    ),
+                ));
+            }
+            Some(r) if r.kind != Kind::Sweep => {
+                return Err(bad(
+                    ErrorCode::InvalidArguments,
+                    format!(
+                        "the layout of region {id} was chosen, but it is a {}, which is not blocked yet; only pipe regions have layouts",
+                        r.kind.name()
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let patches = Patches::new(&a, &patch_map);
+    let stl_walls = ClosestSet::new(
+        patches
+            .wall_triangles
+            .iter()
+            .map(|t| Primitive::Triangle(t.map(|v| patches.wall_vertices[v])))
+            .collect(),
+    );
+    let smooth = attach::smooth_triangles(
+        patches.wall_vertices.clone(),
+        patches.wall_triangles.clone(),
+        attach::SHARP_DEG,
+    );
+    let t2 = Instant::now();
+    let mut whole: Option<TopologyFile> = None;
+    let mut region_json = Vec::new();
+    let mut reference_regions = Vec::new();
+    let (mut blocked_volume, mut blocked_regions) = (0.0, 0usize);
+    let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (i, r) in c.regions.iter().enumerate() {
+        let mut entry = json!({
+            "region": i,
+            "kind": r.kind.name(),
+            "volume": r6(r.volume),
+            "volume_share": share(r.volume, c.volume),
+        });
+        let not_blocked = |entry: &mut Value, reason: String| {
+            entry["route"] = json!("not_blocked");
+            entry["reason"] = json!(reason);
+        };
+        if r.kind != Kind::Sweep {
+            not_blocked(&mut entry, why_not(r.kind).into());
+            region_json.push(entry);
+            continue;
+        }
+        let tets: Vec<bool> = c.tet_region.iter().map(|&t| t == i).collect();
+        // the stations of the sweep fill, at its default spacing
+        let sk = match sweep::skeleton(
+            &a.mesh,
+            &a.p,
+            &tets,
+            &a.adjacent,
+            &stl_walls,
+            SweepOptions {
+                first_height: f64::NAN,
+                core_fraction: opts.core_fraction,
+                ..SweepOptions::default()
+            },
+        ) {
+            Ok(sk) => sk,
+            Err(e) => {
+                not_blocked(&mut entry, format!("the pipe has no sweep stations: {e}"));
+                region_json.push(entry);
+                continue;
+            }
+        };
+        // every wall point of the blocks on the wall surface as the block
+        // grid sees it (the facets curved by Phong tessellation, on which
+        // block.check wants the vertices), those of a planar station in
+        // its plane too
+        let on_wall = |k: usize, x: Vec3| {
+            let ring = &sk.rings[k];
+            let mut x = x;
+            for _ in 0..if ring.planar { 4 } else { 2 } {
+                if let Some((q, _)) = smooth.closest(x) {
+                    x = q;
+                }
+                if ring.planar {
+                    x = x - ring.normal * (x - ring.centroid).dot(ring.normal);
+                }
+            }
+            x
+        };
+        let stations = Stations::from(&sk).with_wall(&on_wall);
+        let layouts = carry::alternatives(&stations, opts.core_fraction);
+        let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();
+        entry["alternatives"] = json!(names);
+        // the layouts to try: the chosen one alone, else the recommended
+        // one, then the others while the gate sends a region on
+        let order: Vec<&SectionLayout> = match choice.get(&i) {
+            Some(name) => match layouts.iter().find(|l| l.name == name) {
+                Some(l) => vec![l],
+                None => {
+                    return Err(bad(
+                        ErrorCode::InvalidArguments,
+                        format!(
+                            "region {i} has no layout {name}; its layouts are {}",
+                            names.join(", ")
+                        ),
+                    ));
+                }
+            },
+            None => layouts.iter().collect(),
+        };
+        let carry_opts = CarryOptions {
+            cells_around: opts.cells_around,
+            first_height: opts.first_height,
+            max_growth: opts.max_growth,
+            core_fraction: opts.core_fraction,
+            ..CarryOptions::default()
+        };
+        let mut tried = Vec::new();
+        let mut kept: Option<(Carried, Value, &'static str)> = None;
+        for layout in order {
+            let swept = match carry::carry(&stations, layout, &carry_opts) {
+                Ok(s) => s,
+                Err(e) => {
+                    tried
+                        .push(json!({"layout": layout.name, "verdict": "next_route", "reason": e}));
+                    continue;
+                }
+            };
+            let carried = region_file(i, &sk, swept, &patches, opts)?;
+            let (numbers, verdict) = if opts.gate {
+                gate(&carried, sk.region_volume)
+            } else {
+                (json!({"verdict": "not_checked"}), "not_checked")
+            };
+            let mut t = numbers.clone();
+            t["layout"] = json!(layout.name);
+            tried.push(t);
+            if verdict != "next_route" {
+                kept = Some((carried, numbers, verdict));
+                break;
+            }
+        }
+        entry["tried"] = json!(tried);
+        let Some((carried, numbers, verdict)) = kept else {
+            not_blocked(
+                &mut entry,
+                format!(
+                    "no layout passed the gate (block.check, no folds, scaled Jacobian of at least {GATE_MINIMUM}); the next routes (split pieces, polyhedra) are not part of the proposal yet"
+                ),
+            );
+            region_json.push(entry);
+            continue;
+        };
+        *verdicts.entry(verdict).or_default() += 1;
+        let first_block = whole.as_ref().map_or(0, |w| w.blocks.len());
+        let s = &carried.swept;
+        let end = |e: usize| {
+            json!({
+                "kind": if sk.ends[e] == End::Port { "port" } else { "cut" },
+                "patch": carried.end_patches[e],
+                "calm": sk.calm_ends[e],
+            })
+        };
+        entry["route"] = json!("sweep_blocks");
+        entry["layout"] = json!(s.layout.name);
+        entry["section"] = json!({
+            "diameter": r6(s.diameter),
+            "sharp_corners": if sk.sharp_at.iter().all(|&b| b) { 4 } else { 0 },
+            "transition": sk.sharp_at.iter().any(|&b| b) && !sk.sharp_at.iter().all(|&b| b),
+        });
+        entry["ends"] = json!([end(0), end(1)]);
+        entry["stations"] = json!(sk.rings.len());
+        entry["length"] = json!(r6(sk.length));
+        entry["cell_size"] = json!(r6(s.cell_size));
+        entry["segments"] = s
+            .segments
+            .iter()
+            .map(|g| {
+                json!({
+                    "stations": g.stations,
+                    "length": r6(g.length),
+                    "turn_deg": r6(g.turn_deg),
+                    "bent": g.bent,
+                    "changing": g.changing,
+                })
+            })
+            .collect();
+        entry["blocks"] = json!({"first": first_block, "count": carried.file.blocks.len()});
+        entry["gate"] = numbers;
+        reference_regions.push(json!({"region": i, "layout": s.layout.name}));
+        blocked_volume += sk.region_volume;
+        blocked_regions += 1;
+        match &mut whole {
+            Some(w) => append(w, &carried.file),
+            None => whole = Some(carried.file),
+        }
+        region_json.push(entry);
+    }
+    let propose_seconds = t2.elapsed().as_secs_f64();
+    let complete = whole.is_some() && blocked_regions == c.regions.len();
+    // the whole proposal: one topology, checked once more as one
+    let mut topology_json = Value::Null;
+    if let Some(w) = &mut whole {
+        // the volume a grid of the proposal is held against: the STL's
+        // when every region is blocked, else that of the blocked regions
+        // in the scaffold
+        w.reference = Some(Reference {
+            template: PROPOSAL_REFERENCE.into(),
+            parameters: json!({
+                "algorithm": PROPOSAL_ALGORITHM,
+                "source_sha256": a.sha,
+                "regions": reference_regions,
+                "complete": complete,
+                "volume_of": if complete { "surface" } else { "blocked regions of the scaffold" },
+            }),
+            analytic_volume: if complete { a.volume } else { blocked_volume },
+            layout: None,
+        });
+        let checked = block::check(w)?;
+        topology_json = json!({
+            "blocks": checked["blocks"],
+            "cells": checked["cells"],
+            "points": checked["points"],
+            "vertices": w.vertices.len(),
+            "patches": w.patches.iter().map(|p| json!({
+                "name": p.name, "role": p.role, "block_faces": p.faces.len(),
+            })).collect::<Vec<_>>(),
+            "wall_surface": {
+                "name": WALL_SURFACE,
+                "file": opts.surface_file,
+                "patch_map": opts.patch_map_file,
+                "patches": patches.wall_names(),
+                "block_faces": w.surfaces.iter().map(|s| s.faces.len()).sum::<usize>(),
+            },
+        });
+    }
+    let count = |v: &str| verdicts.get(v).copied().unwrap_or(0);
+    let report = json!({
+        "format": PROPOSAL_FORMAT,
+        "format_version": PROPOSAL_FORMAT_VERSION,
+        "algorithm": PROPOSAL_ALGORITHM,
+        "source_sha256": a.sha,
+        "facets": a.facets,
+        "volume": r6(a.volume),
+        "settings": {
+            "cells_around": opts.cells_around,
+            "first_height": opts.first_height,
+            "max_growth": opts.max_growth,
+            "core_fraction": opts.core_fraction,
+            "gate": opts.gate,
+            "scaffold_size": r6(a.h),
+        },
+        "regions": region_json,
+        "blocked": {
+            "regions": blocked_regions,
+            "of_regions": c.regions.len(),
+            "volume_share": share(blocked_volume, c.volume),
+        },
+        "complete": complete,
+        "gate": {
+            "limits": {"good": GATE_GOOD, "minimum": GATE_MINIMUM},
+            "good": count("good"),
+            "flagged": count("flagged"),
+            "not_checked": count("not_checked"),
+            "not_blocked": c.regions.len() - blocked_regions,
+        },
+        "topology": topology_json,
+        "seconds": {
+            "scaffold": r6(a.scaffold_seconds),
+            "fields": r6(a.field_seconds),
+            "classify": r6(classify_seconds),
+            "propose": r6(propose_seconds),
+            "total": r6(a.start.elapsed().as_secs_f64()),
+        },
+    });
+    Ok(Proposed {
+        report,
+        topology: whole,
+        patch_map,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Invariant: the two levels of the gate the maintainer decided (card of
+    // 2026-12-14): 0.4 and above is good, 0.2 to 0.4 is kept and flagged,
+    // below 0.2 or any folded corner sends the region to the next route. A
+    // changed limit or a flagged region that is dropped breaks it; the
+    // duct tests only reach `good` and one `flagged`.
+    #[test]
+    fn gate_has_two_levels() {
+        assert_eq!(verdict(0, 0.81), "good");
+        assert_eq!(verdict(0, 0.4), "good");
+        assert_eq!(verdict(0, 0.399), "flagged");
+        assert_eq!(verdict(0, 0.2), "flagged");
+        assert_eq!(verdict(0, 0.199), "next_route");
+        assert_eq!(verdict(0, -0.3), "next_route");
+        assert_eq!(verdict(1, 0.9), "next_route");
+        assert_eq!(verdict(0, f64::NAN), "next_route");
+    }
+
+    // Invariant: a port file and a map without its header become the same
+    // `koflcraft.patch-map` the topology's wall surface can read, and a
+    // map that does not cover the STL is refused. A port's facet range
+    // taken as inclusive, or a facet without a patch let through, breaks
+    // it; the duct tests read one port file whose ranges happen to fit.
+    #[test]
+    fn port_files_and_bare_maps_become_patch_maps() {
+        let ports = json!({
+            "default_patch": {"name": "walls", "role": "wall"},
+            "ports": [
+                {"name": "in", "role": "inlet", "facet_range": [0, 2]},
+                {"name": "out", "role": "outlet", "facet_range": [4, 6]},
+            ],
+        });
+        let m = patch_map(&ports, 8, "abc").unwrap();
+        assert_eq!(m.format, PATCH_MAP_FORMAT);
+        assert_eq!(m.source_sha256, "abc");
+        assert_eq!(m.facet_patch, [1, 1, 0, 0, 2, 2, 0, 0]);
+        assert_eq!(m.patches[2].role, PatchRole::Outlet);
+        let bare = json!({
+            "patches": [{"name": "w", "role": "wall"}, {"name": "i", "role": "inlet"}],
+            "facet_patch": [0, 1, 0],
+        });
+        let m = patch_map(&bare, 3, "abc").unwrap();
+        assert_eq!(m.facet_patch, [0, 1, 0]);
+        assert_eq!(m.patches[1].name, "i");
+        // refused: a facet too few, a patch that is not there, a range
+        // past the end, neither kind of file
+        for (map, facets) in [
+            (bare.clone(), 4),
+            (
+                json!({"patches": [{"name": "w", "role": "wall"}], "facet_patch": [0, 1]}),
+                2,
+            ),
+            (
+                json!({"default_patch": {"name": "w", "role": "wall"},
+                "ports": [{"name": "i", "role": "inlet", "facet_range": [2, 9]}]}),
+                8,
+            ),
+            (json!({"facets": 3}), 3),
+        ] {
+            let e = patch_map(&map, facets, "abc").unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidPatchMap, "{map}");
+        }
+    }
+}
