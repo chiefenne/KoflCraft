@@ -10,7 +10,9 @@ use mesh_algorithms::block::quality3d;
 use mesh_core::geometry::Vec3;
 use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TemplateConfig, TopologyFile};
-use mesh_engine::block_propose::{ProposeOptions, Proposed, confirm, picture, propose};
+use mesh_engine::block_propose::{
+    LAYOUT_MARGIN, ProposeOptions, Proposed, confirm, digits3, picture, propose,
+};
 use mesh_engine::settings::default_block_algorithm;
 use serde_json::Value;
 
@@ -109,7 +111,10 @@ fn pipe_is_proposed_as_the_pipe_template() {
     let p = run("pipe", &d);
     let region = one_sweep(&p);
     assert_eq!(region["layout"], "ogrid");
-    assert_eq!(region["alternatives"], serde_json::json!(["ogrid"]));
+    assert_eq!(
+        region["alternatives"],
+        serde_json::json!(["ogrid", "cross_field"])
+    );
     assert_eq!(region["segments"].as_array().unwrap().len(), 1);
     assert_eq!(region["ends"][0]["patch"], "inlet");
     assert_eq!(region["ends"][1]["patch"], "outlet");
@@ -283,6 +288,15 @@ fn square_to_round_has_the_blocks_of_the_hand_blocking() {
     let region = one_sweep(&p);
     assert_eq!(region["layout"], "ogrid");
     assert_eq!(region["section"]["transition"], true);
+    // no layout from the cross field: the field of the square end is not
+    // that of the round end, and the report says so
+    assert_eq!(region["alternatives"], serde_json::json!(["ogrid"]));
+    assert!(
+        region["no_cross_field_layout"]
+            .as_str()
+            .unwrap()
+            .contains("one kind of section")
+    );
     let gate = &region["gate"];
     assert_eq!(gate["verdict"], "good", "{gate}");
     let t = p.topology.as_ref().unwrap();
@@ -547,4 +561,202 @@ fn tee_blocks_its_arms_and_says_what_is_left() {
             .collect();
         assert!(kinds.contains(&"port") && kinds.contains(&"cut"), "{g}");
     }
+}
+
+/// The numbers the gate measured for the layout `name` of a region.
+fn tried<'a>(region: &'a Value, name: &str) -> &'a Value {
+    region["tried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["layout"] == name)
+        .unwrap_or_else(|| panic!("no layout {name} in {}", region["tried"]))
+}
+
+// Invariant: a duct whose section the template catalogue has no layout for
+// (two sharp corners, three, six with a re-entrant one) is blocked with
+// the layout of its cross field: four blocks around the two singular
+// points of a half round, three around the one of a quarter round, three
+// blocks cut by the two lines from the re-entrant corner of an L, all good
+// at the gate, the wall on the STL. The round ones reach 0.85 because the
+// lines of the field are carried as the curves they are; with their
+// chords the half round reaches 0.77. A skeleton
+// that still refuses such sections, or a proposal that lists them as "not
+// blocked", breaks it; before this the report said "the pipe has no sweep
+// stations".
+#[test]
+fn sections_without_a_template_get_the_layout_of_their_cross_field() {
+    for (name, d, corners, blocks, least) in [
+        ("half_round", ducts::half_round(), 2, 4, 0.8),
+        ("quarter_round", ducts::quarter_round(), 3, 3, 0.8),
+        ("l_duct", ducts::l_duct(), 6, 3, 0.99),
+    ] {
+        let p = run(name, &d);
+        let region = one_sweep(&p);
+        assert_eq!(region["layout"], "cross_field", "{name}");
+        assert_eq!(region["alternatives"], serde_json::json!(["cross_field"]));
+        assert_eq!(region["section"]["sharp_corners"], corners);
+        assert_eq!(region["segments"].as_array().unwrap().len(), 1);
+        let gate = &region["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > least, "{name}: {gate}");
+        // the trial grid fills the duct but for the chords of its 16 cells
+        let dv = num(&gate["relative_volume_difference"]);
+        assert!((-0.03..=1e-9).contains(&dv), "{name}: volume off by {dv}");
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks, "{name}");
+        block::check(t).unwrap();
+        // gridded like any confirmed topology, it has the gate's quality
+        let (q, _) = quality(&confirm(t, false).unwrap());
+        assert!(
+            (q - num(&gate["min_scaled_jacobian"])).abs() < 1e-6,
+            "{name}"
+        );
+    }
+}
+
+// Invariant: the cross-field layout is carried through a bend like the
+// catalogue's: the blocks break at the bend's ends and every 30°, and the
+// singular points keep their place in the turning section, so the bent
+// duct is as good as the straight one. Inner vertices placed in space
+// instead of in the section would leave the wall in the bend and the gate
+// would fold; the straight ducts above cannot show it.
+#[test]
+fn bent_half_round_duct_keeps_its_layout_through_the_bend() {
+    let p = run("bent_half_round", &ducts::bent_half_round());
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "cross_field");
+    // two legs and three pieces of 30°, four blocks each
+    assert_eq!(region["segments"].as_array().unwrap().len(), 5);
+    assert_eq!(p.topology.as_ref().unwrap().blocks.len(), 20);
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert_eq!(gate["folded_corners"], 0);
+    let straight = run("half_round", &ducts::half_round());
+    let bar = num(&one_sweep(&straight)["gate"]["min_scaled_jacobian"]);
+    assert!(num(&gate["min_scaled_jacobian"]) > bar - 0.02, "{gate}");
+}
+
+// Invariant: every layout of a region is measured on the trial grid and
+// the best one is recommended, the catalogue's first: a round pipe keeps
+// the O-grid of the pipe template (the cross field's O-grid is measured
+// and is better by 0.04 only, inside the margin), a slot gets the layout
+// of its cross field, whose core is stretched where the template's square
+// core leaves cells at 45°, and the picture gives the number of the other
+// layout. A fixed order (template first whenever it passes) recommends
+// the poor O-grid for the slot; the best number alone, without the
+// margin, takes the pipe off the blocking of its hand template for a gain
+// no engineer would see. A layout chosen by name is taken as chosen and
+// nothing else is tried.
+#[test]
+fn the_best_layout_is_recommended_and_the_template_wins_a_near_tie() {
+    let pipe = ducts::revolved(
+        &[(0.0, 0.5), (1.0, 0.5), (2.0, 0.5), (3.0, 0.5), (4.0, 0.5)],
+        64,
+    );
+    let p = run("pipe", &pipe);
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "ogrid");
+    let (template, field) = (
+        num(&tried(region, "ogrid")["min_scaled_jacobian"]),
+        num(&tried(region, "cross_field")["min_scaled_jacobian"]),
+    );
+    // the cross field's layout measures a little better here, but within
+    // the margin: the template, the blocking of the hand-blocked pipe,
+    // keeps its place
+    assert!(
+        template > 0.8 && field > template && field < template + LAYOUT_MARGIN,
+        "{template} {field}"
+    );
+
+    let slot = ducts::slot();
+    let p = run("slot", &slot);
+    let region = one_sweep(&p);
+    assert_eq!(
+        region["alternatives"],
+        serde_json::json!(["ogrid", "cross_field"])
+    );
+    assert_eq!(region["layout"], "cross_field");
+    let (template, field) = (
+        num(&tried(region, "ogrid")["min_scaled_jacobian"]),
+        num(&tried(region, "cross_field")["min_scaled_jacobian"]),
+    );
+    assert!(field > 0.7 && template < 0.55, "{template} {field}");
+    assert_eq!(region["gate"]["min_scaled_jacobian"], field);
+    assert_eq!(p.topology.as_ref().unwrap().blocks.len(), 5);
+    let svg = picture(&p, "slot", &[]);
+    assert!(
+        svg.contains(&format!("other layouts: ogrid ({template:.2})")),
+        "the picture says what the other layout reached"
+    );
+    // chosen by name: the template, and nothing else is tried
+    let (stl, map) = ducts::files(&slot);
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let choice: BTreeMap<usize, String> = [(0, "ogrid".to_string())].into();
+    let p = propose(&stl, &map, &ProposeOptions::default(), &choice).unwrap();
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "ogrid");
+    assert_eq!(region["tried"].as_array().unwrap().len(), 1);
+}
+
+// Invariant: with a wall spacing asked for, the proposal says what the
+// trial grid of a region reached (`gate.wall_spacing`), and the picture
+// says it when a wall cell is more than 1.5 times as tall as asked. The
+// spacing is set on the block edges, so under the arc of a half round,
+// where the block is thicker in its middle, the cells are up to twice as
+// tall: a report that gave only the number asked for would pass that off
+// as reached. The flat walls of the L keep the spacing and get no note.
+// No other test asks a proposal for a wall spacing on these sections.
+#[test]
+fn the_wall_spacing_a_region_reached_is_reported() {
+    let first = 0.005;
+    let opts = ProposeOptions {
+        first_height: Some(first),
+        ..ProposeOptions::default()
+    };
+    for (name, d, noted) in [
+        ("half_round", ducts::half_round(), true),
+        ("l_duct", ducts::l_duct(), false),
+    ] {
+        let p = run_with(&format!("{name}-layers"), &d, &opts);
+        let region = one_sweep(&p);
+        assert_eq!(region["layout"], "cross_field", "{name}");
+        assert_eq!(region["gate"]["verdict"], "good", "{name}");
+        let spacing = &region["gate"]["wall_spacing"];
+        assert_eq!(num(&spacing["asked"]), first);
+        let (median, largest) = (num(&spacing["median"]), num(&spacing["largest"]));
+        assert!(
+            median > 0.9 * first && median < 1.2 * first,
+            "{name}: {median}"
+        );
+        let svg = picture(&p, name, &[]);
+        if noted {
+            assert!(
+                largest > 1.5 * first && largest < 2.1 * first,
+                "{name}: {largest}"
+            );
+            // the legend's lines wrap: the words of the picture in a row
+            let words: Vec<&str> = svg
+                .split(['<', '>'])
+                .skip(2)
+                .step_by(2)
+                .flat_map(str::split_whitespace)
+                .collect();
+            assert!(
+                words.join(" ").contains(&format!(
+                    "wall cells up to {} tall ({} asked)",
+                    digits3(largest),
+                    digits3(first)
+                )),
+                "the picture says how tall the tallest wall cell is"
+            );
+            assert_eq!(digits3(first), "0.005");
+        } else {
+            assert!(largest < 1.5 * first, "{name}: {largest}");
+            assert!(!svg.contains("wall cells up to"), "{name}");
+        }
+    }
+    // nothing asked, nothing reported
+    let p = run("half_round", &ducts::half_round());
+    assert!(one_sweep(&p)["gate"]["wall_spacing"].is_null());
 }

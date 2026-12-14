@@ -88,6 +88,12 @@ pub struct SweepOptions {
     /// of a round section, whose columns fan towards a smaller core and
     /// meet the corners at 45°.
     pub h_grid: bool,
+    /// Take sections with any number of sharp corners, the same at every
+    /// station ([`skeleton`] for a block proposal, which lays its own
+    /// section layout). Off, a section needs four sharp corners or none,
+    /// which is all the sweep fill has a section grid for; [`fill`] never
+    /// takes other sections, whatever this says.
+    pub any_corners: bool,
 }
 
 impl Default for SweepOptions {
@@ -104,6 +110,7 @@ impl Default for SweepOptions {
             calm_tilt_deg: 0.5,
             mitre_blend: true,
             h_grid: true,
+            any_corners: false,
         }
     }
 }
@@ -619,10 +626,17 @@ pub struct Skeleton {
     /// loop, increasing from corner 0: the sharp corners of a section that
     /// has four, else the points at 45° + 90° m of a rotation-minimising
     /// frame, or the corners carried from the sharp sections of a
-    /// transition.
+    /// transition. Empty when the sections have another number of sharp
+    /// corners ([`SweepOptions::any_corners`]).
     pub corner_at: Vec<[f64; 4]>,
-    /// Whether each station's section has four sharp corners.
+    /// Whether each station's anchors are sharp corners of its section:
+    /// its four sharp corners, or all of another number of them.
     pub sharp_at: Vec<bool>,
+    /// The anchors of each station's loop as arc lengths, increasing from
+    /// anchor 0, as many at every station and numbered alike from station
+    /// to station: the ring corners (`corner_at`), or the sharp corners of
+    /// sections that have another number of them than four or none.
+    pub anchors: Vec<Vec<f64>>,
     pub ends: [End; 2],
     /// Whether each cut met the calm limits (ports always do).
     pub calm_ends: [bool; 2],
@@ -1318,11 +1332,26 @@ pub fn skeleton(
             }
         }
     }
-    for r in &rings {
-        let k = r.corners.len();
-        if !(k == 0 || k == 4) {
+    // sections with four sharp corners or none have ring corners; any other
+    // number is taken only for a caller with a section layout of its own,
+    // and only when it is the same at every station
+    let other = rings
+        .iter()
+        .find(|r| !matches!(r.corners.len(), 0 | 4))
+        .map(|r| (r.corners.len(), r.level));
+    if let Some((k, level)) = other {
+        if !opts.any_corners {
             return Err(format!(
-                "the section at p = {:.4} has {k} sharp corners; a sweep needs sections with four sharp corners or none",
+                "the section at p = {level:.4} has {k} sharp corner{}; a sweep needs sections with four sharp corners or none",
+                if k == 1 { "" } else { "s" }
+            ));
+        }
+        let first = rings[0].corners.len();
+        if let Some(r) = rings.iter().find(|r| r.corners.len() != first) {
+            return Err(format!(
+                "the section has {first} sharp corner{} at the start and {} at p = {:.4}; a sweep needs the same number in every section, or four that round off",
+                if first == 1 { "" } else { "s" },
+                r.corners.len(),
                 r.level
             ));
         }
@@ -1341,8 +1370,46 @@ pub fn skeleton(
         }
         s
     };
+    // sharp corners numbered alike from station to station: the turn of
+    // the numbering that keeps them nearest to the station before
+    let matched = |count: usize| -> Vec<Vec<f64>> {
+        let mut prev: Option<Vec<Vec3>> = None;
+        rings
+            .iter()
+            .map(|r| {
+                let s = arc(r);
+                let c = &r.corners;
+                let mut best_shift = 0;
+                if let Some(pv) = &prev {
+                    let mut best = f64::INFINITY;
+                    for shift in 0..count {
+                        let d: f64 = (0..count)
+                            .map(|m| (r.points[c[(m + shift) % count]] - pv[m]).length())
+                            .sum();
+                        if d < best {
+                            best = d;
+                            best_shift = shift;
+                        }
+                    }
+                }
+                let turned: Vec<usize> = (0..count).map(|m| c[(m + best_shift) % count]).collect();
+                prev = Some(turned.iter().map(|&i| r.points[i]).collect());
+                // increasing from anchor 0, once round the loop
+                let perimeter = s[s.len() - 1];
+                let mut at: Vec<f64> = turned.iter().map(|&i| s[i]).collect();
+                for m in 1..count {
+                    while at[m] <= at[m - 1] {
+                        at[m] += perimeter;
+                    }
+                }
+                at
+            })
+            .collect()
+    };
     let mut corner_at: Vec<[f64; 4]> = Vec::with_capacity(rings.len());
-    if transition {
+    if other.is_some() {
+        // no ring corners: the anchors are the sharp corners
+    } else if transition {
         corner_at = carried_corners(&rings, &sharp_at)?;
     } else if sharp {
         let mut prev: Option<[Vec3; 4]> = None;
@@ -1420,12 +1487,22 @@ pub fn skeleton(
             corner_at.push(at);
         }
     }
+    let anchors: Vec<Vec<f64>> = match other {
+        Some((count, _)) => matched(count),
+        None => corner_at.iter().map(|at| at.to_vec()).collect(),
+    };
+    let sharp_at = if other.is_some() {
+        vec![true; rings.len()]
+    } else {
+        sharp_at
+    };
     // the region's volume between the end levels (tets split by level)
     let region_volume = slab_volume(&sub, &f, lo, hi);
     Ok(Skeleton {
         rings,
         corner_at,
         sharp_at,
+        anchors,
         ends: [
             if start_port { End::Port } else { End::Cut },
             if end_port { End::Port } else { End::Cut },
@@ -1461,6 +1538,7 @@ pub fn fill(
         rings,
         corner_at,
         sharp_at,
+        anchors: _,
         ends,
         calm_ends,
         pinned: _,
@@ -1475,7 +1553,18 @@ pub fn fill(
         sub,
         f,
         span,
-    } = skeleton(mesh, p, region, adjacent, stl, opts)?;
+    } = skeleton(
+        mesh,
+        p,
+        region,
+        adjacent,
+        stl,
+        // the section grid of the fill is for four sharp corners or none
+        SweepOptions {
+            any_corners: false,
+            ..opts
+        },
+    )?;
     let sharp = sharp_at.iter().all(|&b| b);
     let arc = |r: &Ring| -> Vec<f64> {
         let n = r.points.len();

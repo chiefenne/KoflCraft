@@ -363,10 +363,27 @@ The first command writes the plan folder:
 Each region is checked on a trial grid that is not written (`block.check`,
 the variational smoother without a folded cell, the smallest scaled
 Jacobian: 0.4 and above is good, 0.2 to 0.4 is kept and flagged, below 0.2
-the next layout is tried). Today pipes are blocked: straight pipes, bends,
-reducers, square to round transitions and square ducts with a mitre, with
-an O-grid (`ogrid`) for round sections and one block (`h_block`) for
-sections with four sharp corners. Junctions, chambers and bodies in the
+the layout is not kept). Today pipes are blocked: straight pipes, bends,
+reducers, square to round transitions and square ducts with a mitre, and
+pipes with any other section that keeps its sharp corners along the way
+(a half round, a quarter round, an L-shape, a slot).
+
+A region's section layouts are:
+
+| Layout | What it is | For |
+|---|---|---|
+| `ogrid` | the O-grid of the pipe template: a core block and four ring blocks | round sections, and a square that rounds off |
+| `h_block` | one block | sections with four sharp corners |
+| `cross_field` | the blocks a boundary-aligned cross field cuts the section into (singular points where three or five blocks meet, lines from them to the wall) | every section whose sharp corners stay the same along the pipe; the only layout where the two templates have none |
+
+Every layout a region can have is measured on the trial grid, and the one
+with the best quality is recommended. A template (`ogrid`, `h_block`)
+keeps its place unless `cross_field` is better by more than 0.05: a round
+pipe keeps the O-grid of the pipe template (0.81; the cross-field layout
+reaches 0.85, inside the margin), a slot gets the cross-field layout,
+whose core is as long as the slot (0.80 against 0.50). The lines of a
+cross field bend beside a curved wall, and the block edges follow them as
+curves. Junctions, chambers and bodies in the
 flow are not blocked yet; they are listed with the reason, the picture
 shows them orange, and the result says that the proposal is not a whole
 blocking (`mesher.made`, `mesher.why`).
@@ -383,8 +400,9 @@ it also confirms a partial proposal, whose mesh then says that it holds
 the blocked regions alone.
 
 **Another layout.** Where a region has a real choice, its line in the
-picture names the other layouts. Set it in the plan's settings and propose
-again:
+picture names the other layouts with the quality each reached (`other
+layouts: cross_field (0.85)`). Set it in the plan's settings and propose
+again; a layout set there is taken as set, and no other is measured:
 
 ```sh
 # in plan/settings.json: "mesher": {"layouts": {"0": "ogrid"}}
@@ -397,6 +415,17 @@ The settings keys of a proposal are `size.level` (or `--level`: 16, 24 or
 spacing of the block edges; uniform edges without) and `mesher.layouts`.
 Keys and flags of a mesh (`size.min`, `output`, `--gmsh`, …) are refused
 for a proposal, naming where they belong; pass them when gridding.
+
+**The wall spacing a region got.** The wall spacing is set on the block
+edges that leave the wall. Between two of them the first cell follows the
+thickness of the block: flat walls keep the spacing, and where a block is
+thicker in its middle than at its ends the cells there are taller. With a
+wall spacing asked for, `proposal.json` gives per region what the trial
+grid reached (`gate.wall_spacing`: `asked`, `median`, `largest`), and the
+region's line in the picture says so when a wall cell is more than 1.5
+times as tall as asked (`wall cells up to 0.00985 tall (0.005 asked)` for
+the half-round duct, under its arc; the median of its wall cells is
+0.0052).
 
 ## From an assistant
 
