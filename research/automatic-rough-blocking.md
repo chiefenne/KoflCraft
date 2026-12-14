@@ -1226,12 +1226,118 @@ corner of the rim, where the ring is cut off along the mitre.
 bowl it costs about 0.1 of the scaled Jacobian where no spacing is asked,
 and it is not offered for sections without a rounded corner. Its wall
 cells at convex sharp corners are up to twice as tall as asked; at its
-reentrant corners the cells grow by up to 7.6 (above), and the kite of
-its block on the axis is skewed (above). A section that rounds off
+reentrant corners the cells grew by up to 7.6 (above), and the kite of
+its block on the axis was skewed (above): both are the subject of part
+3. A section that rounds off
 completely (a thin disc with a half-round rim: two soft corners that
 meet) still has no layout, and the report says why
 (`ducts::half_round_rim_sector`). The ring is offered in sectors only;
 the sweeps of step 1a do not find rounded corners in their sections yet.
+
+### Step 1b, part 3: cell sizes where the ring meets the axis and at its corners
+
+The read-back of part 2 left two findings on the bowl with a fillet and
+a wall spacing of 0.01: six cells with a skewness above 0.9 where the
+ring's block on the axis is split, and cells 7.6 times the volume of
+their neighbour at the lip of the bowl. Both come from cell sizes that do
+not fit across a block edge, not from the layout.
+
+**What skewness measures here.** FoehnCraft (as every finite-volume
+solver) takes the distance from a face's centroid to the point where the
+line through its two cell centroids crosses the face, over the distance
+of the two centroids. For thin layer cells of thickness t and width w
+whose thickness changes by a share c across the width, the centroid lies
+c·w/12 off the middle of the width and the two centroids are t apart: a
+skewness of (w/t)·c/12. A layer 30 times wider than thick that is 40 %
+thicker on one side is skewed by 1. The corner averages KoflCraft used
+for its non-orthogonality do not see this (they stay in the middle), so
+the gate now measures skewness between the centroids of the volumes and
+of the face areas (`quality3d`, `max_skewness`; the same number
+FoehnCraft's reader reports, 0.325 for 0.3253 on the bowl below) and the
+picture names it above 0.9.
+
+**Causes and changes** (`block::propose`).
+
+1. *The ring was thicker in the middle of a block than at its ends.* The
+   inner side of a ring block was drawn between the copies of its two
+   wall vertices on the section made sharp. Where the wall side holds
+   half a fillet (the cone's block: the cone and the fillet up to its
+   anchor) that line is a chord, 1.8 times the ring's depth off the wall
+   where the fillet starts. The inner side is now the wall side moved in
+   by the ring's depth: 15 points at equal steps of the loop parameter,
+   each off the wall along the wall's normal there (one-sided at the
+   ends, so a corner does not tilt it), a point dropped where it would
+   fall behind the one before it or beyond the end of the side (inside
+   a reentrant corner the moved wall overlaps itself). The ring's cone
+   block is 0.103 to 0.118 thick along its lines (0.104 to 0.172 before).
+2. *Even cells left the ring's inner corner at the lip.* The ring's
+   inner sides take the cell law of their wall sides, so at the copy of
+   a sharp corner they end with the wall spacing. At a corner where the
+   wall turns away from the section (the lip) two more lines leave that
+   copy into the section, and they had even cells: a cell of 0.1 beside
+   one of 0.01. A line that leaves the copy of a sharp corner between
+   two walls now starts with the wall spacing (not the line to the
+   corner itself, which starts with it at the wall, nor the ring's inner
+   sides).
+3. *The kite at the axis had two wide cells beside a side of twenty.* A
+   block with a side on the axis is split into a kite and two blocks
+   (part 1). The kite ended at half of each side that leaves the axis,
+   with as many cells along a side as across the turn (2 here), and the
+   rest of the side took half of the side's cells with its wall law
+   squeezed into that half: on the bowl, cells of 0.6 in the kite beside
+   cells that grow by 1.46 from 0.01. Where a wall spacing from another
+   wall crosses the kite (32 layers 0.017 thick from the bowl's side
+   wall cross the block between the cone and the lip, whose side on the
+   axis is 0.54 long and its far side 1.44) those wide wedge-shaped
+   cells are skewed. The kite now takes the first cells of a side, as
+   many as it has across the turn: it ends at the share (cells across
+   the turn)/(cells of the side), never beyond the core fraction, and
+   the rest of the side keeps the other cells. A rest that ends with the
+   wall spacing starts with the kite's cell length (the two-sided law of
+   part 6). With no wall spacing and a side of 4 cells the kite is where
+   it was (half the side).
+
+**Benchmark (ALG-16): the kite at a fixed half against the kite of the
+first cells,** with changes 1 and 2 in both columns' "after". The bowl
+sector of part 2 (45°, radius 4), wall spacing 0.01, growth 1.2, default
+16 cells around; trial grid after the variational smoother. Skewness and
+growth as the gate reports them, volume ratio and faces above 0.5 from
+the same grid, before | after:
+
+| Bowl sector | Layout | Cells | Scaled Jacobian | Skewness | Faces above 0.5 | Growth | Volume ratio |
+|---|---|---|---|---|---|---|---|
+| sharp corner | cross field | 5,056 \| 6,928 | 0.61 \| 0.61 | 0.68 \| 0.22 | 53 \| 0 | 3.6 \| 1.9 | 4.0 \| 2.0 |
+| fillet 0.2 | ring | 9,536 \| 11,984 | 0.46 \| 0.46 | 0.91 \| 0.33 | 34 \| 0 | 8.8 \| 2.9 | 7.2 \| 2.9 |
+| fillet 0.5 | ring | 9,536 \| 11,984 | 0.46 \| 0.46 | 0.98 \| 0.33 | 39 \| 0 | 8.9 \| 3.0 | 7.6 \| 2.8 |
+| fillet 0.5 | plain (flagged) | 4,432 \| 5,836 | 0.28 \| 0.27 | 0.52 \| 0.34 | | 4.5 \| 4.1 | |
+| sharp corner, wavy wall | cross field | 5,584 \| 7,528 | 0.59 \| 0.60 | 1.13 \| 1.17 | 72 \| 28 | 3.8 \| 1.9 | 4.3 \| 2.0 |
+
+The largest non-orthogonality of the ring rises from 48.5° to 50.9°, the
+tallest wall cell stays (0.0225 for 0.01 asked), and the proposal of the
+bowl with the fillet of 0.5 takes 7 s instead of 22 s (the smoother
+starts from a grid that fits). With no wall spacing nothing changes on
+these bowls (0.61, 0.59 and 0.57 as in parts 1 and 2; a side has 4 cells
+and the kite half of it). **Outcome: the kite of the first cells is
+kept;** it costs a quarter more cells, all of them on the sides that
+leave the axis, where the wall law had too few.
+
+**Read back.** The bowl with a fillet of 0.5 by the commands of recipe
+190: 22 blocks, the ring recommended (0.46, wall cells up to 0.0225;
+the plain layout 0.27), proposal 7 s, grid 5 s. FoehnCraft reads it back
+as 11,984 hexahedra with no inverted face, largest non-orthogonality
+50.9° and no face above 70°, largest skewness 0.325 and no face above
+0.9, largest volume ratio 2.76 (by hand).
+
+**Limits.** The bowl with bumps on its wall keeps two faces above 0.9
+(1.17, at the floor corner): four cells span the turn of a wall that
+waves, so the thin cells at the corner are 40 times longer along the
+turn than thick, and uneven by the wave. The picture now says so; more
+cells along the turn is the way out today (0.52 at `--level medium`,
+11,130 cells; 0.36 at `--level fine`, 14,624), a count along the turn
+that follows the wall is not built. At the ring's convex sharp
+corners the wall cells are still up to twice as tall as asked. Without
+a wall spacing the ring's cells grow by up to 6.5 into the section (one
+thin cell beside the plain ones); the plain layout is recommended there.
 
 ## 8. Sources also checked
 

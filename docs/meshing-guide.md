@@ -217,7 +217,12 @@ other layouts reached, and why. A wall spacing (`layers.first_height`) is
 set on the block edges that leave a wall and holds on every grid line
 between them; the proposal gives what each region reached
 (`gate.wall_spacing`) and the picture says when a wall cell came out more
-than 1.5 times as tall.
+than 1.5 times as tall. The proposal also gives the largest skewness of
+a region's trial grid as a flow solver measures it (`gate.max_skewness`)
+and the largest growth from a cell to its neighbour (`gate.max_growth`);
+the picture names the skewness when it is above 0.9, where FoehnCraft's
+reader warns. More cells along the sweep or the turn (a finer
+`size.level`) is the usual way out.
 
 | Step | Command or tool | What you get |
 |---|---|---|
@@ -238,7 +243,9 @@ A sector of a part of revolution (a bowl, a chamber cut between two
 planes through its axis) needs no inlet and no outlet either: give its
 two cut faces the role `symmetry` and it is blocked round its axis, the
 layout of its meridional section carried from one cut face to the other
-and the blocks at the axis split so that none collapses
+and the blocks at the axis split so that none collapses; the block at
+the axis takes cells as long as the cells beside it, so `core_fraction`
+is only its largest share of a side there
 ([recipe 187](recipes/block.md#propose-sector)). A fillet in the section
 counts as a corner: the section is laid out as if it were sharp there.
 Such a section also gets the layout `cross_field_ring`, a ring of thin
@@ -268,7 +275,10 @@ the axis are split: [method and
 numbers](../research/automatic-rough-blocking.md#step-1b-part-1-a-sector-of-a-part-of-revolution-blocked-round-its-axis);
 how fillets are laid out and the wall ring compares with the plain
 layout: [method and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-2-rounded-sections-of-a-sector).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-2-rounded-sections-of-a-sector);
+how the cell sizes fit where the ring meets the axis and at its corners,
+and what skewness measures: [causes and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-3-cell-sizes-where-the-ring-meets-the-axis-and-at-its-corners).
 
 Next steps: the wall ring in sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or

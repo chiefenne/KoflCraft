@@ -88,6 +88,35 @@ fn channel_measures_orthogonal_in_3d() {
     assert_eq!(per.len(), 1);
 }
 
+/// Invariant (BS-20): the skewness of an inner face is measured as a
+/// finite-volume solver measures it, between the centroids of the two
+/// volumes and of the face's area: none in a box channel. In a stack of
+/// thin cells that are thicker on one side (a channel 4 long whose top is
+/// tilted, 0.1 high at one end and 0.3 at the other, one cell along it and
+/// ten layers) the centroid of every cell lies a third of a unit towards
+/// the thick end (at 2.33 of the length, the faces between the layers have
+/// theirs at 2), and the centroids of two layers are 0.022 apart: a
+/// skewness of 15, where corner averages see none (they stay at 2). A
+/// measure from corner averages, as the non-orthogonality here is, would
+/// pass a grid whose thin cells the solver's reader marks as skewed; no
+/// other test has thin cells of uneven thickness.
+#[test]
+fn skewness_is_measured_between_the_centroids_of_volumes_and_faces() {
+    let t = channel([2.0, 1.0, 0.5], [6, 4, 3], None).unwrap();
+    let (q, _) = quality3d::measure(&build(&t.topology).unwrap());
+    assert!(q.max_skewness < 1e-12, "{q:?}");
+    let mut t = channel([4.0, 0.1, 1.0], [1, 10, 1], None).unwrap();
+    for v in &mut t.topology.vertices {
+        if v.y > 0.05 && v.x > 2.0 {
+            v.y = 0.3;
+        }
+    }
+    let g = build(&t.topology).unwrap();
+    let (q, _) = quality3d::measure(&g);
+    assert!(q.max_deg < 10.0, "{q:?}");
+    assert!((q.max_skewness - 15.4).abs() < 0.5, "{q:?}");
+}
+
 /// Invariant: two-sided clustering keeps a tensor grid (TFI of straight
 /// edges with equal laws) and reaches the requested wall spacing (the
 /// two-sided law makes its end cells as long as asked).

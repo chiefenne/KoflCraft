@@ -265,8 +265,14 @@ kofl mesh plan/blocks.json sector-mesh --confirm
 The mesh has the walls and one symmetry patch with both cut faces. The
 proposal takes well under a second. Ask for a wall spacing as for any
 proposal (`{"layers": {"first_height": 0.01, "growth": 1.2}}` in
-`settings.json`, then `--settings`): 5,584 hexahedra for a bowl sector 4
-wide with bumps on its wall. A section with a fillet: recipe 190.
+`settings.json`, then `--settings`): 6,928 hexahedra for a bowl sector 4
+wide, the most skewed face at 0.22 (`gate.max_skewness` in
+`plan/proposal.json`, measured as a flow solver measures it). With bumps
+on its wall the same bowl has 7,528 hexahedra and the line ends with
+`skewness up to 1.17 (a solver warns above 0.9)`: four cells span the
+turn of a wall that waves. A finer level puts more cells along the turn:
+`--level medium` gives 11,130 hexahedra and 0.52, `--level fine` 14,624
+and 0.36. A section with a fillet: recipe 190.
 
 <a id="propose-rounded-sector"></a>
 ## 190. Block a sector whose section has a fillet, with a wall spacing
@@ -288,20 +294,22 @@ kofl mesh sector.stl plan --mesher block --plan --patches sector.patches.json --
 `plan/blocks.svg` then reads, for a bowl sector of 45° with radius 4 and
 a fillet of 0.5: `0: 22 blocks, layout cross_field_ring (sector blocked
 round its axis, 100 % of the volume), quality 0.46 (good), wall cells up
-to 0.0224 tall (0.01 asked); other layouts: cross_field (0.28)`. The ring
+to 0.0225 tall (0.01 asked); other layouts: cross_field (0.27)`. The ring
 is recommended because its tallest wall cell is more than 2 times
-smaller than that of the plain layout (0.199 on the fillet); without a
+smaller than that of the plain layout (0.221 on the fillet); without a
 wall spacing the plain layout has the better quality and is recommended.
 To take the other one, change `"0": "cross_field_ring"` under
 `mesher.layouts` in `plan/settings.json` to `"0": "cross_field"` and
 propose again into a new folder with `--settings plan/settings.json`
-(8 blocks, quality 0.28, kept and flagged). Confirm and grid:
+(8 blocks, quality 0.27, kept and flagged). Confirm and grid:
 
 ```
 kofl mesh plan/blocks.json sector-mesh --confirm
 ```
 
-The proposal takes about 45 s (both layouts are trial gridded with the
-wall spacing), the grid 8 s: 9,536 hexahedra. A section that rounds off
+The proposal takes about 7 s (both layouts are trial gridded with the
+wall spacing), the grid 5 s: 11,984 hexahedra, the most skewed face at
+0.33 and no cell more than 2.8 times the volume of its neighbour (as
+FoehnCraft's `foehn mesh` reads it back). A section that rounds off
 completely (a disc with a half-round rim) is not blocked; the picture
 and `proposal.json` say why.
