@@ -238,21 +238,35 @@ to do: give it an inlet and an outlet with `patch.set_role`.
 ## 187. Block a sector of a part of revolution
 
 A bowl or a chamber that is a body of revolution is often meshed as one
-sector, cut between two planes through its axis. Give the two cut faces
-the role `symmetry` and the walls the role `wall`; the sector needs no
-inlet and no outlet. For a bare STL of a 45° sector about z, the first
-cut face in the plane y = 0:
+sector, cut between two planes through its axis. The two cut faces are
+symmetry planes, everything else is wall; the sector needs no inlet and
+no outlet. For a bare STL, `patch.propose` finds the two cut faces by
+itself, wherever the axis lies and whatever the angle:
 
 ```
-kofl call patch.init --input init.json          # {"surface": "sector.stl", "output": "init.patches.json"}
-kofl call patch.set_role --input wall.json      # {"surface": "sector.stl", "patches": "init.patches.json", "name": "duct", "role": "wall", "output": "walls.patches.json"}
-kofl call patch.select_plane --input cut0.json  # {"surface": "sector.stl", "patches": "walls.patches.json", "point": [0, 0, 0], "normal": [0, 1, 0], "name": "symmetry", "role": "symmetry", "output": "cut0.patches.json"}
-kofl call patch.select_plane --input cut1.json  # the same for the other cut face: "normal": [-1, 1, 0], "patches": "cut0.patches.json", "output": "sector.patches.json"
-kofl mesh sector.stl plan --mesher block --plan --patches sector.patches.json
+kofl call patch.propose --input propose.json   # {"surface": "sector.stl", "output": "proposed.patches.json"}
+kofl call patch.set_role --input head.json     # {"surface": "sector.stl", "patches": "proposed.patches.json", "name": "zmax", "role": "wall", "output": "sector.patches.json"}
+kofl mesh sector.stl plan --mesher block --plan
 ```
 
-(`duct` is the name of the STL's solid; `patch.init` names the patch
-after it.) `plan/blocks.svg` then has one line, for example `0: 8
+The result of `patch.propose` says what it found, in `proposal.sector`
+(the axis, the angle, how many sectors make the part) and in words in
+`proposal.next`: `The part looks like one of 8 sectors of 45° of a body
+of revolution about the line through (0, 0, -0.6898) along (0, 0, 1):
+its cut faces symmetry_1 and symmetry_2 are proposed as symmetry planes,
+one patch each. If they are walls after all, change them with
+patch.set_role. Give zmax a role with patch.set_role (...)`. A flat face
+on the bounding box, here the bowl's flat head `zmax`, gets no role from
+a proposal: it could be a wall or an opening, so you say which.
+`kofl mesh` picks up `sector.patches.json` beside `sector.stl` by
+itself.
+
+A result without `sector` means the cut faces were not found: a ring
+that does not reach its axis, a half model, two cut faces that are not
+alike. Then select each one by hand with `patch.select_plane` (a point
+and the normal of the face, a name of its own, role `symmetry`).
+
+`plan/blocks.svg` then has one line, for example `0: 8
 blocks, layout cross_field (sector blocked round its axis, 100 % of the
 volume), quality 0.59 (good)`. Seen from above, the blocks at the axis
 are a kite with two blocks outside it, so none of them collapses on the
@@ -262,8 +276,9 @@ axis. Confirm and grid as in recipe 176:
 kofl mesh plan/blocks.json sector-mesh --confirm
 ```
 
-The mesh has the walls and one symmetry patch with both cut faces. The
-proposal takes well under a second. Ask for a wall spacing as for any
+The mesh has the walls, the head as a wall patch of its own (`zmax`)
+and one symmetry patch for each cut face (`symmetry_1`, `symmetry_2`: a
+flow solver wants a symmetry boundary flat). The proposal takes well under a second. Ask for a wall spacing as for any
 proposal (`{"layers": {"first_height": 0.01, "growth": 1.2}}` in
 `settings.json`, then `--settings`): 6,928 hexahedra for a bowl sector 4
 wide, the most skewed face at 0.22 (`gate.max_skewness` in

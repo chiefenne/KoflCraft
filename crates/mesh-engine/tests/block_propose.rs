@@ -939,6 +939,52 @@ fn a_sector_of_a_bowl_is_blocked_round_its_axis() {
     }
 }
 
+// Invariant (BC-03, BS-26): the patches KoflCraft proposes for a bare
+// sector are the ones its blocking needs. With the head made a wall, the
+// bowl sector is blocked exactly as with the map written by hand (the
+// same blocks, the same quality), and each cut face ends on its own
+// symmetry patch. A proposal of patches that left one cut face in the
+// walls or gave the cut faces another role leaves the blocking without
+// its sector (refused: a part without openings and no loop); the tests of
+// the patch proposal block nothing, and the sector tests read a map
+// written by hand.
+#[test]
+fn the_patches_proposed_for_a_bare_sector_block_it() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::bowl_sector(0.0, 0.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert_eq!(patches.needs_role, ["zmax"]);
+    let (map, _) = set_role(&patches.map, "zmax", PatchRole::Wall).unwrap();
+    let map = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    assert_eq!(p.report["complete"], true, "{}", p.report["regions"]);
+    let region = &p.report["regions"][0];
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    let ends: Vec<&str> = region["ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["patch"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["symmetry_1", "symmetry_2"]);
+    let by_hand = run("bowl-sector", &d);
+    let hand = &by_hand.report["regions"][0];
+    assert_eq!(
+        p.topology.as_ref().unwrap().blocks.len(),
+        by_hand.topology.as_ref().unwrap().blocks.len()
+    );
+    assert_eq!(
+        region["gate"]["min_scaled_jacobian"],
+        hand["gate"]["min_scaled_jacobian"]
+    );
+    assert_eq!(
+        p.report["sector"]["angle_deg"],
+        by_hand.report["sector"]["angle_deg"]
+    );
+}
+
 // Invariant: the gate measures the skewness of the trial grid as a solver
 // does (between the centroids of volumes and faces), and the picture says
 // so when a face is above 0.9, the level at which FoehnCraft's reader

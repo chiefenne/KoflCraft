@@ -76,6 +76,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 |---|---|---|
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
+| sector of a bowl or a chamber round its axis, as a bare STL | `patch.propose`, `patch.set_role` for its flat ends, then `kofl mesh part.stl plan --mesher block --plan` | the two cut faces are found and proposed as symmetry planes, one patch each; the sector is blocked round its axis |
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
@@ -240,8 +241,10 @@ outlet: with a patch map of walls only it is blocked as a pipe whose last
 blocks end on its first ([recipe 180](recipes/block.md#propose-coil)).
 
 A sector of a part of revolution (a bowl, a chamber cut between two
-planes through its axis) needs no inlet and no outlet either: give its
-two cut faces the role `symmetry` and it is blocked round its axis, the
+planes through its axis) needs no inlet and no outlet either: its two
+cut faces have the role `symmetry` (`patch.propose` finds them on a bare
+STL and writes them as `symmetry_1` and `symmetry_2`) and it is blocked
+round its axis, the
 layout of its meridional section carried from one cut face to the other
 and the blocks at the axis split so that none collapses; the block at
 the axis takes cells as long as the cells beside it, so `core_fraction`
@@ -289,7 +292,9 @@ written with a periodic pair) and a solid sector.
 `patch.init`, `patch.detect_ports`, `patch.propose`,
 `patch.select_plane/box/normal`, `patch.grow`, `patch.split/merge/rename`,
 `patch.set_role`, `patch.list`; `bc.skeleton` writes a FoehnCraft case
-with one boundary section per patch; `regions.propose` shows where sweeps
+with one boundary section per patch. `patch.propose` gives a role to
+walls and to the two cut faces of a sector (symmetry); openings and
+planes on the bounding box wait for yours; `regions.propose` shows where sweeps
 and blocks fit.
 
 ### Feature line tools ([reference](feature-lines.md))
@@ -366,6 +371,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
 | hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
 | block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
+| block mesh of a sector of a bowl from its bare STL | `patch.propose` → `patch.set_role` (flat ends) → `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` → `kofl mesh plan/blocks.json out --confirm` |
 | block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |

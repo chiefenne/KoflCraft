@@ -355,7 +355,7 @@ pub(crate) fn patch_propose() -> Value {
     let count = json!({ "type": "integer", "minimum": 0 });
     let mut region = object_schema(json!({
         "id": count, "patch": name(), "kind": {"enum": ["plane", "cylinder", "sphere", "freeform"]},
-        "suggestion": {"enum": ["opening", "box_side", "wall"]},
+        "suggestion": {"enum": ["opening", "box_side", "sector_cut", "wall"]},
         "facets": count, "area": number, "centre": point(), "normal": point(), "axis": point(),
         "axis_point": point(), "radius": number, "length": number, "fit_error": number,
         "box_side": {"enum": ["xmin", "xmax", "ymin", "ymax", "zmin", "zmax"]},
@@ -379,6 +379,14 @@ pub(crate) fn patch_propose() -> Value {
         "feature_angle_deg": number,
         "regions": {"type": "array", "items": region},
         "needs_role": names(), "next": {"type": "string"}
+    }));
+    // only when the part is a sector between two cut faces
+    schema["properties"]["proposal"]["properties"]["sector"] = object_schema(json!({
+        "axis_point": point(), "axis": point(),
+        "angle_deg": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
+        "count": {"type": "integer", "minimum": 3},
+        "patches": {"type": "array", "items": name(), "minItems": 2, "maxItems": 2},
+        "revolved": {"type": "number", "minimum": 0, "maximum": 1}
     }));
     schema["required"]
         .as_array_mut()
