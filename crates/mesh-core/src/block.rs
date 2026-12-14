@@ -48,7 +48,7 @@ pub enum Distribution {
         at: EdgeEnd,
     },
     /// Two-sided hyperbolic tangent (Vinokur 1983) with the first and last
-    /// cell lengths given.
+    /// cell lengths given (the cells themselves, not Vinokur's end slopes).
     Tanh {
         first: f64,
         last: f64,

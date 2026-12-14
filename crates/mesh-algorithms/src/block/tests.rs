@@ -89,8 +89,8 @@ fn channel_measures_orthogonal_in_3d() {
 }
 
 /// Invariant: two-sided clustering keeps a tensor grid (TFI of straight
-/// edges with equal laws) and reaches the requested wall spacing within
-/// Vinokur's slope approximation.
+/// edges with equal laws) and reaches the requested wall spacing (the
+/// two-sided law makes its end cells as long as asked).
 #[test]
 fn channel_clusters_at_walls() {
     let t = channel([1.0, 0.2, 0.1], [4, 20, 10], Some(0.002)).unwrap();
@@ -102,7 +102,7 @@ fn channel_clusters_at_walls() {
     }
     for e in &g.edges {
         if e.cells == 20 {
-            assert!((e.first_spacing / 0.002 - 1.0).abs() < 0.25, "{e:?}");
+            assert!((e.first_spacing / 0.002 - 1.0).abs() < 1e-9, "{e:?}");
         }
     }
 }

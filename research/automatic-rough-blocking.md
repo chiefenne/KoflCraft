@@ -949,13 +949,62 @@ The L-shaped duct does not improve: its lines run from wall to wall with
 the two-sided law of Vinokur, whose end spacings are slopes, so the
 edges themselves have first cells of 0.0057 for 0.005. That is the law,
 not the interpolation; a law that hits its end cells is a step of its
-own.
+own (part 6).
 
 **Limits.** The cell at the boundary holds on every line; the rest of a
 line keeps the shape of its interpolated spacing, so the growth away
 from the wall differs from line to line by a smooth factor. The coarse
 faces of T-junctions are not corrected. A face shared by two blocks is
 corrected as the first block that grids it sees its boundary faces.
+
+### Step 1a, part 6: the two-sided law hits its end cells
+
+The maintainer chose on a decision card (2026-12-14, 15:27 Vienna) to fix
+the two-sided law everywhere, knowing that every grid with it changes a
+little; the alternatives were an exact variant for proposals only and
+leaving the law with its report.
+
+**What was off.** The law is Vinokur's two-sided stretching (J. Comput.
+Phys. 50, 1983): the end spacings it takes are the slopes of the
+stretching function at the ends, and on a strongly stretched edge the
+first and last cells come out longer than those slopes: 0.0064 for 0.005
+on 16 cells over half a diameter, 0.0095 on 8, 0.0024 for 0.002 on 20
+cells over 1 (12 % to 90 % on the edges measured). The topology format
+and the tools call the two numbers cell lengths, and the block report
+gave the cells the grid got, so the law did not do what it said.
+
+**How.** The slopes are corrected until the cells are the lengths asked:
+each slope is scaled by the ratio of the cell asked to the cell made, to
+1e-12 of the cell, at most 100 steps (a fixed point). Edges of one or two cells keep the plain law, because two
+cells cannot take two free end cells. A block split no longer corrects
+the slopes itself: it gives the cut the end cells it measures.
+
+**What changed.**
+
+- The L-shaped duct's wall cells, from wall to wall with this law: 0.0050
+  median for 0.005 asked (0.0056 before), 0.0050 everywhere in the
+  interpolated grid, up to 0.0055 after the variational smoother (0.0063
+  before). The other ducts of part 5 do not use the law and are
+  unchanged.
+- The channel template with a wall spacing of 0.002 on 20 cells: first
+  cell 0.0020 (0.0024), largest growth 1.43 (1.39).
+- The airfoil C-grid (clustering along the wall toward the leading and
+  trailing edge): the smallest scaled Jacobian of every block within
+  0.013 of before at 24, 48 and 96 cells round (NACA 0012 at 24: 0.503
+  to 0.492; NACA 2412 at 24: 0.432 to 0.419).
+- The multi-element airfoil template chose its spacings on the old law.
+  With the cells as asked, the gap between the main element and the flap
+  folds in both cases with a flap: the outer lines through the gap get
+  last cells 0.0019 instead of 0.0026 to 0.0030, and the flap's convex nose bulges
+  past them; giving only the gap's lines their old cells is not enough
+  for the case with slat and flap, and the layout optimisation does not
+  untangle it. So the template asks for the end cells the old law made
+  (`as_tuned`): its grids before the layout optimisation are the same as
+  before. The optimisation scales cells now instead of slopes and ends a
+  little differently: largest non-orthogonality 59.8, 44.9, 60.4, 62.8°
+  (62.0, 45.5, 65.7, 62.7° before), smallest scaled Jacobian 0.47, 0.58,
+  0.25, 0.20 (0.46, 0.56, 0.24, 0.21). Spacings chosen for the exact law
+  in that template are a step of their own.
 
 ## 8. Sources also checked
 

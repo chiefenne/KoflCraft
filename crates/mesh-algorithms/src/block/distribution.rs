@@ -273,31 +273,7 @@ pub fn fractions(law: Distribution, n: usize, length: f64) -> Result<Vec<f64>, S
             if d0 + d1 >= 1.0 {
                 return Err("the end spacings are longer than the edge together".into());
             }
-            let b = 1.0 / (n as f64 * (d0 * d1).sqrt());
-            let a = (d1 / d0).sqrt();
-            let u: Box<dyn Fn(f64) -> f64> = if (b - 1.0).abs() < 1e-9 {
-                Box::new(|x| x)
-            } else if b > 1.0 {
-                let delta = solve_increasing(|d| d.sinh() / d, b, 1e-12, 1.0)?;
-                Box::new(move |x| 0.5 * (1.0 + (delta * (x - 0.5)).tanh() / (0.5 * delta).tanh()))
-            } else {
-                // sin δ / δ decreases from 1 to 0 on (0, π)
-                let delta =
-                    solve_increasing(|d| -(d.sin() / d), -b, 1e-12, std::f64::consts::PI - 1e-12)?;
-                Box::new(move |x| 0.5 * (1.0 + (delta * (x - 0.5)).tan() / (0.5 * delta).tan()))
-            };
-            (0..=n)
-                .map(|k| {
-                    if k == 0 {
-                        0.0
-                    } else if k == n {
-                        1.0
-                    } else {
-                        let u = u(k as f64 / n as f64);
-                        u / (a + (1.0 - a) * u)
-                    }
-                })
-                .collect()
+            two_sided(d0, d1, n)?
         }
     };
     if s.windows(2).any(|w| w[1] <= w[0]) || s.iter().any(|v| !v.is_finite()) {
@@ -315,6 +291,79 @@ fn positive(v: f64, what: &str) -> Result<f64, String> {
     } else {
         Err(format!("{what} must be positive and finite"))
     }
+}
+
+/// Vinokur's two-sided stretching (J. Comput. Phys. 50, 1983) whose first
+/// and last cells are `d0` and `d1` (fractions of the length). Vinokur's
+/// end spacings are slopes of the stretching function, not cell lengths:
+/// on a strongly stretched edge the end cells come out longer than the
+/// slopes (0.0064 for 0.005 on 16 cells over 0.5). So the slopes are
+/// corrected until the cells have the lengths asked for (a fixed point:
+/// each slope scaled by the ratio of the cell asked to the cell made, to
+/// 1e-12, at most 100 steps); where that cannot be reached (two cells
+/// cannot have two free end cells) the closest distribution made is kept.
+fn two_sided(d0: f64, d1: f64, n: usize) -> Result<Vec<f64>, String> {
+    let mut s = vinokur(d0, d1, n)?;
+    if n < 3 {
+        return Ok(s);
+    }
+    let miss = |s: &[f64]| {
+        (s[1] / d0 - 1.0)
+            .abs()
+            .max(((1.0 - s[n - 1]) / d1 - 1.0).abs())
+    };
+    let (mut f, mut l, mut worst) = (d0, d1, miss(&s));
+    for _ in 0..100 {
+        if worst < 1e-12 {
+            break;
+        }
+        f *= d0 / s[1];
+        l *= d1 / (1.0 - s[n - 1]);
+        if !(f.is_finite() && l.is_finite()) || f + l >= 1.0 {
+            break;
+        }
+        let Ok(next) = vinokur(f, l, n) else {
+            break;
+        };
+        let m = miss(&next);
+        if m.is_nan() || m >= worst {
+            break;
+        }
+        (s, worst) = (next, m);
+    }
+    Ok(s)
+}
+
+/// Vinokur's two-sided stretching with end slopes `d0` and `d1`.
+pub(crate) fn vinokur(d0: f64, d1: f64, n: usize) -> Result<Vec<f64>, String> {
+    let b = 1.0 / (n as f64 * (d0 * d1).sqrt());
+    let a = (d1 / d0).sqrt();
+    let u: Box<dyn Fn(f64) -> f64> = if (b - 1.0).abs() < 1e-9 {
+        Box::new(|x| x)
+    } else if b > 1.0 {
+        let delta = solve_increasing(|d| d.sinh() / d, b, 1e-12, 1.0)?;
+        Box::new(move |x| 0.5 * (1.0 + (delta * (x - 0.5)).tanh() / (0.5 * delta).tanh()))
+    } else {
+        // sin δ / δ decreases from 1 to 0 on (0, π)
+        let delta = solve_increasing(|d| -(d.sin() / d), -b, 1e-12, std::f64::consts::PI - 1e-12)?;
+        Box::new(move |x| 0.5 * (1.0 + (delta * (x - 0.5)).tan() / (0.5 * delta).tan()))
+    };
+    let s: Vec<f64> = (0..=n)
+        .map(|k| {
+            if k == 0 {
+                0.0
+            } else if k == n {
+                1.0
+            } else {
+                let u = u(k as f64 / n as f64);
+                u / (a + (1.0 - a) * u)
+            }
+        })
+        .collect();
+    if s.windows(2).any(|w| w[1] <= w[0]) || s.iter().any(|v| !v.is_finite()) {
+        return Err("the distribution is not strictly increasing at this precision".into());
+    }
+    Ok(s)
 }
 
 /// The ratio r with h (rⁿ − 1)/(r − 1) = 1 (fractions of the length).
@@ -389,35 +438,38 @@ mod tests {
         assert!(((1.0 - e[19]) * 2.0 - 0.01).abs() < 1e-12);
     }
 
-    /// Invariant: Vinokur's law clusters at both ends close to the requested
-    /// spacings and stays monotone, including the weak-stretching branch.
+    /// Invariant: the two-sided law makes its first and last cells as long
+    /// as asked (to 1e-9 of the cell) and stays monotone: strong and mild
+    /// stretching, unequal ends, and the weak branch (end cells longer than
+    /// the uniform cell). Dropping the correction of Vinokur's end slopes
+    /// breaks it (end cells 12 % to 90 % too long on these edges); the grid
+    /// tests would only see a different, valid grid.
     #[test]
-    fn tanh_clusters_both_ends() {
-        let s = fractions(
+    fn tanh_hits_both_end_cells() {
+        for (first, last, n, length) in [
+            (0.001, 0.004, 40, 1.0),
+            (0.005, 0.005, 16, 0.5),
+            (0.005, 0.0257, 13, 0.35),
+            (0.04, 0.04, 10, 1.0),
+            (0.15, 0.12, 10, 1.0),
+        ] {
+            let s = fractions(Distribution::Tanh { first, last }, n, length).unwrap();
+            let (a, z) = (s[1] * length, (1.0 - s[n - 1]) * length);
+            assert!((a / first - 1.0).abs() < 1e-9, "{first} {n}: first {a}");
+            assert!((z / last - 1.0).abs() < 1e-9, "{last} {n}: last {z}");
+            assert!(s.windows(2).all(|w| w[1] > w[0]));
+        }
+        // two cells cannot take two end cells: the plain law, still valid
+        let two = fractions(
             Distribution::Tanh {
-                first: 0.001,
-                last: 0.004,
+                first: 0.1,
+                last: 0.3,
             },
-            40,
+            2,
             1.0,
         )
         .unwrap();
-        assert!((s[1] / 0.001 - 1.0).abs() < 0.2, "first {}", s[1]);
-        assert!(
-            ((1.0 - s[39]) / 0.004 - 1.0).abs() < 0.2,
-            "last {}",
-            1.0 - s[39]
-        );
-        let weak = fractions(
-            Distribution::Tanh {
-                first: 0.04,
-                last: 0.04,
-            },
-            10,
-            1.0,
-        )
-        .unwrap();
-        assert!(weak[1] > 0.04 && weak[1] < 0.1);
+        assert!(two[1] > 0.0 && two[1] < 1.0);
     }
 
     #[test]
