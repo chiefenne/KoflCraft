@@ -1112,6 +1112,127 @@ sectors. The sections must keep their number of sharp corners round the
 axis. With a wall spacing the cells grow by up to 3.8 from one to the
 next (above); where that happens has not been looked at yet.
 
+### Step 1b, part 2: rounded sections of a sector
+
+A bowl is rarely sharp where its floor meets its wall: a fillet rounds
+the corner, and part 1 then found no layout (its cross field left a patch
+of 10 corners). A rounded corner now counts as a corner of the section,
+and the layout is made as if it were sharp; a second layout lines the
+wall with a ring of thin blocks, for the cells a wall spacing asks for.
+
+**Method.**
+
+1. *Soft corners* (`block::sector`, `corners_at`). Beside the sharp
+   corners (part 1), a stretch of the wall that turns by more than 60°
+   within 5 % of the perimeter on either side of a vertex is a corner too,
+   with its anchor at the vertex where half of that turn is reached. It is
+   not one where a sharp corner in reach explains the turn (the turn of
+   the stretch less that of the sharp corner is 20° or less), and a sharp
+   corner within a soft corner's reach is part of it, not a second
+   anchor, except an end on the axis. A fillet in 8 facets of 11° each is
+   one anchor in the middle of its turn on every station (unit test with
+   fillet radii 0, 0.2 and 0.5).
+2. *Laid out sharp* (`block::propose`, `sharpen`). The section is laid
+   out with each rounded corner replaced by the point where the straight
+   runs on either side of it meet: from the anchor the walk goes back and
+   on while consecutive pieces of the wall turn by more than 3° (at most
+   half way to the next corner), and the runs leave the fillet in the
+   directions of the first straight pieces. The cross field of that
+   section has the corners of a sharp one (the bowl's six), and its
+   layout is carried to the real wall by the loop parameter between the
+   anchors, as every layout is. Before the section is sharpened its
+   pieces shorter than 1e-3 of the perimeter are dropped: a half-plane
+   that cuts a curved wall through a facet edge leaves a piece of a
+   ten-thousandth in any direction, which took the direction of a run.
+3. *No wall spacing along a rounded corner* (`carry`). A sharp anchor
+   gets the wall spacing along the wall, so that the cells across the
+   corner are as small as those against it. Along a rounded corner that
+   clustering is wrong: the corner is no edge, and the cells crowd on the
+   fillet in a fan (smallest scaled Jacobian 0.03 on the rounded bowl).
+   The plain layout keeps the spacing at sharp anchors only.
+4. *A ring along the wall* (`cross_field_ring`, BS-25). Each wall edge of
+   the layout, except a side on the axis, gets a block between the wall
+   and a copy of the edge moved in along the inward mitre by 0.3 of the
+   distance from a wall node to its nearest other node; a node at the end
+   of the side on the axis slides along the axis instead. The blocks of
+   the layout keep to the inside of the ring. The inner side of a ring
+   block takes the cell law of its wall side, so that the lines across the
+   ring stand on the wall; with even cells inside and clustered ones at
+   the wall the smoother folded the ring (10 minutes of trial grid and no
+   result). Close to the wall the ring is the distance level set of
+   BS-23; at a reentrant corner it is cut off along the mitre, not
+   rounded.
+5. *Which one is recommended* (`block_propose`, BS-30). Both are trial
+   gridded. With a wall spacing asked, a layout whose tallest wall cell is
+   smaller than the other's by more than a factor of 2 is recommended
+   whatever the scaled Jacobians; otherwise the best scaled Jacobian is,
+   as before. The wall cell height is now measured normal to the wall
+   (the lift of the first node off the wall, along the normal of the wall
+   quad), not along the grid line, which leans on a fillet.
+
+**Benchmark (ALG-16): the plain layout against the ring.** The scripted
+bowl sector of part 1 (45°, radius 4, depth 2), its floor-to-wall corner
+sharp or rounded, at the default 16 cells around a section, and with a
+wall spacing of 0.01 (growth 1.25, the default). Smallest scaled Jacobian of the trial
+grid, tallest wall cell when a spacing is asked:
+
+| Bowl sector | Plain cross field | Ring | Recommended | Time |
+|---|---|---|---|---|
+| sharp corner | 0.61 | (none: no rounded corner) | plain | 0.15 s |
+| fillet 0.5 | 0.57 (volume -3.7 %) | 0.44 | plain | 2 s |
+| fillet 0.5, wavy wall | 0.53 | 0.36 (flagged) | plain | 2.9 s |
+| fillet 0.2 | 0.59 | 0.54 | plain | 0.3 s |
+| fillet 0.5, spacing 0.01 | 0.31 (flagged), 0.219 | 0.49, 0.020 | ring | 25 s |
+| fillet 0.2, spacing 0.01 | 0.59, 0.216 | 0.49, 0.020 | ring | 9 s |
+| sharp corner, spacing 0.01 | 0.61, 0.0117 | (none) | plain | 2.4 s |
+
+Before this step a rounded bowl was not blocked at all. Without a wall
+spacing the plain layout is better and is recommended. With one, its
+cells on the fillet stand 22 times taller than asked: the layout's
+blocks reach the fillet with a corner, not with a side, so no block edge
+there carries the wall law, and the spacing on every grid line (part 5)
+works only between the ends of block edges that do. The ring puts a
+block side along every piece of the wall: its wall cells are 0.0095 in
+the median and 0.020 at the tallest, which sits at the convex sharp
+corners of the rim (r = 4), where the mitre lengthens the ring.
+**Outcome: both are kept,** the ring as a named alternative that is
+recommended by the rule of step 5.
+
+**Bugs the tests found.** The end of a ring line at an axis copy was
+drawn to the section's centre (block 16 not right-handed: the unit test
+fails without the fix). At a convex corner the inner line of the ring ran
+back behind its copies (folded cells on a rounded square): it is now cut
+between the copies. Without the wall spacing at the rounded anchor the
+ring's last cells there were coarse, and the grid's own crease (wall
+quads meeting at more than 30°) snapped a wall node onto the STL's 32°
+crease between fillet and cone: the ring keeps the spacing at rounded
+anchors, the plain layout does not.
+
+**Read back.** The bowl with a fillet of 0.5 by the commands of recipe
+190 (patch map from `patch.init`, `patch.set_role` and two
+`patch.select_plane`, then `--plan` with a wall spacing of 0.01 and
+growth 1.2, then `--confirm`): 22 blocks, the ring recommended (0.46,
+wall cells up to 0.0224; the plain layout 0.28 with wall cells up to
+0.199), proposal 43 s, grid 8 s, 9,536 cells. FoehnCraft reads it back
+as 9,536 hexahedra with no inverted face, largest non-orthogonality
+48.5° and no face above 70°, volume -0.5 % (by hand). Six cells have a
+skewness above 0.9 (largest 0.98): at the axis end of the cone, on the
+middle station, where the ring's block on the axis is split into a kite
+and two blocks; the sharp bowl by the same commands has none (largest
+0.68). The cells grow by up to 7.6 from one to the next at the reentrant
+corner of the rim, where the ring is cut off along the mitre.
+
+**Limits.** The ring lines the whole wall, not only the fillet: on the
+bowl it costs about 0.1 of the scaled Jacobian where no spacing is asked,
+and it is not offered for sections without a rounded corner. Its wall
+cells at convex sharp corners are up to twice as tall as asked; at its
+reentrant corners the cells grow by up to 7.6 (above), and the kite of
+its block on the axis is skewed (above). A section that rounds off
+completely (a thin disc with a half-round rim: two soft corners that
+meet) still has no layout, and the report says why
+(`ducts::half_round_rim_sector`). The ring is offered in sectors only;
+the sweeps of step 1a do not find rounded corners in their sections yet.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

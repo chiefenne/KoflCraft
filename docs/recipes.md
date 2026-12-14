@@ -45,3 +45,4 @@ its gallery entry.
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](recipes/block.md#propose-blocks) | [Block-structured meshes](recipes/block.md) |
 | 180 | [Block a coil or a ring that has no opening](recipes/block.md#propose-coil) | [Block-structured meshes](recipes/block.md) |
 | 187 | [Block a sector of a part of revolution](recipes/block.md#propose-sector) | [Block-structured meshes](recipes/block.md) |
+| 190 | [Block a sector whose section has a fillet, with a wall spacing](recipes/block.md#propose-rounded-sector) | [Block-structured meshes](recipes/block.md) |

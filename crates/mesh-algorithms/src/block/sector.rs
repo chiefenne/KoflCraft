@@ -502,10 +502,94 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
                 })
         })
         .collect();
+    // Rounded corners: where the wall turns by more than SOFT_DEG within a
+    // tenth of the loop, more than a sharp corner there explains, one
+    // corner at the middle of the turn. The layout of the section is made
+    // with the rounding sharpened (`propose::cross_field`) and carried onto
+    // the rounded section like any change of section.
+    let soft_reach = SOFT_REACH * perimeter;
+    let window = |i: usize| -> (f64, f64) {
+        // a window that would run past an end on the axis is cut there
+        if on_axis {
+            (
+                (s[i] - soft_reach).max(0.0),
+                (s[i] + soft_reach).min(s[n - 1]),
+            )
+        } else {
+            (s[i] - soft_reach, s[i] + soft_reach)
+        }
+    };
+    let wide: Vec<f64> = (0..n)
+        .map(|i| {
+            if on_axis && (i == 0 || i == n - 1) {
+                return 0.0;
+            }
+            let (lo, hi) = window(i);
+            let (a, b, c) = (at(lo), p[i], at(hi));
+            let (u, v) = (unit(b - a), unit(c - b));
+            u.dot(v).clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .collect();
+    let close = |i: usize, j: usize| {
+        let d = (s[j] - s[i]).abs();
+        d.min(perimeter - d) <= soft_reach
+    };
+    let mut soft: Vec<usize> = Vec::new();
+    for i in 0..n {
+        let peak = (0..n)
+            .all(|j| j == i || !close(i, j) || wide[j] < wide[i] || (wide[j] == wide[i] && j > i));
+        if !(wide[i] > SOFT_DEG && peak) {
+            continue;
+        }
+        // a sharp corner in the window that turns as much is the corner
+        let sharp_here = corners
+            .iter()
+            .any(|&c| close(i, c) && wide[c] - turn[c] <= ROUNDED_DEG);
+        if sharp_here {
+            continue;
+        }
+        // the middle of the turn: where half of it is done, along the loop
+        let (lo, hi) = window(i);
+        let mut inside: Vec<(f64, usize)> = (0..n)
+            .filter(|&k| !(on_axis && (k == 0 || k == n - 1)))
+            .map(|k| ((s[k] - lo).rem_euclid(perimeter), k))
+            .filter(|&(r, _)| r < hi - lo)
+            .collect();
+        inside.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut walk: Vec<(f64, usize)> = Vec::with_capacity(inside.len());
+        let mut done = 0.0;
+        for &(_, k) in &inside {
+            let (prev, next) = ((k + n - 1) % n, (k + 1) % n);
+            let (u, v) = (unit(p[k] - p[prev]), unit(p[next] - p[k]));
+            done += u.dot(v).clamp(-1.0, 1.0).acos().to_degrees();
+            walk.push((done, k));
+        }
+        let half = 0.5 * done;
+        if let Some(&(_, mid)) = walk
+            .iter()
+            .min_by(|a, b| (a.0 - half).abs().total_cmp(&(b.0 - half).abs()))
+        {
+            // the sharp corners the rounding takes in go
+            corners.retain(|&c| !close(mid, c) || (on_axis && (c == 0 || c == n - 1)));
+            soft.push(mid);
+        }
+    }
+    corners.extend(soft);
     corners.sort_unstable();
+    corners.dedup();
     let at = corners.iter().map(|&i| s[i]).collect();
     (corners, at)
 }
+
+/// A rounded corner: the wall turns by more than this (degrees) within
+/// [`SOFT_REACH`] of the loop either side.
+pub const SOFT_DEG: f64 = 60.0;
+/// Half the stretch of the loop a rounded corner turns within, as a share
+/// of the loop.
+pub const SOFT_REACH: f64 = 0.05;
+/// A corner whose turn over that stretch exceeds its own turn by more than
+/// this (degrees) lies in a rounding.
+pub const ROUNDED_DEG: f64 = 20.0;
 
 #[cfg(test)]
 mod tests {
@@ -691,5 +775,249 @@ mod tests {
             assert!((volume - exact).abs() < 0.02 * exact, "{volume} {exact}");
             assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
         }
+    }
+
+    /// The meridional section of a chamber with a bowl, from the axis at
+    /// the top round to the axis at the bottom (radius, height): a flat
+    /// top, a step in at the height -0.5, the bowl's side at the radius 2.5
+    /// down to a fillet of radius `round` (none: a sharp corner at
+    /// (2.5, -2)), and a cone up to the axis at -1, which meets the fillet
+    /// in a crease of 32° (26.6° of the cone and 5.6° of the fillet's last
+    /// facet).
+    fn bowl(round: f64) -> Vec<(f64, f64)> {
+        let mut p = Vec::new();
+        let line = |a: (f64, f64), b: (f64, f64), n: usize, p: &mut Vec<(f64, f64)>| {
+            for i in 0..n {
+                let t = i as f64 / n as f64;
+                p.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        };
+        line((0.0, 0.0), (4.0, 0.0), 16, &mut p);
+        line((4.0, 0.0), (4.0, -0.5), 2, &mut p);
+        line((4.0, -0.5), (2.5, -0.5), 6, &mut p);
+        line((2.5, -0.5), (2.5, -2.0 + round), 4, &mut p);
+        for i in 0..8 {
+            let a = std::f64::consts::FRAC_PI_2 * i as f64 / 8.0;
+            p.push((
+                2.5 - round + round * a.cos(),
+                -2.0 + round - round * a.sin(),
+            ));
+        }
+        line((2.5 - round, -2.0), (0.0, -1.0), 10, &mut p);
+        p.push((0.0, -1.0));
+        p
+    }
+
+    /// The wall of `section` (from the axis round to the axis) carried
+    /// through `angle` about +z in 12 facets, the sector between its planes.
+    fn revolved(section: &[(f64, f64)], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
+        let (n, steps) = (section.len(), 12);
+        let mut v = vec![
+            Vec3::new(0.0, 0.0, section[0].1),
+            Vec3::new(0.0, 0.0, section[n - 1].1),
+        ];
+        let at = |j: usize, i: usize| match i {
+            0 => 0,
+            i if i == n - 1 => 1,
+            i => 2 + j * (n - 2) + i - 1,
+        };
+        for j in 0..=steps {
+            let a = angle * j as f64 / steps as f64;
+            for &(r, z) in &section[1..n - 1] {
+                v.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+            }
+        }
+        let mut t = Vec::new();
+        for j in 0..steps {
+            for i in 0..n - 1 {
+                let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+                if i == 0 {
+                    t.push([a, b, c]);
+                } else if i == n - 2 {
+                    t.push([a, b, e]);
+                } else {
+                    t.extend([[a, b, c], [a, c, e]]);
+                }
+            }
+        }
+        let a = PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(2.0, 0.0, -0.5),
+        };
+        let b = PlaneFace {
+            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
+            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), -0.5),
+        };
+        (v, t, Sector::between(a, b).unwrap())
+    }
+
+    /// Radius and height of a point.
+    fn rz(x: Vec3) -> (f64, f64) {
+        (x.x.hypot(x.y), x.z)
+    }
+
+    // Invariant: a rounded corner of a section (a fillet, the wall turning
+    // 90° over a short stretch) is one anchor, in the middle of its turn,
+    // at every station; the crease where the fillet meets the cone (32°,
+    // a sharp corner by its own turn) lies within the rounding and is no
+    // anchor of its own. With the fillet sharp, the anchor is the corner.
+    // Without rounded corners the crease was the anchor, and the layout's
+    // block corner sat at the end of the fillet, the fillet inside one
+    // block (no cross-field layout: the section has no five corners that
+    // turn by quarter turns); with the crease kept beside the rounding the
+    // anchors come in pairs at every fillet. The engine sees the bowl only
+    // whole, through its gate.
+    #[test]
+    fn a_rounded_corner_of_a_section_is_one_anchor_in_the_middle_of_its_turn() {
+        let angle = std::f64::consts::FRAC_PI_4;
+        for round in [0.0, 0.2, 0.5] {
+            let (v, t, s) = revolved(&bowl(round), angle);
+            let ss = stations(&v, &t, &s, 16, 1).unwrap();
+            for (k, ring) in ss.rings.iter().enumerate() {
+                let at: Vec<(f64, f64)> =
+                    ring.corners.iter().map(|&c| rz(ring.points[c])).collect();
+                assert_eq!(at.len(), 6, "{round} station {k}: {at:?}");
+                let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 0.01;
+                for (i, corner) in [
+                    (0.0, 0.0),
+                    (4.0, 0.0),
+                    (4.0, -0.5),
+                    (2.5, -0.5),
+                    (0.0, -1.0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let i = if i == 4 { 5 } else { i };
+                    assert!(near(at[i], corner), "{round} station {k}: {at:?}");
+                }
+                let (r, z) = at[4];
+                if round == 0.0 {
+                    assert!(near(at[4], (2.5, -2.0)), "station {k}: {at:?}");
+                } else {
+                    // on the fillet, away from both its ends
+                    let centre = (2.5 - round, -2.0 + round);
+                    let d = (r - centre.0).hypot(z - centre.1);
+                    assert!(
+                        (d - round).abs() < 0.02 * round,
+                        "{round} station {k}: {at:?}"
+                    );
+                    let turned = (centre.1 - z).atan2(r - centre.0).to_degrees();
+                    assert!(
+                        turned > 20.0 && turned < 75.0,
+                        "{round} station {k}: {turned}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Invariant: the layout of a rounded section inside a ring along the
+    // wall (`cross_field_ring`) is carried round the axis into blocks that
+    // pass the check and grid without a fold, with the wall spacing asked
+    // on the wall and the same spacing on the inner side of every ring
+    // block. The ends of the side on the axis move along the axis by the
+    // ring's thickness; a curved edge of the ring that ends there once took
+    // the section's centre for that end (the copy is new, no node of the
+    // field's layout), and the blocks at the axis came out turned inside
+    // out. With even cells on the inner side the lines across the thin ring
+    // leaned over by the cells of the wall side and folded under the
+    // smoother. The engine's gate sees the ring only by its numbers.
+    #[test]
+    fn a_rounded_sector_is_carried_inside_a_ring_round_its_axis() {
+        use crate::block::cross_field;
+        use crate::block::propose::{
+            CROSS_FIELD_RING, CarryOptions, Inner, Stations, carry, cross_field_ring, rounded,
+        };
+        use crate::block::{check, grid};
+        use mesh_core::block::{Distribution, EdgeEnd};
+        let angle = std::f64::consts::FRAC_PI_4;
+        let (v, t, s) = revolved(&bowl(0.5), angle);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        let st = Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+        };
+        assert!(rounded(&st));
+        let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
+        assert_eq!(layout.name, CROSS_FIELD_RING);
+        // a copy off every wall vertex but the two on the axis, whose
+        // copies are on the axis
+        let off = layout
+            .inner
+            .iter()
+            .filter(|i| matches!(i, Inner::Off { .. }))
+            .count();
+        assert_eq!(off + 2, layout.copies.len());
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            first_height: Some(0.01),
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        // the inner side of each ring block off the axis has the law of its
+        // wall side, the same way along (an edge not listed is even)
+        let law = |a: usize, c: usize| -> Distribution {
+            let flip = |d: Distribution| match d {
+                Distribution::Geometric { spacing, at } => Distribution::Geometric {
+                    spacing,
+                    at: match at {
+                        EdgeEnd::Start => EdgeEnd::End,
+                        EdgeEnd::End => EdgeEnd::Start,
+                    },
+                },
+                Distribution::Tanh { first, last } => Distribution::Tanh {
+                    first: last,
+                    last: first,
+                },
+                d => d,
+            };
+            b.topology
+                .edges
+                .iter()
+                .find_map(|e| {
+                    if e.vertices == [a, c] {
+                        Some(e.distribution)
+                    } else if e.vertices == [c, a] {
+                        Some(flip(e.distribution))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(Distribution::Uniform)
+        };
+        let copy = |x: usize| layout.copies.iter().find(|p| p.1 == x).map(|p| p.0);
+        let w = layout.wall.len();
+        let mut mirrored = 0;
+        for q in &layout.quads {
+            for i in 0..4 {
+                let (a, c) = (q[i], q[(i + 1) % 4]);
+                // a wall edge whose two copies are off the wall
+                let (Some(ca), Some(cc)) = (copy(a), copy(c)) else {
+                    continue;
+                };
+                if a >= w || c >= w || ca < w || cc < w {
+                    continue;
+                }
+                assert_eq!(law(ca, cc), law(a, c), "{a}-{c}");
+                if law(a, c) != Distribution::Uniform {
+                    mirrored += 1;
+                }
+            }
+        }
+        assert!(mirrored >= 4, "{mirrored}");
+        let g = grid::build(&b.topology).unwrap();
+        assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
+        let volume: f64 = g.volumes().iter().sum();
+        assert!(volume > 0.0);
     }
 }

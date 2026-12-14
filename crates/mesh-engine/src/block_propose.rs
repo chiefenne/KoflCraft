@@ -66,6 +66,10 @@ pub const LAYOUT_MARGIN: f64 = 0.05;
 /// The picture says how tall the tallest wall cell of a region is when it
 /// is more than this many times the wall spacing asked for.
 pub const WALL_SPACING_NOTE: f64 = 1.5;
+/// With a wall spacing asked, a layout whose tallest wall cell is smaller
+/// than another's by more than this factor is recommended before it,
+/// whatever their scaled Jacobians.
+pub const SPACING_FACTOR: f64 = 2.0;
 
 /// The surface of the topology that holds the wall facets.
 const WALL_SURFACE: &str = "wall";
@@ -508,9 +512,10 @@ fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &
 }
 
 /// The wall spacing a trial grid reached: the heights of its cells on the
-/// wall, from the wall face to the face across. The spacing is set on the
-/// block edges; between them the first cell follows the thickness of the
-/// block, so the largest tells the engineer what a wall got.
+/// wall, from the wall face to the middle of the face across, normal to
+/// the wall. The spacing is set on the block edges; between them the
+/// first cell follows the thickness of the block, so the largest tells the
+/// engineer what a wall got.
 fn wall_spacing(c: &Carried, grid: &BlockGrid, asked: f64) -> Value {
     let centre = |ids: &[usize]| {
         ids.iter().fold(Vec3::ZERO, |s, &i| s + grid.points[i]) / ids.len().max(1) as f64
@@ -532,7 +537,17 @@ fn wall_spacing(c: &Carried, grid: &BlockGrid, asked: f64) -> Value {
                 .copied()
                 .filter(|v| !quad.contains(v))
                 .collect();
-            Some((centre(&across) - centre(quad)).length())
+            let lift = centre(&across) - centre(quad);
+            // the height normal to the wall: a cell in a corner whose side
+            // leaves the wall aslant is no taller for it
+            let [a, b, c, d] = quad.map(|v| grid.points[v]);
+            let normal = (c - a).cross(d - b);
+            let l = normal.length();
+            Some(if l > 0.0 {
+                lift.dot(normal).abs() / l
+            } else {
+                lift.length()
+            })
         })
         .collect();
     heights.sort_by(f64::total_cmp);
@@ -659,9 +674,16 @@ fn measure(
                 .as_f64()
                 .unwrap_or(f64::NEG_INFINITY)
         };
+        // with a wall spacing asked, the layout whose tallest wall cell is
+        // smaller wins where the two are more than SPACING_FACTOR apart (a layout with a block corner on a rounded wall has wall
+        // cells there as tall as the cells along the wall)
+        let tallest = |n: &Value| n["wall_spacing"]["largest"].as_f64();
         let better = match &kept {
             None => true,
-            Some((_, best, _)) => quality(&numbers) > quality(best) + LAYOUT_MARGIN,
+            Some((_, best, _)) => match (tallest(&numbers), tallest(best)) {
+                (Some(a), Some(b)) if a * SPACING_FACTOR < b || b * SPACING_FACTOR < a => a < b,
+                _ => quality(&numbers) > quality(best) + LAYOUT_MARGIN,
+            },
         };
         if better {
             kept = Some((carried, numbers, verdict));
@@ -919,6 +941,14 @@ fn propose_sector(
                 Err(e) => {
                     entry["no_cross_field_layout"] = json!(e);
                     no_field = Some(e);
+                }
+            }
+            // a section with a rounded corner: the cross field also inside a
+            // ring along the wall, so no block corner sits on the rounding
+            if no_field.is_none() && carry::rounded(&stations) {
+                match carry::cross_field_ring(&stations, &cross_field::Options::default()) {
+                    Ok(l) => layouts.push(l),
+                    Err(e) => entry["no_ring_layout"] = json!(e),
                 }
             }
             let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();

@@ -940,19 +940,77 @@ fn a_sector_of_a_bowl_is_blocked_round_its_axis() {
 }
 
 // Invariant: a sector whose meridional section rounds off at a fillet is
-// not blocked yet, and says why in the words of the section: the template
-// catalogue has no layout for its corners and its cross field gives none.
-// A report that said "no layout passed the gate" with no layout tried
-// breaks it, and so does one that blocked the section with a layout that
-// does not fit it; the sharp bowl of the test above has a layout.
+// blocked: the rounded corner is one anchor, laid out sharp and carried
+// onto the fillet, and with no wall spacing asked the plain layout of the
+// cross field is recommended, the wall ring named as the alternative. With
+// a wall spacing asked, the plain layout's block corner on the fillet has
+// wall cells there as tall as the cells along the wall (22 times the
+// spacing, measured), the ring's are within twice the spacing; the ring is
+// recommended though its scaled Jacobian is lower (card of 2026-12-14:
+// the smaller tallest wall cell wins when they are more than twice
+// apart). Before rounded corners the fillet had no layout and the region
+// was not blocked; a gate that ranked by the scaled Jacobian alone would
+// recommend the plain layout here. The sharp bowl above has no rounding;
+// the unit tests carry the ring without a gate.
 #[test]
-fn a_sector_with_a_rounded_section_says_why_it_is_not_blocked() {
-    let p = run("bowl-sector-round", &ducts::bowl_sector(0.0, 0.5));
+fn a_sector_with_a_rounded_section_is_blocked_inside_a_ring_when_the_wall_spacing_asks_for_it() {
+    let d = ducts::bowl_sector(0.0, 0.2);
+    let p = run("bowl-sector-round", &d);
+    let region = &p.report["regions"][0];
+    assert_eq!(p.report["complete"], true, "{region}");
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    assert_eq!(region["section"]["corners"], 6);
+    assert_eq!(region["layout"], "cross_field");
+    assert_eq!(
+        region["alternatives"],
+        serde_json::json!(["cross_field", "cross_field_ring"])
+    );
+    assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+    assert!(num(&region["gate"]["relative_volume_difference"]).abs() < 0.03);
+    let first = 0.01;
+    let opts = ProposeOptions {
+        first_height: Some(first),
+        ..ProposeOptions::default()
+    };
+    let p = run_with("bowl-sector-round-layers", &d, &opts);
+    let region = &p.report["regions"][0];
+    assert_eq!(region["layout"], "cross_field_ring", "{region}");
+    assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+    let tried = region["tried"].as_array().unwrap();
+    let of = |name: &str| tried.iter().find(|t| t["layout"] == name).unwrap();
+    let (plain, ring) = (of("cross_field"), of("cross_field_ring"));
+    assert!(
+        num(&plain["wall_spacing"]["largest"]) > 10.0 * first,
+        "{plain}"
+    );
+    assert!(
+        num(&ring["wall_spacing"]["largest"]) < 2.5 * first,
+        "{ring}"
+    );
+    assert!(
+        num(&ring["wall_spacing"]["median"]) < 1.05 * first,
+        "{ring}"
+    );
+    assert!(num(&plain["min_scaled_jacobian"]) > num(&ring["min_scaled_jacobian"]));
+    let (q, _) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.4, "{q}");
+}
+
+// Invariant: a sector whose meridional section has no layout is not
+// blocked and says why in the words of the section: here a rim that is a
+// half round, one rounded corner turning half a turn, which no sharp
+// corner stands for, so the catalogue has no layout for its three corners
+// and the cross field gives none. A report that said "no layout passed the
+// gate" with no layout tried breaks it, and so does one that blocked the
+// section with a layout that does not fit it; the bowls above have one.
+#[test]
+fn a_sector_whose_section_has_no_layout_says_why_it_is_not_blocked() {
+    let p = run("half-round-rim", &ducts::half_round_rim_sector());
     let r = &p.report;
     assert_eq!(r["complete"], false);
     // nothing to grid, and the picture still shows the part
     assert!(p.topology.is_none() && r["topology"].is_null());
-    assert!(picture(&p, "bowl", &[]).contains("<svg"));
+    assert!(picture(&p, "rim", &[]).contains("<svg"));
     let region = &r["regions"][0];
     assert_eq!(region["route"], "not_blocked");
     let reason = region["reason"].as_str().unwrap();
