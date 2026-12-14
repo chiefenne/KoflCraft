@@ -1,8 +1,11 @@
 //! A light picture of a closed surface (SVG with an embedded palette PNG):
 //! one view from above-front-right and three axis views, each triangle in
 //! the colour of its group with a little shading, group borders outlined,
-//! labels drawn as text. Used for the plan of `kofl mesh --mesher auto`
-//! (which region gets hexahedra, which polyhedra), so an engineer sees it
+//! labels drawn as text, polylines drawn over the views (solid in view,
+//! dashed where the surface hides them). Used for the plan of
+//! `kofl mesh --mesher auto` (which region gets hexahedra, which
+//! polyhedra) and for the proposed blocks of `--mesher block --plan` (the
+//! block edges on the part), so an engineer sees it
 //! in any browser in a moment; a picture of every triangle as an SVG
 //! polygon was 7.9 MB on the Manifold and too slow to open.
 //!
@@ -27,6 +30,18 @@ pub struct Scene<'a> {
     pub title: &'a str,
     /// Lines under the views: a colour box (or none) and its text.
     pub legend: &'a [(Option<[u8; 3]>, String)],
+    /// Polylines drawn over every view (the edges of a block topology).
+    pub lines: &'a [Line],
+}
+
+/// A polyline over the views: drawn solid where it is in view, dashed and
+/// faint where the surface hides it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub points: Vec<Vec3>,
+    pub colour: [u8; 3],
+    /// Stroke width in pixels.
+    pub width: f64,
 }
 
 const SHADES: usize = 8;
@@ -85,6 +100,11 @@ fn views() -> [View; 4] {
 /// One rendered panel: palette indices and the screen map of a point.
 struct Panel {
     pixels: Vec<u8>,
+    /// The depth of the surface at each pixel, towards the viewer.
+    depth: Vec<f64>,
+    /// A depth the surface may lie in front of a line that is on it: the
+    /// facets are flat and a block edge follows the curved wall.
+    slack: f64,
     scale: f64,
     offset: (f64, f64),
     lo: (f64, f64),
@@ -114,11 +134,19 @@ fn render(scene: &Scene, v: &View) -> Panel {
     );
     let panel = Panel {
         pixels: vec![0; PANEL_W * PANEL_H],
+        depth: Vec::new(),
+        slack: 0.0,
         scale,
         offset,
         lo,
     };
     let mut depth = vec![f64::NEG_INFINITY; PANEL_W * PANEL_H];
+    let (mut near, mut far) = (f64::MIN, f64::MAX);
+    for p in scene.points {
+        let z = p.dot(v.toward);
+        near = near.max(z);
+        far = far.min(z);
+    }
     let mut owner = vec![usize::MAX; PANEL_W * PANEL_H];
     let mut pixels = panel.pixels.clone();
     let light = unit(v.toward + v.up * 0.6 + v.right * 0.3);
@@ -194,8 +222,85 @@ fn render(scene: &Scene, v: &View) -> Panel {
     }
     Panel {
         pixels: out,
+        depth,
+        slack: 0.015 * (near - far).max(w).max(h),
         ..panel
     }
+}
+
+impl Panel {
+    /// Whether the point `p` is in view: not behind the surface at its
+    /// pixel or a pixel beside it.
+    fn in_view(&self, v: &View, p: Vec3) -> bool {
+        let (x, y) = self.screen(v, p);
+        let z = p.dot(v.toward) + self.slack;
+        let (x, y) = (x.floor() as i64, y.floor() as i64);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (xx, yy) = (x + dx, y + dy);
+                if xx < 0 || yy < 0 || xx >= PANEL_W as i64 || yy >= PANEL_H as i64 {
+                    return true;
+                }
+                if self.depth[yy as usize * PANEL_W + xx as usize] <= z {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The runs of a polyline in view and hidden, as screen points: each
+    /// segment is sampled about every two pixels.
+    fn runs(&self, v: &View, points: &[Vec3]) -> Vec<(bool, Vec<(f64, f64)>)> {
+        let mut runs: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
+        for pair in points.windows(2) {
+            let (a, b) = (self.screen(v, pair[0]), self.screen(v, pair[1]));
+            let pixels = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+            let n = ((pixels / 2.0).ceil() as usize).clamp(1, 400);
+            for k in 0..n {
+                let (t0, t1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+                let mid = pair[0] + (pair[1] - pair[0]) * (0.5 * (t0 + t1));
+                let seen = self.in_view(v, mid);
+                let at = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                match runs.last_mut() {
+                    Some((s, run)) if *s == seen => run.push(at(t1)),
+                    _ => runs.push((seen, vec![at(t0), at(t1)])),
+                }
+            }
+        }
+        runs
+    }
+}
+
+/// Legend layout: the pitch of two entries, the pitch of the lines of one
+/// wrapped entry, and the width a character of the legend is given (font
+/// size 13; wider than the average of the common sans-serif faces, so a
+/// line stays inside the picture with any of them).
+const LEGEND_ENTRY: f64 = 22.0;
+const LEGEND_LINE: f64 = 16.0;
+const LEGEND_CHAR: f64 = 6.6;
+
+/// `text` broken at spaces into lines of at most `room` characters; a
+/// word longer than that keeps a line of its own.
+fn wrap(text: &str, room: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut length = 0;
+    for word in text.split(' ') {
+        let n = word.chars().count();
+        if length > 0 && length + 1 + n > room {
+            lines.push(std::mem::take(&mut line));
+            length = 0;
+        }
+        if length > 0 {
+            line.push(' ');
+            length += 1;
+        }
+        line.push_str(word);
+        length += n;
+    }
+    lines.push(line);
+    lines
 }
 
 /// The SVG of the scene.
@@ -222,7 +327,22 @@ pub fn svg(scene: &Scene) -> String {
     }
     let png = png_indexed(width, height, &palette, &image);
     let top = 34.0;
-    let legend_h = 22.0 * scene.legend.len() as f64 + 16.0;
+    // SVG text does not wrap: a long legend line (a reason, a next step)
+    // is broken at word boundaries to the picture's width
+    let legend: Vec<(Option<[u8; 3]>, f64, Vec<String>)> = scene
+        .legend
+        .iter()
+        .map(|(colour, text)| {
+            let x = if colour.is_some() { 36.0 } else { 14.0 };
+            let room = ((width as f64 - x - 14.0) / LEGEND_CHAR) as usize;
+            (*colour, x, wrap(text, room))
+        })
+        .collect();
+    let legend_h = legend
+        .iter()
+        .map(|(_, _, lines)| LEGEND_ENTRY + LEGEND_LINE * (lines.len() as f64 - 1.0))
+        .sum::<f64>()
+        + 16.0;
     let total_h = top + height as f64 + legend_h;
     let mut s = String::new();
     let _ = write!(
@@ -240,6 +360,35 @@ pub fn svg(scene: &Scene) -> String {
             oy + 16.0,
             v.name
         );
+        for line in scene.lines {
+            for (seen, run) in panel.runs(v, &line.points) {
+                let mut points = String::new();
+                let mut last = (f64::NAN, f64::NAN);
+                for (k, &(x, y)) in run.iter().enumerate() {
+                    // a point per sample is more than a straight run needs
+                    let end = k + 1 == run.len();
+                    if !end && k > 0 && (x - last.0).abs() + (y - last.1).abs() < 6.0 {
+                        continue;
+                    }
+                    last = (x, y);
+                    let _ = write!(points, "{:.1},{:.1} ", ox + x, oy + y);
+                }
+                let _ = writeln!(
+                    s,
+                    "<polyline points=\"{}\" fill=\"none\" stroke=\"#{:02x}{:02x}{:02x}\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}/>",
+                    points.trim_end(),
+                    line.colour[0],
+                    line.colour[1],
+                    line.colour[2],
+                    line.width,
+                    if seen {
+                        ""
+                    } else {
+                        " stroke-dasharray=\"3 3\" stroke-opacity=\"0.45\""
+                    }
+                );
+            }
+        }
         for (text, at) in scene.labels {
             let (x, y) = panel.screen(v, *at);
             let _ = writeln!(
@@ -251,9 +400,9 @@ pub fn svg(scene: &Scene) -> String {
             );
         }
     }
-    for (i, (colour, text)) in scene.legend.iter().enumerate() {
-        let y = top + height as f64 + 22.0 * i as f64 + 20.0;
-        let x = if let Some(c) = colour {
+    let mut y = top + height as f64 + 20.0;
+    for (colour, x, lines) in &legend {
+        if let Some(c) = colour {
             let _ = writeln!(
                 s,
                 "<rect x=\"14\" y=\"{:.0}\" width=\"14\" height=\"14\" fill=\"#{:02x}{:02x}{:02x}\" stroke=\"#3c3c3c\"/>",
@@ -262,15 +411,16 @@ pub fn svg(scene: &Scene) -> String {
                 c[1],
                 c[2]
             );
-            36.0
-        } else {
-            14.0
-        };
-        let _ = writeln!(
-            s,
-            "<text x=\"{x}\" y=\"{y:.0}\" font-size=\"13\">{}</text>",
-            escape(text)
-        );
+        }
+        for (k, line) in lines.iter().enumerate() {
+            let _ = writeln!(
+                s,
+                "<text x=\"{x}\" y=\"{:.0}\" font-size=\"13\">{}</text>",
+                y + LEGEND_LINE * k as f64,
+                escape(line)
+            );
+        }
+        y += LEGEND_ENTRY + LEGEND_LINE * (lines.len() as f64 - 1.0);
     }
     s.push_str("</svg>\n");
     s
@@ -500,6 +650,133 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
+    }
+
+    /// Keep: a legend line is read whole. SVG text does not wrap, so a long
+    /// reason ("not blocked: ...") ran out of the picture at its right edge
+    /// and was cut there. Each entry is broken at spaces into lines that
+    /// fit the width, no word is lost, and the picture grows by the added
+    /// lines. Writing an entry as one text element again breaks it; the
+    /// other tests use short legends or none.
+    #[test]
+    fn a_long_legend_line_is_wrapped_inside_the_picture() {
+        let points = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let draw = |legend: &[(Option<[u8; 3]>, String)]| {
+            svg(&Scene {
+                points: &points,
+                triangles: &[[0, 1, 2]],
+                group: &[0],
+                colours: &[[90, 140, 200]],
+                labels: &[],
+                title: "triangle",
+                legend,
+                lines: &[],
+            })
+        };
+        let height = |svg: &str| -> f64 {
+            let at = svg.find("height=\"").unwrap() + 8;
+            svg[at..].split('"').next().unwrap().parse().unwrap()
+        };
+        let texts = |svg: &str| -> Vec<String> {
+            svg.lines()
+                .filter(|l| l.contains("font-size=\"13\""))
+                .map(|l| {
+                    let from = l.find('>').unwrap() + 1;
+                    l[from..l.rfind("</text>").unwrap()].to_string()
+                })
+                .collect()
+        };
+        let words: Vec<String> = (0..80).map(|k| format!("word{k}")).collect();
+        let long = words.join(" ");
+        let short = draw(&[(Some([1, 2, 3]), "one line".to_string())]);
+        assert_eq!(texts(&short), ["one line"]);
+        let wrapped = draw(&[(Some([1, 2, 3]), long.clone()), (None, long.clone())]);
+        let lines = texts(&wrapped);
+        let room = (2.0 * PANEL_W as f64 - 14.0 - 14.0) / LEGEND_CHAR;
+        assert!(lines.len() >= 8, "{} lines", lines.len());
+        assert!(
+            lines.iter().all(|l| l.chars().count() as f64 <= room),
+            "a line is wider than the picture"
+        );
+        assert_eq!(lines.join(" "), format!("{long} {long}"), "no word is lost");
+        let added = (lines.len() - 2) as f64 * LEGEND_LINE + LEGEND_ENTRY;
+        assert!((height(&wrapped) - height(&short) - added).abs() < 1.0);
+        // a word longer than a line keeps its own line
+        assert_eq!(wrap("a bcdefgh i", 4), ["a", "bcdefgh", "i"]);
+    }
+
+    /// Keep: the block edges of a proposal are drawn over the part, and an
+    /// engineer reads from the stroke which are on the near side: a line on
+    /// a face in view is solid, a line inside the part or on a face turned
+    /// away is dashed, and a line on the silhouette counts as in view.
+    /// Dropping the depth test (every line solid) or its slack (lines on
+    /// the surface flicker to dashed) breaks it; no other test draws lines.
+    #[test]
+    fn lines_are_solid_in_view_and_dashed_behind_the_surface() {
+        let c = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let points = [
+            c(0., 0., 0.),
+            c(2., 0., 0.),
+            c(2., 1., 0.),
+            c(0., 1., 0.),
+            c(0., 0., 1.),
+            c(2., 0., 1.),
+            c(2., 1., 1.),
+            c(0., 1., 1.),
+        ];
+        let quads = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let triangles: Vec<[usize; 3]> = quads
+            .iter()
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+            .collect();
+        let draw = |line: Vec<Vec3>| {
+            svg(&Scene {
+                points: &points,
+                triangles: &triangles,
+                group: &vec![0; triangles.len()],
+                colours: &[[90, 140, 200]],
+                labels: &[],
+                title: "box",
+                legend: &[],
+                lines: &[Line {
+                    points: line,
+                    colour: [20, 20, 20],
+                    width: 1.2,
+                }],
+            })
+        };
+        let count = |svg: &str| {
+            let all = svg.matches("<polyline").count();
+            let dashed = svg.matches("stroke-dasharray").count();
+            (all - dashed, dashed)
+        };
+        // on the top face: in view from front right above and from above,
+        // on the silhouette from the front and from the side
+        let top = draw(vec![c(0.5, 0.5, 1.0), c(1.5, 0.5, 1.0)]);
+        assert_eq!(count(&top), (4, 0), "a line on the top face");
+        // through the middle: hidden in all four views
+        let middle = draw(vec![c(0.5, 0.5, 0.5), c(1.5, 0.5, 0.5)]);
+        assert_eq!(count(&middle), (0, 4), "a line inside the box");
+        // on the bottom face: hidden from above and from front right
+        // above, on the silhouette from the front and the side
+        let bottom = draw(vec![c(0.5, 0.5, 0.0), c(1.5, 0.5, 0.0)]);
+        assert_eq!(count(&bottom), (2, 2), "a line on the bottom face");
+        // from inside to outside the box: one run each way in every view
+        // that sees the outer part
+        let through = draw(vec![c(1.0, 0.5, 0.5), c(1.0, 0.5, 2.0)]);
+        let (solid, dashed) = count(&through);
+        assert!(solid >= 3 && dashed >= 3, "{solid} solid, {dashed} dashed");
     }
 
     /// A reader of fixed-Huffman deflate with distance-1 matches only.

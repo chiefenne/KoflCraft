@@ -1380,6 +1380,7 @@ pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
         "surfaces": file.surfaces.iter()
             .map(|s| json!({"name": s.name, "faces": s.faces.len()})).collect::<Vec<_>>(),
         "reference": file.reference.as_ref().map(|r| json!({"template": r.template, "analytic_volume": r.analytic_volume})),
+        "proposal": file.proposal,
         "check": checked,
     }))
 }

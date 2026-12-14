@@ -264,6 +264,21 @@ pub struct Reference {
     pub layout: Option<Value>,
 }
 
+/// The state of a proposed topology (BS-22, BS-30): `kofl mesh` grids it
+/// only once the engineer has confirmed it (`kofl mesh ... --confirm`,
+/// `block.confirm`). A topology without this state is an ordinary one.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalState {
+    pub confirmed: bool,
+    /// Whether every region of the part is blocked; the report lists the
+    /// regions that are not.
+    pub complete: bool,
+    /// The picture and the report written with the proposal, beside it.
+    pub picture: String,
+    pub report: String,
+}
+
 /// The file `koflcraft.block-topology` (BS-02).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -291,6 +306,10 @@ pub struct TopologyFile {
     pub revolutions: Vec<RevolutionFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Reference>,
+    /// Set on a topology that `block.propose` wrote: whether the engineer
+    /// has confirmed it (BS-30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ProposalState>,
     /// The facets read for the STL surfaces (name, vertices, triangles),
     /// by [`TopologyFile::load_meshes`]; not part of the file.
     #[serde(skip)]
@@ -940,6 +959,7 @@ impl TopologyFile {
     pub(crate) fn from_topology(t: &BlockTopology, reference: Option<Reference>) -> Self {
         Self {
             revolutions: Vec::new(),
+            proposal: None,
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_FORMAT_VERSION.into(),
             vertices: t.vertices.iter().copied().map(a3).collect(),

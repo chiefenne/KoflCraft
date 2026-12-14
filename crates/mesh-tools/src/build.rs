@@ -62,10 +62,16 @@ pub struct BuildInput {
     /// Overrides `output.gmsh`: also write `mesh.msh`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsh: Option<bool>,
-    /// Only the plan of `auto` (which region gets hexahedra, which
-    /// polyhedra): `plan.svg`, `plan.json` and `settings.json`, no mesh.
+    /// Only the plan, no mesh. With `auto`: which region gets hexahedra,
+    /// which polyhedra (`plan.svg`, `plan.json`, `settings.json`). With
+    /// `block` on a surface: the proposed blocking (`blocks.json`,
+    /// `blocks.svg`, `proposal.json`; `block.propose`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<bool>,
+    /// A proposed blocking as the geometry: the person has looked at its
+    /// picture and confirms it, so it is gridded (BS-30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
 }
 
 /// What a build runs on.
@@ -77,7 +83,7 @@ pub(crate) struct Prepared {
     pub resolved: Resolved,
 }
 
-fn has_extension(path: &str, extension: &str) -> bool {
+pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(extension))
@@ -85,7 +91,7 @@ fn has_extension(path: &str, extension: &str) -> bool {
 
 /// A closed STL or a MurmelCraft surface file (`.vtkhdf`, facets and
 /// patches in one file).
-fn is_surface(path: &str) -> bool {
+pub(crate) fn is_surface(path: &str) -> bool {
     has_extension(path, "stl")
         || has_extension(path, "vtkhdf")
         || has_extension(path, "step")
@@ -139,7 +145,7 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
         (
             "--plan",
             i.plan == Some(true),
-            "its blocks are the plan (kofl call block.list)",
+            "its blocks are the plan (kofl call block.list); --plan with --mesher block proposes the blocks of a surface",
         ),
     ] {
         if given {
@@ -187,9 +193,81 @@ pub(crate) fn block_cells(i: &BuildInput, file: &TopologyFile) -> Result<usize, 
     block::cell_count(file).map_err(|e| Diagnostic::from(e).with_path(&i.geometry))
 }
 
+/// The folder of a file as it is named to the person (`.` for none).
+fn folder_of(path: &str) -> String {
+    match Path::new(path).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    }
+}
+
+/// The confirm step of a proposed blocking (BS-30): an unconfirmed
+/// proposal is refused, naming its picture and the command that confirms
+/// it; `confirm` grids a complete one and is refused for one that blocks
+/// only part of the domain. Returns what the result says about it.
+fn confirmed(i: &BuildInput, file: &TopologyFile) -> Result<Option<Value>, Diagnostic> {
+    let asked = i.confirm == Some(true);
+    let Some(state) = &file.proposal else {
+        if asked {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!(
+                    "--confirm confirms a proposed blocking (kofl mesh PART DIR --mesher block --plan writes one); {} is not a proposal, so leave --confirm out",
+                    i.geometry
+                ),
+            )
+            .with_path(&i.geometry));
+        }
+        return Ok(None);
+    };
+    let folder = folder_of(&i.geometry);
+    if state.confirmed {
+        let mut c = json!({
+            "by": "block.confirm, recorded in the topology",
+            "picture": format!("{folder}/{}", state.picture),
+            "report": format!("{folder}/{}", state.report),
+            "complete": state.complete,
+        });
+        if !state.complete {
+            // never a part of the domain presented as the whole (AG-08)
+            c["note"] = json!(
+                "the proposal blocked only part of the domain: unless the missing blocks were added by hand, this mesh holds the blocked regions alone, open at the cut patches"
+            );
+        }
+        return Ok(Some(c));
+    }
+    if !asked {
+        return Err(Diagnostic::new(
+            "blocking_not_confirmed",
+            format!(
+                "{} is a proposed blocking that nobody has confirmed yet. Open {folder}/{} (the block edges on the part; {folder}/{} has the numbers). If the blocking is right, confirm and grid it: kofl mesh {} {} --confirm",
+                i.geometry, state.picture, state.report, i.geometry, i.output
+            ),
+        )
+        .with_path(&i.geometry));
+    }
+    if !state.complete {
+        return Err(Diagnostic::new(
+            "blocking_not_confirmed",
+            format!(
+                "the proposal {} blocks only part of the domain ({folder}/{} lists the regions that are not blocked and why), so its grid would be a mesh with holes and --confirm does not grid it. Mesh the part with kofl mesh PART DIR --mesher auto (hexahedra in the pipes, polyhedra in the rest). To grid the blocked regions alone, or after adding the missing blocks by hand (kofl call block.add_block), confirm it with kofl call block.confirm and `incomplete`: true",
+                i.geometry, state.report
+            ),
+        )
+        .with_path(&i.geometry));
+    }
+    Ok(Some(json!({
+        "by": "confirm of this call",
+        "picture": format!("{folder}/{}", state.picture),
+        "report": format!("{folder}/{}", state.report),
+        "complete": true,
+    })))
+}
+
 /// `kofl mesh TOPOLOGY OUT`: the block grid in the settings' algorithm.
 fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let p = prepare_block(i, ctx)?;
+    let confirmed = confirmed(i, &p.file)?;
     ctx.limit("block cells", block_cells(i, &p.file)?, |l| {
         l.max_build_cells
     })?;
@@ -245,6 +323,9 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let mut mesher = json!({"default": "block", "made": made});
     if let Some(why) = why {
         mesher["why"] = json!(why);
+    }
+    if let Some(c) = confirmed {
+        mesher["confirmed"] = c;
     }
     Ok(json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,
@@ -311,6 +392,41 @@ fn check_roles(map: &PatchMap, from: &str) -> Result<(), Diagnostic> {
     ))
 }
 
+/// The patch map of a surface and where it came from: `patches`, else the
+/// map beside the geometry that belongs to it, else the patches of the
+/// surface file or the STL solid names. Every patch needs a role, and the
+/// facets keep to the limit.
+pub(crate) fn find_map(
+    ctx: &Context,
+    geometry: &str,
+    patches: Option<&str>,
+    stl: &[u8],
+) -> Result<(String, PatchMap), Diagnostic> {
+    let digest = settings::source_digest(stl)?;
+    let (patches_from, map) = match patches {
+        Some(path) => (path.to_string(), json_file::<PatchMap>(ctx, path)?),
+        None => match sibling_map(ctx, geometry, &digest) {
+            Some(found) => found,
+            None => match mesh_engine::surface::embedded_patch_map(stl)? {
+                Some(map) => (
+                    "the patches of the surface file".to_string(),
+                    PatchMap::Map(map),
+                ),
+                None => {
+                    let surface = PatchSurface::import(stl, None)?;
+                    let map = serde_json::to_value(surface.initial_map())
+                        .and_then(serde_json::from_value::<PatchMap>)
+                        .map_err(|e| Diagnostic::new("serialization_failed", e))?;
+                    ("the STL solid names".to_string(), map)
+                }
+            },
+        },
+    };
+    check_roles(&map, &patches_from)?;
+    ctx.limit("source facets", map.facet_count(), |l| l.max_duct_facets)?;
+    Ok((patches_from, map))
+}
+
 pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnostic> {
     if !is_surface(&i.geometry) {
         return Err(Diagnostic::new(
@@ -323,28 +439,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         .with_path(&i.geometry));
     }
     let stl = ctx.read(&i.geometry)?;
-    let digest = settings::source_digest(&stl)?;
-    let (patches_from, map) = match &i.patches {
-        Some(path) => (path.clone(), json_file::<PatchMap>(ctx, path)?),
-        None => match sibling_map(ctx, &i.geometry, &digest) {
-            Some(found) => found,
-            None => match mesh_engine::surface::embedded_patch_map(&stl)? {
-                Some(map) => (
-                    "the patches of the surface file".to_string(),
-                    PatchMap::Map(map),
-                ),
-                None => {
-                    let surface = PatchSurface::import(&stl, None)?;
-                    let map = serde_json::to_value(surface.initial_map())
-                        .and_then(serde_json::from_value::<PatchMap>)
-                        .map_err(|e| Diagnostic::new("serialization_failed", e))?;
-                    ("the STL solid names".to_string(), map)
-                }
-            },
-        },
-    };
-    check_roles(&map, &patches_from)?;
-    ctx.limit("source facets", map.facet_count(), |l| l.max_duct_facets)?;
+    let (patches_from, map) = find_map(ctx, &i.geometry, i.patches.as_deref(), &stl)?;
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
@@ -362,7 +457,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
             return Err(Diagnostic::new(
                 "invalid_arguments",
                 format!(
-                    "--plan shows the regions of --mesher auto; --mesher {} has none",
+                    "--plan shows the regions of --mesher auto or the proposed blocks of --mesher block; --mesher {} has none",
                     serde_json::to_value(m)
                         .unwrap_or_default()
                         .as_str()
@@ -604,7 +699,12 @@ fn fill_regions(
 }
 
 /// Write a small file into the bundle directory `output`.
-fn write_into(ctx: &Context, output: &str, file: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
+pub(crate) fn write_into(
+    ctx: &Context,
+    output: &str,
+    file: &str,
+    bytes: &[u8],
+) -> Result<Value, Diagnostic> {
     let path = format!("{}/{file}", output.trim_end_matches('/'));
     let (bundle, name) = ctx.target(&path)?;
     bundle
@@ -613,7 +713,7 @@ fn write_into(ctx: &Context, output: &str, file: &str, bytes: &[u8]) -> Result<V
     Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
 }
 
-fn pretty(v: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
+pub(crate) fn pretty(v: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
     let mut bytes =
         serde_json::to_vec_pretty(v).map_err(|e| Diagnostic::new("serialization_failed", e))?;
     bytes.push(b'\n');
@@ -651,10 +751,51 @@ fn plan_only(
     })
 }
 
+/// Whether a surface is to get a proposed blocking: `--mesher block`, or
+/// `mesher.default: block` in the settings when no mesher is named. The
+/// proposal comes with `plan`; without it the call is refused with the
+/// steps, and `confirm` belongs to the proposal, not the surface.
+pub(crate) fn proposes(i: &BuildInput, ctx: &Context) -> Result<bool, Diagnostic> {
+    if i.confirm == Some(true) {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "--confirm confirms a proposed blocking, so it goes with the proposal: kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm (kofl mesh {} PLAN_DIR --mesher block --plan writes the proposal)",
+                i.geometry
+            ),
+        ));
+    }
+    let block = match i.mesher {
+        Some(m) => m == MesherKind::Block,
+        None => match &i.settings {
+            Some(path) => {
+                json_file::<MeshSettings>(ctx, path)?.mesher.default == Some(MesherKind::Block)
+            }
+            None => false,
+        },
+    };
+    if block && i.plan != Some(true) {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "--mesher block on a surface proposes the blocking first, for you to look at: run kofl mesh {} {} --mesher block --plan, open {}/blocks.svg, then confirm and grid it with kofl mesh {}/blocks.json MESH_DIR --confirm",
+                i.geometry,
+                i.output,
+                i.output.trim_end_matches('/'),
+                i.output.trim_end_matches('/')
+            ),
+        ));
+    }
+    Ok(block)
+}
+
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
     if is_topology(&i.geometry) {
         return build_block(&i, ctx);
+    }
+    if is_surface(&i.geometry) && proposes(&i, ctx)? {
+        return crate::propose::plan(&i, ctx);
     }
     let p = prepare(&i, ctx)?;
     let only_plan = i.plan == Some(true);

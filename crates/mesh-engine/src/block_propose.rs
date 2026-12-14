@@ -16,6 +16,11 @@
 //! This first step blocks sweeps. Junctions, chambers and bodies in the
 //! flow are listed as not blocked, each with its reason (AG-08); their
 //! routes (templates, split pieces, polyhedra) are the next steps.
+//!
+//! A proposal is not a blocking yet (BS-30): its topology carries the
+//! state `proposal` with `confirmed: false`, [`picture`] shows the block
+//! edges on the part, and `kofl mesh` grids it only after [`confirm`]
+//! (the engineer's `--confirm`, or `block.confirm`).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -33,7 +38,10 @@ use mesh_core::geometry::Vec3;
 use mesh_io::handoff::PatchRole;
 use serde_json::{Value, json};
 
-use crate::block::{self, PatchFile, Reference, SurfaceFile, SurfaceShape, TopologyFile};
+use crate::block::{
+    self, CurveFile, PatchFile, ProposalState, Reference, SurfaceFile, SurfaceShape, TopologyFile,
+};
+use crate::fill::{self, PlanView};
 use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
 use crate::regions::{Analysis, RegionOptions, analyse};
 use crate::{EngineError, ErrorCode};
@@ -73,6 +81,10 @@ pub struct ProposeOptions {
     /// (read relative to the topology file's folder).
     pub surface_file: String,
     pub patch_map_file: String,
+    /// The names of the picture and the report written beside the
+    /// topology, which its `proposal` state points the engineer to.
+    pub picture_file: String,
+    pub report_file: String,
 }
 
 impl Default for ProposeOptions {
@@ -91,6 +103,8 @@ impl Default for ProposeOptions {
             gate: true,
             surface_file: "surface.stl".into(),
             patch_map_file: "patches.json".into(),
+            picture_file: "blocks.svg".into(),
+            report_file: "proposal.json".into(),
         }
     }
 }
@@ -105,6 +119,13 @@ pub struct Proposed {
     /// The patches of the input as a `koflcraft.patch-map`, the file the
     /// topology's wall surface names.
     pub patch_map: PatchMap,
+    /// The surface of the part with the region of each triangle, for the
+    /// picture.
+    pub view: PlanView,
+    /// Per triangle of `view`: whether the blocks reach it. A pipe region
+    /// is blocked between its end stations, which stop short of a
+    /// junction; the stretch behind them is not blocked.
+    pub reached: Vec<bool>,
 }
 
 fn bad(code: ErrorCode, m: impl std::fmt::Display) -> EngineError {
@@ -566,6 +587,8 @@ pub fn propose(
     let mut region_json = Vec::new();
     let mut reference_regions = Vec::new();
     let (mut blocked_volume, mut blocked_regions) = (0.0, 0usize);
+    // per blocked region: the potential levels its blocks lie between
+    let mut levels: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
     let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (i, r) in c.regions.iter().enumerate() {
         let mut entry = json!({
@@ -573,6 +596,7 @@ pub fn propose(
             "kind": r.kind.name(),
             "volume": r6(r.volume),
             "volume_share": share(r.volume, c.volume),
+            "centroid": [r6(r.centroid.x), r6(r.centroid.y), r6(r.centroid.z)],
         });
         let not_blocked = |entry: &mut Value, reason: String| {
             entry["route"] = json!("not_blocked");
@@ -676,10 +700,26 @@ pub fn propose(
         }
         entry["tried"] = json!(tried);
         let Some((carried, numbers, verdict)) = kept else {
+            // what each layout reached, so the line of the region says it
+            let reached: Vec<String> = tried
+                .iter()
+                .map(|t| {
+                    let name = t["layout"].as_str().unwrap_or("?");
+                    match (t["min_scaled_jacobian"].as_f64(), t["failed"].as_str()) {
+                        (Some(q), _) if t["folded_corners"].as_u64().unwrap_or(0) > 0 => {
+                            format!("{name} folds ({q:.2})")
+                        }
+                        (Some(q), _) => format!("{name} reaches {q:.2}"),
+                        (None, Some(step)) => format!("{name} fails in {step}"),
+                        (None, None) => format!("{name} cannot be carried"),
+                    }
+                })
+                .collect();
             not_blocked(
                 &mut entry,
                 format!(
-                    "no layout passed the gate (block.check, no folds, scaled Jacobian of at least {GATE_MINIMUM}); the next routes (split pieces, polyhedra) are not part of the proposal yet"
+                    "no layout passed the gate (block.check, no folds, scaled Jacobian of at least {GATE_MINIMUM}): {}; the next routes (split pieces, polyhedra) are not part of the proposal yet",
+                    reached.join(", ")
                 ),
             );
             region_json.push(entry);
@@ -720,7 +760,29 @@ pub fn propose(
             })
             .collect();
         entry["blocks"] = json!({"first": first_block, "count": carried.file.blocks.len()});
+        // the blocks fill the region between its end stations
+        entry["blocked_volume"] = json!(r6(sk.region_volume));
+        entry["blocked_share"] = json!(share(sk.region_volume, c.volume));
         entry["gate"] = numbers;
+        if let (Some(first), Some(last)) = (sk.rings.first(), sk.rings.last()) {
+            // a port end reaches the port, whatever level its cap has
+            let end = |e: usize, level: f64, open: f64| {
+                if sk.ends[e] == End::Port { open } else { level }
+            };
+            let (a, b) = (
+                end(0, first.level, f64::NEG_INFINITY),
+                end(1, last.level, f64::INFINITY),
+            );
+            let (a, b) = if first.level <= last.level {
+                (a, b)
+            } else {
+                (
+                    end(1, last.level, f64::NEG_INFINITY),
+                    end(0, first.level, f64::INFINITY),
+                )
+            };
+            levels.insert(i, (a, b));
+        }
         reference_regions.push(json!({"region": i, "layout": s.layout.name}));
         blocked_volume += sk.region_volume;
         blocked_regions += 1;
@@ -749,6 +811,13 @@ pub fn propose(
             }),
             analytic_volume: if complete { a.volume } else { blocked_volume },
             layout: None,
+        });
+        // a proposal until the engineer confirms it (BS-30)
+        w.proposal = Some(ProposalState {
+            confirmed: false,
+            complete,
+            picture: opts.picture_file.clone(),
+            report: opts.report_file.clone(),
         });
         let checked = block::check(w)?;
         topology_json = json!({
@@ -807,11 +876,259 @@ pub fn propose(
             "total": r6(a.start.elapsed().as_secs_f64()),
         },
     });
+    let view = fill::plan_view(&a.mesh, &c.tet_region);
+    let reached = view
+        .triangles
+        .iter()
+        .zip(&view.region)
+        .map(|(t, region)| {
+            levels.get(region).is_some_and(|&(lo, hi)| {
+                let p = t.iter().map(|&v| a.p[v]).sum::<f64>() / 3.0;
+                p >= lo && p <= hi
+            })
+        })
+        .collect();
     Ok(Proposed {
         report,
         topology: whole,
         patch_map,
+        view,
+        reached,
     })
+}
+
+/// The twelve edges of a block as pairs of its vertex slots.
+const BLOCK_EDGES: [(usize, usize); 12] = [
+    (0, 1),
+    (1, 2),
+    (2, 3),
+    (3, 0),
+    (4, 5),
+    (5, 6),
+    (6, 7),
+    (7, 4),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+];
+
+/// Yellow: a region kept below the good limit of the gate.
+const FLAGGED: [u8; 3] = [226, 196, 62];
+
+/// The block edges of a topology as polylines, each once: a spline edge
+/// through its points, any other edge straight.
+fn edge_lines(file: &TopologyFile) -> Vec<mesh_io::picture::Line> {
+    let v = |i: usize| {
+        let p = file.vertices[i];
+        Vec3::new(p[0], p[1], p[2])
+    };
+    let curves: std::collections::HashMap<(usize, usize), &CurveFile> = file
+        .edges
+        .iter()
+        .map(|e| ((e.vertices[0], e.vertices[1]), &e.curve))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut lines = Vec::new();
+    for b in &file.blocks {
+        for (i, j) in BLOCK_EDGES {
+            let (a, c) = (b.vertices[i], b.vertices[j]);
+            if a >= file.vertices.len()
+                || c >= file.vertices.len()
+                || !seen.insert((a.min(c), a.max(c)))
+            {
+                continue;
+            }
+            let mut points = vec![v(a)];
+            match (curves.get(&(a, c)), curves.get(&(c, a))) {
+                (Some(CurveFile::Spline { through }), _) => {
+                    points.extend(through.iter().map(|p| Vec3::new(p[0], p[1], p[2])));
+                }
+                (_, Some(CurveFile::Spline { through })) => {
+                    points.extend(through.iter().rev().map(|p| Vec3::new(p[0], p[1], p[2])));
+                }
+                _ => {}
+            }
+            points.push(v(c));
+            lines.push(mesh_io::picture::Line {
+                points,
+                colour: [25, 25, 25],
+                width: 1.1,
+            });
+        }
+    }
+    lines
+}
+
+/// The picture of a proposal (SVG, BS-30): the part from four sides, each
+/// region in the colour of its state (blue: blocked, yellow: blocked and
+/// flagged by the gate, orange: not blocked) with its number, the block
+/// edges drawn over it (solid in view, dashed behind the surface), and a
+/// line per region with its layout, blocks and quality, or why it is not
+/// blocked. `notes` are added under the regions.
+pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
+    let rows: &[Value] = p.report["regions"].as_array().map_or(&[], Vec::as_slice);
+    // a colour per region where the blocks reach, and a second one (the
+    // colour of "not blocked") for the stretch of it they do not reach
+    let n = rows.len().max(1);
+    let mut colours = vec![[160, 160, 160]; 2 * n];
+    let mut labels = Vec::new();
+    let mut legend = Vec::new();
+    let mut open_stretch = false;
+    for (k, row) in rows.iter().enumerate() {
+        let id = row["region"].as_u64().unwrap_or(k as u64) as usize;
+        let blocked = row["route"] != "not_blocked";
+        let flagged = row["gate"]["verdict"] == "flagged";
+        let colour = if !blocked {
+            fill::POLY[id % 4]
+        } else if flagged {
+            FLAGGED
+        } else {
+            fill::SWEPT[id % 4]
+        };
+        if id < n {
+            colours[id] = colour;
+            colours[n + id] = fill::POLY[id % 4];
+        }
+        let q: Vec<f64> = row["centroid"]
+            .as_array()
+            .map(|c| c.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
+        if q.len() == 3 {
+            labels.push((id.to_string(), Vec3::new(q[0], q[1], q[2])));
+        }
+        let percent = |key: &str| 100.0 * row[key].as_f64().unwrap_or(0.0);
+        // whole percent; a region too small for that is not "0 %"
+        let share = |percent: f64| {
+            if percent > 0.0 && percent < 0.5 {
+                "under 1 %".to_string()
+            } else {
+                format!("{percent:.0} %")
+            }
+        };
+        // the kinds of regions.propose in plain words
+        let kind = match row["kind"].as_str().unwrap_or("region") {
+            "sweep" => "pipe",
+            "obstacle" => "body in the flow",
+            "box" => "chamber",
+            other => other,
+        };
+        let text = if blocked {
+            let quality = match row["gate"]["min_scaled_jacobian"].as_f64() {
+                Some(q) if flagged => format!(
+                    ", quality {q:.2}: below {GATE_GOOD}, kept for you to look at (flagged)"
+                ),
+                Some(q) => format!(", quality {q:.2} (good)"),
+                None => ", quality not checked".to_string(),
+            };
+            let others: Vec<&str> = row["alternatives"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|n| Some(*n) != row["layout"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let blocks = row["blocks"]["count"].as_u64().unwrap_or(0);
+            // a pipe that ends at a junction is blocked up to its cut
+            let (all, filled) = (percent("volume_share"), percent("blocked_share"));
+            let volume = if all - filled >= 0.5 {
+                open_stretch = true;
+                format!("{} of the volume blocked, of {}", share(filled), share(all))
+            } else {
+                format!("{} of the volume", share(all))
+            };
+            format!(
+                "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{}",
+                if blocks == 1 { "" } else { "s" },
+                row["layout"].as_str().unwrap_or("?"),
+                if others.is_empty() {
+                    String::new()
+                } else {
+                    format!("; other layouts: {}", others.join(", "))
+                }
+            )
+        } else {
+            format!(
+                "{id}: not blocked ({kind}, {} of the volume): {}",
+                share(percent("volume_share")),
+                row["reason"].as_str().unwrap_or("no reason given")
+            )
+        };
+        legend.push((Some(colour), text));
+    }
+    if open_stretch {
+        legend.push((
+            None,
+            "Orange at the end of a pipe: the stretch between its last block and the junction, not blocked.".to_string(),
+        ));
+    }
+    legend.push((
+        None,
+        "Block edges: solid where in view, dashed behind the surface. Quality: the smallest scaled Jacobian of a trial grid (1 is a perfect cell).".to_string(),
+    ));
+    legend.extend(notes.iter().map(|n| (None, n.clone())));
+    let lines = p.topology.as_ref().map(edge_lines).unwrap_or_default();
+    let group: Vec<usize> = p
+        .view
+        .region
+        .iter()
+        .enumerate()
+        .map(|(t, &r)| {
+            let blocked = rows.get(r).is_some_and(|row| row["route"] != "not_blocked");
+            if blocked && !p.reached.get(t).copied().unwrap_or(true) {
+                n + r
+            } else {
+                r
+            }
+        })
+        .collect();
+    mesh_io::picture::svg(&mesh_io::picture::Scene {
+        points: &p.view.points,
+        triangles: &p.view.triangles,
+        group: &group,
+        colours: &colours,
+        labels: &labels,
+        title,
+        legend: &legend,
+        lines: &lines,
+    })
+}
+
+/// Confirm a proposal (BS-30): the same topology with `confirmed` set,
+/// which `kofl mesh` grids. Only a proposal that is not confirmed yet can
+/// be confirmed; one that blocks only part of the domain needs
+/// `incomplete` (its grid is a mesh of the blocked regions alone, unless
+/// the engineer has added the missing blocks).
+pub fn confirm(file: &TopologyFile, incomplete: bool) -> Result<TopologyFile, EngineError> {
+    let Some(state) = &file.proposal else {
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            "this topology is not a proposal (kofl mesh PART DIR --mesher block --plan writes one), so there is nothing to confirm: kofl mesh grids it as it is",
+        ));
+    };
+    if state.confirmed {
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            "this proposal is confirmed already: kofl mesh grids it as it is",
+        ));
+    }
+    if !state.complete && !incomplete {
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            format!(
+                "this proposal blocks only part of the domain ({} beside it lists the regions that are not blocked and why), so its grid would be a mesh with holes. Mesh the part with kofl mesh PART DIR --mesher auto (hexahedra in the pipes, polyhedra in the rest); to grid the blocked regions alone, or after adding the missing blocks by hand (block.add_block), confirm with `incomplete`: true",
+                state.report
+            ),
+        ));
+    }
+    let mut out = file.clone();
+    out.proposal = Some(ProposalState {
+        confirmed: true,
+        ..state.clone()
+    });
+    Ok(out)
 }
 
 #[cfg(test)]

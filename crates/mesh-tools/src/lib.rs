@@ -21,6 +21,7 @@ mod mesh;
 mod motion;
 mod page;
 mod patch;
+mod propose;
 mod regions;
 mod schemas;
 mod shell;
@@ -483,7 +484,7 @@ pub static TOOLS: &[Tool] = &[
         id: "mesh.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it.",
+        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it. `mesher` block on a surface proposes its blocking and needs `plan`: it writes the plan folder of `block.propose` (`blocks.json`, `blocks.svg`, `proposal.json`, the surface, `patches.json`, `settings.json`) and no mesh. A proposed blocking as the geometry is refused until the person has confirmed it (BS-30): `confirm` true says that the person has looked at its picture and confirms it, and grids it (the MCP server asks the person first, policy `confirm_blocking`); `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `confirm`.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -496,10 +497,10 @@ pub static TOOLS: &[Tool] = &[
                        "min_size": size, "max_size": size,
                        "handoff": {"enum": ["vtu", "vtkhdf"]},
                        "paraview": {"type": "boolean"}, "gmsh": {"type": "boolean"},
-                       "plan": {"type": "boolean"}}),
+                       "plan": {"type": "boolean"}, "confirm": {"type": "boolean"}}),
                 &[
                     "patches", "settings", "level", "mesher", "min_size", "max_size", "handoff",
-                    "paraview", "gmsh", "plan",
+                    "paraview", "gmsh", "plan", "confirm",
                 ],
             )
         },
@@ -516,18 +517,31 @@ pub static TOOLS: &[Tool] = &[
                         "sweeps": {"type": "integer"},
                         "hexahedra": {"type": "integer"},
                         "polyhedra": {"type": "integer"},
+                        // a proposed blocking that was confirmed: by whom
+                        "confirmed": {"type": "object"},
                     },
                 },
                 "patches": {"type": "string"},
                 "size_basis": {"type": "object"},
                 "settings": schemas::object_schema(json!({"path": {"type": "string"}, "blake3": {"type": "string"}})),
                 "report": {"type": ["object", "null"]}, "next": {"type": "string"},
-                "plan": schemas::object_schema(json!({
-                    "regions": {"type": "array", "items": {"type": "object"}},
-                    "files": {"type": "array", "items": {"type": "object"}},
-                })),
+                "plan": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["regions", "files"],
+                    "properties": {
+                        "regions": {"type": "array", "items": {"type": "object"}},
+                        "files": {"type": "array", "items": {"type": "object"}},
+                        // of a proposed blocking (`mesher` block, `plan`)
+                        "complete": {"type": "boolean"},
+                        "blocked": {"type": "object"},
+                        "gate": {"type": "object"},
+                        "topology": {"type": ["object", "null"]},
+                        "confirmed": {"type": "boolean"},
+                    },
+                },
             }));
-            // the plan comes with auto only
+            // the plan comes with auto and with a proposed blocking
             schema["required"] = json!([
                 "schema_version",
                 "output",
@@ -712,6 +726,44 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file and its check"}),
         run: block::template,
+    },
+    Tool {
+        id: "block.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Propose the blocking of a part (automatic rough blocking, BS-22): from a closed STL or a MurmelCraft surface file (`.vtkhdf`) with its patch map (found as `mesh.build` finds it; an inlet and an outlet are needed), find the regions of the part (the fields of `regions.propose`) and give every pipe region blocks: a section layout (`ogrid` for round sections, `h_block` for four-cornered ones, the other as the alternative) carried along the pipe, broken where a bend or a change of section starts and ends and every 30° of a bend. Each region passes a gate on a trial grid that is not written (`block.check`, the variational smoother without a fold, smallest scaled Jacobian: 0.4 and above good, 0.2 to 0.4 kept and flagged, below 0.2 the next layout). Junctions, chambers and bodies in the flow are not blocked yet and are listed with the reason. Writes the new plan folder `output`: `blocks.json` (a `koflcraft.block-topology` with the state `proposal`, not confirmed), `blocks.svg` (the part from four sides with the block edges, solid in view and dashed behind the surface, and a line per region), `proposal.json` (`koflcraft.block-proposal`: every region with its layout, alternatives, segments and gate numbers), a copy of the surface and `patches.json` (the topology's wall surface reads both), and `settings.json` (every choice written out: `mesher.layouts` holds the layout of each region; edit it and pass it as `settings` to propose again; `layouts`, region number to layout name, switches regions in the call itself). The settings keys of a proposal are `size.level` (or `level`: 16, 24, 32 cells around a section), `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height` and `growth` (the wall spacing of the block edges; uniform without) and `mesher.layouts`. Nothing is meshed: `mesh.build` grids `blocks.json` only after the person's confirm (`confirm`: true there, or `block.confirm`). `kofl mesh PART DIR --mesher block --plan` runs the same.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "patches": schemas::path(), "settings": schemas::path(),
+                       "level": {"enum": ["coarse", "medium", "fine"]},
+                       "layouts": {"type": "object",
+                                   "description": "region number: layout name",
+                                   "additionalProperties": {"type": "string"}}}),
+                &["patches", "settings", "level", "layouts"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.block-proposal` with `output`, `files`, `made` and `next`"}),
+        run: propose::propose,
+    },
+    Tool {
+        id: "block.confirm",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Confirm a proposed blocking (BS-30): the decision of the person who has looked at the picture of the proposal (`blocks.svg` beside `blocks.json`), never of an assistant on its own; the MCP server asks the person before this call runs (policy `confirm_blocking`). Reads a proposal that `block.propose` wrote and writes the same topology with `proposal.confirmed` true into the same folder, which `mesh.build` grids. A proposal that blocks only part of the domain is refused (its grid would be a mesh with holes) unless `incomplete` is true: for a grid of the blocked regions alone, or after the missing blocks were added by hand (`block.add_block`). A topology that is not a proposal, or is confirmed already, is refused.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"topology": schemas::path(), "output": schemas::path(),
+                       "incomplete": {"type": "boolean"}}),
+                &["incomplete"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file, its check and `proposal`"}),
+        run: propose::confirm,
     },
     Tool {
         id: "block.check",

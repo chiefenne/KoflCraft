@@ -10,24 +10,37 @@ use mesh_algorithms::block::quality3d;
 use mesh_core::geometry::Vec3;
 use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TemplateConfig, TopologyFile};
-use mesh_engine::block_propose::{ProposeOptions, Proposed, propose};
+use mesh_engine::block_propose::{ProposeOptions, Proposed, confirm, picture, propose};
 use mesh_engine::settings::default_block_algorithm;
 use serde_json::Value;
 
-fn dump(name: &str, p: &Proposed) {
+/// With `KOFL_PROPOSE_OUT` set to a folder: the files of a proposal, to
+/// look at (the report, the topology, the picture, and the fixture's STL
+/// with its patch map as `kofl mesh` reads them).
+fn dump(name: &str, stl: &[u8], p: &Proposed) {
     if let Ok(dir) = std::env::var("KOFL_PROPOSE_OUT") {
-        std::fs::write(
+        let write = |file: String, bytes: &[u8]| std::fs::write(file, bytes).unwrap();
+        write(
             format!("{dir}/{name}-proposal.json"),
-            serde_json::to_string_pretty(&p.report).unwrap(),
-        )
-        .unwrap();
+            serde_json::to_string_pretty(&p.report).unwrap().as_bytes(),
+        );
         if let Some(t) = &p.topology {
-            std::fs::write(
+            write(
                 format!("{dir}/{name}-topology.json"),
-                serde_json::to_string_pretty(t).unwrap(),
-            )
-            .unwrap();
+                serde_json::to_string_pretty(t).unwrap().as_bytes(),
+            );
         }
+        write(
+            format!("{dir}/{name}.svg"),
+            picture(p, name, &[]).as_bytes(),
+        );
+        write(format!("{dir}/{name}.stl"), stl);
+        write(
+            format!("{dir}/{name}.patches.json"),
+            serde_json::to_string_pretty(&p.patch_map)
+                .unwrap()
+                .as_bytes(),
+        );
     }
 }
 
@@ -35,7 +48,7 @@ fn run_with(name: &str, d: &ducts::Duct, opts: &ProposeOptions) -> Proposed {
     let (stl, map) = ducts::files(d);
     let map: Value = serde_json::from_str(&map).unwrap();
     let p = propose(&stl, &map, opts, &BTreeMap::new()).unwrap();
-    dump(name, &p);
+    dump(name, &stl, &p);
     p
 }
 
@@ -180,6 +193,61 @@ fn pipe_is_proposed_as_the_pipe_template() {
     assert!(sj > hand_sj - 0.02 && deg < hand_deg + 2.0);
 }
 
+// Invariant (BS-30, maintainer card of 2026-12-14): a proposal is not a
+// blocking until the engineer confirms it. Its topology says "proposal,
+// not confirmed" and names its picture and report, the state survives the
+// file, `confirm` sets it once and only on a proposal, and the picture
+// shows the block edges with a line per region. A proposal written
+// without the state would be gridded by `kofl mesh` unseen; the CLI test
+// reads the state but not the rules of `confirm`.
+#[test]
+fn a_proposal_waits_for_the_confirm() {
+    let d = ducts::revolved(&[(0.0, 0.5), (2.0, 0.5), (4.0, 0.5)], 64);
+    let p = run("pipe-confirm", &d);
+    let t = p.topology.as_ref().unwrap();
+    let state = t.proposal.as_ref().expect("the proposal state");
+    assert!(!state.confirmed && state.complete);
+    assert_eq!(
+        (state.picture.as_str(), state.report.as_str()),
+        ("blocks.svg", "proposal.json")
+    );
+    let text = serde_json::to_string(t).unwrap();
+    let back: TopologyFile = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.proposal, t.proposal);
+    // confirmed once, and only a proposal
+    let confirmed = confirm(t, false).unwrap();
+    assert!(confirmed.proposal.as_ref().unwrap().confirmed);
+    assert_eq!(confirmed.blocks, t.blocks);
+    let again = confirm(&confirmed, false).unwrap_err();
+    assert!(again.message.contains("confirmed already"), "{again:?}");
+    let template = block::template(&TemplateConfig::PipeOgrid {
+        radius: 0.5,
+        length: 4.0,
+        core_fraction: Some(0.5),
+        core_cells: 4,
+        radial_cells: 2,
+        axial_cells: 20,
+        wall_spacing: None,
+    })
+    .unwrap();
+    assert!(template.proposal.is_none());
+    let not_one = confirm(&template, false).unwrap_err();
+    assert!(not_one.message.contains("not a proposal"), "{not_one:?}");
+    // the picture: the part, the 12 block edges of each of the 5 blocks
+    // once (8 along the pipe, 8 + 8 on each end, 4 + 4 spokes: 32), drawn
+    // in four views, and the region's line
+    let svg = picture(&p, "pipe", &["a note".to_string()]);
+    assert!(svg.starts_with("<svg") && svg.contains("data:image/png;base64,"));
+    assert!(svg.matches("<polyline").count() >= 4 * 32, "edges drawn");
+    assert!(svg.contains("stroke-dasharray"), "hidden edges are dashed");
+    assert!(
+        svg.contains("0: 5 blocks, layout ogrid (pipe, 100 % of the volume), quality 0.8"),
+        "the line of the region"
+    );
+    assert!(svg.contains("a note"));
+    assert!(svg.len() < 1_000_000, "{} bytes", svg.len());
+}
+
 // Invariant: a reducer breaks where its cone starts and where it ends, so
 // the cone is a segment of its own between two straight ones. A carry
 // that judged the section's change from too few samples, or lost the break
@@ -316,7 +384,7 @@ fn mitred_square_elbow_is_one_block_per_leg_with_an_alternative() {
     let (stl, map) = elbow();
     let opts = ProposeOptions::default();
     let p = propose(&stl, &map, &opts, &BTreeMap::new()).unwrap();
-    dump("elbow", &p);
+    dump("elbow", &stl, &p);
     let region = one_sweep(&p);
     assert_eq!(region["layout"], "h_block");
     assert_eq!(
@@ -341,7 +409,7 @@ fn mitred_square_elbow_is_one_block_per_leg_with_an_alternative() {
     // the alternative
     let choice: BTreeMap<usize, String> = [(0, "ogrid".to_string())].into();
     let o = propose(&stl, &map, &opts, &choice).unwrap();
-    dump("elbow-ogrid", &o);
+    dump("elbow-ogrid", &stl, &o);
     assert_eq!(o.report["regions"][0]["layout"], "ogrid");
     assert_eq!(o.topology.as_ref().unwrap().blocks.len(), 10);
     // an O-grid in a square bent at a mitre is the poorer choice: kept and
@@ -358,6 +426,37 @@ fn mitred_square_elbow_is_one_block_per_leg_with_an_alternative() {
     let e = propose(&stl, &map, &opts, &choice).err().unwrap();
     assert_eq!(e.code, ErrorCode::InvalidArguments);
     assert!(e.message.contains("regions 0 to 0"), "{}", e.message);
+}
+
+// Invariant (LIC-10): the tee the command line tests read from
+// `test-fixtures/tee` is the scripted tee, facet for facet, with the patch
+// map the proposal writes for it. A fixture edited by hand, or a changed
+// script, would leave the two tests on different parts.
+#[test]
+fn tee_fixture_is_the_scripted_tee() {
+    let dir = format!("{}/../../test-fixtures/tee", env!("CARGO_MANIFEST_DIR"));
+    let (stl, map) = ducts::files(&ducts::tee());
+    assert_eq!(std::fs::read(format!("{dir}/tee.stl")).unwrap(), stl);
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(format!("{dir}/tee.patches.json")).unwrap()).unwrap();
+    assert_eq!(file["format"], "koflcraft.patch-map");
+    assert_eq!(file["facet_patch"], map["facet_patch"]);
+    assert_eq!(file["facet_count"], 100);
+    let names = |m: &Value| -> Vec<(String, String)> {
+        m["patches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap().to_string(),
+                    p["role"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(names(&file), names(&map));
 }
 
 // Invariant: nothing is called blocked that is not (AG-08). A T-junction's
@@ -401,6 +500,43 @@ fn tee_blocks_its_arms_and_says_what_is_left() {
         .collect();
     assert_eq!(cuts.len(), 3, "{cuts:?}");
     assert!(cuts.iter().all(|n| n.starts_with("cut_")), "{cuts:?}");
+    // an incomplete proposal is not confirmed by the way: its grid would
+    // be a mesh with a hole where the junction is
+    let state = t.proposal.as_ref().unwrap();
+    assert!(!state.complete && !state.confirmed);
+    let refused = confirm(t, false).unwrap_err();
+    assert!(
+        refused.message.contains("only part of the domain")
+            && refused.message.contains("proposal.json")
+            && refused.message.contains("--mesher auto"),
+        "{refused:?}"
+    );
+    assert!(
+        confirm(t, true)
+            .unwrap()
+            .proposal
+            .is_some_and(|s| s.confirmed && !s.complete)
+    );
+    let svg = picture(&p, "tee", &[]);
+    assert!(
+        svg.contains("not blocked (junction, ") && svg.contains("a junction has no block route"),
+        "the junction's line says why"
+    );
+    // an arm is blocked up to its cut, short of the junction: its line and
+    // its colour say so, and the arms' blocked shares add up to the report's
+    assert!(
+        svg.contains("% of the volume blocked, of "),
+        "an arm's line"
+    );
+    assert!(svg.contains("the stretch between its last block and the junction"));
+    let reached = p.reached.iter().filter(|&&r| r).count();
+    assert!(
+        reached > 0 && reached < p.reached.len(),
+        "{reached} of {} triangles reached",
+        p.reached.len()
+    );
+    let sum: f64 = blocked.iter().map(|g| num(&g["blocked_share"])).sum();
+    assert!((sum - share).abs() < 1e-3, "{sum} against {share}");
     // each arm: one port, one cut
     for g in blocked {
         let kinds: Vec<&str> = g["ends"]

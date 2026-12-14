@@ -620,7 +620,7 @@ pub fn fill_with(
 
 /// The boundary triangles of the analysis mesh with the region of the
 /// tetrahedron behind each.
-fn plan_view(mesh: &mesh_algorithms::fields::TetMesh, tet_region: &[usize]) -> PlanView {
+pub(crate) fn plan_view(mesh: &mesh_algorithms::fields::TetMesh, tet_region: &[usize]) -> PlanView {
     let mut index: std::collections::HashMap<[usize; 3], usize> = mesh
         .faces
         .iter()
@@ -670,13 +670,13 @@ pub fn plan_vtu(view: &PlanView, rows: &[Value]) -> Result<Vec<u8>, EngineError>
 }
 
 /// Colours of the plan: blues for swept regions, oranges for polyhedral.
-const SWEPT: [[u8; 3]; 4] = [
+pub(crate) const SWEPT: [[u8; 3]; 4] = [
     [47, 111, 176],
     [94, 155, 213],
     [31, 78, 121],
     [127, 179, 224],
 ];
-const POLY: [[u8; 3]; 4] = [
+pub(crate) const POLY: [[u8; 3]; 4] = [
     [217, 130, 43],
     [232, 163, 61],
     [181, 101, 29],
@@ -734,6 +734,7 @@ pub fn plan_picture(view: &PlanView, rows: &[Value], title: &str, note: &str) ->
         labels: &labels,
         title,
         legend: &legend,
+        lines: &[],
     })
 }
 

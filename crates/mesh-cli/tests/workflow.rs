@@ -124,6 +124,16 @@ impl WorkDirectory {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// The printed envelope of a `kofl call`, also of one that failed.
+    fn envelope(&self, args: &[&str]) -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_mesh-cli"))
+            .args(args)
+            .current_dir(self.path())
+            .output()
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
     fn fail(&self, args: &[&str]) -> Value {
         let output = Command::new(env!("CARGO_BIN_EXE_mesh-cli"))
             .args(args)
@@ -636,6 +646,374 @@ fn kofl_mesh_builds_a_block_topology() {
     let error = work.fail(&["mesh", "tee.json", "tee-3", "--settings", "elliptic.json"]);
     assert_eq!(error["code"], "generation_failed", "{error}");
     assert!(!work.path().join("tee-3").exists());
+}
+
+/// Keep rule (SW-18). Invariant (BS-22, BS-30; maintainer cards of
+/// 2026-12-14): `kofl mesh PART DIR --mesher block --plan` writes the
+/// proposed blocking as a plan folder (the topology marked "proposal, not
+/// confirmed", the picture with the block edges, the report, the surface
+/// and patch map the topology reads, the settings with the layout of every
+/// region) and no mesh; `kofl mesh DIR/blocks.json OUT` refuses it,
+/// naming the picture and the command, until `--confirm` is given, which
+/// grids it and leaves the proposal file as it was; `block.confirm` writes
+/// a confirmed copy that needs no flag; `mesher.layouts` switches a region
+/// to its other layout. A flag in the wrong place is refused with the
+/// place it belongs to and writes nothing.
+/// Breaks if: the confirm state is lost between the engine and the file,
+/// `kofl mesh` grids an unconfirmed proposal, `--confirm` edits the
+/// proposal, or the settings the plan wrote do not propose it again. No
+/// other test runs the command; the engine tests hold the blocks and the
+/// rules of `confirm`, not the command line around them.
+#[test]
+fn kofl_mesh_proposes_blocks_and_grids_them_after_the_confirm() {
+    let work = fixture_work("elbow", &["elbow.stl", "patches.json"]);
+    let plan = work.run(&["mesh", "elbow.stl", "plan", "--mesher", "block", "--plan"]);
+    assert_eq!(plan["mesher"]["default"], "block");
+    assert_eq!(plan["mesher"]["made"], "proposed blocking, no mesh");
+    assert!(plan["report"].is_null());
+    assert_eq!(plan["plan"]["complete"], true);
+    assert_eq!(plan["plan"]["confirmed"], false);
+    assert_eq!(plan["plan"]["regions"][0]["layout"], "h_block");
+    assert!(
+        plan["next"]
+            .as_str()
+            .unwrap()
+            .contains("kofl mesh plan/blocks.json NEW_MESH_DIR --confirm"),
+        "{}",
+        plan["next"]
+    );
+    let listed = |dir: &str| {
+        let mut files: Vec<String> = fs::read_dir(work.path().join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        files
+    };
+    assert_eq!(
+        listed("plan"),
+        [
+            "blocks.json",
+            "blocks.svg",
+            "elbow.stl",
+            "patches.json",
+            "proposal.json",
+            "settings.json"
+        ]
+    );
+    let blocks = read_json(&work.path().join("plan/blocks.json"));
+    assert_eq!(
+        blocks["proposal"],
+        serde_json::json!({"confirmed": false, "complete": true,
+            "picture": "blocks.svg", "report": "proposal.json"})
+    );
+    assert_eq!(blocks["blocks"].as_array().unwrap().len(), 2);
+    let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("<polyline"));
+    assert!(svg.contains("0: 2 blocks, layout h_block (pipe, 100 % of the volume)"));
+    assert!(svg.contains("not confirmed yet"));
+    let report = read_json(&work.path().join("plan/proposal.json"));
+    assert_eq!(report["format"], "koflcraft.block-proposal");
+    assert_eq!(report["confirmed"], false);
+    assert_eq!(report["plan_files"]["topology"], "blocks.json");
+    let settings = read_json(&work.path().join("plan/settings.json"));
+    assert_eq!(settings["mesher"]["default"], "block");
+    assert_eq!(
+        settings["mesher"]["layouts"],
+        serde_json::json!({"0": "h_block"})
+    );
+
+    // not confirmed: not gridded, and the message is the way on
+    let error = work.fail(&["mesh", "plan/blocks.json", "mesh-1"]);
+    assert_eq!(error["code"], "blocking_not_confirmed");
+    assert_eq!(error["diagnostic"], "BLOCK002");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("plan/blocks.svg")
+            && message.contains("kofl mesh plan/blocks.json mesh-1 --confirm"),
+        "{message}"
+    );
+    assert!(!work.path().join("mesh-1").exists());
+    // the engineer's confirm grids it; the proposal stays a proposal
+    let before = fs::read(work.path().join("plan/blocks.json")).unwrap();
+    let mesh = work.run(&["mesh", "plan/blocks.json", "mesh-1", "--confirm"]);
+    assert_eq!(mesh["mesher"]["made"], "block-structured hexahedra");
+    assert_eq!(mesh["mesher"]["confirmed"]["by"], "confirm of this call");
+    assert_eq!(mesh["mesher"]["confirmed"]["picture"], "plan/blocks.svg");
+    assert_eq!(mesh["report"]["cells"], 480);
+    assert!(work.path().join("mesh-1/foehncraft.vtkhdf").is_file());
+    assert_eq!(
+        fs::read(work.path().join("plan/blocks.json")).unwrap(),
+        before
+    );
+    // block.confirm: a confirmed copy beside the proposal, gridded without
+    // the flag, the same mesh
+    let write = |name: &str, value: serde_json::Value| {
+        fs::write(work.path().join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    write(
+        "confirm.json",
+        serde_json::json!({"topology": "plan/blocks.json", "output": "plan/confirmed.json"}),
+    );
+    let confirmed = work.run(&["call", "block.confirm", "--input", "confirm.json"]);
+    assert_eq!(confirmed["status"], "finished", "{confirmed}");
+    assert_eq!(confirmed["result"]["proposal"]["confirmed"], true);
+    let again = work.run(&["mesh", "plan/confirmed.json", "mesh-2"]);
+    assert_eq!(
+        again["mesher"]["confirmed"]["by"],
+        "block.confirm, recorded in the topology"
+    );
+    assert_eq!(again["report"]["cells"], 480);
+    assert_eq!(again["report"]["volume"], mesh["report"]["volume"]);
+    // confirmed once: a second confirm is refused
+    write(
+        "twice.json",
+        serde_json::json!({"topology": "plan/confirmed.json", "output": "plan/twice.json"}),
+    );
+    let twice = work.envelope(&["call", "block.confirm", "--input", "twice.json"]);
+    assert_eq!(twice["status"], "error", "{twice}");
+    assert!(!work.path().join("plan/twice.json").exists());
+
+    // the other layout of the region, through the settings the plan wrote
+    let mut other = settings.clone();
+    other["mesher"]["layouts"] = serde_json::json!({"0": "ogrid"});
+    write("ogrid.json", other.clone());
+    let ogrid = work.run(&[
+        "mesh",
+        "elbow.stl",
+        "plan-2",
+        "--plan",
+        "--settings",
+        "ogrid.json",
+    ]);
+    assert_eq!(ogrid["plan"]["regions"][0]["layout"], "ogrid");
+    assert_eq!(ogrid["plan"]["regions"][0]["blocks"]["count"], 10);
+    // kept and flagged for the engineer, said in the picture
+    assert_eq!(ogrid["plan"]["regions"][0]["gate"]["verdict"], "flagged");
+    assert_eq!(ogrid["plan"]["gate"]["flagged"], 1);
+    let svg = fs::read_to_string(work.path().join("plan-2/blocks.svg")).unwrap();
+    assert!(svg.contains("(flagged)"));
+    // one tool call switches a region too (BS-30)
+    write(
+        "switch.json",
+        serde_json::json!({"surface": "elbow.stl", "output": "plan-5",
+            "layouts": {"0": "ogrid"}}),
+    );
+    let switched = work.run(&["call", "block.propose", "--input", "switch.json"]);
+    assert_eq!(switched["result"]["regions"][0]["layout"], "ogrid");
+    assert_eq!(switched["result"]["made"], "proposed blocking, no mesh");
+    assert_eq!(
+        read_json(&work.path().join("plan-5/blocks.json"))["blocks"],
+        read_json(&work.path().join("plan-2/blocks.json"))["blocks"]
+    );
+    // the plan's own settings propose the same blocks again
+    let same = work.run(&[
+        "mesh",
+        "elbow.stl",
+        "plan-3",
+        "--plan",
+        "--settings",
+        "plan/settings.json",
+    ]);
+    assert_eq!(
+        read_json(&work.path().join("plan-3/blocks.json")),
+        read_json(&work.path().join("plan/blocks.json"))
+    );
+    assert_eq!(same["plan"]["regions"][0]["layout"], "h_block");
+    other["mesher"]["layouts"] = serde_json::json!({"0": "butterfly"});
+    write("unknown.json", other);
+    let error = work.fail(&[
+        "mesh",
+        "elbow.stl",
+        "plan-4",
+        "--plan",
+        "--settings",
+        "unknown.json",
+    ]);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("its layouts are h_block, ogrid"),
+        "{error}"
+    );
+    assert!(!work.path().join("plan-4").exists());
+
+    // a flag in the wrong place: refused with where it belongs
+    for (args, says) in [
+        (
+            vec!["mesh", "elbow.stl", "x", "--mesher", "block"],
+            "--mesher block --plan",
+        ),
+        (
+            vec![
+                "mesh",
+                "elbow.stl",
+                "x",
+                "--mesher",
+                "block",
+                "--plan",
+                "--confirm",
+            ],
+            "kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm",
+        ),
+        (
+            vec![
+                "mesh",
+                "elbow.stl",
+                "x",
+                "--mesher",
+                "block",
+                "--plan",
+                "--gmsh",
+            ],
+            "--gmsh does not apply to a proposed blocking",
+        ),
+        (
+            vec![
+                "mesh",
+                "elbow.stl",
+                "x",
+                "--mesher",
+                "block",
+                "--plan",
+                "--max-size",
+                "0.1",
+            ],
+            "--max-size does not apply to a proposed blocking",
+        ),
+        (
+            vec!["mesh", "plan/blocks.json", "x", "--confirm", "--plan"],
+            "--plan does not apply to a block topology",
+        ),
+    ] {
+        let error = work.fail(&args);
+        assert_eq!(error["code"], "invalid_arguments", "{args:?}: {error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(says),
+            "{args:?}: {error}"
+        );
+        assert!(!work.path().join("x").exists(), "{args:?}");
+    }
+    // the estimate of a proposal: no mesh, said so; of its grid: the cells
+    let check = work.run(&[
+        "--check",
+        "mesh",
+        "elbow.stl",
+        "x",
+        "--mesher",
+        "block",
+        "--plan",
+    ]);
+    assert_eq!(check["cells"], 0);
+    assert!(
+        check["cells_basis"].as_str().unwrap().contains("no mesh"),
+        "{check}"
+    );
+    let check = work.run(&["--check", "mesh", "plan/blocks.json", "x", "--confirm"]);
+    assert_eq!(check["cells"], 480);
+    assert!(!work.path().join("x").exists());
+}
+
+/// Keep rule (SW-18). Invariant (AG-08, BS-30): a proposal that blocks
+/// only part of the domain says so in the result, the picture and the
+/// topology, and `--confirm` does not grid it (its grid would be a mesh
+/// with a hole where the junction is): the refusal names the report, the
+/// mesher that meshes the whole part, and `block.confirm` with
+/// `incomplete` for the engineer who wants the blocked regions alone,
+/// whose mesh then says that it is a part. `--confirm` on a topology that
+/// is not a proposal is refused too.
+/// Breaks if: `complete` is lost between the proposal and the command, or
+/// the confirm of an incomplete proposal falls through to the grid. The
+/// engine test holds the report of the tee, not the command.
+#[test]
+fn an_incomplete_proposal_is_not_gridded_by_the_confirm() {
+    let work = fixture_work("tee", &["tee.stl", "tee.patches.json"]);
+    let plan = work.run(&["mesh", "tee.stl", "plan", "--mesher", "block", "--plan"]);
+    assert_eq!(
+        plan["mesher"]["made"],
+        "proposed blocking of a part of the domain, no mesh"
+    );
+    assert!(
+        plan["mesher"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("3 of 4 regions are blocked"),
+        "{}",
+        plan["mesher"]
+    );
+    assert_eq!(plan["patches"], "tee.patches.json");
+    assert_eq!(plan["plan"]["complete"], false);
+    assert!(
+        plan["next"]
+            .as_str()
+            .unwrap()
+            .contains("kofl mesh tee.stl NEW_DIR --mesher auto")
+            && !plan["next"].as_str().unwrap().contains("--confirm"),
+        "{}",
+        plan["next"]
+    );
+    let blocks = read_json(&work.path().join("plan/blocks.json"));
+    assert_eq!(blocks["proposal"]["complete"], false);
+    let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
+    assert!(svg.contains("Not a whole blocking") && svg.contains("not blocked (junction"));
+
+    let error = work.fail(&["mesh", "plan/blocks.json", "mesh", "--confirm"]);
+    assert_eq!(error["code"], "blocking_not_confirmed");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("only part of the domain")
+            && message.contains("plan/proposal.json")
+            && message.contains("--mesher auto")
+            && message.contains("block.confirm"),
+        "{message}"
+    );
+    assert!(!work.path().join("mesh").exists());
+
+    let write = |name: &str, value: serde_json::Value| {
+        fs::write(work.path().join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    write(
+        "confirm.json",
+        serde_json::json!({"topology": "plan/blocks.json", "output": "plan/arms.json"}),
+    );
+    let refused = work.envelope(&["call", "block.confirm", "--input", "confirm.json"]);
+    assert_eq!(refused["diagnostics"][0]["code"], "BLOCK002", "{refused}");
+    assert!(!work.path().join("plan/arms.json").exists());
+    write(
+        "arms.json",
+        serde_json::json!({"topology": "plan/blocks.json", "output": "plan/arms.json",
+            "incomplete": true}),
+    );
+    work.run(&["call", "block.confirm", "--input", "arms.json"]);
+    let arms = work.run(&["mesh", "plan/arms.json", "mesh"]);
+    assert_eq!(arms["mesher"]["confirmed"]["complete"], false);
+    assert!(
+        arms["mesher"]["confirmed"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("the blocked regions alone"),
+        "{}",
+        arms["mesher"]
+    );
+
+    // --confirm is for proposals
+    write(
+        "template.json",
+        serde_json::json!({"config": {"template": "channel", "length": 2.0, "width": 1.0,
+            "height": 1.0, "cells": [4, 2, 2]}, "output": "channel.json"}),
+    );
+    work.run(&["call", "block.template", "--input", "template.json"]);
+    let error = work.fail(&["mesh", "channel.json", "channel", "--confirm"]);
+    assert_eq!(error["code"], "invalid_arguments");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a proposal"),
+        "{error}"
+    );
+    assert!(!work.path().join("channel").exists());
 }
 
 /// A work directory with the files of a fixture folder copied in.

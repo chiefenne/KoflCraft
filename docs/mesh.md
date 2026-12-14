@@ -10,6 +10,8 @@ kofl mesh pipe.stl mesh-2 --settings mesh/settings.json
 kofl mesh pipe.stl mesh-hex --mesher auto         # hexahedra where a sweep fits, polyhedra in the rest
 kofl mesh pipe.stl plan --plan                    # only the plan of auto: which region gets hexahedra
 kofl mesh elbow.json mesh-block                   # a block topology: the block grid
+kofl mesh pipe.stl blocks --mesher block --plan   # proposes the blocks of a pipe-like part, no mesh
+kofl mesh blocks/blocks.json mesh-b --confirm     # you looked at blocks/blocks.svg: confirm and grid
 kofl --check mesh pipe.stl mesh                   # the estimate only: cells, memory, files
 ```
 
@@ -23,6 +25,7 @@ The output directory holds what a solver needs:
 | `settings.json` | the settings of this mesh with every choice written out |
 | `foehncraft.report.toml` | the run report for people and MurmelCraft ([below](#the-run-report)): per small feature what was done, the cells and the worst faces near it, poor places away from every feature, whether the wall follows each kept line |
 | `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
+| `blocks.json`, `blocks.svg`, `proposal.json` | with `--mesher block --plan` on a surface, instead of a mesh: the proposed blocks, their picture and the report ([below](#proposed-blocks---mesher-block---plan-then---confirm)) |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
 `outlet.vtu`, `mesh.vtm`, and with auto `plan.vtu`) and `--gmsh` adds `mesh.msh` (MSH 4.1; hexahedra
@@ -114,11 +117,12 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
 | `layers.openings.count`, `.first_height`, `.growth` | layers along the flow at each opening without wall layers (a model with a symmetry plane or several inlets or outlets): how many (default 3, 0 turns them off), the height at the opening (default: the opening's cell size), the growth into the domain (default 1) |
-| `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)); `block` for a block topology, the only mesher it takes ([below](#block-topologies)) (`--mesher`) |
+| `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)); `block` for a block topology, the only mesher it takes ([below](#block-topologies)), and with `--plan` for a surface whose blocks are to be proposed ([below](#proposed-blocks---mesher-block---plan-then---confirm)) (`--mesher`) |
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32. A sweep raises it (at the same axial spacing) until the chord sag of its sections against the wall is within `advanced.max_wall_deviation`, as the polyhedral wall is; the report gives `cells_around`, `cells_around_requested` and `max_wall_sag` per sweep |
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
+| `mesher.layouts` | `block` on a surface (the proposed blocks): the section layout of a region of the proposal by its number, one of the region's alternatives (`{"0": "ogrid"}`) |
 | `mesher.block` | `block`: the grid algorithm, `{"kind": "variational"}` (default), `{"kind": "elliptic", "wall_sliding": true}` or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
@@ -324,12 +328,87 @@ cells, edit the topology (`kofl call block.set_count`,
 `--plan` and the keys `size`, `layers`, `shells` and `advanced` are refused
 for a topology, naming the tool that sets them.
 
+### Proposed blocks: `--mesher block --plan`, then `--confirm`
+
+You do not have to write the topology of a pipe-like part by hand.
+`--mesher block` on a surface (a closed STL or a MurmelCraft `.vtkhdf`
+with an inlet and an outlet) proposes the blocks, and you confirm them
+before anything is gridded (automatic rough blocking, BS-22 to BS-36,
+[research/automatic-rough-blocking.md](../research/automatic-rough-blocking.md)):
+
+```sh
+kofl mesh duct.stl plan --mesher block --plan    # proposes, writes no mesh
+# open plan/blocks.svg
+kofl mesh plan/blocks.json mesh --confirm        # confirms and grids
+```
+
+The first command writes the plan folder:
+
+- `blocks.svg`, the picture to look at: the part from four sides with the
+  block edges drawn on it (solid where in view, dashed behind the
+  surface), each region with its number and a line under the views: its
+  blocks, its layout, its quality, the other layouts it could have, or why
+  it is not blocked. Blue is blocked, yellow is blocked but below the good
+  quality limit (flagged for you), orange is not blocked;
+- `blocks.json`, the block topology with the state `proposal`
+  (`confirmed: false`);
+- `proposal.json` (`koflcraft.block-proposal`), every number: per region
+  the layout, its alternatives, where the blocks break (start and end of a
+  bend, every 30° of it, start and end of a change of section) and the
+  numbers of the quality gate;
+- a copy of the surface and `patches.json`, which the topology's wall
+  surface reads, so the folder can be moved as a whole;
+- `settings.json` with every choice written out.
+
+Each region is checked on a trial grid that is not written (`block.check`,
+the variational smoother without a folded cell, the smallest scaled
+Jacobian: 0.4 and above is good, 0.2 to 0.4 is kept and flagged, below 0.2
+the next layout is tried). Today pipes are blocked: straight pipes, bends,
+reducers, square to round transitions and square ducts with a mitre, with
+an O-grid (`ogrid`) for round sections and one block (`h_block`) for
+sections with four sharp corners. Junctions, chambers and bodies in the
+flow are not blocked yet; they are listed with the reason, the picture
+shows them orange, and the result says that the proposal is not a whole
+blocking (`mesher.made`, `mesher.why`).
+
+**The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
+nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your
+confirm: it grids the proposal and leaves `blocks.json` as it was. A
+proposal that blocks only part of the domain is not gridded by `--confirm`
+(its grid would be a mesh with holes); mesh such a part with `--mesher
+auto`. `kofl call block.confirm` writes a confirmed copy of the topology
+instead, which `kofl mesh` grids without the flag and which you can edit
+first with the `block.*` tools like any topology; with `incomplete: true`
+it also confirms a partial proposal, whose mesh then says that it holds
+the blocked regions alone.
+
+**Another layout.** Where a region has a real choice, its line in the
+picture names the other layouts. Set it in the plan's settings and propose
+again:
+
+```sh
+# in plan/settings.json: "mesher": {"layouts": {"0": "ogrid"}}
+kofl mesh duct.stl plan-2 --plan --settings plan/settings.json
+```
+
+The settings keys of a proposal are `size.level` (or `--level`: 16, 24 or
+32 cells around a section), `mesher.sweep.cells_around` and
+`core_fraction`, `layers.first_height` with `layers.growth` (the wall
+spacing of the block edges; uniform edges without) and `mesher.layouts`.
+Keys and flags of a mesh (`size.min`, `output`, `--gmsh`, …) are refused
+for a proposal, naming where they belong; pass them when gridding.
+
 ## From an assistant
 
 The MCP server has the same command as the tool `mesh.build`: `geometry`,
 `output`, and optionally `patches`, `settings`, `level`, `mesher`,
-`min_size`, `max_size`, `handoff`, `paraview`, `gmsh` and `plan`
-([tools.md](tools.md)).
+`min_size`, `max_size`, `handoff`, `paraview`, `gmsh`, `plan` and
+`confirm` ([tools.md](tools.md)). An assistant proposes a blocking
+(`block.propose`, or `mesh.build` with `mesher: block` and `plan`) but
+does not confirm it on its own: before `block.confirm` or a `mesh.build`
+with `confirm` runs, the server asks you through the client; a client that
+cannot ask gets TOOL009 with the command you run yourself
+([m1-usage.md](m1-usage.md#approvals-ag-15), policy `confirm_blocking`).
 
 ## Merging cells across poor faces
 
