@@ -437,15 +437,19 @@ Keys and flags of a mesh (`size.min`, `output`, `--gmsh`, …) are refused
 for a proposal, naming where they belong; pass them when gridding.
 
 **The wall spacing a region got.** The wall spacing is set on the block
-edges that leave the wall. Between two of them the first cell follows the
-thickness of the block: flat walls keep the spacing, and where a block is
-thicker in its middle than at its ends the cells there are taller. With a
-wall spacing asked for, `proposal.json` gives per region what the trial
-grid reached (`gate.wall_spacing`: `asked`, `median`, `largest`), and the
-region's line in the picture says so when a wall cell is more than 1.5
-times as tall as asked (`wall cells up to 0.00985 tall (0.005 asked)` for
-the half-round duct, under its arc; the median of its wall cells is
-0.0052).
+edges that leave the wall, and the grid generator holds it on every grid
+line between them: each line keeps the spacing the interpolation gave
+it, mapped smoothly so that its cell at the wall is the edges' one, so a
+block that is thicker in its middle than at its ends (under the arc of a
+half round, along the flat sides of a slot) keeps the first cell as
+asked. With a wall spacing asked for, `proposal.json` gives per
+region what the trial grid reached (`gate.wall_spacing`: `asked`,
+`median`, `largest`; for 0.005 the half-round duct's wall cells are
+0.0049 to 0.0051 tall), and the region's line in the picture says so when
+a wall cell is more than 1.5 times as tall as asked (`wall cells up to
+… tall (… asked)`). An edge from wall to wall has the two-sided law,
+whose first cell comes out taller than asked on short edges (the
+L-shaped duct: median 0.0056, largest 0.0063 for 0.005).
 
 ## From an assistant
 

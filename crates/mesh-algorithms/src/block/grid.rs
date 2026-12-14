@@ -18,10 +18,25 @@
 //! Interior parameters follow the edge distributions: where opposite edges
 //! carry different laws, the parameter of a node blends the chord-length
 //! fractions of its edges, so grid lines join matching nodes.
+//!
+//! A spacing that the edge laws (geometric, two-sided) set at a boundary
+//! face, a wall above all, holds on every grid line that leaves that face
+//! between those edges, not on the edges alone: the interpolation blends
+//! fractions, so where a block is thicker between its edges than at them
+//! the first cell of a line would be taller by that ratio. After the
+//! interpolation the nodes of each such line slide along it so that its
+//! cell at the boundary is the edges' ([`line_fractions`]: a smooth map of
+//! its fractions with the slope there that the edges set). Lines whose end
+//! cells are already the edges' stay; an end without such a spacing keeps
+//! the cell the interpolation gave it, so ends inside the domain (toward a
+//! block face between two blocks, clustering along a wall) are as before,
+//! and faces and blocks whose edges are all uniform are not touched.
 
 use std::collections::HashMap;
 
-use mesh_core::block::{BLOCK_FACES, BlockTopology, Curve, Surface, corner_slot, face_key};
+use mesh_core::block::{
+    BLOCK_FACES, BlockTopology, Curve, Distribution, EdgeEnd, Surface, corner_slot, face_key,
+};
 use mesh_core::geometry::Vec3;
 
 use super::attach::{SHARP_DEG, TriSurface, smooth_triangles};
@@ -136,6 +151,15 @@ struct Builder<'a> {
     edges: HashMap<(usize, usize), Vec<usize>>,
     faces: HashMap<[usize; 4], StoredFace>,
     reports: Vec<EdgeReport>,
+    /// The law of each edge gridded from its own curve, seen from the
+    /// lower vertex to the higher (the pieces of an edge through a
+    /// T-junction have theirs, the whole has none).
+    laws: Laws,
+    /// The interpolated (and projected) position of every face node that
+    /// the correction of its grid line moved: block interiors are
+    /// interpolated from these, then corrected themselves, so a block split
+    /// in two grids as the whole did.
+    unmapped: HashMap<usize, Vec3>,
     /// The smooth surfaces of the topology's meshes, the distance a
     /// vertex may be off each, and the straight edges whose boundary
     /// faces all lie on one of them.
@@ -349,6 +373,8 @@ impl Builder<'_> {
                 ids.reverse();
             }
             self.edges.insert(key, ids);
+            self.laws
+                .insert(key, if from == key.0 { law } else { reversed(law) });
         }
         let ids = &self.edges[&key];
         if ids.len() != n + 1 {
@@ -445,6 +471,8 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
         edges: HashMap::new(),
         faces: HashMap::new(),
         reports: Vec::new(),
+        laws: Laws::new(),
+        unmapped: HashMap::new(),
         meshes: &meshes,
         mesh_tolerance: t
             .meshes
@@ -475,6 +503,15 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
     }
     for (b, block) in t.blocks.iter().enumerate() {
         let n = block.cells;
+        // whether the block's face across `axis` at `side` is a boundary face
+        let on_boundary = |axis: usize, side: usize| {
+            BLOCK_FACES
+                .iter()
+                .position(|&(fixed, s, _, _)| fixed == axis && s == side)
+                .is_some_and(|f| {
+                    patch_of.contains_key(&face_key(face_vertices(&block.vertices, f)))
+                })
+        };
         let idx = |i: usize, j: usize, k: usize| i + (n[0] + 1) * (j + (n[1] + 1) * k);
         let mut local = vec![usize::MAX; (n[0] + 1) * (n[1] + 1) * (n[2] + 1)];
         let at = |c: [usize; 3]| idx(c[0], c[1], c[2]);
@@ -561,7 +598,24 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
                     None => p,
                 };
                 let project: Option<&dyn Fn(Vec3) -> Vec3> = surface.is_some().then_some(&onto);
-                let ids = tfi_face(&mut g.points, &bottom, &top, &left, &right, project);
+                // rows end on the block faces across the first axis,
+                // columns on those across the second
+                let ends = LineEnds {
+                    laws: &g.laws,
+                    boundary: [
+                        [on_boundary(a, 0), on_boundary(a, 1)],
+                        [on_boundary(bx, 0), on_boundary(bx, 1)],
+                    ],
+                };
+                let ids = tfi_face(
+                    &mut g.points,
+                    &bottom,
+                    &top,
+                    &left,
+                    &right,
+                    project,
+                    Some((&ends, &mut g.unmapped)),
+                );
                 for j in 0..=m2 {
                     for i in 0..=m1 {
                         local[pos(i, j)] = ids[i + (m1 + 1) * j];
@@ -578,7 +632,11 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
             }
         }
         // 3D TFI of the interior
-        fill_interior(&mut g.points, &mut local, n);
+        let ends = LineEnds {
+            laws: &g.laws,
+            boundary: std::array::from_fn(|axis| [on_boundary(axis, 0), on_boundary(axis, 1)]),
+        };
+        fill_interior(&mut g.points, &mut local, n, &ends, &g.unmapped);
         if local.contains(&usize::MAX) {
             return Err(fail(format!("block {b} has nodes that were not placed")));
         }
@@ -721,10 +779,252 @@ pub fn mesh_surfaces(t: &BlockTopology) -> Vec<TriSurface> {
         .collect()
 }
 
+/// The law of each gridded edge, seen from its lower vertex to its higher.
+type Laws = HashMap<(usize, usize), Distribution>;
+
+/// The laws of the edges a face or block is interpolated from, and for the
+/// grid lines along each of its axes whether their start and their end lie
+/// on a boundary face (a face of a patch): only there does an end cell the
+/// edges set hold on every line.
+struct LineEnds<'a, const AXES: usize> {
+    laws: &'a Laws,
+    boundary: [[bool; 2]; AXES],
+}
+
+/// A law seen from the other end of its edge.
+fn reversed(law: Distribution) -> Distribution {
+    match law {
+        Distribution::Uniform => law,
+        Distribution::Geometric { spacing, at } => Distribution::Geometric {
+            spacing,
+            at: match at {
+                EdgeEnd::Start => EdgeEnd::End,
+                EdgeEnd::End => EdgeEnd::Start,
+            },
+        },
+        Distribution::Tanh { first, last } => Distribution::Tanh {
+            first: last,
+            last: first,
+        },
+    }
+}
+
+/// The law of the edge between the vertices `a` and `b`, seen from `a`.
+fn law_between(laws: &Laws, a: usize, b: usize) -> Option<Distribution> {
+    let key = edge_key(a, b);
+    let law = *laws.get(&key)?;
+    Some(if a == key.0 { law } else { reversed(law) })
+}
+
+fn polyline_length(p: &[Vec3]) -> f64 {
+    p.windows(2).map(|w| (w[1] - w[0]).length()).sum()
+}
+
+/// One of the block edges a family of grid lines runs between.
+struct Side {
+    /// Lengths of the edge's first and last cells, seen along the lines.
+    cells: [f64; 2],
+    /// Whether the edge's law sets the spacing at its start and its end.
+    sets: [bool; 2],
+}
+
+impl Side {
+    fn new(p: &[Vec3], law: Option<Distribution>) -> Self {
+        let n = p.len() - 1;
+        let sets = match law {
+            Some(Distribution::Geometric {
+                at: EdgeEnd::Start, ..
+            }) => [true, false],
+            Some(Distribution::Geometric {
+                at: EdgeEnd::End, ..
+            }) => [false, true],
+            Some(Distribution::Tanh { .. }) => [true, true],
+            _ => [false, false],
+        };
+        Self {
+            cells: [(p[1] - p[0]).length(), (p[n] - p[n - 1]).length()],
+            sets,
+        }
+    }
+}
+
+/// Whether an edge sets the spacing at an end of the lines that lies on
+/// the boundary.
+fn any_law(sides: &[Side], on_boundary: [bool; 2]) -> bool {
+    sides
+        .iter()
+        .any(|s| (s.sets[0] && on_boundary[0]) || (s.sets[1] && on_boundary[1]))
+}
+
+/// The fractions of a grid line between block edges whose laws set a
+/// spacing at an end of it that lies on a boundary face (`on_boundary`, at
+/// its start and its end): the line's own fractions as the interpolation
+/// left them (`line`), mapped by a smooth function t(x) with t(0) = 0,
+/// t(1) = 1 that puts the node beside such an end where the end cell is as
+/// long as the edges' one (their end cells blended by the weights
+/// `weight(edge, node)` of that node). t is a cubic (Hermite) whose two
+/// end slopes are solved for: at an end with such a spacing the node beside
+/// it goes where the edges' cell asks, at an end without one it stays where
+/// it is, so the line meets the block beyond that end as the interpolation
+/// made it. A line whose end cells are already the edges' is left as it is,
+/// and a
+/// line much longer or shorter than its edges keeps the shape of its
+/// distribution: its cells grow from the wall cell as the interpolated
+/// ones grow, only by a smooth factor. A map that would put the nodes out
+/// of order is softened toward the line as it is; `None` when nothing
+/// keeps the order.
+fn line_fractions(
+    sides: &[Side],
+    weight: &dyn Fn(usize, usize) -> f64,
+    line: &[Vec3],
+    on_boundary: [bool; 2],
+) -> Option<Vec<f64>> {
+    let n = line.len().checked_sub(1)?;
+    if n < 2 {
+        return None;
+    }
+    let a = chord_fractions(line);
+    let length = polyline_length(line);
+    // the end cell of the edges, blended as the node beside the end
+    let target = |end: usize| -> Option<f64> {
+        if !on_boundary[end] || !sides.iter().any(|s| s.sets[end]) {
+            return None;
+        }
+        let m = if end == 0 { 1 } else { n - 1 };
+        let (mut c, mut w) = (0.0, 0.0);
+        for (k, side) in sides.iter().enumerate() {
+            let wk = weight(k, m);
+            c += wk * side.cells[end];
+            w += wk;
+        }
+        (w > 0.0).then(|| c / w)
+    };
+    // where the nodes beside the ends go: (fraction now, fraction asked);
+    // an end without a law's cell keeps the cell it has, so the line still
+    // meets the block beyond it as the interpolation made it
+    let (start, end) = match (target(0), target(1)) {
+        (None, None) => return None,
+        (c0, c1) => (
+            (a[1], c0.map_or(a[1], |c| c / length)),
+            (a[n - 1], c1.map_or(a[n - 1], |c| 1.0 - c / length)),
+        ),
+    };
+    // Hermite basis on [0, 1]: t = h01 + p h10 + q h11, p and q the slopes
+    let h01 = |x: f64| x * x * (3.0 - 2.0 * x);
+    let h10 = |x: f64| x * (1.0 - x) * (1.0 - x);
+    let h11 = |x: f64| -x * x * (1.0 - x);
+    // the slopes that put the nodes beside the ends where asked
+    let ((x0, f0), (x1, f1)) = (start, end);
+    let det = h10(x0) * h11(x1) - h11(x0) * h10(x1);
+    if det.is_nan() || det.abs() <= 1e-300 {
+        return None;
+    }
+    let (r0, r1) = (f0 - h01(x0), f1 - h01(x1));
+    let p = (r0 * h11(x1) - h11(x0) * r1) / det;
+    let q = (h10(x0) * r1 - r0 * h10(x1)) / det;
+    for soften in [1.0, 0.5, 0.25] {
+        let (p, q) = (1.0 + soften * (p - 1.0), 1.0 + soften * (q - 1.0));
+        let mut t: Vec<f64> = a
+            .iter()
+            .map(|&x| h01(x) + p * h10(x) + q * h11(x))
+            .collect();
+        t[0] = 0.0;
+        t[n] = 1.0;
+        if t.windows(2).all(|w| w[1] > w[0] && w[1].is_finite()) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Samples per piece of a grid line for its length along the curve.
+const SLIDE_SAMPLES: usize = 8;
+
+/// Slide the inner points of a grid line along it to the fractions `target`
+/// of its length. The line keeps its shape: the new points lie on the
+/// cubic through the old ones (Hermite pieces in the chord length, with the
+/// tangent of the parabola through each point and its neighbours, Bessel's
+/// tangents: de Boor, *A Practical Guide to Splines*, 1978, chapter IV), at
+/// the length along that cubic the fractions ask for, so a line that
+/// follows a curved wall is not pulled onto its chords. Returns whether a
+/// point moved by more than 1e-9 of the line's length.
+fn slide(line: &mut [Vec3], target: &[f64]) -> bool {
+    let n = line.len() - 1;
+    if n < 2 || target.len() != n + 1 {
+        return false;
+    }
+    let h: Vec<f64> = line.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+    if h.iter().any(|&l| l.is_nan() || l <= 0.0 || !l.is_finite()) {
+        return false;
+    }
+    let old = line.to_vec();
+    let chord = |k: usize| (old[k + 1] - old[k]) / h[k];
+    let tangent = |k: usize| -> Vec3 {
+        if k == 0 {
+            chord(0) + (chord(0) - chord(1)) * (h[0] / (h[0] + h[1]))
+        } else if k == n {
+            chord(n - 1) + (chord(n - 1) - chord(n - 2)) * (h[n - 1] / (h[n - 1] + h[n - 2]))
+        } else {
+            (chord(k - 1) * h[k] + chord(k) * h[k - 1]) / (h[k - 1] + h[k])
+        }
+    };
+    let tangents: Vec<Vec3> = (0..=n).map(tangent).collect();
+    let point = |seg: usize, x: f64| {
+        let (x2, x3) = (x * x, x * x * x);
+        old[seg] * (2.0 * x3 - 3.0 * x2 + 1.0)
+            + tangents[seg] * ((x3 - 2.0 * x2 + x) * h[seg])
+            + old[seg + 1] * (3.0 * x2 - 2.0 * x3)
+            + tangents[seg + 1] * ((x3 - x2) * h[seg])
+    };
+    // the length along the cubic: (piece, parameter, length so far)
+    let mut table = Vec::with_capacity(n * SLIDE_SAMPLES + 1);
+    table.push((0, 0.0, 0.0));
+    let (mut length, mut prev) = (0.0, old[0]);
+    for seg in 0..n {
+        for q in 1..=SLIDE_SAMPLES {
+            let x = q as f64 / SLIDE_SAMPLES as f64;
+            let p = if q == SLIDE_SAMPLES {
+                old[seg + 1]
+            } else {
+                point(seg, x)
+            };
+            length += (p - prev).length();
+            prev = p;
+            table.push((seg, x, length));
+        }
+    }
+    if !length.is_finite() || length <= 0.0 {
+        return false;
+    }
+    let at_node = |m: usize| table[m * SLIDE_SAMPLES].2;
+    if (1..n).all(|m| (target[m] * length - at_node(m)).abs() <= 1e-9 * length) {
+        return false;
+    }
+    for m in 1..n {
+        let d = target[m] * length;
+        let k = table
+            .partition_point(|&(_, _, l)| l < d)
+            .clamp(1, table.len() - 1);
+        let (seg, x1, l1) = table[k];
+        let (s0, x0, l0) = table[k - 1];
+        let x0 = if s0 == seg { x0 } else { 0.0 };
+        let x = if l1 > l0 {
+            x0 + (x1 - x0) * ((d - l0) / (l1 - l0)).clamp(0.0, 1.0)
+        } else {
+            x1
+        };
+        line[m] = point(seg, x);
+    }
+    true
+}
+
 /// The nodes of a face by 2D transfinite interpolation of its four sides
 /// (node ids, `bottom` and `top` along the first axis, `left` and `right`
 /// along the second), index i + (m1 + 1) j; interior nodes are appended to
-/// `points` and projected onto `project` when given.
+/// `points` and projected onto `project` when given. With the `laws` of
+/// the edges, the nodes of the grid lines between sides that carry a law
+/// with a spacing slide along them until their end cells are the sides'
+/// ([`line_fractions`]).
 fn tfi_face(
     points: &mut Vec<Vec3>,
     bottom: &[usize],
@@ -732,6 +1032,7 @@ fn tfi_face(
     left: &[usize],
     right: &[usize],
     project: Option<&dyn Fn(Vec3) -> Vec3>,
+    ends: Option<(&LineEnds<2>, &mut HashMap<usize, Vec3>)>,
 ) -> Vec<usize> {
     let (m1, m2) = (bottom.len() - 1, left.len() - 1);
     let get = |ids: &[usize]| ids.iter().map(|&v| points[v]).collect::<Vec<Vec3>>();
@@ -743,14 +1044,21 @@ fn tfi_face(
         chord_fractions(&rp),
     );
     let (p00, p10, p11, p01) = (bp[0], bp[m1], tp[m1], tp[0]);
+    let at = |i: usize, j: usize| i + (m1 + 1) * j;
     let mut ids = vec![usize::MAX; (m1 + 1) * (m2 + 1)];
+    let mut grid = vec![Vec3::ZERO; (m1 + 1) * (m2 + 1)];
+    let mut uv = vec![(0.0, 0.0); (m1 + 1) * (m2 + 1)];
     for i in 0..=m1 {
-        ids[i] = bottom[i];
-        ids[i + (m1 + 1) * m2] = top[i];
+        ids[at(i, 0)] = bottom[i];
+        ids[at(i, m2)] = top[i];
+        grid[at(i, 0)] = bp[i];
+        grid[at(i, m2)] = tp[i];
     }
     for j in 0..=m2 {
-        ids[(m1 + 1) * j] = left[j];
-        ids[m1 + (m1 + 1) * j] = right[j];
+        ids[at(0, j)] = left[j];
+        ids[at(m1, j)] = right[j];
+        grid[at(0, j)] = lp[j];
+        grid[at(m1, j)] = rp[j];
     }
     for j in 1..m2 {
         for i in 1..m1 {
@@ -758,16 +1066,75 @@ fn tfi_face(
             let (db, dl) = (st[i] - sb[i], sr[j] - sl[j]);
             let u = (sb[i] + sl[j] * db) / (1.0 - dl * db);
             let v = sl[j] + u * dl;
-            let p = bp[i] * (1.0 - v) + tp[i] * v + lp[j] * (1.0 - u) + rp[j] * u
+            grid[at(i, j)] = bp[i] * (1.0 - v) + tp[i] * v + lp[j] * (1.0 - u) + rp[j] * u
                 - (p00 * ((1.0 - u) * (1.0 - v))
                     + p10 * (u * (1.0 - v))
                     + p11 * (u * v)
                     + p01 * ((1.0 - u) * v));
-            ids[i + (m1 + 1) * j] = points.len();
-            points.push(match project {
-                Some(f) => f(p),
-                None => p,
-            });
+            uv[at(i, j)] = (u, v);
+        }
+    }
+    let interpolated = grid.clone();
+    let mut unmapped = None;
+    if let Some((ends, record)) = ends {
+        unmapped = Some(record);
+        let law = |side: &[usize]| law_between(ends.laws, side[0], side[side.len() - 1]);
+        // a row (along the first axis) blends bottom and top, a column
+        // (along the second) blends left and right
+        let first = [Side::new(&bp, law(bottom)), Side::new(&tp, law(top))];
+        let second = [Side::new(&lp, law(left)), Side::new(&rp, law(right))];
+        let (rows, columns) = (
+            any_law(&first, ends.boundary[0]),
+            any_law(&second, ends.boundary[1]),
+        );
+        let sweeps = if rows && columns { 2 } else { 1 };
+        for _ in 0..sweeps {
+            if columns {
+                for i in 1..m1 {
+                    let mut line: Vec<Vec3> = (0..=m2).map(|j| grid[at(i, j)]).collect();
+                    let weight = |k: usize, j: usize| {
+                        let u = uv[at(i, j)].0;
+                        if k == 0 { 1.0 - u } else { u }
+                    };
+                    let t = line_fractions(&second, &weight, &line, ends.boundary[1]);
+                    if t.is_some_and(|t| slide(&mut line, &t)) {
+                        for j in 1..m2 {
+                            grid[at(i, j)] = line[j];
+                        }
+                    }
+                }
+            }
+            if rows {
+                for j in 1..m2 {
+                    let mut line: Vec<Vec3> = (0..=m1).map(|i| grid[at(i, j)]).collect();
+                    let weight = |k: usize, i: usize| {
+                        let v = uv[at(i, j)].1;
+                        if k == 0 { 1.0 - v } else { v }
+                    };
+                    let t = line_fractions(&first, &weight, &line, ends.boundary[0]);
+                    if t.is_some_and(|t| slide(&mut line, &t)) {
+                        for i in 1..m1 {
+                            grid[at(i, j)] = line[i];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let onto = |p: Vec3| match project {
+        Some(f) => f(p),
+        None => p,
+    };
+    for j in 1..m2 {
+        for i in 1..m1 {
+            let p = grid[at(i, j)];
+            ids[at(i, j)] = points.len();
+            if let Some(record) = unmapped.as_mut()
+                && p != interpolated[at(i, j)]
+            {
+                record.insert(points.len(), onto(interpolated[at(i, j)]));
+            }
+            points.push(onto(p));
         }
     }
     ids
@@ -804,7 +1171,7 @@ fn coarse_faces(g: &mut Builder) -> Result<(), String> {
         let top = g.edge(c[3], c[2], m1)?;
         let left = g.edge(c[0], c[3], m2)?;
         let right = g.edge(c[1], c[2], m2)?;
-        let ids = tfi_face(&mut g.points, &bottom, &top, &left, &right, None);
+        let ids = tfi_face(&mut g.points, &bottom, &top, &left, &right, None, None);
         let count = |p: usize, q: usize| checked.edge_counts.get(&edge_key(p, q)).copied();
         let mut offset = 0;
         for (n, s) in cover.subs.iter().enumerate() {
@@ -860,12 +1227,22 @@ fn coarse_faces(g: &mut Builder) -> Result<(), String> {
     Ok(())
 }
 
-fn fill_interior(points: &mut Vec<Vec3>, local: &mut [usize], n: [usize; 3]) {
+/// The interior nodes of a block by 3D transfinite interpolation of its
+/// six faces; then, where the block's edges along an axis carry a law with
+/// a spacing, the nodes of each grid line along that axis slide along it
+/// until its end cells are the edges' ([`line_fractions`]).
+fn fill_interior(
+    points: &mut Vec<Vec3>,
+    local: &mut [usize],
+    n: [usize; 3],
+    ends: &LineEnds<3>,
+    unmapped: &HashMap<usize, Vec3>,
+) {
     let idx = |i: usize, j: usize, k: usize| i + (n[0] + 1) * (j + (n[1] + 1) * k);
     let x = |points: &Vec<Vec3>, local: &[usize], i, j, k| points[local[idx(i, j, k)]];
-    // fractions of the four edges along each axis, by the edge's corner
-    let edge_s = |axis: usize, c1: usize, c2: usize| -> Vec<f64> {
-        let p: Vec<Vec3> = (0..=n[axis])
+    // the four edges along each axis, by the edge's corner
+    let edge_p = |axis: usize, c1: usize, c2: usize| -> Vec<Vec3> {
+        (0..=n[axis])
             .map(|m| {
                 let mut q = [0; 3];
                 q[axis] = m;
@@ -873,19 +1250,51 @@ fn fill_interior(points: &mut Vec<Vec3>, local: &mut [usize], n: [usize; 3]) {
                 q[(axis + 2) % 3] = c2 * n[(axis + 2) % 3];
                 points[local[idx(q[0], q[1], q[2])]]
             })
-            .collect();
-        chord_fractions(&p)
+            .collect()
     };
-    let s: [[Vec<f64>; 4]; 3] = std::array::from_fn(|axis| {
-        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(c1, c2)| edge_s(axis, c1, c2))
+    let corners_of = |axis: usize, c1: usize, c2: usize| -> (usize, usize) {
+        let mut q = [0; 3];
+        q[(axis + 1) % 3] = c1 * n[(axis + 1) % 3];
+        q[(axis + 2) % 3] = c2 * n[(axis + 2) % 3];
+        let a = local[idx(q[0], q[1], q[2])];
+        q[axis] = n[axis];
+        (a, local[idx(q[0], q[1], q[2])])
+    };
+    const EDGES: [(usize, usize); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+    let sides: [[Side; 4]; 3] = std::array::from_fn(|axis| {
+        EDGES.map(|(c1, c2)| {
+            let (a, b) = corners_of(axis, c1, c2);
+            Side::new(&edge_p(axis, c1, c2), law_between(ends.laws, a, b))
+        })
     });
+    // fractions of the four edges along each axis
+    let s: [[Vec<f64>; 4]; 3] =
+        std::array::from_fn(|axis| EDGES.map(|(c1, c2)| chord_fractions(&edge_p(axis, c1, c2))));
     let blend = |e: &[Vec<f64>; 4], m: usize, a: f64, b: f64| {
         (1.0 - a) * (1.0 - b) * e[0][m]
             + a * (1.0 - b) * e[1][m]
             + (1.0 - a) * b * e[2][m]
             + a * b * e[3][m]
     };
+    // the grid lines along each axis whose edges carry a law
+    let with_law: Vec<usize> = (0..3)
+        .filter(|&a| any_law(&sides[a], ends.boundary[a]))
+        .collect();
+    // a block whose lines are corrected is interpolated from its faces as
+    // they were before their own lines were (as the whole block would be,
+    // were it split), else from its faces as they are
+    let face = |points: &Vec<Vec3>, i: usize, j: usize, k: usize| {
+        let id = local[idx(i, j, k)];
+        match unmapped.get(&id) {
+            Some(&p) if !with_law.is_empty() => p,
+            _ => points[id],
+        }
+    };
     let [ni, nj, nk] = n;
+    let cell = |i: usize, j: usize, k: usize| (i - 1) + (ni - 1) * ((j - 1) + (nj - 1) * (k - 1));
+    let inner = (ni.saturating_sub(1)) * (nj.saturating_sub(1)) * (nk.saturating_sub(1));
+    let mut grid = vec![Vec3::ZERO; inner];
+    let mut uvw = vec![[0.0; 3]; inner];
     for k in 1..nk {
         for j in 1..nj {
             for i in 1..ni {
@@ -900,7 +1309,7 @@ fn fill_interior(points: &mut Vec<Vec3>, local: &mut [usize], n: [usize; 3]) {
                     v = blend(&s[1], j, w, u);
                     w = blend(&s[2], k, u, v);
                 }
-                let xp = |a, b, c| x(points, local, a, b, c);
+                let xp = |a, b, c| face(points, a, b, c);
                 let faces = xp(0, j, k) * (1.0 - u)
                     + xp(ni, j, k) * u
                     + xp(i, 0, k) * (1.0 - v)
@@ -935,9 +1344,59 @@ fn fill_interior(points: &mut Vec<Vec3>, local: &mut [usize], n: [usize; 3]) {
                         * (if ck == 1 { w } else { 1.0 - w });
                     corners = corners + xp(ci * ni, cj * nj, ck * nk) * wgt;
                 }
-                let p = faces - edges + corners;
+                grid[cell(i, j, k)] = faces - edges + corners;
+                uvw[cell(i, j, k)] = [u, v, w];
+            }
+        }
+    }
+    if inner > 0 {
+        let sweeps = if with_law.len() > 1 { 2 } else { 1 };
+        for _ in 0..sweeps {
+            for &axis in &with_law {
+                let (a1, a2) = ((axis + 1) % 3, (axis + 2) % 3);
+                for c2 in 1..n[a2] {
+                    for c1 in 1..n[a1] {
+                        let at = |m: usize| {
+                            let mut q = [0; 3];
+                            q[axis] = m;
+                            q[a1] = c1;
+                            q[a2] = c2;
+                            q
+                        };
+                        let node = |m: usize| -> Vec3 {
+                            let q = at(m);
+                            if m == 0 || m == n[axis] {
+                                x(points, local, q[0], q[1], q[2])
+                            } else {
+                                grid[cell(q[0], q[1], q[2])]
+                            }
+                        };
+                        let mut line: Vec<Vec3> = (0..=n[axis]).map(node).collect();
+                        let weight = |e: usize, m: usize| {
+                            let q = at(m);
+                            let p = uvw[cell(q[0], q[1], q[2])];
+                            let (a, b) = (p[a1], p[a2]);
+                            let (c1, c2) = EDGES[e];
+                            (if c1 == 1 { a } else { 1.0 - a })
+                                * (if c2 == 1 { b } else { 1.0 - b })
+                        };
+                        let t = line_fractions(&sides[axis], &weight, &line, ends.boundary[axis]);
+                        if t.is_some_and(|t| slide(&mut line, &t)) {
+                            for (m, p) in line.iter().enumerate().take(n[axis]).skip(1) {
+                                let q = at(m);
+                                grid[cell(q[0], q[1], q[2])] = *p;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for k in 1..nk {
+        for j in 1..nj {
+            for i in 1..ni {
                 local[idx(i, j, k)] = points.len();
-                points.push(p);
+                points.push(grid[cell(i, j, k)]);
             }
         }
     }
@@ -1126,7 +1585,7 @@ pub fn fine_faces(
         let top = side_ids(edge_points(t, corner(0, 1), corner(1, 1), m1)?);
         let left = side_ids(edge_points(t, corner(0, 0), corner(0, 1), m2)?);
         let right = side_ids(edge_points(t, corner(1, 0), corner(1, 1), m2)?);
-        let ids = tfi_face(&mut points, &bottom, &top, &left, &right, None);
+        let ids = tfi_face(&mut points, &bottom, &top, &left, &right, None, None);
         out.push(FineFace {
             block: b,
             face: f,
@@ -1150,4 +1609,52 @@ pub fn boundary_faces(grid: &BlockGrid) -> Vec<Option<(usize, usize)>> {
             Some((b, f))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Invariant: nodes slid along a curved grid line stay on the curve
+    // through its nodes, not on the chords between them, and land at the
+    // fractions asked for. Here a quarter circle of 12 equal cells is
+    // given a first cell of 1 % of its length: every node stays within
+    // 2 % of a chord's sagitta of the circle, the first cell is 1 % of the
+    // length within 0.1 % (the length along the cubic, not its parameter:
+    // the parameter runs 0.6 % fast at the ends of this circle). Sliding along the chords (linear interpolation) puts the
+    // nodes up to a whole sagitta inside the circle; on a pipe wall that
+    // is a dent the projection would have to undo. The block tests see
+    // only the grid, where a node off the curve still gives a valid cell.
+    #[test]
+    fn a_slid_line_stays_on_its_curve() {
+        let n = 12;
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let mut line: Vec<Vec3> = (0..=n)
+            .map(|k| {
+                let a = quarter * k as f64 / n as f64;
+                Vec3::new(a.cos(), a.sin(), 0.0)
+            })
+            .collect();
+        let length = polyline_length(&line);
+        let law = Distribution::Geometric {
+            spacing: 0.01 * length,
+            at: EdgeEnd::Start,
+        };
+        let target = fractions(law, n, length).unwrap();
+        assert!(slide(&mut line, &target));
+        let sagitta = 1.0 - (quarter / n as f64 / 2.0).cos();
+        let off = line
+            .iter()
+            .map(|p| (p.length() - 1.0).abs())
+            .fold(0.0f64, f64::max);
+        assert!(off < 0.02 * sagitta, "{off} against {sagitta}");
+        let first = (line[1] - line[0]).length();
+        assert!((first / (0.01 * length) - 1.0).abs() < 1e-3, "{first}");
+        assert!(line.windows(2).all(|w| (w[1] - w[0]).length() > 0.0));
+        // a straight line already at its fractions is left as it is
+        let mut straight: Vec<Vec3> = target.iter().map(|&f| Vec3::new(f, 2.0 * f, 0.0)).collect();
+        let before = straight.clone();
+        assert!(!slide(&mut straight, &target));
+        assert_eq!(straight, before);
+    }
 }
