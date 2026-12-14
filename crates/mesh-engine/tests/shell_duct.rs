@@ -30,6 +30,13 @@ fn pipe_with_shells(core: &str) -> serde_json::Value {
         let mut hs = std::collections::hash_map::DefaultHasher::new();
         stl.hash(&mut hs);
         eprintln!("DIAG plan {:016x} stl {:016x}", h.finish(), hs.finish());
+        let bits: Vec<String> = (0..48)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 48.0;
+                format!("{:x}:{:x}", a.cos().to_bits(), a.sin().to_bits())
+            })
+            .collect();
+        eprintln!("DIAG trig {}", bits.join(","));
     }
     v["volume_scaffold"]["build"]["thickness"] = serde_json::Value::Null;
     v["volume_scaffold"]["core"] = json!(core);
