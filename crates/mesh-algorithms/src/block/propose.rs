@@ -59,14 +59,29 @@ pub enum Inner {
 }
 
 /// An edge of a section layout through the section that is a curved line
-/// (a line of the cross field that bends with a curved wall).
+/// (a line of the cross field that bends with a curved wall, or the inner
+/// side of a ring along the wall).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurvedEdge {
     /// The edge's two vertices.
     pub vertices: [usize; 2],
-    /// Points on the line from the first vertex to the second, each by its
-    /// weights over the layout's `samples`, as an [`Inner::Mean`] vertex.
-    pub through: Vec<Vec<f64>>,
+    /// The line from the first vertex to the second.
+    pub through: Through,
+}
+
+/// Where a curved edge of a section layout runs in a section.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Through {
+    /// Through points, each by its weights over the layout's `samples`, as
+    /// an [`Inner::Mean`] vertex.
+    Mean(Vec<Vec<f64>>),
+    /// Along the wall between the loop parameters `from` and `to` (`to`
+    /// after `from` counter-clockwise, at most one side on; past the last
+    /// anchor it counts on), `depth` times the square root of the
+    /// section's area inside it: the inner side of a ring block, which
+    /// keeps its distance from the wall in every section, also where the
+    /// wall is a fillet that the layout was made without.
+    Off { from: f64, to: f64, depth: f64 },
 }
 
 /// A layout of a section: wall vertices on the loop, inner vertices, and
@@ -210,17 +225,34 @@ impl SectionLayout {
             if a >= nv || b >= nv || a == b {
                 return Some("a curved edge names a missing vertex".into());
             }
-            if c.through.is_empty()
-                || c.through.iter().any(|weights| {
-                    weights.len() != self.samples.len()
-                        || weights.len() < 3
-                        || (weights.iter().sum::<f64>() - 1.0).abs() > 1e-9
-                })
-            {
-                return Some(
-                    "a point of a curved edge needs one weight per sample point, summing to one"
-                        .into(),
-                );
+            match &c.through {
+                Through::Mean(points) => {
+                    if points.is_empty()
+                        || points.iter().any(|weights| {
+                            weights.len() != self.samples.len()
+                                || weights.len() < 3
+                                || (weights.iter().sum::<f64>() - 1.0).abs() > 1e-9
+                        })
+                    {
+                        return Some(
+                            "a point of a curved edge needs one weight per sample point, summing to one"
+                                .into(),
+                        );
+                    }
+                }
+                Through::Off { from, to, depth } => {
+                    if !(*from >= 0.0
+                        && *from < top
+                        && *to > *from
+                        && *to <= *from + 1.0
+                        && *depth > 0.0
+                        && depth.is_finite())
+                    {
+                        return Some(format!(
+                            "a curved edge along the wall needs loop parameters in [0, {anchors}), at most one side apart, and a depth above zero"
+                        ));
+                    }
+                }
             }
         }
         None
@@ -668,6 +700,8 @@ fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<Sect
     let mut depth = 0.0;
     // the ring's copies of the wall nodes (none without a ring)
     let mut copies: Vec<usize> = Vec::new();
+    // the ring's inner sides: the two copies and the wall nodes they are of
+    let mut inner_sides: Vec<[usize; 4]> = Vec::new();
     if ring_on {
         let param_of = |x: P2| parameter(outline.nearest(x).0);
         // the wall edges a ring runs along: not on the side on the axis
@@ -832,45 +866,18 @@ fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<Sect
                 *node = c;
             }
         }
-        // the inner side of the ring: the wall edge moved in
-        for &[a, b] in &ring_edges {
-            if let (Some(line), true) = (
-                layout
-                    .lines
-                    .iter()
-                    .find(|l| l.on_wall && (l.nodes == [a, b] || l.nodes == [b, a])),
-                copy[a] != usize::MAX && copy[b] != usize::MAX,
-            ) {
-                let nodes = [copy[line.nodes[0]], copy[line.nodes[1]]];
-                let ends = nodes.map(position);
-                // the wall points the copies stand off: at a convex corner
-                // the copy is off the wall a little way along it, and the
-                // wall's points before that would take the line back
-                // behind the copy
-                let nearest = |c: P2| {
-                    (0..line.points.len())
-                        .min_by(|&i, &j| {
-                            let d = |k: usize| {
-                                (line.points[k][0] - c[0]).hypot(line.points[k][1] - c[1])
-                            };
-                            d(i).total_cmp(&d(j))
-                        })
-                        .unwrap_or(0)
-                };
-                let (from, to) = (nearest(ends[0]), nearest(ends[1]));
-                let mut pts = vec![ends[0]];
-                pts.extend(
-                    line.points
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, _)| i > from && i < to)
-                        .map(|(_, &x)| {
-                            let m = mitre(x);
-                            [x[0] + m[0] * t, x[1] + m[1] * t]
-                        }),
-                );
-                pts.push(ends[1]);
-                lines.push((nodes, pts));
+        // the inner side of the ring: the wall edge moved in, in every
+        // section by that section's own wall (`Through::Off`). A line of
+        // this layout would be that of the section with its fillets made
+        // sharp: beside a fillet the ring would be as thick as the fillet
+        // is far from its sharp corner.
+        for l in layout.lines.iter().filter(|l| l.on_wall) {
+            let [a, b] = l.nodes;
+            if ring_edges.iter().any(|e| *e == [a, b] || *e == [b, a])
+                && copy[a] != usize::MAX
+                && copy[b] != usize::MAX
+            {
+                inner_sides.push([copy[a], copy[b], a, b]);
             }
         }
         depth = t / signed_area_abs_sqrt(&outline.points);
@@ -970,7 +977,21 @@ fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<Sect
                 .ok_or("a line of the cross-field layout has a point without a place")?;
             through.push(weights);
         }
-        curves.push(CurvedEdge { vertices, through });
+        curves.push(CurvedEdge {
+            vertices,
+            through: Through::Mean(through),
+        });
+    }
+    for &[ca, cb, a, b] in &inner_sides {
+        // the wall line runs counter-clockwise from a to b
+        let (Place::Wall(from), Place::Wall(to)) = (places[a], places[b]) else {
+            return Err("a node of the wall is not on the wall".into());
+        };
+        let to = if to <= from { to + count as f64 } else { to };
+        curves.push(CurvedEdge {
+            vertices: [number[ca], number[cb]],
+            through: Through::Off { from, to, depth },
+        });
     }
     Ok(SectionLayout {
         name: if ring_on {
@@ -1416,23 +1437,100 @@ fn mean(layout: &SectionLayout, param: &Param, weights: &[f64]) -> Vec3 {
         })
 }
 
-/// The points of the layout edge from vertex `a` to vertex `b` at a
-/// station, when it is a curved line: in that order.
-fn curved(layout: &SectionLayout, param: &Param, a: usize, b: usize) -> Option<Vec<Vec3>> {
+/// The points of the layout edge from vertex `a` to vertex `b` at station
+/// `k`, when it is a curved line: in that order.
+fn curved(
+    layout: &SectionLayout,
+    st: &Stations,
+    param: &[Param],
+    k: usize,
+    a: usize,
+    b: usize,
+) -> Option<Vec<Vec3>> {
     let c = layout
         .curves
         .iter()
         .find(|c| c.vertices == [a, b] || c.vertices == [b, a])?;
-    let mut points: Vec<Vec3> = c
-        .through
-        .iter()
-        .map(|weights| mean(layout, param, weights))
-        .collect();
+    let mut points: Vec<Vec3> = match &c.through {
+        Through::Mean(through) => through
+            .iter()
+            .map(|weights| mean(layout, &param[k], weights))
+            .collect(),
+        Through::Off { from, to, depth } => {
+            let ends = c.vertices.map(|v| vertex(layout, st, param, k, v));
+            off_wall(st, &param[k], k, [*from, *to], *depth, ends)
+        }
+    };
     if c.vertices != [a, b] {
         points.reverse();
     }
     Some(points)
 }
+
+/// Points of a ring's inner side at station `k`: the wall between the loop
+/// parameters `span` moved into the section along its own inward normal by
+/// `depth` times the square root of the section's area, between the ring's
+/// two vertices `ends`.
+///
+/// The normal is that of the wall between the two parameters alone, so the
+/// line keeps its distance from this piece of the wall up to its ends. Past
+/// a corner that closes (a mitre before the wall's end) and inside a fillet
+/// tighter than the ring is thick the moved wall runs back on itself; a
+/// point that does not lead on from the last one towards the end vertex,
+/// along the wall, is left out.
+fn off_wall(
+    st: &Stations,
+    param: &Param,
+    k: usize,
+    span: [f64; 2],
+    depth: f64,
+    ends: [Vec3; 2],
+) -> Vec<Vec3> {
+    let ring = &st.rings[k];
+    let n = param.at.len() as f64;
+    let thickness = depth * ring.area.abs().sqrt();
+    let [from, to] = span;
+    // which way round the loop runs about the station's normal
+    let c = ring.centroid;
+    let m = ring.points.len();
+    let turn: f64 = (0..m)
+        .map(|i| {
+            (ring.points[i] - c)
+                .cross(ring.points[(i + 1) % m] - c)
+                .dot(ring.normal)
+        })
+        .sum();
+    let sign = if turn >= 0.0 { 1.0 } else { -1.0 };
+    let at = |u: f64| param.point(u.rem_euclid(n));
+    let delta = 0.02f64.min(0.25 * (to - from));
+    let margin = OFF_MARGIN * thickness;
+    let mut points = Vec::with_capacity(OFF_POINTS);
+    let mut last = ends[0];
+    for j in 1..=OFF_POINTS {
+        let u = from + (to - from) * j as f64 / (OFF_POINTS + 1) as f64;
+        let along = unit(at((u + delta).min(to)) - at((u - delta).max(from)));
+        let normal = ring.normal.cross(along) * sign;
+        let x = at(u);
+        let x = if on_axis(st, param.at.len(), u.rem_euclid(n)) {
+            x
+        } else {
+            st.wall(k, x)
+        };
+        let p = x + normal * thickness;
+        if (p - last).dot(along) > margin && (ends[1] - p).dot(along) > margin {
+            points.push(p);
+            last = p;
+        }
+    }
+    points
+}
+
+/// Points of a ring's inner side between its two vertices, before those
+/// that run back are left out.
+const OFF_POINTS: usize = 15;
+/// A point of a ring's inner side leads on by at least this share of the
+/// ring's thickness.
+const OFF_MARGIN: f64 = 0.1;
 
 /// Whether the points `through` lie on the chord from `a` to `b`.
 fn straight(a: Vec3, through: &[Vec3], b: Vec3) -> bool {
@@ -1454,6 +1552,19 @@ fn curve(a: Vec3, through: Vec<Vec3>, b: Vec3) -> Curve {
         Curve::Line
     } else {
         Curve::Spline { through }
+    }
+}
+
+/// The share of a side that leaves the axis the kite at the axis takes, and
+/// the cells of the rest of the side: the first `turn` of the side's `out`
+/// cells (the kite has `turn` cells across the turn, so as many along the
+/// side), and never more than `most` of the side.
+fn kite_share(out: usize, turn: usize, most: f64) -> (f64, usize) {
+    let share = turn as f64 / out.max(1) as f64;
+    if share < most {
+        (share, out - turn)
+    } else {
+        (most, ((out as f64 * (1.0 - most)).round() as usize).max(1))
     }
 }
 
@@ -1937,12 +2048,30 @@ pub fn carry(
             [wall_vertex(a), wall_vertex(b)]
         }
     };
-    // the inner side of a ring block: the ends of its side on the wall
+    // The inner side of a ring block has the ends of its side on the wall.
+    // A line that leaves the ring at the copy of a sharp corner (two leave
+    // where the wall turns away from the section; neither is the line to
+    // the corner itself nor an inner side of the ring) starts there with
+    // the wall spacing: the ring's inner sides end with it at that copy,
+    // and cells of the plain size beside them would be many times larger.
     let copy_of = |v: usize| layout.copies.iter().find(|c| c.0 == v).map(|c| c.1);
+    let corner_copy = |v: usize, other: usize| {
+        copy_of(v).is_some_and(|x| {
+            x != other
+                && sharp_vertex(x)
+                && (0..2).all(|i| {
+                    let a = (layout.wall[x].round() as usize) % anchors;
+                    st.axis != Some((a + anchors - i) % anchors)
+                })
+        })
+    };
     let wall_ends = |a: usize, b: usize| -> [bool; 2] {
         match (copy_of(a), copy_of(b)) {
             (Some(x), Some(y)) if on_wall(x, y).is_some() => wall_ends_of(x, y),
-            _ => wall_ends_of(a, b),
+            _ => {
+                let ends = wall_ends_of(a, b);
+                [ends[0] || corner_copy(a, b), ends[1] || corner_copy(b, a)]
+            }
         }
     };
     // the fewest cells of an edge of this length with the wall spacing at
@@ -1973,7 +2102,7 @@ pub fn carry(
                 }
                 None => {
                     let mut path = vec![pos(k, a)];
-                    path.extend(curved(layout, &param[k], a, b).unwrap_or_default());
+                    path.extend(curved(layout, st, &param, k, a, b).unwrap_or_default());
                     path.push(pos(k, b));
                     path.windows(2).map(|w| (w[1] - w[0]).length()).sum()
                 }
@@ -2165,7 +2294,11 @@ pub fn carry(
                     };
                     (x, y, through)
                 }
-                None => (a, b, curved(layout, &param[k], a, b).unwrap_or_default()),
+                None => (
+                    a,
+                    b,
+                    curved(layout, st, &param, k, a, b).unwrap_or_default(),
+                ),
             };
             let (p0, p1) = if first == a { (pa, pb) } else { (pb, pa) };
             let distribution = law(wall_ends(first, second));
@@ -2204,9 +2337,15 @@ pub fn carry(
     // Over each pair of segments it is split as a triangle is split from
     // its centre (the triangle split of the template catalogue): a kite at
     // the axis, its corners on the two sides of the quadrilateral that
-    // leave the axis (at `core_fraction` of their length at the stations
-    // that end the pair, further out in the middle so that the kite has
-    // right angles there), and two blocks between the kite and the rest.
+    // leave the axis (at the stations that end the pair; further out in
+    // the middle so that the kite has right angles there), and two blocks
+    // between the kite and the rest. The kite takes the first cells of
+    // those sides, as many as it has across the turn, so its cells are as
+    // long as the ones the sides would have had (never more than
+    // `core_fraction` of a side): a kite of two wide cells beside a side
+    // of twenty would put wide cells next to narrow ones, and where thin
+    // cell layers cross it (a wall spacing carried over from another
+    // wall) its wide wedge-shaped cells are skewed.
     if st.axis.is_some() && !on_axis_quads.is_empty() {
         // the points of a side that leaves the axis at block station s,
         // from its vertex on the axis out
@@ -2225,7 +2364,7 @@ pub fn carry(
                     }
                     path.extend(between);
                 }
-                None => path.extend(curved(layout, &param[k], o, b).unwrap_or_default()),
+                None => path.extend(curved(layout, st, &param, k, o, b).unwrap_or_default()),
             }
             path.push(pos(k, b));
             path
@@ -2233,12 +2372,13 @@ pub fn carry(
         let mut extra: HashMap<(usize, usize, usize), usize> = HashMap::new();
         let mut done: std::collections::HashSet<(usize, usize)> = Default::default();
         let mut wall_pie = Vec::new();
-        let f = o.core_fraction;
         for q in &on_axis_quads {
             let [oa, ob, bb, ba] = *q;
             let n_out = cells_of(oa, ba);
             let k_cells = cells_of(oa, ob);
             let along_law = law(wall_ends(oa, ob));
+            let (f, n_radial) = kite_share(n_out, axial[0], o.core_fraction);
+            let first_height = o.first_height;
             for p in 0..segs.len() / 2 {
                 let ss = [2 * p, 2 * p + 1, 2 * p + 2];
                 // the turn of the pair, and how far out the kite's middle
@@ -2256,7 +2396,6 @@ pub fn carry(
                     ));
                 }
                 let n_turn = axial[ss[0]];
-                let n_radial = ((n_out as f64 * (1.0 - f)).round() as usize).max(1);
                 // the corner of the kite on the side (o, b) at block station
                 // s, made once and shared with the quadrilateral beside
                 let mut corner = |s: usize,
@@ -2277,9 +2416,23 @@ pub fn carry(
                     extra.insert((o.min(b), o.max(b), s), v);
                     // the side's two pieces: the one in the kite (none at
                     // the middle station: it runs inside the kite) and the
-                    // one out to the rest of the section
+                    // one out to the rest of the section, which starts
+                    // with cells as long as the kite's when it ends with
+                    // the wall spacing
                     let ends = wall_ends(o, b);
-                    let outer_law = law([false, ends[1]]);
+                    let length: f64 = path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                    let kite_cell = f * length / n_turn as f64;
+                    let outer_law = match (first_height, ends[1]) {
+                        (Some(h), true)
+                            if n_radial >= 3 && kite_cell + h < 0.9 * (1.0 - t) * length =>
+                        {
+                            Distribution::Tanh {
+                                first: kite_cell,
+                                last: h,
+                            }
+                        }
+                        _ => law([false, ends[1]]),
+                    };
                     let outer = curve(at, outside, pos(block_stations[s], b));
                     if outer != Curve::Line || outer_law != Distribution::Uniform {
                         edges.push(EdgeSpec {
@@ -2933,7 +3086,7 @@ mod tests {
         let mut l = SectionLayout::ogrid(0.5);
         l.curves.push(CurvedEdge {
             vertices: [4, 5],
-            through: vec![vec![1.0]],
+            through: Through::Mean(vec![vec![1.0]]),
         });
         let e = carry(&st, &l, &CarryOptions::default()).unwrap_err();
         assert!(e.contains("curved edge"), "{e}");

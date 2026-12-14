@@ -1,8 +1,8 @@
 //! Finite-volume quality of a block grid in 3D (BS-13, BS-20): the
-//! non-orthogonality and growth across every inner face of the hexahedra
-//! and the scaled Jacobian of every corner, for the whole grid and per
-//! block. The 2D layout model of MB1g measures extruded topologies only;
-//! this works on any grid, so the 3D trigger can judge a split.
+//! non-orthogonality, growth and skewness across every inner face of the
+//! hexahedra and the scaled Jacobian of every corner, for the whole grid
+//! and per block. The 2D layout model of MB1g measures extruded topologies
+//! only; this works on any grid, so the 3D trigger can judge a split.
 
 use std::collections::HashMap;
 
@@ -22,6 +22,15 @@ pub struct GridQuality {
     pub cells_over_70: usize,
     /// Largest ratio of the two centroid distances from an inner face.
     pub max_growth: f64,
+    /// Largest skewness of an inner face, as a finite-volume solver
+    /// measures it: the distance from the face's centroid to the point
+    /// where the line through its two cell centroids crosses the face,
+    /// over the distance of the two centroids. The centroids are those of
+    /// the volumes and of the face's area (the faces split as the
+    /// FoehnCraft hand-off splits them, a fan from the face average), not
+    /// corner averages: a thin cell that is thicker on one side has its
+    /// centroid on that side and its corner average in the middle.
+    pub max_skewness: f64,
     /// Hexahedron corners with a determinant ≤ 0.
     pub folded_corners: usize,
     pub min_scaled_jacobian: f64,
@@ -59,6 +68,36 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
         ..GridQuality::default()
     };
     let centroid = |h: &[usize; 8]| h.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 8.0;
+    // the area vector and the centroid of a face, a fan from its average
+    let face_area = |ring: &[usize; 4]| -> (Vec3, Vec3) {
+        let m = ring.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 4.0;
+        let (mut area, mut moment, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+        for i in 0..4 {
+            let (a, b) = (x[ring[i]], x[ring[(i + 1) % 4]]);
+            let n = (a - m).cross(b - m) * 0.5;
+            area = area + n;
+            moment = moment + (a + b + m) * (n.length() / 3.0);
+            total += n.length();
+        }
+        (area, if total > 0.0 { moment / total } else { m })
+    };
+    // the centroid of a cell's volume: pyramids from its corner average
+    let volume_centroid = |h: &[usize; 8]| -> Vec3 {
+        let m = centroid(h);
+        let (mut volume, mut moment) = (0.0, Vec3::ZERO);
+        for f in HEX_FACES {
+            let ring = f.map(|s| h[s]);
+            let fm = ring.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 4.0;
+            for i in 0..4 {
+                let (a, b) = (x[ring[i]], x[ring[(i + 1) % 4]]);
+                let v = (a - m).cross(b - m).dot(fm - m) / 6.0;
+                volume += v;
+                moment = moment + (m + a + b + fm) * (v / 4.0);
+            }
+        }
+        if volume != 0.0 { moment / volume } else { m }
+    };
+    let centroids: Vec<Vec3> = grid.hexes.iter().map(volume_centroid).collect();
     let mut faces: HashMap<[usize; 4], (usize, Vec3, Vec3)> = HashMap::new();
     let mut over = vec![false; grid.hexes.len()];
     let (mut sum, mut inner) = (0.0, 0usize);
@@ -100,6 +139,14 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
                     inner += 1;
                     q.max_deg = q.max_deg.max(deg);
                     q.max_growth = q.max_growth.max(growth);
+                    let (area, at) = face_area(&ring);
+                    let (line, to_face) = (centroids[c] - centroids[o], at - centroids[o]);
+                    let across = line.dot(area);
+                    if across != 0.0 && line.length() > 0.0 {
+                        let crossing = line * (to_face.dot(area) / across);
+                        let skewness = (to_face - crossing).length() / line.length();
+                        q.max_skewness = q.max_skewness.max(skewness);
+                    }
                     if deg > 70.0 {
                         over[c] = true;
                         over[o] = true;

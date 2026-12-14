@@ -777,6 +777,70 @@ mod tests {
         }
     }
 
+    // Invariant: the kite at the axis takes the first cells of the sides
+    // that leave the axis, as many as it has across the turn: its cells
+    // along a side are as long as the cells of the rest of the side. Here
+    // a 45° sector of a cylinder of radius 1, 32 cells around its section
+    // (cells of 0.125): a side has 8 cells, the turn 3 per half, so the
+    // kite ends at 3/8 of the side and 5 cells follow, all 0.125 long. A
+    // kite at a fixed half of the side (as it was: 3 cells of 0.167 beside
+    // 4 of 0.125) breaks it; with a wall spacing carried across the axis
+    // the kite's wide cells were cut into thin wedge-shaped layers there,
+    // which a solver reads as skewed. The test above has a kite of half the
+    // side by its counts (4 cells, 2 across the turn).
+    #[test]
+    fn the_kite_at_the_axis_has_cells_as_long_as_the_cells_beside_it() {
+        use crate::block::check;
+        use crate::block::propose::{CarryOptions, Stations, carry, catalogue};
+        let (v, t, s) = cylinder_sector(std::f64::consts::FRAC_PI_4, false);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        let st = Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+        };
+        let layout = catalogue(&st, 0.5).unwrap();
+        let o = CarryOptions {
+            cells_around: 32,
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        let x = &b.topology.vertices;
+        // a block's first edge runs along a side that leaves the axis
+        let cell = |k: usize| {
+            let block = &b.topology.blocks[k];
+            (x[block.vertices[1]] - x[block.vertices[0]]).length() / block.cells[0] as f64
+        };
+        let at_axis = |k: usize| s.radius(x[b.topology.blocks[k].vertices[0]]) < 1e-9;
+        let kites: Vec<usize> = (0..3).filter(|&k| at_axis(k)).collect();
+        assert_eq!((b.topology.blocks.len(), kites.len()), (3, 1));
+        let kite = &b.topology.blocks[kites[0]];
+        assert_eq!((kite.cells[0], kite.cells[1]), (3, 3));
+        assert!((cell(kites[0]) - 0.125).abs() < 1e-3, "{}", cell(kites[0]));
+        for k in (0..3).filter(|&k| !at_axis(k)) {
+            let outer = &b.topology.blocks[k];
+            assert_eq!((outer.cells[0], outer.cells[1]), (5, 3));
+            // the kite's corner in the middle of the turn is further out
+            // (right angles at its two others), the side beside it 5 %
+            // shorter
+            assert!(
+                (cell(k) / cell(kites[0]) - 1.0).abs() < 0.06,
+                "{} {}",
+                cell(k),
+                cell(kites[0])
+            );
+        }
+    }
+
     /// The meridional section of a chamber with a bowl, from the axis at
     /// the top round to the axis at the bottom (radius, height): a flat
     /// top, a step in at the height -0.5, the bowl's side at the radius 2.5
@@ -1019,5 +1083,203 @@ mod tests {
         assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
         let volume: f64 = g.volumes().iter().sum();
         assert!(volume > 0.0);
+    }
+
+    /// The distance of a point from a section given as (radius, height).
+    fn off_section(section: &[(f64, f64)], x: Vec3) -> f64 {
+        let (r, z) = rz(x);
+        section
+            .windows(2)
+            .map(|w| {
+                let (ax, ay) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+                let t = ((r - w[0].0) * ax + (z - w[0].1) * ay) / (ax * ax + ay * ay);
+                let t = t.clamp(0.0, 1.0);
+                (r - w[0].0 - t * ax).hypot(z - w[0].1 - t * ay)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    // Invariant: the ring along the wall is as thick everywhere as at its
+    // corners: the inner side of a ring block follows the wall at the
+    // ring's depth, round a fillet too, and the corner the block at the
+    // axis is split at lies on it. The ring's cells are thin layers, many
+    // times wider than thick where the blocks at the axis have few cells;
+    // a ring thicker in the middle of a block than at its ends makes them
+    // wedges, which a solver reads as skewed (0.98 where the ring's block
+    // on the cone meets the axis: its inner side was the chord from the
+    // axis to the fillet, 1.8 times the depth off the wall at the kite's
+    // corner). A change that draws the inner side straight between its
+    // corners breaks it; the test above looks at the laws and the folds,
+    // the engine's gate only at the whole grid's numbers.
+    #[test]
+    fn the_ring_of_a_rounded_sector_is_as_thick_everywhere_as_at_its_corners() {
+        use crate::block::cross_field;
+        use crate::block::propose::{
+            CarryOptions, Inner, Stations, Through, carry, cross_field_ring,
+        };
+        use mesh_core::block::Curve;
+        let section = bowl(0.5);
+        let (v, t, s) = revolved(&section, std::f64::consts::FRAC_PI_4);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        let st = Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+        };
+        let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
+        let depth = layout
+            .inner
+            .iter()
+            .find_map(|i| match i {
+                Inner::Off { depth, .. } => Some(depth * ss.rings[0].area.abs().sqrt()),
+                _ => None,
+            })
+            .unwrap();
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            first_height: Some(0.01),
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        let x = &b.topology.vertices;
+        // in the first cut plane, off the axis and off the wall
+        let first = |p: Vec3| p.y.abs() < 1e-9 && p.x > 1e-9;
+        let on_ring = |p: Vec3| {
+            let d = off_section(&section, p);
+            first(p) && d > 0.5 * depth && d < 1.05 * depth
+        };
+        // the ring's inner sides by the layout (its vertices keep their
+        // numbers in the first section); one of them is split with the
+        // block at the axis and found by its ends on the ring
+        let inner_side = |e: &[usize; 2]| {
+            layout.curves.iter().any(|c| {
+                matches!(c.through, Through::Off { .. })
+                    && (c.vertices == *e || c.vertices == [e[1], e[0]])
+            })
+        };
+        // every vertex near the wall is a corner of the ring: a copy of a
+        // wall vertex or the corner of a kite on the ring's inner side
+        let mut corners = 0;
+        for &p in x.iter().filter(|&&p| first(p)) {
+            let d = off_section(&section, p);
+            // (not the ring's corner at the lip, where the wall turns
+            // away and the ring is cut along the mitre: the copy is the
+            // depth off either wall and further from the lip itself)
+            let (r, z) = rz(p);
+            let at_lip = (r - 2.5).hypot(z + 0.5) < 1.5 * depth;
+            if d > 0.1 * depth && d < 2.5 * depth && !at_lip {
+                assert!((d / depth - 1.0).abs() < 0.05, "{:?}: {d} {depth}", rz(p));
+                corners += 1;
+            }
+        }
+        // the copies but the two on the axis and the one at the lip, and
+        // the corner of a kite on each of the ring's two inner sides that
+        // leave the axis
+        assert_eq!(corners, layout.copies.len() - 3 + 2);
+        // and so is every point of a curved inner side
+        let mut curved = 0;
+        for e in &b.topology.edges {
+            let Curve::Spline { through } = &e.curve else {
+                continue;
+            };
+            if !(inner_side(&e.vertices) || e.vertices.iter().all(|&a| on_ring(x[a]))) {
+                continue;
+            }
+            for &p in through {
+                let d = off_section(&section, p);
+                assert!((d / depth - 1.0).abs() < 0.05, "{:?}: {d} {depth}", rz(p));
+            }
+            curved += 1;
+        }
+        // the two inner sides that pass the fillet, one of them in two
+        // pieces (split with the block at the axis)
+        assert!(curved >= 2, "{curved}");
+    }
+
+    // Invariant: where the ring's inner corner is the copy of a sharp
+    // corner of the wall that turns away from the section (the lip of the
+    // bowl), the two lines that leave the ring there start with the wall
+    // spacing, as the ring's inner sides end with it there: the cells
+    // round that corner are then alike. With even cells on those lines
+    // (as it was) a cell of the plain size lay beside one of the wall
+    // spacing, 7.6 times its volume; and with the kite at the axis at half
+    // of a side, two wide cells lay beside the side's twenty. No cell of
+    // the grid, before any smoothing, is now more than 3.5 times its
+    // neighbour by the distances of their centroids from the face between
+    // them (3.2; 8.6 before). The engine's test of the ring reads that
+    // number and the skewness after its smoother.
+    #[test]
+    fn the_cells_round_the_ring_s_inner_corners_and_at_the_axis_are_alike() {
+        use crate::block::cross_field;
+        use crate::block::propose::{CarryOptions, Stations, carry, cross_field_ring};
+        use crate::block::{grid, quality3d};
+        use mesh_core::block::{Distribution, EdgeEnd};
+        let (v, t, s) = revolved(&bowl(0.5), std::f64::consts::FRAC_PI_4);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        let st = Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+        };
+        let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
+        let first = 0.01;
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            first_height: Some(first),
+            max_growth: 1.2,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        let x = &b.topology.vertices;
+        // the lip (2.5, -0.5) in the first cut plane and its copy
+        let near = |p: Vec3, at: (f64, f64)| {
+            p.y.abs() < 1e-9 && (rz(p).0 - at.0).hypot(rz(p).1 - at.1) < 1e-3
+        };
+        let lip = (0..x.len()).find(|&a| near(x[a], (2.5, -0.5))).unwrap();
+        let copy = layout
+            .copies
+            .iter()
+            .find(|c| c.1 == lip)
+            .map(|c| c.0)
+            .unwrap();
+        // the spacing an edge's law sets at the vertex `a`
+        let at = |e: &mesh_core::block::EdgeSpec, a: usize| -> Option<f64> {
+            let start = e.vertices[0] == a;
+            match e.distribution {
+                Distribution::Geometric { spacing, at } => {
+                    ((at == EdgeEnd::Start) == start).then_some(spacing)
+                }
+                Distribution::Tanh { first, last } => Some(if start { first } else { last }),
+                Distribution::Uniform => None,
+            }
+        };
+        // in the first cut plane: the two inner sides of the ring and the
+        // two lines that leave it, not the line to the lip itself
+        let leaving: Vec<Option<f64>> = b
+            .topology
+            .edges
+            .iter()
+            .filter(|e| e.vertices.contains(&copy) && !e.vertices.contains(&lip))
+            .filter(|e| e.vertices.iter().all(|&a| x[a].y.abs() < 1e-9))
+            .map(|e| at(e, copy))
+            .collect();
+        let g = grid::build(&b.topology).unwrap();
+        let (q, _) = quality3d::measure(&g);
+        assert_eq!(leaving, [Some(first); 4]);
+        assert!(q.folded_corners == 0 && q.max_growth < 3.5, "{q:?}");
     }
 }

@@ -464,6 +464,8 @@ The settings keys of a proposal are `size.level` (or `--level`: 16, 24 or
 32 cells around a section), `mesher.sweep.cells_around` and
 `core_fraction`, `layers.first_height` with `layers.growth` (the wall
 spacing of the block edges; uniform edges without) and `mesher.layouts`.
+In a sector the block at the axis takes cells as long as the cells
+beside it, and `core_fraction` is only its largest share of a side.
 Keys and flags of a mesh (`size.min`, `output`, `--gmsh`, …) are refused
 for a proposal, naming where they belong; pass them when gridding.
 
@@ -481,6 +483,17 @@ a wall cell is more than 1.5 times as tall as asked (`wall cells up to
 … tall (… asked)`). An edge from wall to wall has the two-sided law,
 which makes both end cells as asked (the L-shaped duct: median 0.0050,
 largest 0.0055 after the variational smoother, for 0.005).
+
+**Skewed cells.** `proposal.json` also gives per region the largest
+skewness of the trial grid as a flow solver measures it
+(`gate.max_skewness`: how far the line between two cell centres misses
+the centre of the face between them, over their distance; the number
+`foehn mesh` reports) and the largest growth from a cell to its
+neighbour (`gate.max_growth`). They do not change the verdict. The
+region's line in the picture ends with `skewness up to … (a solver warns
+above 0.9)` when a face is above 0.9. Thin wall cells that are much
+longer along the sweep or the turn than they are tall are the usual
+cause; a finer level (`--level medium`, `--level fine`) shortens them.
 
 ## From an assistant
 

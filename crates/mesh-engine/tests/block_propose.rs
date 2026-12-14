@@ -939,6 +939,50 @@ fn a_sector_of_a_bowl_is_blocked_round_its_axis() {
     }
 }
 
+// Invariant: the gate measures the skewness of the trial grid as a solver
+// does (between the centroids of volumes and faces), and the picture says
+// so when a face is above 0.9, the level at which FoehnCraft's reader
+// warns; below it the picture is silent. With a wall spacing of 0.01 the
+// sharp bowl has thin cells all along its wall and none skewed by more
+// than 0.5 (0.22; 0.68 when the blocks at the axis were split at half
+// their sides and two wide cells crossed the thin layers there). A gate
+// without the number, or a picture that kept quiet about it, leaves the
+// engineer to find the solver's warning after the grid is made; no other
+// test reads the number of a sharp section or the picture's note.
+#[test]
+fn the_picture_says_when_a_solver_would_warn_about_skewed_cells() {
+    let opts = ProposeOptions {
+        first_height: Some(0.01),
+        max_growth: 1.2,
+        ..ProposeOptions::default()
+    };
+    let name = "bowl-sector-layers";
+    let p = run_with(name, &ducts::bowl_sector(0.0, 0.0), &opts);
+    let gate = &p.report["regions"][0]["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert!(num(&gate["max_skewness"]) < 0.5, "{gate}");
+    assert!(num(&gate["max_growth"]) < 2.5, "{gate}");
+    // the legend's lines wrap: the words of the picture in a row
+    let words = |p: &Proposed| -> String {
+        let svg = picture(p, name, &[]);
+        let words: Vec<&str> = svg
+            .split(['<', '>'])
+            .skip(2)
+            .step_by(2)
+            .flat_map(str::split_whitespace)
+            .collect();
+        words.join(" ")
+    };
+    assert!(!words(&p).contains("skewness"), "a note without a reason");
+    let mut skewed = p;
+    skewed.report["regions"][0]["gate"]["max_skewness"] = 1.172.into();
+    assert!(
+        words(&skewed)
+            .contains("quality 0.61 (good), skewness up to 1.17 (a solver warns above 0.9)"),
+        "the picture says how skewed the most skewed face is"
+    );
+}
+
 // Invariant: a sector whose meridional section rounds off at a fillet is
 // blocked: the rounded corner is one anchor, laid out sharp and carried
 // onto the fillet, and with no wall spacing asked the plain layout of the
@@ -952,6 +996,16 @@ fn a_sector_of_a_bowl_is_blocked_round_its_axis() {
 // was not blocked; a gate that ranked by the scaled Jacobian alone would
 // recommend the plain layout here. The sharp bowl above has no rounding;
 // the unit tests carry the ring without a gate.
+//
+// The ring's cells are thin layers, and the wall spacing is carried across
+// the section to the axis: the gate reports the largest skewness as a
+// solver measures it and the largest growth, and the ring's grid has no
+// face skewed by more than 0.5 (0.33) and no cell more than 4 times its
+// neighbour (2.9). With the ring's inner side drawn straight past the
+// fillet, even cells on the lines that leave the ring's corner at the lip,
+// and the blocks at the axis split at half their sides, the numbers were
+// 0.91 and 8.8, and FoehnCraft's reader marked cells as skewed; the unit
+// tests check each of the three in the layout, none the smoothed grid.
 #[test]
 fn a_sector_with_a_rounded_section_is_blocked_inside_a_ring_when_the_wall_spacing_asks_for_it() {
     let d = ducts::bowl_sector(0.0, 0.2);
@@ -992,6 +1046,8 @@ fn a_sector_with_a_rounded_section_is_blocked_inside_a_ring_when_the_wall_spacin
         "{ring}"
     );
     assert!(num(&plain["min_scaled_jacobian"]) > num(&ring["min_scaled_jacobian"]));
+    assert!(num(&ring["max_skewness"]) < 0.5, "{ring}");
+    assert!(num(&ring["max_growth"]) < 4.0, "{ring}");
     let (q, _) = quality(p.topology.as_ref().unwrap());
     assert!(q > 0.4, "{q}");
 }

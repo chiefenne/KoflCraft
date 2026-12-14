@@ -66,6 +66,10 @@ pub const LAYOUT_MARGIN: f64 = 0.05;
 /// The picture says how tall the tallest wall cell of a region is when it
 /// is more than this many times the wall spacing asked for.
 pub const WALL_SPACING_NOTE: f64 = 1.5;
+/// The picture says how skewed the most skewed face of a region's trial
+/// grid is when it is above this: the level at which FoehnCraft's reader
+/// (`foehn mesh`) lists skewed faces among its warnings.
+pub const SKEWNESS_NOTE: f64 = 0.9;
 /// With a wall spacing asked, a layout whose tallest wall cell is smaller
 /// than another's by more than this factor is recommended before it,
 /// whatever their scaled Jacobians.
@@ -501,6 +505,7 @@ fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &
             "min_scaled_jacobian": r6(q.min_scaled_jacobian),
             "max_non_orthogonality_deg": r6(q.max_deg),
             "max_growth": r6(q.max_growth),
+            "max_skewness": r6(q.max_skewness),
             "relative_volume_difference": if region_volume > 0.0 { r6(volume / region_volume - 1.0) } else { 0.0 },
             "smoother_iterations": smoother["iterations"],
             "wall": block::surface_deviation(&c.file, &grid),
@@ -1649,6 +1654,13 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
                 }
                 _ => String::new(),
             };
+            // faces a solver will warn about
+            let skewed = match row["gate"]["max_skewness"].as_f64() {
+                Some(most) if most > SKEWNESS_NOTE => {
+                    format!(", skewness up to {most:.2} (a solver warns above {SKEWNESS_NOTE})")
+                }
+                _ => String::new(),
+            };
             let blocks = row["blocks"]["count"].as_u64().unwrap_or(0);
             // a pipe that ends at a junction is blocked up to its cut
             let (all, filled) = (percent("volume_share"), percent("blocked_share"));
@@ -1659,7 +1671,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
                 format!("{} of the volume", share(all))
             };
             format!(
-                "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{tall}{}",
+                "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{tall}{skewed}{}",
                 if blocks == 1 { "" } else { "s" },
                 row["layout"].as_str().unwrap_or("?"),
                 if others.is_empty() {
