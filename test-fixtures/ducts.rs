@@ -554,3 +554,177 @@ pub fn square_to_round() -> Duct {
         .collect();
     lofted(&stations)
 }
+
+/// A duct swept through rings with a section of its own: each ring is its
+/// centre and two unit vectors that span its plane (`n1` x `n2` along the
+/// duct), `section` a closed polygon in (`n1`, `n2`) coordinates,
+/// counter-clockwise, and star-shaped about (0, 0), from where the caps
+/// are fanned. The cap at the first ring is the inlet, the cap at the last
+/// the outlet.
+pub fn swept(rings: &[(Vec3, Vec3, Vec3)], section: &[(f64, f64)]) -> Duct {
+    let sides = section.len();
+    let mut d = Duct::default();
+    for &(c, n1, n2) in rings {
+        for &(u, v) in section {
+            d.vertices.push(c + n1 * u + n2 * v);
+        }
+    }
+    let at = |j: usize, i: usize| j * sides + i % sides;
+    for j in 0..rings.len() - 1 {
+        for i in 0..sides {
+            let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+            d.triangles.extend([[a, b, c], [a, c, e]]);
+            d.roles.extend([0, 0]);
+        }
+    }
+    let last = rings.len() - 1;
+    for (j, role) in [(0, 1), (last, 2)] {
+        let centre = d.vertices.len();
+        d.vertices.push(rings[j].0);
+        for i in 0..sides {
+            let (a, b) = (at(j, i), at(j, i + 1));
+            d.triangles.push(if j == 0 {
+                [centre, b, a]
+            } else {
+                [centre, a, b]
+            });
+            d.roles.push(role);
+        }
+    }
+    d
+}
+
+/// A closed polygon through `corners` with every side cut into pieces of
+/// about `size`.
+fn polygon(corners: &[(f64, f64)], size: f64) -> Vec<(f64, f64)> {
+    let n = corners.len();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, b) = (corners[i], corners[(i + 1) % n]);
+        let pieces = (((b.0 - a.0).hypot(b.1 - a.1) / size).round() as usize).max(1);
+        for k in 0..pieces {
+            let t = k as f64 / pieces as f64;
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    }
+    out
+}
+
+/// The section of a half-round duct: a half disc of radius 0.5, its flat
+/// side on the line v = -0.2 from u = -0.5 to 0.5 (16 pieces), its arc
+/// above (48 pieces). Two sharp corners.
+pub fn half_round_section() -> Vec<(f64, f64)> {
+    let mut s = polygon(&[(-0.5, -0.2), (0.5, -0.2)], 1.0 / 16.0);
+    s.truncate(16);
+    s.extend((0..48).map(|i| {
+        let a = std::f64::consts::PI * i as f64 / 48.0;
+        (0.5 * a.cos(), 0.5 * a.sin() - 0.2)
+    }));
+    s
+}
+
+/// Rings every 0.1 along x from 0 to `length`, their plane spanned by y
+/// and z.
+fn straight_rings(length: f64) -> Vec<(Vec3, Vec3, Vec3)> {
+    let n = (length / 0.1).round() as usize;
+    (0..=n)
+        .map(|j| {
+            (
+                Vec3::new(length * j as f64 / n as f64, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+        })
+        .collect()
+}
+
+/// A straight half-round duct of length 4 along x
+/// ([`half_round_section`]).
+pub fn half_round() -> Duct {
+    swept(&straight_rings(4.0), &half_round_section())
+}
+
+/// A straight quarter-round duct of length 4 along x: a quarter disc of
+/// radius 1, its corner at (-0.4, -0.4), two flat sides of 16 pieces and
+/// the arc of 24 between them. Three sharp corners.
+pub fn quarter_round() -> Duct {
+    let mut s = polygon(&[(-0.4, -0.4), (0.6, -0.4)], 1.0 / 16.0);
+    s.truncate(16);
+    s.extend((0..24).map(|i| {
+        let a = std::f64::consts::FRAC_PI_2 * i as f64 / 24.0;
+        (a.cos() - 0.4, a.sin() - 0.4)
+    }));
+    s.extend((0..16).map(|i| (-0.4, 0.6 - i as f64 / 16.0)));
+    swept(&straight_rings(4.0), &s)
+}
+
+/// A half-round duct with a 90° bend, its flat side on the outside of the
+/// bend's plane (z down): a leg of length 2 along x, a bend of centreline
+/// radius 1.5 in the xy plane, a leg of length 2 along y; rings every 0.1
+/// on the legs and every 3° in the bend.
+pub fn bent_half_round() -> Duct {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut rings = Vec::new();
+    for j in 0..20 {
+        rings.push((
+            Vec3::new(j as f64 * 0.1, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            z,
+        ));
+    }
+    for j in 0..30 {
+        let phi = (3.0 * j as f64).to_radians();
+        rings.push((
+            Vec3::new(2.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
+            Vec3::new(-phi.sin(), phi.cos(), 0.0),
+            z,
+        ));
+    }
+    for j in 0..=20 {
+        rings.push((
+            Vec3::new(3.5, 1.5 + j as f64 * 0.1, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            z,
+        ));
+    }
+    swept(&rings, &half_round_section())
+}
+
+/// A straight duct of length 4 along x with an L-shaped section: two arms
+/// of width 0.5 and length 1 (the unit square without its upper right
+/// quarter, moved so that (0, 0) lies in the corner both arms share).
+/// Six sharp corners, one of them re-entrant.
+pub fn l_duct() -> Duct {
+    let l = [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (1.0, 0.5),
+        (0.5, 0.5),
+        (0.5, 1.0),
+        (0.0, 1.0),
+    ]
+    .map(|(u, v)| (u - 0.25, v - 0.25));
+    swept(&straight_rings(4.0), &polygon(&l, 1.0 / 16.0))
+}
+
+/// A straight slot duct of length 4 along x: a section 1.5 wide and 0.5
+/// high with half-round ends (two flat sides of length 1 in 16 pieces,
+/// two half circles of radius 0.25 in 16 pieces). No sharp corner.
+pub fn slot() -> Duct {
+    let mut s = Vec::new();
+    for i in 0..16 {
+        s.push((-0.5 + i as f64 / 16.0, -0.25));
+    }
+    for i in 0..16 {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * i as f64 / 16.0;
+        s.push((0.5 + 0.25 * a.cos(), 0.25 * a.sin()));
+    }
+    for i in 0..16 {
+        s.push((0.5 - i as f64 / 16.0, 0.25));
+    }
+    for i in 0..16 {
+        let a = std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * i as f64 / 16.0;
+        s.push((-0.5 + 0.25 * a.cos(), 0.25 * a.sin()));
+    }
+    swept(&straight_rings(4.0), &s)
+}

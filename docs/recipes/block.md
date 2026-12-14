@@ -142,7 +142,8 @@ every gallery picture again:
 ## 176. Let KoflCraft propose the blocks of a pipe, look, confirm
 
 For a part that is one pipe from an inlet to an outlet (straight, bent,
-with a reducer, square to round, a square duct with a mitre) you need no
+with a reducer, square to round, a square duct with a mitre, or a duct
+with another section: half round, L-shaped, a slot) you need no
 template. The STL needs its patch map with the roles inlet, outlet and
 wall, as for every `kofl mesh` (recipe 30 or 62 writes one).
 
@@ -164,8 +165,17 @@ kofl mesh plan/blocks.json duct-mesh --confirm
 ```
 
 Without `--confirm` the proposal is refused and the message names the
-picture. To try the other layout of a region (its line lists them), edit
-`mesher.layouts` in `plan/settings.json` and propose again:
+picture.
+
+The layout of a region is the best of those measured for it: `ogrid`
+(round sections) and `h_block` (four sharp corners) are the templates,
+`cross_field` is found from the section itself and is the layout of a
+section without a template, for example `0: 4 blocks, layout cross_field
+(pipe, 100 % of the volume), quality 0.85 (good)` for a half-round duct.
+The line gives what the others reached: `other layouts: ogrid (0.50)`
+under a slot, where the cross-field layout wins with 0.80. To try another
+layout of a region, edit `mesher.layouts` in `plan/settings.json` and
+propose again:
 
 ```json
 {"mesher": {"default": "block", "layouts": {"0": "ogrid"}}}
@@ -180,8 +190,12 @@ section; 16 by default). A wall spacing: `"layers": {"first_height":
 0.01, "growth": 1.2}` in the settings (the height of the first cell in
 model units; a pipe of diameter 1 with a 90° bend then has 5,632 cells
 instead of 1,536, and the proposal takes about twice as long because its
-trial grid has the wall cells). Single counts and spacings are set on
-`plan/blocks.json` with the tools of recipe 48 before you confirm.
+trial grid has the wall cells). The spacing is set on the block edges
+that leave the wall; where a block is thicker in its middle (under the
+arc of a half round) the cells there are taller, and the region's line
+then says `wall cells up to 0.00985 tall (0.005 asked)`; `proposal.json`
+has the numbers under `gate.wall_spacing`. Single counts and spacings are
+set on `plan/blocks.json` with the tools of recipe 48 before you confirm.
 
 A part with a junction or a chamber is blocked only in its pipes (the
 result says "proposed blocking of a part of the domain"), and `--confirm`

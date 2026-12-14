@@ -27,7 +27,9 @@ use mesh_core::block::{
 };
 use mesh_core::geometry::Vec3;
 
+use super::cross_field::{self as field, NodeKind, Outline};
 use crate::fields::sweep::{Ring, Skeleton};
+use crate::planar::P2;
 
 /// The patch names of a carried topology (the engine renames them to the
 /// patches of the input).
@@ -35,14 +37,31 @@ pub const START: &str = "start";
 pub const FINISH: &str = "finish";
 pub const WALL: &str = "wall";
 
-/// An inner vertex of a section layout.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Inner {
-    /// The wall vertex it sits under.
-    pub wall: usize,
-    /// Its place on the way from the section's centre (0) to that wall
-    /// vertex (1).
-    pub fraction: f64,
+/// An inner vertex of a section layout: where it sits in every section of
+/// the sweep.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inner {
+    /// Under the wall vertex `wall`, at `fraction` of the way from the
+    /// section's centre (0) to that vertex (1).
+    Under { wall: usize, fraction: f64 },
+    /// A weighted mean of the loop's points at the layout's `samples`,
+    /// the weights summing to one: the mean value coordinates of the
+    /// vertex in the section the layout was made on ([`mean_value`]). A
+    /// section that is the same shape moved, turned, scaled or sheared
+    /// gets the vertex at the same place in it; one that changes gets it
+    /// moved smoothly along.
+    Mean(Vec<f64>),
+}
+
+/// An edge of a section layout through the section that is a curved line
+/// (a line of the cross field that bends with a curved wall).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurvedEdge {
+    /// The edge's two vertices.
+    pub vertices: [usize; 2],
+    /// Points on the line from the first vertex to the second, each by its
+    /// weights over the layout's `samples`, as an [`Inner::Mean`] vertex.
+    pub through: Vec<Vec<f64>>,
 }
 
 /// A layout of a section: wall vertices on the loop, inner vertices, and
@@ -51,15 +70,26 @@ pub struct Inner {
 pub struct SectionLayout {
     /// The name the report and the alternatives use.
     pub name: &'static str,
-    /// Wall vertices as loop parameters in [0, 4), increasing: the side
-    /// between ring corner m and m + 1 of the skeleton, plus the fraction
-    /// of its arc length.
+    /// Wall vertices as loop parameters, increasing from 0 to below the
+    /// number of anchors of a station: the side between anchor m and
+    /// m + 1 of the skeleton (its four ring corners, or its sharp corners),
+    /// plus the fraction of its arc length.
     pub wall: Vec<f64>,
     pub inner: Vec<Inner>,
     /// Quadrilaterals counter-clockwise about the sweep direction; indices
     /// below `wall.len()` are wall vertices, the others inner vertices.
     pub quads: Vec<[usize; 4]>,
+    /// The loop parameters the weights of [`Inner::Mean`] vertices and of
+    /// the curved edges refer to, in order round the loop; empty when the
+    /// layout has none.
+    pub samples: Vec<f64>,
+    /// The edges through the section that are curved lines; every other
+    /// edge off the wall is the straight line between its vertices.
+    pub curves: Vec<CurvedEdge>,
 }
+
+/// The name of the layout from a cross field ([`cross_field`]).
+pub const CROSS_FIELD: &str = "cross_field";
 
 impl SectionLayout {
     /// The O-grid of the pipe template: a core block and four ring blocks,
@@ -70,7 +100,7 @@ impl SectionLayout {
             name: "ogrid",
             wall: vec![0.0, 1.0, 2.0, 3.0],
             inner: (0..4)
-                .map(|m| Inner {
+                .map(|m| Inner::Under {
                     wall: m,
                     fraction: core_fraction,
                 })
@@ -82,6 +112,8 @@ impl SectionLayout {
                 [2, 3, 7, 6],
                 [3, 0, 4, 7],
             ],
+            samples: Vec::new(),
+            curves: Vec::new(),
         }
     }
 
@@ -92,6 +124,8 @@ impl SectionLayout {
             wall: vec![0.0, 1.0, 2.0, 3.0],
             inner: Vec::new(),
             quads: vec![[0, 1, 2, 3]],
+            samples: Vec::new(),
+            curves: Vec::new(),
         }
     }
 
@@ -99,9 +133,11 @@ impl SectionLayout {
         self.wall.len() + self.inner.len()
     }
 
-    /// Why the layout cannot be carried, if it cannot.
-    fn problem(&self) -> Option<String> {
+    /// Why the layout cannot be carried along stations with this many
+    /// anchors, if it cannot.
+    fn problem(&self, anchors: usize) -> Option<String> {
         let nv = self.vertices();
+        let top = anchors as f64;
         if self.wall.len() < 3 {
             return Some("a section layout needs at least three wall vertices".into());
         }
@@ -110,17 +146,60 @@ impl SectionLayout {
             .windows(2)
             .any(|w| w[0].is_nan() || w[1].is_nan() || w[1] <= w[0])
             || self.wall[0] < 0.0
-            || self.wall[self.wall.len() - 1] >= 4.0
+            || self.wall[self.wall.len() - 1] >= top
         {
-            return Some("the wall vertices must be increasing loop parameters in [0, 4)".into());
+            return Some(format!(
+                "the wall vertices must be increasing loop parameters in [0, {anchors})"
+            ));
+        }
+        if self.samples.iter().any(|u| !(*u >= 0.0 && *u < top)) {
+            return Some(format!(
+                "the sample points must be loop parameters in [0, {anchors})"
+            ));
         }
         for i in &self.inner {
-            if i.wall >= self.wall.len() || !(i.fraction > 0.0 && i.fraction < 1.0) {
-                return Some("an inner vertex needs a wall vertex and a fraction in (0, 1)".into());
+            match i {
+                Inner::Under { wall, fraction } => {
+                    if *wall >= self.wall.len() || !(*fraction > 0.0 && *fraction < 1.0) {
+                        return Some(
+                            "an inner vertex needs a wall vertex and a fraction in (0, 1)".into(),
+                        );
+                    }
+                }
+                Inner::Mean(weights) => {
+                    let sum: f64 = weights.iter().sum();
+                    if weights.len() != self.samples.len()
+                        || weights.len() < 3
+                        || (sum - 1.0).abs() > 1e-9
+                    {
+                        return Some(
+                            "an inner vertex needs one weight per sample point, summing to one"
+                                .into(),
+                        );
+                    }
+                }
             }
         }
         if self.quads.is_empty() || self.quads.iter().flatten().any(|&v| v >= nv) {
             return Some("a quadrilateral names a missing vertex".into());
+        }
+        for c in &self.curves {
+            let [a, b] = c.vertices;
+            if a >= nv || b >= nv || a == b {
+                return Some("a curved edge names a missing vertex".into());
+            }
+            if c.through.is_empty()
+                || c.through.iter().any(|weights| {
+                    weights.len() != self.samples.len()
+                        || weights.len() < 3
+                        || (weights.iter().sum::<f64>() - 1.0).abs() > 1e-9
+                })
+            {
+                return Some(
+                    "a point of a curved edge needs one weight per sample point, summing to one"
+                        .into(),
+                );
+            }
         }
         None
     }
@@ -170,7 +249,10 @@ impl Default for CarryOptions {
 #[derive(Clone, Copy)]
 pub struct Stations<'a> {
     pub rings: &'a [Ring],
-    pub corner_at: &'a [[f64; 4]],
+    /// The anchors of each station's loop as arc lengths, increasing from
+    /// anchor 0, as many at every station ([`Skeleton::anchors`]).
+    pub anchors: &'a [Vec<f64>],
+    /// Whether each station's anchors are sharp corners of its section.
     pub sharp_at: &'a [bool],
     pub pinned: &'a [bool],
     /// Moves a point of station k's loop onto the wall (and into the
@@ -184,7 +266,7 @@ impl<'a> From<&'a Skeleton> for Stations<'a> {
     fn from(s: &'a Skeleton) -> Self {
         Self {
             rings: &s.rings,
-            corner_at: &s.corner_at,
+            anchors: &s.anchors,
             sharp_at: &s.sharp_at,
             pinned: &s.pinned,
             on_wall: None,
@@ -239,19 +321,28 @@ pub struct SweptBlocks {
 
 /// The layout of the template catalogue for these stations: one block when
 /// every section has four sharp corners, else the O-grid (a transition
-/// keeps the O-grid, its ring corners on the sharp corners).
-pub fn catalogue(stations: &Stations, core_fraction: f64) -> SectionLayout {
-    if !stations.sharp_at.is_empty() && stations.sharp_at.iter().all(|&s| s) {
-        SectionLayout::one_block()
-    } else {
-        SectionLayout::ogrid(core_fraction)
+/// keeps the O-grid, its ring corners on the sharp corners). `None` when
+/// the sections have another number of sharp corners than four or none:
+/// the catalogue has no entry for them.
+pub fn catalogue(stations: &Stations, core_fraction: f64) -> Option<SectionLayout> {
+    if stations.anchors.first().map(Vec::len) != Some(4) {
+        return None;
     }
+    Some(
+        if !stations.sharp_at.is_empty() && stations.sharp_at.iter().all(|&s| s) {
+            SectionLayout::one_block()
+        } else {
+            SectionLayout::ogrid(core_fraction)
+        },
+    )
 }
 
 /// The alternatives of the catalogue for these stations, the recommended
-/// one ([`catalogue`]) first.
+/// one ([`catalogue`]) first; none when the catalogue has no entry.
 pub fn alternatives(stations: &Stations, core_fraction: f64) -> Vec<SectionLayout> {
-    let first = catalogue(stations, core_fraction);
+    let Some(first) = catalogue(stations, core_fraction) else {
+        return Vec::new();
+    };
     let mut out = vec![first.clone()];
     for l in [
         SectionLayout::one_block(),
@@ -271,6 +362,253 @@ fn unit(v: Vec3) -> Vec3 {
     let l = v.length();
     if l > 0.0 { v / l } else { v }
 }
+
+/// The mean value coordinates of `x` in a polygon (Floater, "Mean value
+/// coordinates", Comput. Aided Geom. Design 20, 2003; for any simple
+/// polygon, convex or not: Hormann & Floater, "Mean value coordinates for
+/// arbitrary planar polygons", ACM Trans. Graph. 25(4), 2006): one weight
+/// per corner, summing to one, with `x` their weighted mean of the
+/// corners. They move smoothly with `x` and with the corners, and the same
+/// weights give the same place in any affine image of the polygon. `None`
+/// for fewer than three corners or a polygon without a size.
+pub fn mean_value(polygon: &[P2], x: P2) -> Option<Vec<f64>> {
+    let n = polygon.len();
+    if n < 3 {
+        return None;
+    }
+    let to: Vec<P2> = polygon.iter().map(|p| [p[0] - x[0], p[1] - x[1]]).collect();
+    let far: Vec<f64> = to.iter().map(|v| v[0].hypot(v[1])).collect();
+    let size = far.iter().copied().fold(0.0, f64::max);
+    if !(size > 0.0 && size.is_finite()) {
+        return None;
+    }
+    let one = |i: usize, share: f64| {
+        let mut w = vec![0.0; n];
+        w[i] = 1.0 - share;
+        w[(i + 1) % n] += share;
+        Some(w)
+    };
+    // the tangent of half the angle at x from corner i to the next one
+    let mut half = vec![0.0; n];
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if far[i] <= 1e-12 * size {
+            // on a corner
+            return one(i, 0.0);
+        }
+        let cross = to[i][0] * to[j][1] - to[i][1] * to[j][0];
+        let dot = to[i][0] * to[j][0] + to[i][1] * to[j][1];
+        if cross.abs() <= 1e-12 * far[i] * far[j] {
+            if dot < 0.0 {
+                // on the side from corner i to the next one
+                return one(i, far[i] / (far[i] + far[j]));
+            }
+        } else {
+            half[i] = (far[i] * far[j] - dot) / cross;
+        }
+    }
+    let mut w: Vec<f64> = (0..n)
+        .map(|i| (half[(i + n - 1) % n] + half[i]) / far[i])
+        .collect();
+    let sum: f64 = w.iter().sum();
+    if !(sum.is_finite() && sum.abs() > 0.0) {
+        return None;
+    }
+    for v in &mut w {
+        *v /= sum;
+    }
+    Some(w)
+}
+
+/// The layout a boundary-aligned cross field gives the section of these
+/// stations (BS-25, [`super::cross_field`]), ready to be carried: made on
+/// the first station's section, its wall vertices as loop parameters
+/// between the anchors, its inner vertices (singular points, crossings) by
+/// their mean value coordinates in the loop, so that they keep their place
+/// in every section of the sweep.
+///
+/// Refused when the sections change between sharp corners and none (a
+/// square that rounds off): the field of one end is not that of the other.
+pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, String> {
+    let (Some(ring), Some(anchors)) = (st.rings.first(), st.anchors.first()) else {
+        return Err("a sweep needs at least two stations with their corners".into());
+    };
+    let sharp = st.sharp_at.first() == Some(&true);
+    if st.sharp_at.iter().any(|&s| s != sharp) {
+        return Err(
+            "the section changes between sharp corners and none along the sweep; a cross-field layout holds for one kind of section"
+                .into(),
+        );
+    }
+    let count = anchors.len();
+    if count == 0 {
+        return Err("a sweep needs the same anchors on the loop of every station".into());
+    }
+    // the section in its plane, counter-clockwise about the normal
+    let (n, c) = (ring.normal, ring.centroid);
+    let in_plane = |p: Vec3| {
+        let r = p - c;
+        r - n * r.dot(n)
+    };
+    let Some(e1) = ring
+        .points
+        .iter()
+        .map(|&p| in_plane(p))
+        .find(|r| r.length() > 0.0)
+        .map(unit)
+    else {
+        return Err("the first section has no area".into());
+    };
+    let e2 = n.cross(e1);
+    let flat = |p: Vec3| -> P2 {
+        let r = p - c;
+        [r.dot(e1), r.dot(e2)]
+    };
+    let loop2: Vec<P2> = ring.points.iter().map(|&p| flat(p)).collect();
+    let corners: &[usize] = if sharp { &ring.corners } else { &[] };
+    let layout = field::layout(&loop2, corners, o)?;
+    let outline = Outline::new(&loop2, corners, o.wall_points)?;
+    let perimeter = outline.perimeter();
+    // the anchors as arc lengths of the outline, increasing from anchor 0
+    let s3 = arc(&ring.points);
+    let mut at: Vec<f64> = anchors
+        .iter()
+        .map(|&a| outline.nearest(flat(at_arc(&ring.points, &s3, a))).0)
+        .collect();
+    for m in 1..count {
+        while at[m] <= at[m - 1] {
+            at[m] += perimeter;
+        }
+    }
+    if at[count - 1] - at[0] >= perimeter {
+        return Err("the anchors of the first section are out of order".into());
+    }
+    let side = |m: usize| -> (f64, f64) {
+        let next = if m + 1 < count {
+            at[m + 1]
+        } else {
+            at[0] + perimeter
+        };
+        (at[m], next)
+    };
+    // an arc length as a loop parameter, and back
+    let parameter = |s: f64| -> f64 {
+        let s = at[0] + (s - at[0]).rem_euclid(perimeter);
+        let m = at.partition_point(|&a| a <= s).clamp(1, count) - 1;
+        let (a, b) = side(m);
+        let u = m as f64 + (s - a) / (b - a);
+        // a vertex on an anchor has a whole parameter
+        let whole = u.round();
+        if (u - whole).abs() * (b - a) < 1e-9 * perimeter {
+            if whole >= count as f64 { 0.0 } else { whole }
+        } else {
+            u
+        }
+    };
+    let arc_of = |u: f64| -> f64 {
+        let m = (u.floor() as usize).min(count - 1);
+        let (a, b) = side(m);
+        a + (u - m as f64) * (b - a)
+    };
+    // wall vertices in the order of the loop, then the inner ones
+    let mut wall: Vec<(f64, usize)> = Vec::new();
+    let mut inside: Vec<usize> = Vec::new();
+    for (i, node) in layout.nodes.iter().enumerate() {
+        match node.kind {
+            NodeKind::Wall { .. } => wall.push((parameter(outline.nearest(node.at).0), i)),
+            NodeKind::Singular(_) | NodeKind::Crossing => inside.push(i),
+        }
+    }
+    wall.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if wall.windows(2).any(|w| w[1].0 <= w[0].0) {
+        return Err("two wall vertices of the cross-field layout fall together".into());
+    }
+    let mut number = vec![0usize; layout.nodes.len()];
+    for (new, &(_, old)) in wall.iter().enumerate() {
+        number[old] = new;
+    }
+    for (new, &old) in inside.iter().enumerate() {
+        number[old] = wall.len() + new;
+    }
+    // the sample points of the mean value coordinates: the same loop
+    // parameters at every station
+    let per_side = (128 / count).max(8);
+    let samples: Vec<f64> = (0..count)
+        .flat_map(|m| (0..per_side).map(move |i| m as f64 + i as f64 / per_side as f64))
+        .collect();
+    let polygon: Vec<P2> = samples.iter().map(|&u| outline.at_arc(arc_of(u))).collect();
+    let mut inner = Vec::with_capacity(inside.len());
+    for &i in &inside {
+        let x = layout.nodes[i].at;
+        let weights = mean_value(&polygon, x)
+            .filter(|_| outline.inside(x))
+            .ok_or("an inner vertex of the cross-field layout is not inside the section")?;
+        inner.push(Inner::Mean(weights));
+    }
+    // The lines of the field through the section that bend (beside a
+    // curved wall they run along it): points on them, kept like the inner
+    // vertices. A block edge that cut such a line short by its chord would
+    // leave the block thicker in its middle than at its ends, and the cells
+    // on the wall there thicker than the wall spacing asked for.
+    let mut curves: Vec<CurvedEdge> = Vec::new();
+    for line in layout.lines.iter().filter(|l| !l.on_wall) {
+        let vertices = line.nodes.map(|v| number[v]);
+        if curves
+            .iter()
+            .any(|c| c.vertices == vertices || c.vertices == [vertices[1], vertices[0]])
+        {
+            continue;
+        }
+        let p = &line.points;
+        let mut s = vec![0.0; p.len()];
+        for i in 1..p.len() {
+            s[i] = s[i - 1] + (p[i][0] - p[i - 1][0]).hypot(p[i][1] - p[i - 1][1]);
+        }
+        let (Some(&a), Some(&b), Some(&length)) = (p.first(), p.last(), s.last()) else {
+            continue;
+        };
+        let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if !(chord > 0.0 && length > 0.0) {
+            continue;
+        }
+        let bow = p
+            .iter()
+            .map(|q| ((q[0] - a[0]) * (b[1] - a[1]) - (q[1] - a[1]) * (b[0] - a[0])).abs() / chord)
+            .fold(0.0, f64::max);
+        if bow <= CURVED * chord {
+            continue;
+        }
+        let mut through = Vec::with_capacity(CURVE_POINTS);
+        for j in 1..=CURVE_POINTS {
+            let t = length * j as f64 / (CURVE_POINTS + 1) as f64;
+            let i = s.partition_point(|&v| v <= t).clamp(1, p.len() - 1) - 1;
+            let span = s[i + 1] - s[i];
+            let u = if span > 0.0 { (t - s[i]) / span } else { 0.0 };
+            let x = [
+                p[i][0] + (p[i + 1][0] - p[i][0]) * u,
+                p[i][1] + (p[i + 1][1] - p[i][1]) * u,
+            ];
+            let weights = mean_value(&polygon, x)
+                .ok_or("a line of the cross-field layout has a point without a place")?;
+            through.push(weights);
+        }
+        curves.push(CurvedEdge { vertices, through });
+    }
+    Ok(SectionLayout {
+        name: CROSS_FIELD,
+        wall: wall.iter().map(|w| w.0).collect(),
+        inner,
+        quads: layout.quads.iter().map(|q| q.map(|v| number[v])).collect(),
+        samples,
+        curves,
+    })
+}
+
+/// A line of a cross-field layout counts as curved when it leaves the chord
+/// of its ends by more than this share of the chord.
+const CURVED: f64 = 1e-3;
+/// The points kept on a curved line, as on a wall edge.
+const CURVE_POINTS: usize = 7;
 
 /// Cumulative arc lengths of a closed loop (n + 1 values).
 fn arc(points: &[Vec3]) -> Vec<f64> {
@@ -293,15 +631,15 @@ fn at_arc(points: &[Vec3], s: &[f64], t: f64) -> Vec3 {
     points[i] + (points[(i + 1) % n] - points[i]) * u
 }
 
-/// A station's loop with its parameter: u in [0, 4) to a point.
+/// A station's loop with its parameter: u in [0, anchors) to a point.
 struct Param<'a> {
     points: &'a [Vec3],
     s: Vec<f64>,
-    at: [f64; 4],
+    at: &'a [f64],
 }
 
 impl<'a> Param<'a> {
-    fn new(ring: &'a Ring, at: [f64; 4]) -> Self {
+    fn new(ring: &'a Ring, at: &'a [f64]) -> Self {
         Self {
             points: &ring.points,
             s: arc(&ring.points),
@@ -311,11 +649,13 @@ impl<'a> Param<'a> {
 
     fn length(&self, u: f64) -> f64 {
         let perimeter = self.s[self.points.len()];
-        let m = (u.floor() as usize).min(3);
-        // the corners are in order around the loop, but the loop's first
-        // point may lie between any two of them
+        let count = self.at.len();
+        let m = (u.floor() as usize).min(count - 1);
+        // the anchors are in order around the loop, but the loop's first
+        // point may lie between any two of them (one anchor alone: once
+        // round the loop from it)
         let a = self.at[m];
-        let mut b = self.at[(m + 1) % 4];
+        let mut b = self.at[(m + 1) % count];
         while b <= a {
             b += perimeter;
         }
@@ -352,12 +692,43 @@ fn vertex(layout: &SectionLayout, st: &Stations, param: &[Param], k: usize, v: u
     let w = layout.wall.len();
     let on_wall = |u: f64| st.wall(k, param[k].point(u));
     if v < w {
-        on_wall(layout.wall[v])
-    } else {
-        let i = layout.inner[v - w];
-        let c = st.rings[k].centroid;
-        c + (on_wall(layout.wall[i.wall]) - c) * i.fraction
+        return on_wall(layout.wall[v]);
     }
+    match &layout.inner[v - w] {
+        Inner::Under { wall, fraction } => {
+            let c = st.rings[k].centroid;
+            c + (on_wall(layout.wall[*wall]) - c) * *fraction
+        }
+        Inner::Mean(weights) => mean(layout, &param[k], weights),
+    }
+}
+
+/// The weighted mean of a station's loop points at the layout's samples.
+fn mean(layout: &SectionLayout, param: &Param, weights: &[f64]) -> Vec3 {
+    weights
+        .iter()
+        .zip(&layout.samples)
+        .fold(Vec3::ZERO, |sum, (&weight, &u)| {
+            sum + param.point(u) * weight
+        })
+}
+
+/// The points of the layout edge from vertex `a` to vertex `b` at a
+/// station, when it is a curved line: in that order.
+fn curved(layout: &SectionLayout, param: &Param, a: usize, b: usize) -> Option<Vec<Vec3>> {
+    let c = layout
+        .curves
+        .iter()
+        .find(|c| c.vertices == [a, b] || c.vertices == [b, a])?;
+    let mut points: Vec<Vec3> = c
+        .through
+        .iter()
+        .map(|weights| mean(layout, param, weights))
+        .collect();
+    if c.vertices != [a, b] {
+        points.reverse();
+    }
+    Some(points)
 }
 
 /// Whether the points `through` lie on the chord from `a` to `b`.
@@ -420,10 +791,13 @@ fn segments(st: &Stations, param: &[Param], diameter: f64, o: &CarryOptions) -> 
     ends.push(m);
     let mut turn = vec![0.0; m];
     let mut change = vec![0.0; m];
+    // sixteen points round the loop, the same loop parameters at every
+    // station
+    let round = st.anchors[0].len() as f64;
     let samples: Vec<Vec<Vec3>> = (0..n)
         .map(|k| {
             (0..16)
-                .map(|j| param[k].point(j as f64 * 0.25) - st.rings[k].centroid)
+                .map(|j| param[k].point(j as f64 * round / 16.0) - st.rings[k].centroid)
                 .collect()
         })
         .collect();
@@ -591,10 +965,14 @@ pub fn carry(
     o: &CarryOptions,
 ) -> Result<SweptBlocks, String> {
     let n = st.rings.len();
-    if n < 2 || st.corner_at.len() != n || st.sharp_at.len() != n || st.pinned.len() != n {
+    if n < 2 || st.anchors.len() != n || st.sharp_at.len() != n || st.pinned.len() != n {
         return Err("a sweep needs at least two stations with their corners".into());
     }
-    if let Some(p) = layout.problem() {
+    let anchors = st.anchors[0].len();
+    if anchors == 0 || st.anchors.iter().any(|a| a.len() != anchors) {
+        return Err("a sweep needs the same anchors on the loop of every station".into());
+    }
+    if let Some(p) = layout.problem(anchors) {
         return Err(p);
     }
     if o.cells_around < 4 {
@@ -609,7 +987,7 @@ pub fn carry(
         return Err("first_height must be positive".into());
     }
     let param: Vec<Param> = (0..n)
-        .map(|k| Param::new(&st.rings[k], st.corner_at[k]))
+        .map(|k| Param::new(&st.rings[k], &st.anchors[k]))
         .collect();
     let diameter = 2.0 * (st.rings[0].area / std::f64::consts::PI).sqrt();
     let perimeter = param[0].s[st.rings[0].points.len()];
@@ -682,13 +1060,30 @@ pub fn carry(
             class[ra] = rb;
         }
     }
-    // the wall end of an edge that leaves the wall: a wall vertex whose
-    // other end is inside
-    let leaves_wall = |a: usize, b: usize| (a < w) != (b < w);
     // a wall vertex where two walls meet at a sharp corner in every section
     let whole = |u: f64| (u - u.round()).abs() < 1e-12;
     let all_sharp = st.sharp_at.iter().all(|&s| s);
     let sharp_vertex = |v: usize| v < w && all_sharp && whole(layout.wall[v]);
+    // The ends of an edge that have a wall across them, where the wall
+    // spacing goes when one is asked for: an end on the wall of an edge
+    // that runs into the section, and an end in a sharp corner of an edge
+    // that runs along the wall (the corner's other wall is across it).
+    let wall_ends = |a: usize, b: usize| -> [bool; 2] {
+        if on_wall(a, b).is_some() || (sharp_vertex(a) && sharp_vertex(b)) {
+            [sharp_vertex(a), sharp_vertex(b)]
+        } else {
+            [a < w, b < w]
+        }
+    };
+    // the fewest cells of an edge of this length with the wall spacing at
+    // those ends
+    let layer_cells = |h: f64, len: f64, ends: [bool; 2]| -> usize {
+        match ends {
+            [true, true] => 2 * geometric_cells(h, 0.5 * len, o.max_growth),
+            [false, false] => 1,
+            _ => geometric_cells(h, len, o.max_growth),
+        }
+    };
     // the length of every layout edge: the longest over the block
     // stations, so no cell is larger than asked where the section widens
     let edge_len = |a: usize, b: usize| -> f64 {
@@ -706,7 +1101,12 @@ pub fn carry(
                     }
                     lb - la
                 }
-                None => (pos(k, a) - pos(k, b)).length(),
+                None => {
+                    let mut path = vec![pos(k, a)];
+                    path.extend(curved(layout, &param[k], a, b).unwrap_or_default());
+                    path.push(pos(k, b));
+                    path.windows(2).map(|w| (w[1] - w[0]).length()).sum()
+                }
             })
             .fold(0.0, f64::max)
     };
@@ -715,11 +1115,7 @@ pub fn carry(
         let len = edge_len(a, b);
         let mut cells = ((len / cell).round() as usize).max(1);
         if let Some(h) = o.first_height {
-            if leaves_wall(a, b) {
-                cells = cells.max(geometric_cells(h, len, o.max_growth));
-            } else if sharp_vertex(a) && sharp_vertex(b) {
-                cells = cells.max(2 * geometric_cells(h, 0.5 * len, o.max_growth));
-            }
+            cells = cells.max(layer_cells(h, len, wall_ends(a, b)));
         }
         let r = find(&mut class, e);
         let c = count.entry(r).or_insert(1);
@@ -762,10 +1158,8 @@ pub fn carry(
             }
             let len = edge_len(a, b);
             cells = cells.max((len / size).round() as usize);
-            if let Some(h) = o.first_height
-                && leaves_wall(a, b)
-            {
-                cells = cells.max(geometric_cells(h, len, o.max_growth));
+            if let Some(h) = o.first_height {
+                cells = cells.max(layer_cells(h, len, wall_ends(a, b)));
             }
         }
         count.insert(r, cells);
@@ -819,21 +1213,19 @@ pub fn carry(
                         .collect();
                     (x, y, through)
                 }
-                None => (a, b, Vec::new()),
+                None => (a, b, curved(layout, &param[k], a, b).unwrap_or_default()),
             };
             let (p0, p1) = if first == a { (pa, pb) } else { (pb, pa) };
-            let distribution = match o.first_height {
-                Some(h) if leaves_wall(a, b) => Distribution::Geometric {
+            let distribution = match (o.first_height, wall_ends(first, second)) {
+                (Some(h), [true, true]) => Distribution::Tanh { first: h, last: h },
+                (Some(h), [true, false]) => Distribution::Geometric {
                     spacing: h,
-                    at: if first < w {
-                        EdgeEnd::Start
-                    } else {
-                        EdgeEnd::End
-                    },
+                    at: EdgeEnd::Start,
                 },
-                Some(h) if sharp_vertex(a) && sharp_vertex(b) => {
-                    Distribution::Tanh { first: h, last: h }
-                }
+                (Some(h), [false, true]) => Distribution::Geometric {
+                    spacing: h,
+                    at: EdgeEnd::End,
+                },
                 _ => Distribution::Uniform,
             };
             let curve = curve(p0, through, p1);
@@ -935,7 +1327,7 @@ mod tests {
         frame: impl Fn(usize) -> (Vec3, Vec3, Vec3),
         corners: impl Fn(usize) -> [usize; 4],
         sharp: bool,
-    ) -> (Vec<Ring>, Vec<[f64; 4]>, Vec<bool>, Vec<bool>) {
+    ) -> (Vec<Ring>, Vec<Vec<f64>>, Vec<bool>, Vec<bool>) {
         let mut rings = Vec::new();
         let mut at = Vec::new();
         for k in 0..n {
@@ -949,7 +1341,7 @@ mod tests {
             for i in 0..m {
                 area += 0.5 * (points[i] - c).cross(points[(i + 1) % m] - c).dot(normal);
             }
-            at.push(cs.map(|i| s[i]));
+            at.push(cs.map(|i| s[i]).to_vec());
             rings.push(Ring {
                 level: k as f64 / (n - 1) as f64,
                 points,
@@ -962,6 +1354,56 @@ mod tests {
             });
         }
         (rings, at, vec![sharp; n], vec![false; n])
+    }
+
+    /// Stations whose anchors are the sharp corners `corners` of every
+    /// section (any number of them).
+    fn cornered_stations(
+        n: usize,
+        section: impl Fn(usize) -> Vec<(f64, f64)>,
+        frame: impl Fn(usize) -> (Vec3, Vec3, Vec3),
+        corners: &[usize],
+    ) -> (Vec<Ring>, Vec<Vec<f64>>, Vec<bool>, Vec<bool>) {
+        let mut rings = Vec::new();
+        let mut at = Vec::new();
+        for k in 0..n {
+            let (c, normal, x) = frame(k);
+            let y = normal.cross(x);
+            let points: Vec<Vec3> = section(k).iter().map(|&(u, v)| c + x * u + y * v).collect();
+            let s = arc(&points);
+            let m = points.len();
+            let mut area = 0.0;
+            for i in 0..m {
+                area += 0.5 * (points[i] - c).cross(points[(i + 1) % m] - c).dot(normal);
+            }
+            at.push(corners.iter().map(|&i| s[i]).collect());
+            rings.push(Ring {
+                level: k as f64 / (n - 1) as f64,
+                points,
+                normal,
+                centroid: c,
+                area,
+                flatness: 0.0,
+                corners: corners.to_vec(),
+                planar: k == 0 || k == n - 1,
+            });
+        }
+        (rings, at, vec![true; n], vec![false; n])
+    }
+
+    /// A half disc of radius `r` about its centroid: the flat side from
+    /// (-r, 0) to (r, 0) in 16 pieces, then the arc in 48; its two sharp
+    /// corners are points 0 and 16.
+    fn half_disc(r: f64) -> Vec<(f64, f64)> {
+        let drop = 4.0 * r / (3.0 * std::f64::consts::PI);
+        let mut points: Vec<(f64, f64)> = (0..16)
+            .map(|i| (-r + 2.0 * r * i as f64 / 16.0, -drop))
+            .collect();
+        points.extend((0..48).map(|i| {
+            let a = std::f64::consts::PI * i as f64 / 48.0;
+            (r * a.cos(), r * a.sin() - drop)
+        }));
+        points
     }
 
     fn circle(r: f64, sides: usize) -> Vec<(f64, f64)> {
@@ -1011,7 +1453,7 @@ mod tests {
             planar: true,
         };
         // corner 0 is the loop's last point (arc length 3.5), then 0.5, 1.5, 2.5
-        let p = Param::new(&ring, [3.5, 0.5, 1.5, 2.5]);
+        let p = Param::new(&ring, &[3.5, 0.5, 1.5, 2.5]);
         let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-12;
         assert!(close(p.point(0.0), Vec3::new(0.0, 0.0, 0.0)));
         assert!(close(p.point(0.5), Vec3::new(0.0, 0.5, 0.0)));
@@ -1038,13 +1480,13 @@ mod tests {
         );
         let st = Stations {
             rings: &rings,
-            corner_at: &at,
+            anchors: &at,
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
         };
         assert!(winding(&rings[0]) > 0.99);
-        let layout = catalogue(&st, 0.5);
+        let layout = catalogue(&st, 0.5).unwrap();
         assert_eq!(layout.name, "ogrid");
         let o = CarryOptions {
             first_height: Some(0.005),
@@ -1102,12 +1544,12 @@ mod tests {
             stations(n, |_| circle(0.5, 64), frame, |_| [8, 24, 40, 56], false);
         let st = Stations {
             rings: &rings,
-            corner_at: &at,
+            anchors: &at,
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
         };
-        let b = carry(&st, &catalogue(&st, 0.5), &CarryOptions::default()).unwrap();
+        let b = carry(&st, &catalogue(&st, 0.5).unwrap(), &CarryOptions::default()).unwrap();
         let ends: Vec<[usize; 2]> = b.segments.iter().map(|s| s.stations).collect();
         assert_eq!(ends, [[0, 20], [20, 28], [28, 36], [36, 44], [44, 64]]);
         assert!(!b.segments[0].bent && b.segments[1].bent && !b.segments[4].bent);
@@ -1146,7 +1588,7 @@ mod tests {
             stations(11, rect, straight_frame(0.3), |_| [0, 8, 16, 24], true);
         let st = Stations {
             rings: &rings,
-            corner_at: &at,
+            anchors: &at,
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
@@ -1157,7 +1599,7 @@ mod tests {
             first_height: Some(0.01),
             ..CarryOptions::default()
         };
-        let b = carry(&st, &catalogue(&st, 0.5), &o).unwrap();
+        let b = carry(&st, &catalogue(&st, 0.5).unwrap(), &o).unwrap();
         assert_eq!(b.topology.blocks.len(), 1);
         assert!(b.topology.edges.iter().all(|e| e.curve == Curve::Line
             && e.distribution
@@ -1190,7 +1632,7 @@ mod tests {
         );
         let st = Stations {
             rings: &rings,
-            corner_at: &at,
+            anchors: &at,
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
@@ -1199,5 +1641,350 @@ mod tests {
         l.quads.remove(0);
         let e = carry(&st, &l, &CarryOptions::default()).unwrap_err();
         assert!(e.contains("open inside the section"), "{e}");
+        // a curved edge whose points have no weights over the samples
+        let mut l = SectionLayout::ogrid(0.5);
+        l.curves.push(CurvedEdge {
+            vertices: [4, 5],
+            through: vec![vec![1.0]],
+        });
+        let e = carry(&st, &l, &CarryOptions::default()).unwrap_err();
+        assert!(e.contains("curved edge"), "{e}");
+    }
+
+    // Invariant: mean value coordinates give the point back as the mean of
+    // the polygon's corners, sum to one, and hold for a polygon that is not
+    // convex and for any affine image of it. `Inner::Mean` vertices rest on
+    // exactly this: weights that did not sum to one would move a vertex
+    // when the duct is moved away from the origin, and the convex-only
+    // formula (no signed angles) would put the singular points of an
+    // L-shaped section outside it. No other test looks at the weights.
+    #[test]
+    fn mean_value_coordinates_hold_in_any_image_of_a_polygon() {
+        // an L-shape, counter-clockwise
+        let l: Vec<P2> = vec![
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ];
+        let mean = |w: &[f64], p: &[P2]| -> P2 {
+            w.iter()
+                .zip(p)
+                .fold([0.0, 0.0], |s, (w, p)| [s[0] + w * p[0], s[1] + w * p[1]])
+        };
+        // a shear, a stretch, a turn and a move
+        let image = |p: P2| -> P2 {
+            [
+                300.0 + 0.8 * p[0] - 0.6 * p[1] + 0.5 * p[1],
+                -70.0 + 0.6 * p[0] + 0.8 * p[1] * 3.0,
+            ]
+        };
+        let far: Vec<P2> = l.iter().map(|&p| image(p)).collect();
+        for x in [[0.5, 0.5], [1.5, 0.5], [0.5, 1.7], [0.95, 0.95], [1.9, 0.1]] {
+            let w = mean_value(&l, x).unwrap();
+            assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+            let back = mean(&w, &l);
+            assert!((back[0] - x[0]).hypot(back[1] - x[1]) < 1e-12, "{x:?}");
+            let (there, want) = (mean(&w, &far), image(x));
+            assert!(
+                (there[0] - want[0]).hypot(there[1] - want[1]) < 1e-10,
+                "{x:?}"
+            );
+        }
+        // on a side: that side's two corners alone; on a corner: the corner
+        let w = mean_value(&l, [0.5, 0.0]).unwrap();
+        assert_eq!(w, vec![0.75, 0.25, 0.0, 0.0, 0.0, 0.0]);
+        let w = mean_value(&l, [1.0, 1.0]).unwrap();
+        assert_eq!(w, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert!(mean_value(&l[..2], [0.5, 0.5]).is_none());
+    }
+
+    // Invariant: a duct whose section has two sharp corners (a half round),
+    // for which the catalogue has no layout, is carried with the layout of
+    // its cross field: four blocks per segment around two singular points,
+    // a topology that passes the check and grids without a fold. A carrier
+    // that still wants four anchors, or a conversion that numbers the wall
+    // vertices out of order, breaks it; the tests of the cross field see
+    // the layout in its plane only, never carried.
+    #[test]
+    fn half_round_duct_is_carried_with_the_layout_of_its_cross_field() {
+        let (rings, at, sharp, pinned) =
+            cornered_stations(31, |_| half_disc(0.5), straight_frame(0.1), &[0, 16]);
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+        };
+        assert!(catalogue(&st, 0.5).is_none());
+        assert!(alternatives(&st, 0.5).is_empty());
+        let layout = cross_field(&st, &field::Options::default()).unwrap();
+        assert_eq!(layout.name, CROSS_FIELD);
+        assert_eq!((layout.quads.len(), layout.inner.len()), (4, 2));
+        // the two sharp corners are wall vertices at whole parameters
+        assert_eq!(layout.wall.iter().filter(|u| u.fract() == 0.0).count(), 2);
+        let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
+        assert_eq!(b.segments.len(), 1);
+        assert_eq!(b.topology.blocks.len(), 4);
+        let c = check(&b.topology).unwrap();
+        assert_eq!(c.boundary_faces[START], 4);
+        assert_eq!(c.boundary_faces[WALL], layout.wall.len());
+        let g = grid::build(&b.topology).unwrap();
+        assert!(min_jacobian(&g) > 0.0);
+        // 16 cells around: the grid fills the prism of a polygon inscribed
+        // in the half disc, about ten chords on its arc
+        let exact = 0.5 * std::f64::consts::PI * 0.25 * 3.0;
+        assert!((volume(&g) - exact).abs() < 0.03 * exact, "{}", volume(&g));
+        assert!(volume(&g) < exact);
+        // the singular points keep their place along the straight duct
+        let nv = layout.wall.len() + layout.inner.len();
+        for v in layout.wall.len()..nv {
+            let (a, z) = (b.topology.vertices[v], b.topology.vertices[nv + v]);
+            assert!((z - a - Vec3::new(3.0, 0.0, 0.0)).length() < 1e-9);
+            // inside the half disc, off its wall
+            let r = (a.y.powi(2) + (a.z + 4.0 * 0.5 / (3.0 * std::f64::consts::PI)).powi(2)).sqrt();
+            assert!(r < 0.45, "{a:?}");
+        }
+    }
+
+    // Invariant: the inner vertices of a cross-field layout sit at the same
+    // place of every section, also where the duct bends and its section
+    // shrinks: at the image of their place in the first section. Vertices
+    // placed by distances in space (not by weights of the loop) would
+    // leave a section that turns or shrinks; the straight duct above
+    // cannot show it.
+    #[test]
+    fn cross_field_vertices_follow_a_bend_and_a_shrinking_section() {
+        // a quarter turn of radius 2 in the x-y plane, the section shrinking
+        // from 0.5 to 0.35
+        let n = 49;
+        let frame = move |k: usize| {
+            let a = std::f64::consts::FRAC_PI_2 * k as f64 / (n - 1) as f64;
+            (
+                Vec3::new(2.0 * a.sin(), 2.0 - 2.0 * a.cos(), 0.0),
+                Vec3::new(a.cos(), a.sin(), 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+        };
+        let radius = move |k: usize| 0.5 - 0.15 * k as f64 / (n - 1) as f64;
+        let (rings, at, sharp, pinned) =
+            cornered_stations(n, |k| half_disc(radius(k)), frame, &[0, 16]);
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+        };
+        let layout = cross_field(&st, &field::Options::default()).unwrap();
+        let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
+        // 90° in pieces of at most 30°
+        assert!(b.segments.len() >= 3, "{}", b.segments.len());
+        check(&b.topology).unwrap();
+        let g = grid::build(&b.topology).unwrap();
+        assert!(min_jacobian(&g) > 0.0);
+        // a place in the section, in the frame of station k
+        let place = |k: usize, p: Vec3| -> (f64, f64) {
+            let (c, normal, x) = frame(k);
+            let r = p - c;
+            (r.dot(x) / radius(k), r.dot(normal.cross(x)) / radius(k))
+        };
+        let nv = layout.wall.len() + layout.inner.len();
+        for (s, seg) in b.segments.iter().enumerate() {
+            for v in layout.wall.len()..nv {
+                let first = place(0, b.topology.vertices[v]);
+                let here = place(seg.stations[0], b.topology.vertices[s * nv + v]);
+                assert!(
+                    (first.0 - here.0).hypot(first.1 - here.1) < 1e-9,
+                    "{first:?} {here:?}"
+                );
+            }
+        }
+    }
+
+    // Invariant: a duct that rounds off from four sharp corners gets no
+    // cross-field layout, with the reason: the field of the square end has
+    // no singular point and that of the round end four, so no one layout
+    // is the field's at both. Carrying the first section's layout through
+    // anyway would call a one-block layout "from the cross field" on a
+    // round section. No engine test builds such stations by hand.
+    #[test]
+    fn a_section_that_rounds_off_gets_no_cross_field_layout() {
+        let square = |_: usize| {
+            let mut p = Vec::new();
+            for (a, b) in [
+                ((-0.5, -0.5), (0.5, -0.5)),
+                ((0.5, -0.5), (0.5, 0.5)),
+                ((0.5, 0.5), (-0.5, 0.5)),
+                ((-0.5, 0.5), (-0.5, -0.5)),
+            ] {
+                for i in 0..8 {
+                    let t = i as f64 / 8.0;
+                    p.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                }
+            }
+            p
+        };
+        let (rings, at, sharp, pinned) =
+            cornered_stations(11, square, straight_frame(0.2), &[0, 8, 16, 24]);
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+        };
+        // all sharp: the field's layout is the one block of the catalogue
+        let layout = cross_field(&st, &field::Options::default()).unwrap();
+        assert_eq!((layout.quads.len(), layout.inner.len()), (1, 0));
+        assert_eq!(layout.wall, vec![0.0, 1.0, 2.0, 3.0]);
+        // the last stations count as round
+        let mixed: Vec<bool> = (0..sharp.len()).map(|k| k < 6).collect();
+        let st = Stations {
+            sharp_at: &mixed,
+            ..st
+        };
+        let e = cross_field(&st, &field::Options::default()).unwrap_err();
+        assert!(e.contains("one kind of section"), "{e}");
+    }
+
+    // Invariant: with a wall spacing asked for, every wall face of the
+    // blocks has it, also for a layout whose edges meet the wall in the
+    // ways the templates' edges never do: along the wall from one sharp
+    // corner to a vertex that is none (the corner's other wall is across
+    // that edge), and from wall to wall through the section (the two lines
+    // from the re-entrant corner of an L). The rule of the templates alone
+    // (the spacing where an edge runs from the wall to an inner vertex, or
+    // between two sharp corners) leaves the cells beside the corners of a
+    // half round and along the lines of an L ten times too thick; the
+    // template tests cannot show it.
+    //
+    // The spacing is set on the block edges. Between them the first cell
+    // follows the thickness of the block: flat walls keep it, and under the
+    // arc of the half round, where the block is 2.3 times as thick in its
+    // middle as at its ends, the cells are up to twice as tall. The bound
+    // of 2.1 holds because the line between the two singular points is
+    // carried as the curved line it is; cut short by its chord, the block
+    // is thicker still and the cells 2.6 times as tall.
+    #[test]
+    fn wall_spacing_reaches_every_wall_of_a_cross_field_layout() {
+        let l_shape = || {
+            let corners = [
+                (0.0, 0.0),
+                (1.0, 0.0),
+                (1.0, 0.5),
+                (0.5, 0.5),
+                (0.5, 1.0),
+                (0.0, 1.0),
+            ];
+            let mut p = Vec::new();
+            for i in 0..6 {
+                let (a, b): ((f64, f64), (f64, f64)) = (corners[i], corners[(i + 1) % 6]);
+                let pieces = ((b.0 - a.0).hypot(b.1 - a.1) * 16.0).round() as usize;
+                for k in 0..pieces {
+                    let t = k as f64 / pieces as f64;
+                    // about the centroid of the L
+                    p.push((
+                        a.0 + (b.0 - a.0) * t - 5.0 / 12.0,
+                        a.1 + (b.1 - a.1) * t - 5.0 / 12.0,
+                    ));
+                }
+            }
+            p
+        };
+        let first = 0.005;
+        for (name, section, corners, curved, bound) in [
+            ("half round", half_disc(0.5), vec![0, 16], 3, 2.1),
+            ("L", l_shape(), vec![0, 16, 24, 32, 40, 48], 0, 1.5),
+        ] {
+            let (rings, at, sharp, pinned) =
+                cornered_stations(21, |_| section.clone(), straight_frame(0.1), &corners);
+            let st = Stations {
+                rings: &rings,
+                anchors: &at,
+                sharp_at: &sharp,
+                pinned: &pinned,
+                on_wall: None,
+            };
+            let layout = cross_field(&st, &field::Options::default()).unwrap();
+            assert_eq!(layout.curves.len(), curved, "{name}");
+            let o = CarryOptions {
+                first_height: Some(first),
+                ..CarryOptions::default()
+            };
+            let b = carry(&st, &layout, &o).unwrap();
+            check(&b.topology).unwrap();
+            // every wall face of the first section's blocks: the two edges
+            // that leave the wall at its ends have the spacing at the wall
+            let spaced = |on: usize, off: usize| {
+                b.topology.edges.iter().any(|e| match e.distribution {
+                    Distribution::Tanh { first: a, last: z } => {
+                        (e.vertices == [on, off] || e.vertices == [off, on])
+                            && a == first
+                            && z == first
+                    }
+                    Distribution::Geometric { spacing, at } => {
+                        spacing == first
+                            && match at {
+                                EdgeEnd::Start => e.vertices == [on, off],
+                                EdgeEnd::End => e.vertices == [off, on],
+                            }
+                    }
+                    Distribution::Uniform => false,
+                })
+            };
+            let w = layout.wall.len();
+            let mut wall_faces = 0;
+            for q in &layout.quads {
+                for i in 0..4 {
+                    let (before, a, z, after) =
+                        (q[(i + 3) % 4], q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
+                    if a < w && z == (a + 1) % w {
+                        wall_faces += 1;
+                        assert!(
+                            spaced(a, before) && spaced(z, after),
+                            "{name}: the wall face {a}-{z} of {q:?} has no wall spacing across it"
+                        );
+                    }
+                }
+            }
+            assert_eq!(wall_faces, w, "{name}");
+            // and the cells on the wall are that thin, from the wall face to
+            // the face across
+            let g = grid::build(&b.topology).unwrap();
+            assert!(min_jacobian(&g) > 0.0, "{name}");
+            let wall = b
+                .topology
+                .patches
+                .iter()
+                .position(|p| p.name == WALL)
+                .unwrap();
+            let centre = |ids: &[usize]| {
+                ids.iter().fold(Vec3::ZERO, |s, &i| s + g.points[i]) / ids.len() as f64
+            };
+            let (mut thinnest, mut tallest, mut cells) = (f64::INFINITY, 0.0f64, 0);
+            for (quad, patch, cell) in &g.boundary {
+                if *patch != wall {
+                    continue;
+                }
+                let across: Vec<usize> = g.hexes[*cell]
+                    .iter()
+                    .copied()
+                    .filter(|v| !quad.contains(v))
+                    .collect();
+                let tall = (centre(&across) - centre(quad)).length();
+                thinnest = thinnest.min(tall);
+                tallest = tallest.max(tall);
+                cells += 1;
+            }
+            assert!(cells > 100, "{name}: {cells} wall cells");
+            assert!(
+                thinnest > 0.9 * first && tallest < bound * first,
+                "{name}: the wall cells are {thinnest} to {tallest} tall, the wall spacing is {first}"
+            );
+        }
     }
 }

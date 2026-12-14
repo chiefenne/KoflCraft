@@ -25,10 +25,11 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use mesh_algorithms::block::grid::BlockGrid;
 use mesh_algorithms::block::propose::{
     self as carry, CarryOptions, FINISH, START, SectionLayout, Stations, SweptBlocks, WALL,
 };
-use mesh_algorithms::block::{attach, quality3d};
+use mesh_algorithms::block::{attach, cross_field, quality3d};
 use mesh_algorithms::fields::Role;
 use mesh_algorithms::fields::regions::{self, Kind};
 use mesh_algorithms::fields::sweep::{self, End, Skeleton, SweepOptions};
@@ -56,6 +57,14 @@ pub const PROPOSAL_REFERENCE: &str = "block.propose";
 /// Jacobian of a region's trial grid.
 pub const GATE_GOOD: f64 = 0.4;
 pub const GATE_MINIMUM: f64 = 0.2;
+/// How much better (smallest scaled Jacobian of the trial grid) a layout
+/// must be to be recommended over one that comes before it in a region's
+/// list: the layouts of the template catalogue come first and win a near
+/// tie.
+pub const LAYOUT_MARGIN: f64 = 0.05;
+/// The picture says how tall the tallest wall cell of a region is when it
+/// is more than this many times the wall spacing asked for.
+pub const WALL_SPACING_NOTE: f64 = 1.5;
 
 /// The surface of the topology that holds the wall facets.
 const WALL_SURFACE: &str = "wall";
@@ -134,6 +143,16 @@ fn bad(code: ErrorCode, m: impl std::fmt::Display) -> EngineError {
 
 fn r6(x: f64) -> f64 {
     (x * 1e6).round() / 1e6
+}
+
+/// A length with three significant digits, as an engineer writes it
+/// (0.00985, not 9.85e-3).
+pub fn digits3(x: f64) -> String {
+    if !(x.is_finite() && x != 0.0) {
+        return format!("{x}");
+    }
+    let scale = 10f64.powi(2 - x.abs().log10().floor() as i32);
+    format!("{}", (x * scale).round() / scale)
 }
 
 fn share(a: f64, b: f64) -> f64 {
@@ -425,7 +444,7 @@ pub fn verdict(folded_corners: usize, min_scaled_jacobian: f64) -> &'static str 
 
 /// The gate of one region on a trial grid: the numbers and the verdict
 /// (`good`, `flagged`, `next_route`).
-fn gate(c: &Carried, region_volume: f64) -> (Value, &'static str) {
+fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &'static str) {
     let failed = |step: &str, e: EngineError| {
         (
             json!({"verdict": "next_route", "failed": step, "reason": e.message}),
@@ -443,8 +462,7 @@ fn gate(c: &Carried, region_volume: f64) -> (Value, &'static str) {
     let (q, _) = quality3d::measure(&grid);
     let verdict = verdict(q.folded_corners, q.min_scaled_jacobian);
     let volume: f64 = grid.volumes().iter().sum();
-    (
-        json!({
+    let mut numbers = json!({
             "verdict": verdict,
             "trial_cells": checked["cells"],
             "folded_corners": q.folded_corners,
@@ -454,9 +472,50 @@ fn gate(c: &Carried, region_volume: f64) -> (Value, &'static str) {
             "relative_volume_difference": if region_volume > 0.0 { r6(volume / region_volume - 1.0) } else { 0.0 },
             "smoother_iterations": smoother["iterations"],
             "wall": block::surface_deviation(&c.file, &grid),
+    });
+    if let Some(asked) = first_height {
+        numbers["wall_spacing"] = wall_spacing(c, &grid, asked);
+    }
+    (numbers, verdict)
+}
+
+/// The wall spacing a trial grid reached: the heights of its cells on the
+/// wall, from the wall face to the face across. The spacing is set on the
+/// block edges; between them the first cell follows the thickness of the
+/// block, so the largest tells the engineer what a wall got.
+fn wall_spacing(c: &Carried, grid: &BlockGrid, asked: f64) -> Value {
+    let centre = |ids: &[usize]| {
+        ids.iter().fold(Vec3::ZERO, |s, &i| s + grid.points[i]) / ids.len().max(1) as f64
+    };
+    let mut heights: Vec<f64> = grid
+        .boundary
+        .iter()
+        .filter(|(_, patch, _)| {
+            c.file
+                .patches
+                .get(*patch)
+                .is_some_and(|p| !c.end_patches.contains(&p.name))
+        })
+        .filter_map(|(quad, _, cell)| {
+            let across: Vec<usize> = grid
+                .hexes
+                .get(*cell)?
+                .iter()
+                .copied()
+                .filter(|v| !quad.contains(v))
+                .collect();
+            Some((centre(&across) - centre(quad)).length())
+        })
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    match (heights.get(heights.len() / 2), heights.last()) {
+        (Some(&median), Some(&largest)) => json!({
+            "asked": asked,
+            "median": r6(median),
+            "largest": r6(largest),
         }),
-        verdict,
-    )
+        _ => json!({"asked": asked}),
+    }
 }
 
 /// Add the topology `part` to `whole`: its vertices after the others, its
@@ -618,6 +677,9 @@ pub fn propose(
             SweepOptions {
                 first_height: f64::NAN,
                 core_fraction: opts.core_fraction,
+                // a section the catalogue has no layout for gets the one
+                // of its cross field
+                any_corners: true,
                 ..SweepOptions::default()
             },
         ) {
@@ -646,7 +708,31 @@ pub fn propose(
             x
         };
         let stations = Stations::from(&sk).with_wall(&on_wall);
-        let layouts = carry::alternatives(&stations, opts.core_fraction);
+        // the layouts of the catalogue first (the hand templates are the
+        // bar), then the one of the section's cross field, unless that is
+        // the catalogue's one block again
+        let mut layouts = carry::alternatives(&stations, opts.core_fraction);
+        match carry::cross_field(&stations, &cross_field::Options::default()) {
+            Ok(l) => {
+                let one_block = l.inner.is_empty() && l.quads.len() == 1;
+                if !(one_block && layouts.iter().any(|c| c.inner.is_empty())) {
+                    layouts.push(l);
+                }
+            }
+            Err(e) if layouts.is_empty() => {
+                let corners = sk.rings[0].corners.len();
+                not_blocked(
+                    &mut entry,
+                    format!(
+                        "the section has {corners} sharp corner{}, for which the template catalogue has no layout, and its cross field gives none: {e}",
+                        if corners == 1 { "" } else { "s" }
+                    ),
+                );
+                region_json.push(entry);
+                continue;
+            }
+            Err(e) => entry["no_cross_field_layout"] = json!(e),
+        }
         let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();
         entry["alternatives"] = json!(names);
         // the layouts to try: the chosen one alone, else the recommended
@@ -686,16 +772,35 @@ pub fn propose(
             };
             let carried = region_file(i, &sk, swept, &patches, opts)?;
             let (numbers, verdict) = if opts.gate {
-                gate(&carried, sk.region_volume)
+                gate(&carried, sk.region_volume, opts.first_height)
             } else {
                 (json!({"verdict": "not_checked"}), "not_checked")
             };
             let mut t = numbers.clone();
             t["layout"] = json!(layout.name);
             tried.push(t);
-            if verdict != "next_route" {
+            if verdict == "next_route" {
+                continue;
+            }
+            if !opts.gate {
+                // nothing is measured: the first layout that can be carried
                 kept = Some((carried, numbers, verdict));
                 break;
+            }
+            // every layout is measured and the best one recommended; the
+            // layouts come in the order of the catalogue, and a later one
+            // must be better by a margin to take the place of an earlier
+            let quality = |n: &Value| {
+                n["min_scaled_jacobian"]
+                    .as_f64()
+                    .unwrap_or(f64::NEG_INFINITY)
+            };
+            let better = match &kept {
+                None => true,
+                Some((_, best, _)) => quality(&numbers) > quality(best) + LAYOUT_MARGIN,
+            };
+            if better {
+                kept = Some((carried, numbers, verdict));
             }
         }
         entry["tried"] = json!(tried);
@@ -739,7 +844,7 @@ pub fn propose(
         entry["layout"] = json!(s.layout.name);
         entry["section"] = json!({
             "diameter": r6(s.diameter),
-            "sharp_corners": if sk.sharp_at.iter().all(|&b| b) { 4 } else { 0 },
+            "sharp_corners": if sk.sharp_at.iter().all(|&b| b) { sk.anchors[0].len() } else { 0 },
             "transition": sk.sharp_at.iter().any(|&b| b) && !sk.sharp_at.iter().all(|&b| b),
         });
         entry["ends"] = json!([end(0), end(1)]);
@@ -1021,15 +1126,46 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
                 Some(q) => format!(", quality {q:.2} (good)"),
                 None => ", quality not checked".to_string(),
             };
-            let others: Vec<&str> = row["alternatives"]
+            // the other layouts, each with what its trial grid reached
+            // when it was measured
+            let reached = |name: &str| -> String {
+                let tried = row["tried"]
+                    .as_array()
+                    .and_then(|t| t.iter().find(|t| t["layout"].as_str() == Some(name)));
+                match tried {
+                    Some(t) if t["folded_corners"].as_u64().unwrap_or(0) > 0 => {
+                        format!("{name} (folds)")
+                    }
+                    Some(t) => match t["min_scaled_jacobian"].as_f64() {
+                        Some(q) => format!("{name} ({q:.2})"),
+                        None if t["verdict"] == "next_route" => format!("{name} (fails)"),
+                        None => name.to_string(),
+                    },
+                    None => name.to_string(),
+                }
+            };
+            let others: Vec<String> = row["alternatives"]
                 .as_array()
                 .map(|a| {
                     a.iter()
                         .filter_map(Value::as_str)
                         .filter(|n| Some(*n) != row["layout"].as_str())
+                        .map(reached)
                         .collect()
                 })
                 .unwrap_or_default();
+            // wall cells clearly taller than the spacing asked for
+            let spacing = &row["gate"]["wall_spacing"];
+            let tall = match (spacing["asked"].as_f64(), spacing["largest"].as_f64()) {
+                (Some(asked), Some(largest)) if largest > WALL_SPACING_NOTE * asked => {
+                    format!(
+                        ", wall cells up to {} tall ({} asked)",
+                        digits3(largest),
+                        digits3(asked)
+                    )
+                }
+                _ => String::new(),
+            };
             let blocks = row["blocks"]["count"].as_u64().unwrap_or(0);
             // a pipe that ends at a junction is blocked up to its cut
             let (all, filled) = (percent("volume_share"), percent("blocked_share"));
@@ -1040,7 +1176,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
                 format!("{} of the volume", share(all))
             };
             format!(
-                "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{}",
+                "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{tall}{}",
                 if blocks == 1 { "" } else { "s" },
                 row["layout"].as_str().unwrap_or("?"),
                 if others.is_empty() {

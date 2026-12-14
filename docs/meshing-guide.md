@@ -198,13 +198,21 @@ kofl mesh plan/blocks.json out --confirm        # after you looked at plan/block
 ```
 
 The proposal follows the regions of `regions.propose`: every pipe region
-gets a section layout (`ogrid` for round sections, `h_block` for sections
-with four sharp corners, the other one as named alternative) carried along
-the pipe and broken where a bend or a change of section starts and ends
-and every 30° of a bend; the wall is tied to the STL. Each region passes a
-quality gate on a trial grid (smallest scaled Jacobian 0.4 good, 0.2 to
-0.4 kept and flagged, below 0.2 the next layout). The picture shows the
-block edges on the part and says per region what it got and why.
+gets a section layout carried along the pipe and broken where a bend or a
+change of section starts and ends and every 30° of a bend; the wall is
+tied to the STL. The layouts are the two templates (`ogrid` for round
+sections, `h_block` for sections with four sharp corners) and
+`cross_field`, which is found from the section itself and also covers
+sections without a template (half round, quarter round, L-shape, slot).
+Every layout of a region is measured on a trial grid (smallest scaled
+Jacobian 0.4 good, 0.2 to 0.4 kept and flagged, below 0.2 not kept) and
+the best one is recommended, a template on a near tie. The picture shows
+the block edges on the part and says per region what it got, what the
+other layouts reached, and why. A wall spacing (`layers.first_height`) is
+set on the block edges; the proposal gives what each region reached
+(`gate.wall_spacing`) and the picture says when a wall cell came out more
+than 1.5 times as tall, which happens under the curved walls of a
+cross-field layout (half round, slot).
 
 | Step | Command or tool | What you get |
 |---|---|---|
@@ -221,20 +229,16 @@ Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, closed loops without openings,
 half models with a symmetry plane, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
-for such a part.
+for such a part. A pipe whose section changes its sharp corners along
+the way other than a square that rounds off is not blocked either.
 
-A pipe whose section has a number of sharp corners other than four or
-none (a half round, a quarter round, an L-shaped duct) is not blocked
-yet either. The layout for such sections is built and measured (it comes
-from a cross field on the section: O-grid on a disc, 4 blocks on a half
-disc, 3 on an L-shape; [benchmark and
-picture](../research/automatic-rough-blocking.md#step-1a-part-3-the-section-layout-from-a-cross-field-and-its-benchmark)),
-but `block.propose` does not use it so far, and there is nothing to call
-or set for it.
+How the cross-field layout is found, and how it compares with the
+templates and with a medial axis layout on ten sections: [benchmark and
+pictures](../research/automatic-rough-blocking.md#step-1a-part-3-the-section-layout-from-a-cross-field-and-its-benchmark).
 
-Next steps: that layout in the proposals as a named alternative, a closed
-coil, revolved shapes, a periodic passage (one sector blocked and copied,
-or written with a periodic pair) and a solid sector.
+Next steps: a closed coil, revolved shapes, a periodic passage (one
+sector blocked and copied, or written with a periodic pair) and a solid
+sector.
 
 ### Patch and BC tools ([reference](tools.md))
 

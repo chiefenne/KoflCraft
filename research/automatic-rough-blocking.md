@@ -482,6 +482,147 @@ takes sections with four sharp corners or none today, so it needs anchors
 for any corner count and inner vertices that follow a changing section),
 the wall ring, the reduction, sections with holes.
 
+### Step 1a, part 3, continued: the cross-field layout in the proposals
+
+`block.propose` now offers the layout of part 3 as `cross_field`, beside
+the two templates, for every pipe region whose sections keep their sharp
+corners.
+
+![Four proposals with the cross-field layout](../docs/figures/research/cross-field-proposals.png)
+
+**Stations with any number of sharp corners.** The sweep stations
+(`fields::sweep::skeleton`, option `any_corners`) no longer refuse a
+section with another number of sharp corners than four or none, as long
+as the number is the same at every station. Each station's loop has
+*anchors*: its four ring corners as before, or its sharp corners, numbered
+alike from station to station (the turn of the numbering that keeps them
+nearest to the station before). The sweep fill of `--mesher auto` still
+takes four corners or none; its section grid has no other form.
+
+**Carrying a layout.** A wall vertex is a loop parameter between two
+anchors, as before, now for any number of anchors. An inner vertex of a
+template stays what it was (a share of the way from the section's centre
+to a wall vertex). An inner vertex of a cross-field layout (a singular
+point, a crossing) has no wall vertex to hang on, so it is carried by its
+**mean value coordinates** in the loop: weights of 128 points of the loop
+(the same loop parameters at every station) that give the vertex as their
+weighted mean. ALG-16 for this choice:
+
+- *Graphics candidate:* mean value coordinates (Floater, Mean value
+  coordinates, CAGD 20, 2003; Hormann and Floater, Mean value coordinates
+  for arbitrary planar polygons, ACM TOG 25(4), 2006). Closed form, smooth
+  in the point and in the polygon, valid for a polygon that is not convex,
+  and the same weights give the same place in any affine image of the
+  section.
+- *Classical alternative:* the template rule above. It needs a vertex
+  under a wall vertex of a star-shaped section, which a singular point of
+  a half round or an L-shape is not. A third way, harmonic coordinates
+  (Joshi et al. 2007), needs a Laplace solve per station and was not
+  built.
+- *Benchmark:* on a half-round duct that turns 90° while its section
+  shrinks by 30 %, every singular point sits at the image of its place in
+  the first section within 1e-9 of the radius at every block station; the
+  L-shape (not convex) is carried and grids at 1.00. The templates keep
+  their rule, so no number of the ladder below moved.
+- *Outcome:* kept for the cross-field layout. The papers' full texts were
+  not opened; the formula is the tangent half-angle form with signed
+  angles, tested for giving the point back, weights that sum to one,
+  affine images and a polygon that is not convex.
+
+**Curved lines.** Beside a curved wall the lines of the field bend with
+it: the line between the two singular points of a half round bows by a
+twelfth of its length. Such a line becomes a curved block edge: seven points
+of it at equal arc length are kept by their mean value coordinates, like
+the inner vertices, and the edge is the spline through their images at
+each block station. A line that leaves its chord by less than a
+thousandth of it stays a straight edge (all lines of the L-shape). With
+the chords instead of the curves the blocks under a curved wall are
+thicker in their middle than the field made them, and the trial grids
+measure it: half-round duct 0.769 with chords and 0.847 with the curves,
+slot 0.725 and 0.804, the cross-field layout of a round pipe 0.753 and
+0.850. The largest non-orthogonality of these grids rises by 3° to 4.5°,
+to 9.5° to 11.4°.
+
+**Which layout is recommended** (maintainer card of 2026-12-14: "best
+measured quality", chosen over "template first" and "cross field first";
+BS-30). Every layout a
+region can have is carried and measured on the trial grid, and the one
+with the best smallest scaled Jacobian is recommended. The layouts come in
+the order of the catalogue, and a later one must be better by more than
+0.05 to take the place of an earlier one. The report lists every layout
+with its numbers (`tried`), and the picture names the others with what
+they reached. A layout chosen by name (`mesher.layouts`) is taken as
+chosen and nothing else is measured.
+
+The ladder, 16 cells around, smallest scaled Jacobian and largest
+non-orthogonality of the trial grid:
+
+| Duct | Template | Cross field | Recommended |
+|---|---|---|---|
+| straight round pipe | `ogrid` 0.808, 8.2° | 0.850, 9.5° | `ogrid` (inside the margin) |
+| round pipe with a 90° bend | `ogrid` 0.806, 8.3° | 0.843, 9.6° | `ogrid` (inside the margin) |
+| reducer | `ogrid` 0.808, 8.3° | 0.845, 9.5° | `ogrid` (inside the margin) |
+| square to round | `ogrid` 0.707, 24.2° | none: the field of the square end has no singular point, that of the round end four | `ogrid` |
+| square duct with a mitre bend | `h_block` 0.703 (`ogrid` 0.302) | the same one block | `h_block` |
+| T-junction, three square arms | `h_block` 1.000 | the same one block | `h_block` |
+| slot 3:1 | `ogrid` 0.499, 44.5° | 0.804, 10.0° | `cross_field` |
+| half-round duct | none | 4 blocks, 0.847, 11.4° | `cross_field` |
+| half-round duct with a 90° bend | none | 20 blocks, 0.846, 11.4° | `cross_field` |
+| quarter-round duct | none | 3 blocks, 0.855, 13.2° | `cross_field` |
+| L-shaped duct | none | 3 blocks, 1.000, 0° | `cross_field` |
+
+So no rung of the ladder got worse (BS-25): every hand-blocked duct keeps
+its layout and its numbers, and five ducts that had a poor layout or none
+are blocked. On a round pipe the cross field's O-grid, with its curved
+core edges, measures 0.04 above the template with a third fewer cells and
+1.3° more non-orthogonality. That is inside the margin, so the pipe keeps
+the blocking of its hand template, also at 24 and 32 cells around (the
+cross field ahead by 0.041, 0.037 and 0.031 on the straight pipe, by
+0.038, 0.035 and 0.029 on the bent one). The margin is what decides
+here; without it the pipes would change their blocking for a gain an
+engineer would not see.
+
+**Wall spacing.** With a wall spacing asked for (`first_height`), a block
+edge has it at every end that has a wall across it: the end on the wall
+of an edge that runs into the section, both ends of an edge from wall to
+wall (the two lines from the re-entrant corner of an L), and the end in a
+sharp corner of an edge along the wall (the corner's other wall is across
+it). The templates needed the first case only. The spacing is set on the
+block edges; between two of them the first cell follows the thickness of
+the block. The proposal therefore measures what the trial grid reached
+(`gate.wall_spacing`: asked, median, largest), and the picture says it
+when a wall cell is more than 1.5 times as tall as asked. For 0.005 on
+these ducts: L-shape 0.0056 median and 0.0064 largest, round pipe with
+the template 0.0061 and 0.0061, half round 0.0052 and 0.0098 (under the
+arc, where the block is 2.3 times as thick in its middle as at the
+singular points), slot 0.0089 and 0.0098 (the ring is 2.8 times as thick
+along the flat sides as at the singular points beside the round ends).
+The cross field puts its singular points close to a curved wall, so its
+rings vary more in thickness than those of the templates. This is a
+limit of this step, named below.
+
+**Read-back by FoehnCraft** (by hand, `foehn mesh FILE --json`; not in
+the tests) of the five new grids: half-round duct 475 cells, with the
+bend 779, quarter-round duct 432, L-shaped duct 192, slot 504. All cells
+are hexahedra, no inverted face, no warning, every cell closed to 1e-16;
+largest non-orthogonality as FoehnCraft measures it 12.0°, 12.0°, 13.6°,
+0° and 28.9°.
+
+Times: 2.3 to 5.2 s per proposal of these ducts (3.8 s for the straight
+pipe, where two layouts are now measured, as before).
+
+**Limits.** The sharp corners must stay the same along the pipe (a square
+that rounds off keeps the O-grid; any other change is not blocked, with
+the reason). The layout is made on the first section. Corners are matched
+from station to station by distance, which a section that twists by half
+a side between two stations would break. The wall spacing holds on the
+block edges and follows the thickness of the block between them (above):
+exact spacing along a curved wall needs either the spacing set on every
+grid line by the grid generator or a wall ring of constant thickness (the
+wall ring from a distance level set of part 3), a choice for the next
+step. The thin ring at small fillets and the missing reduction of part 3
+remain.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
