@@ -365,6 +365,14 @@ impl From<mesh_engine::EngineError> for Diagnostic {
     }
 }
 
+/// A refusal of the shared block crate, as the engine's refusal of the
+/// same code.
+impl From<mesh_engine::block::BlockError> for Diagnostic {
+    fn from(error: mesh_engine::block::BlockError) -> Self {
+        mesh_engine::EngineError::from(error).into()
+    }
+}
+
 impl std::fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}: {}", self.code, self.name, self.message)

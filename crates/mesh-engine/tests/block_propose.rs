@@ -174,7 +174,7 @@ fn pipe_is_proposed_as_the_pipe_template() {
         block::check(&back).is_err(),
         "the wall facets are not read yet"
     );
-    back.load_meshes(&files).unwrap();
+    block::load_meshes(&mut back, &files).unwrap();
     assert_eq!(&back, t);
     assert_eq!(back.meshes, t.meshes);
     block::check(&back).unwrap();

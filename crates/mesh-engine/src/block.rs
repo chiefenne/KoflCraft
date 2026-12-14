@@ -1,7 +1,12 @@
 //! The block-structured variant behind the engine (OBJ-21, BS-01..BS-14):
-//! the topology file `koflcraft.block-topology` (BS-02), the templates
-//! (BS-03), the check (BS-05) and the build of a validated hexahedral mesh
-//! into a new bundle (BS-13, BS-14).
+//! the grid of a block topology and the build of a validated hexahedral
+//! mesh into a new bundle (BS-13, BS-14), and the facets and faces of a
+//! topology's STL and STEP surfaces, read with the engine's readers.
+//!
+//! The topology file `koflcraft.block-topology` (BS-02), the templates
+//! (BS-03), the check (BS-05) and the edits live in the crate
+//! `mesh-blocking`, which MurmelCraft uses too (SW-21); what this module
+//! had of them is passed on under the same names.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -11,13 +16,9 @@ use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
 use mesh_algorithms::block::variational::{
     VariationalOptions, reference_faces, smooth_variational_with, wall_angles,
 };
-use mesh_algorithms::block::{
-    self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
-};
-use mesh_core::block::{
-    BlockSpec, BlockTopology, CadSelection, Curve, Distribution, EdgeEnd, EdgeSpec, Exact,
-    JunctionSpec, MeshSurface, PatchSpec, Surface, SurfaceSpec,
-};
+use mesh_algorithms::block::{self as algo, BlockGrid};
+use mesh_blocking::{issues_error, role_patches, wall_patches};
+use mesh_core::block::{Exact, Surface};
 use mesh_core::geometry::Vec3;
 use mesh_io::handoff::{PatchRole, patches_from_names};
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,13 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, ErrorCode, MeshDirectory};
 
-pub const TOPOLOGY_FORMAT: &str = "koflcraft.block-topology";
-pub const TOPOLOGY_FORMAT_VERSION: &str = "1.0";
+pub use mesh_blocking::{
+    BlockError, BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, ElementInput,
+    InterfaceFile, JunctionFile, PatchFile, ProposalState, Reference, RevolutionFile, SectionInput,
+    SurfaceFile, SurfaceShape, TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, TemplateConfig,
+    TopologyFile, cell_count, check, has_wall, surface_edges_json, template, template_with,
+};
+
 pub const ALGORITHM: &str = "block_tfi_v1";
 pub const ELLIPTIC_ALGORITHM: &str = "block_elliptic_v1";
 pub const VARIATIONAL_ALGORITHM: &str = "block_variational_v1";
@@ -94,1010 +100,150 @@ fn yes() -> bool {
 /// encloses may differ by this fraction at most (rounding only).
 pub const CONSERVATION_TOLERANCE: f64 = 1e-10;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CurveFile {
-    Line,
-    Arc {
-        through: [f64; 3],
-    },
-    /// Natural cubic spline through these points between the two vertices.
-    Spline {
-        through: Vec<[f64; 3]>,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "law", rename_all = "snake_case", deny_unknown_fields)]
-pub enum DistributionFile {
-    Uniform,
-    /// Exactly one of `first` (at the edge's first vertex) and `last`.
-    Geometric {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        first: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last: Option<f64>,
-    },
-    Tanh {
-        first: f64,
-        last: f64,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct EdgeFile {
-    pub vertices: [usize; 2],
-    #[serde(default = "line")]
-    pub curve: CurveFile,
-    #[serde(default = "uniform")]
-    pub distribution: DistributionFile,
-}
-
-fn line() -> CurveFile {
-    CurveFile::Line
-}
-fn uniform() -> DistributionFile {
-    DistributionFile::Uniform
-}
-fn fluid() -> String {
-    "fluid".into()
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BlockFile {
-    pub vertices: [usize; 8],
-    pub cells: [usize; 3],
-    #[serde(default = "fluid")]
-    pub domain: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct PatchFile {
-    pub name: String,
-    /// The role; from the name when absent (BC-04).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<PatchRole>,
-    pub faces: Vec<[usize; 4]>,
-}
-
-/// A surface in the file: analytic, the facets of STL patches, or the
-/// exact faces of a STEP model.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SurfaceShape {
-    /// The facets of an STL or surface file (B2, BS-07): those of the
-    /// named `patches` (STL solids, the surface file's patches, or the
-    /// patches of `patch_map`), or all. `file` and `patch_map` are read
-    /// relative to the topology file's folder.
-    Stl {
-        file: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        patch_map: Option<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        patches: Vec<String>,
-    },
-    /// The exact faces of a STEP file (B2, STP-07): those of the named
-    /// `bodies` (all bodies when empty) and of them the faces numbered
-    /// `faces` in the file's reading order (all when empty; `step.inspect`
-    /// lists them). `file` is read relative to the topology file's folder.
-    Step {
-        file: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        bodies: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        faces: Vec<usize>,
-    },
-    Cylinder {
-        point: [f64; 3],
-        axis: [f64; 3],
-        radius: f64,
-    },
-    Torus {
-        centre: [f64; 3],
-        axis: [f64; 3],
-        major: f64,
-        minor: f64,
-    },
-}
-
-impl SurfaceShape {
-    /// The files the surface reads (relative to the topology's folder).
-    pub fn files(&self) -> Vec<&String> {
-        match self {
-            Self::Stl {
-                file, patch_map, ..
-            } => std::iter::once(file).chain(patch_map).collect(),
-            Self::Step { file, .. } => vec![file],
-            _ => Vec::new(),
-        }
-    }
-
-    /// An STL or a STEP surface (one of the topology's `meshes`).
-    pub fn is_mesh(&self) -> bool {
-        matches!(self, Self::Stl { .. } | Self::Step { .. })
-    }
-}
-
-/// A surface and the boundary block faces projected onto it (BS-07).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SurfaceFile {
-    pub name: String,
-    pub shape: SurfaceShape,
-    pub faces: Vec<[usize; 4]>,
-    /// The engineer's keep-or-relax choices for the edges of an STL or
-    /// STEP surface (virtual topology); every other edge has its automatic
-    /// class, which `block.check` lists with its reason.
-    #[serde(default, skip_serializing_if = "EdgeChoices::is_empty")]
-    pub edges: EdgeChoices,
-}
-
-/// Edges of a surface the engineer keeps exact or lets the grid cross:
-/// STEP edge numbers, or STL crease numbers as `block.check` lists them.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct EdgeChoices {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub keep: Vec<usize>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub relax: Vec<usize>,
-}
-
-impl EdgeChoices {
-    pub fn is_empty(&self) -> bool {
-        self.keep.is_empty() && self.relax.is_empty()
-    }
-}
-
-/// Where a topology came from and what its shape's analytic volume is.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Reference {
-    pub template: String,
-    pub parameters: Value,
-    pub analytic_volume: f64,
-    /// What the layout optimisation of the template changed (MB1g).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout: Option<Value>,
-}
-
-/// The state of a proposed topology (BS-22, BS-30): `kofl mesh` grids it
-/// only once the engineer has confirmed it (`kofl mesh ... --confirm`,
-/// `block.confirm`). A topology without this state is an ordinary one.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ProposalState {
-    pub confirmed: bool,
-    /// Whether every region of the part is blocked; the report lists the
-    /// regions that are not.
-    pub complete: bool,
-    /// The picture and the report written with the proposal, beside it.
-    pub picture: String,
-    pub report: String,
-}
-
-/// The file `koflcraft.block-topology` (BS-02).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TopologyFile {
-    pub format: String,
-    pub format_version: String,
-    pub vertices: Vec<[f64; 3]>,
-    #[serde(default)]
-    pub edges: Vec<EdgeFile>,
-    pub blocks: Vec<BlockFile>,
-    pub patches: Vec<PatchFile>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub surfaces: Vec<SurfaceFile>,
-    /// T-junctions (BS-21): block edges that pass through vertices.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub junctions: Vec<JunctionFile>,
-    /// Non-conformal interfaces (BS-16): pairs of patches on one block face
-    /// whose grids need not match; KoflCraft joins them into polyhedra.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub interfaces: Vec<InterfaceFile>,
-    /// Blocks whose grid nodes keep their azimuth about an axis (a valve
-    /// and its seat): the variational grid holds each node on its meridian
-    /// plane; the report gives the azimuthal deviation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub revolutions: Vec<RevolutionFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference: Option<Reference>,
-    /// Set on a topology that `block.propose` wrote: whether the engineer
-    /// has confirmed it (BS-30).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proposal: Option<ProposalState>,
-    /// The facets read for the STL surfaces (name, vertices, triangles),
-    /// by [`TopologyFile::load_meshes`]; not part of the file.
-    #[serde(skip)]
-    pub meshes: Vec<(String, Vec<Vec3>, Vec<[usize; 3]>)>,
-    /// The exact faces read for the STEP surfaces (name, geometry), by
-    /// [`TopologyFile::load_meshes`]; their `meshes` entries hold sample
-    /// points. Not part of the file.
-    #[serde(skip)]
-    pub exact: Vec<(String, Exact)>,
-}
-
-/// Blocks of the file whose grid is rotationally symmetric about an axis
-/// (through `point` along `axis`): their nodes stay on meridian planes.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct RevolutionFile {
-    pub name: String,
-    pub point: [f64; 3],
-    pub axis: [f64; 3],
-    pub blocks: Vec<usize>,
-}
-
-/// A non-conformal interface in the file: `coarse` names the patch that is
-/// one whole block face, `fine` the patch of the faces on its other side.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct InterfaceFile {
-    pub coarse: String,
-    pub fine: String,
-}
-
-/// A T-junction in the file: the block edge `edge` passes through the
-/// vertices `through`, in order from `edge[0]`.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct JunctionFile {
-    pub edge: [usize; 2],
-    pub through: Vec<usize>,
-}
-
-/// A template and its parameters (BS-03).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "template", rename_all = "snake_case", deny_unknown_fields)]
-pub enum TemplateConfig {
-    /// A rectangular channel along +x, one block.
-    Channel {
-        length: f64,
-        width: f64,
-        height: f64,
-        /// Cells along x, y, z.
-        cells: [usize; 3],
-        /// First cell height at the four walls (two-sided tanh).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        wall_spacing: Option<f64>,
-    },
-    /// A circular pipe along +x: H-core and four O-grid blocks.
-    PipeOgrid {
-        radius: f64,
-        length: f64,
-        /// Radius of the core corners over the pipe radius (default 0.55).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        core_fraction: Option<f64>,
-        /// Cells along a core side (a quarter of the circumference).
-        core_cells: usize,
-        radial_cells: usize,
-        axial_cells: usize,
-        /// First cell height at the wall (geometric growth inward).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        wall_spacing: Option<f64>,
-    },
-    /// A circular pipe elbow: inlet leg along +x ending at the origin, a
-    /// bend about +z through (0, bend_radius, 0), outlet leg; the pipe
-    /// O-grid swept along it, walls projected onto cylinders and the torus.
-    Elbow {
-        radius: f64,
-        /// Radius of the bend's centreline.
-        bend_radius: f64,
-        /// Bend angle in degrees, at most 180.
-        angle: f64,
-        #[serde(default)]
-        inlet_length: f64,
-        #[serde(default)]
-        outlet_length: f64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        core_fraction: Option<f64>,
-        core_cells: usize,
-        radial_cells: usize,
-        /// Cells along the centreline in total, shared out by length.
-        axial_cells: usize,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        wall_spacing: Option<f64>,
-    },
-    /// An airfoil C-grid extruded along +z: leading edge at the origin,
-    /// chord along +x, a half circle of radius `farfield` about the
-    /// trailing edge and wake blocks behind it.
-    AirfoilCgrid {
-        /// NACA 4-digit designation, e.g. "0012" or "2412" (closed
-        /// trailing edge); exactly one of `naca` and `coordinates`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        naca: Option<String>,
-        /// A coordinate file (Selig or Lednicer); a blunt trailing edge is
-        /// closed by a linear thickness correction.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        coordinates: Option<String>,
-        #[serde(default = "one")]
-        chord: f64,
-        span: f64,
-        farfield: f64,
-        wake_length: f64,
-        /// Cells along each side of the airfoil.
-        surface_cells: usize,
-        normal_cells: usize,
-        wake_cells: usize,
-        #[serde(default = "one_cell")]
-        span_cells: usize,
-        /// First cell height at the airfoil and the wake cut.
-        wall_spacing: f64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        leading_edge_spacing: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        trailing_edge_spacing: Option<f64>,
-    },
-    /// A multi-element airfoil in a box, extruded along +z: an optional
-    /// slat, the main element (leading edge at the origin, chord along +x)
-    /// and an optional flap, one behind the other (H-topology, MB1g).
-    MultiElementAirfoil {
-        main: SectionInput,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        slat: Option<ElementInput>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        flap: Option<ElementInput>,
-        /// Chord of the main element.
-        #[serde(default = "one")]
-        chord: f64,
-        span: f64,
-        /// Distance of the box sides from the main leading edge, in chords.
-        farfield: f64,
-        /// Box length behind the last trailing edge, in chords.
-        wake_length: f64,
-        /// Cells along each side of the main element; slat and flap get
-        /// this times the square root of their chord ratio.
-        surface_cells: usize,
-        normal_cells: usize,
-        wake_cells: usize,
-        #[serde(default = "one_cell")]
-        span_cells: usize,
-        /// Cells along each nose and blunt trailing edge (default 8).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        thickness_cells: Option<usize>,
-        /// Cells along each gap (default a quarter of the surface cells).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        gap_cells: Option<usize>,
-        /// Cells in front of the first element (default `normal_cells`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        upstream_cells: Option<usize>,
-        /// First cell height at the walls.
-        wall_spacing: f64,
-        /// Blunt trailing-edge thickness over each element's chord
-        /// (default 0.005).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        trailing_edge_thickness: Option<f64>,
-    },
-    /// A triangle extruded along +z as three hexahedra around its centroid
-    /// (tri-center, MB1h); sides `walls`, ends `symmetry_low` and
-    /// `symmetry_high`.
-    Triangle {
-        /// Corners in the x-y plane (default an equilateral triangle with
-        /// unit sides).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        corners: Option<[[f64; 2]; 3]>,
-        /// Cells per corner: the side from corner i to corner j gets
-        /// `cells[i] + cells[j]`.
-        cells: [usize; 3],
-        span: f64,
-        #[serde(default = "one_cell")]
-        span_cells: usize,
-    },
-    /// A tetrahedron as four hexahedra around its centroid (MB1h); all
-    /// faces `walls`.
-    Tetrahedron {
-        /// Corners (default a regular tetrahedron with unit edges).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        corners: Option<[[f64; 3]; 4]>,
-        /// Cells per corner: the edge from corner i to corner j gets
-        /// `cells[i] + cells[j]`.
-        cells: [usize; 4],
-    },
-}
-
-/// An airfoil section: exactly one of a NACA 4-digit designation and a
-/// coordinate file (Selig or Lednicer).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SectionInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub naca: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinates: Option<String>,
-}
-
-/// A slat or flap: its section and where it sits (fractions of the main
-/// chord; a positive overlap reaches under or over the main element).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ElementInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub naca: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinates: Option<String>,
-    /// Chord over the main chord.
-    pub chord: f64,
-    /// Degrees: slat nose down, flap trailing edge down.
-    pub deflection: f64,
-    pub gap: f64,
-    pub overlap: f64,
-}
-
-impl TemplateConfig {
-    /// The coordinate files the template reads.
-    pub fn coordinate_files(&self) -> Vec<&str> {
-        match self {
-            Self::AirfoilCgrid {
-                coordinates: Some(path),
-                ..
-            } => vec![path.as_str()],
-            Self::MultiElementAirfoil {
-                main, slat, flap, ..
-            } => main
-                .coordinates
-                .iter()
-                .chain(slat.iter().flat_map(|e| e.coordinates.iter()))
-                .chain(flap.iter().flat_map(|e| e.coordinates.iter()))
-                .map(String::as_str)
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-}
-
-/// The section of a NACA designation or of a coordinate file's text.
-fn section(
-    naca: &Option<String>,
-    coordinates: &Option<String>,
-    texts: &BTreeMap<String, String>,
-) -> Result<templates::Section, String> {
-    match (naca, coordinates) {
-        (Some(n), None) => templates::Naca4::parse(n).map(|s| s.section()),
-        (None, Some(path)) => match texts.get(path) {
-            Some(text) => {
-                templates::Section::from_coordinates(text).map_err(|e| format!("{path}: {e}"))
-            }
-            None => Err(format!("the coordinate file {path} was not read")),
-        },
-        _ => Err("an airfoil needs exactly one of naca and coordinates".into()),
-    }
-}
-
-fn one() -> f64 {
-    1.0
-}
-fn one_cell() -> usize {
-    1
-}
-
 fn invalid(message: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidBlockTopology, message)
-}
-
-fn issues_error(issues: Vec<Issue>) -> EngineError {
-    let text: Vec<String> = issues
-        .iter()
-        .map(|i| format!("[{}] {}", i.kind, i.message))
-        .collect();
-    invalid(text.join("; "))
-}
-
-fn v3(p: [f64; 3]) -> Vec3 {
-    Vec3::new(p[0], p[1], p[2])
 }
 
 fn a3(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
-impl TopologyFile {
-    /// The revolutions name existing blocks, each once, about an axis of
-    /// non-zero length, under names of their own.
-    fn check_revolutions(&self) -> Result<(), EngineError> {
-        let mut names = std::collections::HashSet::new();
-        for r in &self.revolutions {
-            if r.name.is_empty() || !names.insert(r.name.as_str()) {
+/// Read the facets of every STL surface and the faces of every STEP
+/// surface from `files` (the bytes of each file by the path the
+/// topology names it with). Without this the build refuses those
+/// surfaces as not read.
+pub fn load_meshes(
+    topology: &mut TopologyFile,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), EngineError> {
+    let read = |name: &str| {
+        files
+            .get(name)
+            .cloned()
+            .ok_or_else(|| invalid(format!("{name} was not read")))
+    };
+    let mut loaded = Vec::new();
+    let mut exact = Vec::new();
+    let mut breps: HashMap<String, mesh_geometry::step::StepBrep> = HashMap::new();
+    for s in &topology.surfaces {
+        if let SurfaceShape::Step {
+            file,
+            bodies,
+            faces,
+        } = &s.shape
+        {
+            if !breps.contains_key(file) {
+                let brep = mesh_geometry::step::read_step(&read(file)?)
+                    .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
+                breps.insert(file.clone(), brep);
+            }
+            let brep = &breps[file];
+            let chosen = step_faces(brep, bodies, faces)
+                .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
+            let set = mesh_geometry::trimmed::FaceSet::new(brep, &chosen);
+            if let Some((f, why)) = set.warnings.first() {
                 return Err(invalid(format!(
-                    "revolution {:?}: every revolution needs a name of its own",
-                    r.name
+                    "surface {}: {file}: face {f} cannot be trimmed: {why}",
+                    s.name
                 )));
             }
-            if !r.point.iter().chain(&r.axis).all(|x| x.is_finite()) || v3(r.axis).length() <= 0.0 {
-                return Err(invalid(format!(
-                    "revolution {:?}: the point and the axis must be finite, the axis not zero",
-                    r.name
-                )));
-            }
-            let mut seen = std::collections::HashSet::new();
-            for &b in &r.blocks {
-                if b >= self.blocks.len() || !seen.insert(b) {
-                    return Err(invalid(format!(
-                        "revolution {:?}: block {b} is not a block of the topology or is named twice",
-                        r.name
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The grid nodes of every revolution's blocks, as the smoother's
-    /// meridian holds.
-    pub fn revolutions(&self, grid: &BlockGrid) -> Vec<algo::attach::Revolution> {
-        self.revolutions
-            .iter()
-            .map(|r| algo::attach::Revolution {
-                point: v3(r.point),
-                axis: v3(r.axis),
-                nodes: revolution_nodes(grid, &r.blocks),
-            })
-            .collect()
-    }
-
-    /// The in-memory topology; format, version and edge laws are checked.
-    pub fn topology(&self) -> Result<BlockTopology, EngineError> {
-        if self.format != TOPOLOGY_FORMAT {
-            return Err(invalid(format!("the file is not a {TOPOLOGY_FORMAT}")));
-        }
-        if self.format_version != TOPOLOGY_FORMAT_VERSION {
-            return Err(EngineError::new(
-                ErrorCode::UnsupportedSchema,
-                format!(
-                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION})",
-                    self.format_version
-                ),
+            let samples = set
+                .sample_points()
+                .into_iter()
+                .map(mesh_geometry::step_exact::to_core)
+                .collect();
+            loaded.push((s.name.clone(), samples, Vec::new()));
+            exact.push((
+                s.name.clone(),
+                Exact(std::sync::Arc::new(
+                    mesh_geometry::step_exact::StepExact::new(set),
+                )),
             ));
+            continue;
         }
-        self.check_revolutions()?;
-        let edges = self
-            .edges
-            .iter()
-            .map(|e| {
-                let distribution = match e.distribution {
-                    DistributionFile::Uniform => Distribution::Uniform,
-                    DistributionFile::Geometric {
-                        first: Some(s),
-                        last: None,
-                    } => Distribution::Geometric {
-                        spacing: s,
-                        at: EdgeEnd::Start,
-                    },
-                    DistributionFile::Geometric {
-                        first: None,
-                        last: Some(s),
-                    } => Distribution::Geometric {
-                        spacing: s,
-                        at: EdgeEnd::End,
-                    },
-                    DistributionFile::Geometric { .. } => {
-                        return Err(invalid(format!(
-                            "edge {:?}: a geometric law needs exactly one of first and last",
-                            e.vertices
-                        )));
-                    }
-                    DistributionFile::Tanh { first, last } => Distribution::Tanh { first, last },
-                };
-                Ok(EdgeSpec {
-                    vertices: e.vertices,
-                    curve: match &e.curve {
-                        CurveFile::Line => Curve::Line,
-                        CurveFile::Arc { through } => Curve::Arc {
-                            through: v3(*through),
-                        },
-                        CurveFile::Spline { through } => Curve::Spline {
-                            through: through.iter().copied().map(v3).collect(),
-                        },
-                    },
-                    distribution,
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(BlockTopology {
-            vertices: self.vertices.iter().copied().map(v3).collect(),
-            edges,
-            blocks: self
-                .blocks
-                .iter()
-                .map(|b| BlockSpec {
-                    vertices: b.vertices,
-                    cells: b.cells,
-                    domain: b.domain.clone(),
-                })
-                .collect(),
-            patches: self
-                .patches
-                .iter()
-                .map(|p| PatchSpec {
-                    name: p.name.clone(),
-                    faces: p.faces.clone(),
-                })
-                .collect(),
-            surfaces: self
-                .surfaces
-                .iter()
-                .map(|s| SurfaceSpec {
-                    name: s.name.clone(),
-                    surface: match s.shape {
-                        SurfaceShape::Stl { .. } | SurfaceShape::Step { .. } => Surface::Mesh {
-                            index: self.mesh_index(&s.name),
-                        },
-                        SurfaceShape::Cylinder {
-                            point,
-                            axis,
-                            radius,
-                        } => Surface::Cylinder {
-                            point: v3(point),
-                            axis: v3(axis),
-                            radius,
-                        },
-                        SurfaceShape::Torus {
-                            centre,
-                            axis,
-                            major,
-                            minor,
-                        } => Surface::Torus {
-                            centre: v3(centre),
-                            axis: v3(axis),
-                            major,
-                            minor,
-                        },
-                    },
-                    faces: s.faces.clone(),
-                })
-                .collect(),
-            junctions: self
-                .junctions
-                .iter()
-                .map(|j| JunctionSpec {
-                    edge: j.edge,
-                    through: j.through.clone(),
-                })
-                .collect(),
-            meshes: self
-                .surfaces
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    SurfaceShape::Stl {
-                        file,
-                        patch_map,
-                        patches,
-                    } => {
-                        let read = self.meshes.iter().find(|m| m.0 == s.name);
-                        Some(MeshSurface {
-                            file: file.clone(),
-                            patch_map: patch_map.clone(),
-                            patches: patches.clone(),
-                            vertices: read.map(|m| m.1.clone()).unwrap_or_default(),
-                            triangles: read.map(|m| m.2.clone()).unwrap_or_default(),
-                            cad: None,
-                            exact: None,
-                            keep: s.edges.keep.clone(),
-                            relax: s.edges.relax.clone(),
-                        })
-                    }
-                    SurfaceShape::Step {
-                        file,
-                        bodies,
-                        faces,
-                    } => {
-                        let read = self.meshes.iter().find(|m| m.0 == s.name);
-                        Some(MeshSurface {
-                            file: file.clone(),
-                            vertices: read.map(|m| m.1.clone()).unwrap_or_default(),
-                            cad: Some(CadSelection {
-                                bodies: bodies.clone(),
-                                faces: faces.clone(),
-                            }),
-                            exact: self
-                                .exact
-                                .iter()
-                                .find(|m| m.0 == s.name)
-                                .map(|m| m.1.clone()),
-                            keep: s.edges.keep.clone(),
-                            relax: s.edges.relax.clone(),
-                            ..MeshSurface::default()
-                        })
-                    }
-                    _ => None,
-                })
-                .collect(),
-        })
-    }
-
-    /// The index of STL or STEP surface `name` among the file's STL and
-    /// STEP surfaces.
-    fn mesh_index(&self, name: &str) -> usize {
-        self.surfaces
-            .iter()
-            .filter(|s| s.shape.is_mesh())
-            .position(|s| s.name == name)
-            .unwrap_or(usize::MAX)
-    }
-
-    /// Read the facets of every STL surface and the faces of every STEP
-    /// surface from `files` (the bytes of each file by the path the
-    /// topology names it with). Without this the build refuses those
-    /// surfaces as not read.
-    pub fn load_meshes(&mut self, files: &BTreeMap<String, Vec<u8>>) -> Result<(), EngineError> {
-        let read = |name: &str| {
-            files
-                .get(name)
-                .cloned()
-                .ok_or_else(|| invalid(format!("{name} was not read")))
+        let SurfaceShape::Stl {
+            file,
+            patch_map,
+            patches,
+        } = &s.shape
+        else {
+            continue;
         };
-        let mut loaded = Vec::new();
-        let mut exact = Vec::new();
-        let mut breps: HashMap<String, mesh_geometry::step::StepBrep> = HashMap::new();
-        for s in &self.surfaces {
-            if let SurfaceShape::Step {
-                file,
-                bodies,
-                faces,
-            } = &s.shape
-            {
-                if !breps.contains_key(file) {
-                    let brep = mesh_geometry::step::read_step(&read(file)?)
+        let bytes = read(file)?;
+        // every facet's corners and patch name; only a patch map needs
+        // the closed shell (its facet order is the shell's)
+        let (points, facets, names): (Vec<Vec3>, Vec<[usize; 3]>, Vec<String>) = match patch_map {
+            Some(map) => {
+                let map: crate::patches::PatchMap = serde_json::from_slice(&read(map)?)
+                    .map_err(|e| invalid(format!("surface {}: patch map: {e}", s.name)))?;
+                let ps = crate::patches::PatchSurface::import(&bytes, None)?;
+                let names = ps.facet_names(&map)?;
+                let facets = ps.surface.facets().iter().map(|f| f.triangle.vertices);
+                (ps.surface.vertices().to_vec(), facets.collect(), names)
+            }
+            None if crate::surface::is_surface_file(&bytes) => {
+                let f = crate::surface::read_surface_file(&bytes)?;
+                (
+                    f.points
+                        .iter()
+                        .map(|&[x, y, z]| Vec3::new(x, y, z))
+                        .collect(),
+                    f.triangles.clone(),
+                    f.facet_patch
+                        .iter()
+                        .map(|&p| f.patches[p].name.clone())
+                        .collect(),
+                )
+            }
+            None => {
+                let (points, triangles, patch_names) =
+                    mesh_geometry::import_stl_facets(&bytes, mesh_geometry::StlOptions::default())
                         .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
-                    breps.insert(file.clone(), brep);
-                }
-                let brep = &breps[file];
-                let chosen = step_faces(brep, bodies, faces)
-                    .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
-                let set = mesh_geometry::trimmed::FaceSet::new(brep, &chosen);
-                if let Some((f, why)) = set.warnings.first() {
-                    return Err(invalid(format!(
-                        "surface {}: {file}: face {f} cannot be trimmed: {why}",
-                        s.name
-                    )));
-                }
-                let samples = set
-                    .sample_points()
-                    .into_iter()
-                    .map(mesh_geometry::step_exact::to_core)
-                    .collect();
-                loaded.push((s.name.clone(), samples, Vec::new()));
-                exact.push((
-                    s.name.clone(),
-                    Exact(std::sync::Arc::new(
-                        mesh_geometry::step_exact::StepExact::new(set),
-                    )),
-                ));
+                (
+                    points,
+                    triangles.iter().map(|t| t.vertices).collect(),
+                    triangles
+                        .iter()
+                        .map(|t| patch_names[t.patch.0].clone())
+                        .collect(),
+                )
+            }
+        };
+        for p in patches {
+            if !names.contains(p) {
+                let mut known: Vec<&String> = names.iter().collect();
+                known.sort_unstable();
+                known.dedup();
+                return Err(invalid(format!(
+                    "surface {}: {file} has no patch {p} (it has {})",
+                    s.name,
+                    known
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        let mut index = HashMap::new();
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for (f, name) in facets.iter().zip(&names) {
+            if !patches.is_empty() && !patches.contains(name) {
                 continue;
             }
-            let SurfaceShape::Stl {
-                file,
-                patch_map,
-                patches,
-            } = &s.shape
-            else {
-                continue;
-            };
-            let bytes = read(file)?;
-            // every facet's corners and patch name; only a patch map needs
-            // the closed shell (its facet order is the shell's)
-            let (points, facets, names): (Vec<Vec3>, Vec<[usize; 3]>, Vec<String>) = match patch_map
-            {
-                Some(map) => {
-                    let map: crate::patches::PatchMap = serde_json::from_slice(&read(map)?)
-                        .map_err(|e| invalid(format!("surface {}: patch map: {e}", s.name)))?;
-                    let ps = crate::patches::PatchSurface::import(&bytes, None)?;
-                    let names = ps.facet_names(&map)?;
-                    let facets = ps.surface.facets().iter().map(|f| f.triangle.vertices);
-                    (ps.surface.vertices().to_vec(), facets.collect(), names)
-                }
-                None if crate::surface::is_surface_file(&bytes) => {
-                    let f = crate::surface::read_surface_file(&bytes)?;
-                    (
-                        f.points
-                            .iter()
-                            .map(|&[x, y, z]| Vec3::new(x, y, z))
-                            .collect(),
-                        f.triangles.clone(),
-                        f.facet_patch
-                            .iter()
-                            .map(|&p| f.patches[p].name.clone())
-                            .collect(),
-                    )
-                }
-                None => {
-                    let (points, triangles, patch_names) = mesh_geometry::import_stl_facets(
-                        &bytes,
-                        mesh_geometry::StlOptions::default(),
-                    )
-                    .map_err(|e| invalid(format!("surface {}: {file}: {e}", s.name)))?;
-                    (
-                        points,
-                        triangles.iter().map(|t| t.vertices).collect(),
-                        triangles
-                            .iter()
-                            .map(|t| patch_names[t.patch.0].clone())
-                            .collect(),
-                    )
-                }
-            };
-            for p in patches {
-                if !names.contains(p) {
-                    let mut known: Vec<&String> = names.iter().collect();
-                    known.sort_unstable();
-                    known.dedup();
-                    return Err(invalid(format!(
-                        "surface {}: {file} has no patch {p} (it has {})",
-                        s.name,
-                        known
-                            .iter()
-                            .map(|n| n.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )));
-                }
-            }
-            let mut index = HashMap::new();
-            let mut vertices = Vec::new();
-            let mut triangles = Vec::new();
-            for (f, name) in facets.iter().zip(&names) {
-                if !patches.is_empty() && !patches.contains(name) {
-                    continue;
-                }
-                triangles.push(f.map(|v| {
-                    *index.entry(v).or_insert_with(|| {
-                        vertices.push(points[v]);
-                        vertices.len() - 1
-                    })
-                }));
-            }
-            loaded.push((s.name.clone(), vertices, triangles));
+            triangles.push(f.map(|v| {
+                *index.entry(v).or_insert_with(|| {
+                    vertices.push(points[v]);
+                    vertices.len() - 1
+                })
+            }));
         }
-        self.meshes = loaded;
-        self.exact = exact;
-        Ok(())
+        loaded.push((s.name.clone(), vertices, triangles));
     }
-
-    pub(crate) fn from_topology(t: &BlockTopology, reference: Option<Reference>) -> Self {
-        Self {
-            revolutions: Vec::new(),
-            proposal: None,
-            format: TOPOLOGY_FORMAT.into(),
-            format_version: TOPOLOGY_FORMAT_VERSION.into(),
-            vertices: t.vertices.iter().copied().map(a3).collect(),
-            edges: t
-                .edges
-                .iter()
-                .map(|e| EdgeFile {
-                    vertices: e.vertices,
-                    curve: match &e.curve {
-                        Curve::Line => CurveFile::Line,
-                        Curve::Arc { through } => CurveFile::Arc {
-                            through: a3(*through),
-                        },
-                        Curve::Spline { through } => CurveFile::Spline {
-                            through: through.iter().copied().map(a3).collect(),
-                        },
-                    },
-                    distribution: match e.distribution {
-                        Distribution::Uniform => DistributionFile::Uniform,
-                        Distribution::Geometric { spacing, at } => DistributionFile::Geometric {
-                            first: (at == EdgeEnd::Start).then_some(spacing),
-                            last: (at == EdgeEnd::End).then_some(spacing),
-                        },
-                        Distribution::Tanh { first, last } => {
-                            DistributionFile::Tanh { first, last }
-                        }
-                    },
-                })
-                .collect(),
-            blocks: t
-                .blocks
-                .iter()
-                .map(|b| BlockFile {
-                    vertices: b.vertices,
-                    cells: b.cells,
-                    domain: b.domain.clone(),
-                })
-                .collect(),
-            patches: t
-                .patches
-                .iter()
-                .map(|p| PatchFile {
-                    name: p.name.clone(),
-                    role: Some(PatchRole::from_name(&p.name)),
-                    faces: p.faces.clone(),
-                })
-                .collect(),
-            surfaces: t
-                .surfaces
-                .iter()
-                .map(|s| SurfaceFile {
-                    name: s.name.clone(),
-                    shape: match s.surface {
-                        Surface::Cylinder {
-                            point,
-                            axis,
-                            radius,
-                        } => SurfaceShape::Cylinder {
-                            point: a3(point),
-                            axis: a3(axis),
-                            radius,
-                        },
-                        Surface::Torus {
-                            centre,
-                            axis,
-                            major,
-                            minor,
-                        } => SurfaceShape::Torus {
-                            centre: a3(centre),
-                            axis: a3(axis),
-                            major,
-                            minor,
-                        },
-                        Surface::Mesh { index } => {
-                            let m = t.meshes.get(index).cloned().unwrap_or_default();
-                            match m.cad {
-                                Some(sel) => SurfaceShape::Step {
-                                    file: m.file,
-                                    bodies: sel.bodies,
-                                    faces: sel.faces,
-                                },
-                                None => SurfaceShape::Stl {
-                                    file: m.file,
-                                    patch_map: m.patch_map,
-                                    patches: m.patches,
-                                },
-                            }
-                        }
-                    },
-                    faces: s.faces.clone(),
-                    edges: match s.surface {
-                        Surface::Mesh { index } => t
-                            .meshes
-                            .get(index)
-                            .map(|m| EdgeChoices {
-                                keep: m.keep.clone(),
-                                relax: m.relax.clone(),
-                            })
-                            .unwrap_or_default(),
-                        _ => EdgeChoices::default(),
-                    },
-                })
-                .collect(),
-            junctions: t
-                .junctions
-                .iter()
-                .map(|j| JunctionFile {
-                    edge: j.edge,
-                    through: j.through.clone(),
-                })
-                .collect(),
-            interfaces: Vec::new(),
-            reference,
-            meshes: t
-                .surfaces
-                .iter()
-                .filter_map(|s| match s.surface {
-                    Surface::Mesh { index } => t
-                        .meshes
-                        .get(index)
-                        .map(|m| (s.name.clone(), m.vertices.clone(), m.triangles.clone())),
-                    _ => None,
-                })
-                .collect(),
-            exact: t
-                .surfaces
-                .iter()
-                .filter_map(|s| match s.surface {
-                    Surface::Mesh { index } => t
-                        .meshes
-                        .get(index)
-                        .and_then(|m| m.exact.clone())
-                        .map(|e| (s.name.clone(), e)),
-                    _ => None,
-                })
-                .collect(),
-        }
-    }
+    topology.meshes = loaded;
+    topology.exact = exact;
+    Ok(())
 }
 
 /// What a STEP file holds for block surfaces (`step.inspect`): its unit
@@ -1221,321 +367,6 @@ pub fn step_faces(
     Ok(chosen)
 }
 
-/// Write the topology of a template (`block.template`).
-pub fn template(config: &TemplateConfig) -> Result<TopologyFile, EngineError> {
-    template_with(config, &BTreeMap::new())
-}
-
-/// As [`template`], with the texts of the airfoil coordinate files that the
-/// config names ([`TemplateConfig::coordinate_files`]), by path.
-pub fn template_with(
-    config: &TemplateConfig,
-    texts: &BTreeMap<String, String>,
-) -> Result<TopologyFile, EngineError> {
-    let (t, name) = match *config {
-        TemplateConfig::MultiElementAirfoil {
-            ref main,
-            ref slat,
-            ref flap,
-            chord,
-            span,
-            farfield,
-            wake_length,
-            surface_cells,
-            normal_cells,
-            wake_cells,
-            span_cells,
-            thickness_cells,
-            gap_cells,
-            upstream_cells,
-            wall_spacing,
-            trailing_edge_thickness,
-        } => {
-            let placement = |e: &ElementInput| -> Result<multi_element::Placement, String> {
-                Ok(multi_element::Placement {
-                    section: section(&e.naca, &e.coordinates, texts)?,
-                    chord: e.chord,
-                    deflection: e.deflection,
-                    gap: e.gap,
-                    overlap: e.overlap,
-                })
-            };
-            (
-                (|| {
-                    let main = section(&main.naca, &main.coordinates, texts)?;
-                    let slat = slat.as_ref().map(placement).transpose()?;
-                    let flap = flap.as_ref().map(placement).transpose()?;
-                    multi_element::multi_element_airfoil(
-                        &main,
-                        slat.as_ref(),
-                        flap.as_ref(),
-                        &multi_element::MultiElement {
-                            chord,
-                            span,
-                            farfield,
-                            wake: wake_length,
-                            surface_cells,
-                            normal_cells,
-                            wake_cells,
-                            span_cells,
-                            thickness_cells: thickness_cells.unwrap_or(8),
-                            gap_cells: gap_cells.unwrap_or((surface_cells / 4).max(4)),
-                            upstream_cells: upstream_cells.unwrap_or(normal_cells),
-                            wall_spacing,
-                            trailing_edge_thickness: trailing_edge_thickness
-                                .unwrap_or(multi_element::TRAILING_EDGE_THICKNESS),
-                        },
-                    )
-                })(),
-                "multi_element_airfoil",
-            )
-        }
-        TemplateConfig::AirfoilCgrid {
-            ref naca,
-            ref coordinates,
-            chord,
-            span,
-            farfield,
-            wake_length,
-            surface_cells,
-            normal_cells,
-            wake_cells,
-            span_cells,
-            wall_spacing,
-            leading_edge_spacing,
-            trailing_edge_spacing,
-        } => (
-            section(naca, coordinates, texts).and_then(|section| {
-                templates::airfoil_cgrid(
-                    &section,
-                    &templates::AirfoilCgrid {
-                        chord,
-                        span,
-                        farfield,
-                        wake: wake_length,
-                        cells: [surface_cells, normal_cells, wake_cells, span_cells],
-                        wall_spacing,
-                        le_spacing: leading_edge_spacing,
-                        te_spacing: trailing_edge_spacing,
-                    },
-                )
-            }),
-            "airfoil_cgrid",
-        ),
-        TemplateConfig::Triangle {
-            corners,
-            cells,
-            span,
-            span_cells,
-        } => (
-            tri_center::triangle(
-                corners.unwrap_or([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75f64.sqrt()]]),
-                cells,
-                span,
-                span_cells,
-            ),
-            "triangle",
-        ),
-        TemplateConfig::Tetrahedron { corners, cells } => (
-            tri_center::tetrahedron(
-                corners.unwrap_or_else(tri_center::regular_tetrahedron),
-                cells,
-            ),
-            "tetrahedron",
-        ),
-        TemplateConfig::Channel {
-            length,
-            width,
-            height,
-            cells,
-            wall_spacing,
-        } => (
-            templates::channel([length, width, height], cells, wall_spacing),
-            "channel",
-        ),
-        TemplateConfig::PipeOgrid {
-            radius,
-            length,
-            core_fraction,
-            core_cells,
-            radial_cells,
-            axial_cells,
-            wall_spacing,
-        } => (
-            templates::pipe_ogrid(
-                radius,
-                length,
-                core_fraction.unwrap_or(0.55),
-                [core_cells, radial_cells, axial_cells],
-                wall_spacing,
-            ),
-            "pipe_ogrid",
-        ),
-        TemplateConfig::Elbow {
-            radius,
-            bend_radius,
-            angle,
-            inlet_length,
-            outlet_length,
-            core_fraction,
-            core_cells,
-            radial_cells,
-            axial_cells,
-            wall_spacing,
-        } => (
-            templates::elbow(
-                radius,
-                bend_radius,
-                angle,
-                inlet_length,
-                outlet_length,
-                core_fraction.unwrap_or(0.55),
-                [core_cells, radial_cells, axial_cells],
-                wall_spacing,
-            ),
-            "elbow",
-        ),
-    };
-    let t = t.map_err(invalid)?;
-    let parameters = serde_json::to_value(config)
-        .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
-    let mut file = TopologyFile::from_topology(
-        &t.topology,
-        Some(Reference {
-            template: name.into(),
-            parameters,
-            analytic_volume: t.analytic_volume,
-            layout: t.layout.as_ref().map(layout_report),
-        }),
-    );
-    if let Some(unoptimised) = &t.unoptimised {
-        // split triangle blocks where that measurably helps (MB1h)
-        let raw = TopologyFile::from_topology(unoptimised, file.reference.clone());
-        let injection = crate::block_triangle::inject_triangle_splits(
-            &raw,
-            Some(&file),
-            crate::block_triangle::MAX_SPLITS,
-        )?;
-        file = injection.file.clone();
-        if let Some(layout) = file.reference.as_mut().and_then(|r| r.layout.as_mut()) {
-            note_injection(layout, &injection);
-        }
-    }
-    // a template's topology always passes its own check
-    algo::check(&file.topology()?).map_err(issues_error)?;
-    Ok(file)
-}
-
-/// Add the triangle splits kept and the corners left alone (with why) to
-/// a layout report, and the grid's quality after them.
-pub(crate) fn note_injection(layout: &mut Value, i: &crate::block_triangle::Injection) {
-    layout["after"] = orthogonality_json(&i.after);
-    layout["triangle_splits"] = json!({"kept": i.kept, "skipped": i.skipped});
-}
-
-fn orthogonality_json(o: &algo::layout::Orthogonality) -> Value {
-    json!({"max_nonorthogonality_deg": o.max_deg, "mean_nonorthogonality_deg": o.mean_deg,
-           "cells_over_70_deg": o.cells_over_70, "max_growth": o.max_growth,
-           "folded_corners": o.folded_corners})
-}
-
-/// The layout report as JSON: the grid's non-orthogonality (2D, in the
-/// plane of the extrusion) before and after the optimisation.
-pub(crate) fn layout_report(r: &algo::layout::LayoutReport) -> Value {
-    json!({"parameters": r.parameters, "sweeps": r.sweeps, "trials": r.trials,
-           "before": orthogonality_json(&r.before), "after": orthogonality_json(&r.after)})
-}
-
-/// The check of a topology (`block.check`): counts, chains, faces, or every
-/// issue found.
-pub fn check(file: &TopologyFile) -> Result<Value, EngineError> {
-    let t = file.topology()?;
-    let c = algo::check(&t).map_err(issues_error)?;
-    Ok(json!({
-        "blocks": t.blocks.len(),
-        "cells": c.cells,
-        "points": c.points,
-        "shared_block_faces": c.block_faces_shared,
-        "boundary_block_faces": c.boundary_faces,
-        "chains": c.chains.iter().map(|ch| json!({
-            "cells": ch.cells, "edges": ch.edges, "blocks": ch.blocks
-        })).collect::<Vec<_>>(),
-        "t_junctions": {
-            "edges": t.junctions.len(),
-            "coarse_faces": c.junctions.covers.iter().map(|cv| json!({
-                "block": cv.block, "face": cv.corners, "sub_faces": cv.subs.len()
-            })).collect::<Vec<_>>(),
-        },
-        "surface_edges": surface_edges_json(&t),
-    }))
-}
-
-/// The keep-or-relax class of every edge of the STL and STEP surfaces
-/// (virtual topology, B2 step 3), with the reason, and a warning for each
-/// kept edge that block edges do not run along.
-pub fn surface_edges_json(t: &mesh_core::block::BlockTopology) -> Value {
-    let mut out = Vec::new();
-    for s in algo::edges::report(t) {
-        let what = if s.step { "edge" } else { "crease" };
-        let mut warnings = Vec::new();
-        let edges: Vec<Value> = s
-            .edges
-            .iter()
-            .map(|e| {
-                let kept = e.class == algo::edges::EdgeClass::Keep;
-                let followed = kept.then(|| s.followed.get(&e.id).copied().unwrap_or(0.0));
-                if let Some(share) = followed.filter(|x| *x < 0.99) {
-                    warnings.push(format!(
-                        "{what} {} is kept, but block edges run along only {:.0}% of it: \
-                         the grid cannot stay on the rest; put block edges along it or \
-                         relax it (block.set_edges)",
-                        e.id,
-                        100.0 * share
-                    ));
-                }
-                let mut v = json!({
-                    "id": e.id,
-                    "class": e.class.word(),
-                    "set_by": if e.by_engineer { "engineer" } else { "auto" },
-                    "auto": e.auto.word(),
-                    "reason": e.reason,
-                    "angle_deg": e.angle_deg,
-                    "length": e.length,
-                    "at": a3(e.mid),
-                });
-                if let Some(f) = e.faces {
-                    v["faces"] = json!(f);
-                }
-                if let Some(h) = e.cell {
-                    v["cell"] = json!(h);
-                }
-                if let Some(share) = followed {
-                    v["followed_by_block_edges"] = json!(share);
-                }
-                v
-            })
-            .collect();
-        let count = |c: algo::edges::EdgeClass| s.edges.iter().filter(|e| e.class == c).count();
-        out.push(json!({
-            "surface": s.name,
-            "kind": if s.step { "step" } else { "stl" },
-            "ids_are": if s.step { "STEP edge numbers" } else { "crease numbers of the STL" },
-            "kept": count(algo::edges::EdgeClass::Keep),
-            "relaxed": count(algo::edges::EdgeClass::Relax),
-            "set_by_engineer": s.edges.iter().filter(|e| e.by_engineer).count(),
-            "warnings": warnings,
-            "edges": edges,
-        }));
-    }
-    Value::Array(out)
-}
-
-/// The cell count of a topology, for the estimate (AG-15).
-pub fn cell_count(file: &TopologyFile) -> Result<usize, EngineError> {
-    let t = file.topology()?;
-    algo::check(&t).map(|c| c.cells).map_err(issues_error)
-}
-
 fn validation(message: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::ValidationFailed, message)
 }
@@ -1656,51 +487,6 @@ fn algorithm_name(algorithm: &VolumeAlgorithm) -> &'static str {
     }
 }
 
-/// The patches with the role `wall` (given, or from the name).
-pub(crate) fn wall_patches(file: &TopologyFile) -> Vec<usize> {
-    role_patches(file, PatchRole::Wall)
-}
-
-/// Whether the topology has a patch with the role wall (given, or from the
-/// name): the elliptic grid keeps the wall spacing and slides the wall
-/// nodes only there.
-pub fn has_wall(file: &TopologyFile) -> bool {
-    !wall_patches(file).is_empty()
-}
-
-/// The patches with a role (given, or from the name).
-fn role_patches(file: &TopologyFile, role: PatchRole) -> Vec<usize> {
-    file.patches
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.role.unwrap_or_else(|| PatchRole::from_name(&p.name)) == role)
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// The grid of a topology with the chosen volume algorithm, and what the
-/// smoother did (for TFI: the wall angles of the TFI grid).
-/// The grid nodes of `blocks`, each once, in order.
-fn revolution_nodes(grid: &BlockGrid, blocks: &[usize]) -> Vec<usize> {
-    let mut nodes = Vec::new();
-    for &b in blocks {
-        let Some(r) = grid.blocks.get(b) else {
-            continue;
-        };
-        let [ni, nj, nk] = r.cells;
-        for k in 0..=nk {
-            for j in 0..=nj {
-                for i in 0..=ni {
-                    nodes.push(grid.block_corner(b, i, j, k));
-                }
-            }
-        }
-    }
-    nodes.sort_unstable();
-    nodes.dedup();
-    nodes
-}
-
 /// How far the grid of each revolution is from rotational symmetry: its
 /// nodes in rings (the nodes that share a meridian position in the TFI
 /// grid `tfi`, at every azimuth), the largest spread of a ring's radius
@@ -1767,6 +553,8 @@ pub fn revolution_deviation(file: &TopologyFile, grid: &BlockGrid, tfi: &[Vec3])
     Value::Array(out)
 }
 
+/// The grid of a topology with the chosen volume algorithm, and what the
+/// smoother did (for TFI: the wall angles of the TFI grid).
 pub fn grid(
     file: &TopologyFile,
     algorithm: &VolumeAlgorithm,
@@ -2282,34 +1070,12 @@ pub(crate) fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mesh_blocking::edit::Change;
+    use mesh_blocking::fixtures::{tet_on_box, turned, two_layers};
+    use mesh_blocking::insert::{InsertOptions, MIN_SCALED_JACOBIAN, insert_prism_splits};
+    use mesh_blocking::tet::{Join, split_tet};
+    use mesh_blocking::triangle::{RowStop, split_triangle, split_triangle_with};
 
-    /// Invariant: a template's file reads back to the same topology, and
-    /// a geometric law with both ends set is refused.
-    #[test]
-    fn topology_file_round_trips() {
-        let config = TemplateConfig::PipeOgrid {
-            radius: 1.0,
-            length: 2.0,
-            core_fraction: None,
-            core_cells: 4,
-            radial_cells: 3,
-            axial_cells: 2,
-            wall_spacing: Some(0.02),
-        };
-        let file = template(&config).unwrap();
-        let text = serde_json::to_string(&file).unwrap();
-        let back: TopologyFile = serde_json::from_str(&text).unwrap();
-        assert_eq!(back, file);
-        assert_eq!(cell_count(&back).unwrap(), 2 * (16 + 4 * 12));
-        let mut bad = back.clone();
-        bad.edges[1].distribution = DistributionFile::Geometric {
-            first: Some(0.1),
-            last: Some(0.1),
-        };
-        assert!(bad.topology().is_err());
-    }
-
-    /// Invariant: the build validates and the hand-off reproduces the
     /// volume, patches and zone; the evidence names the block ranges.
     #[test]
     fn pipe_validates_for_foehncraft() {
@@ -2683,7 +1449,7 @@ mod tests {
         let files: BTreeMap<String, Vec<u8>> = [("pipe.stl".to_string(), stl)].into();
         // not read: refused by the check
         assert!(super::grid(&file, &VolumeAlgorithm::Tfi).is_err());
-        file.load_meshes(&files).unwrap();
+        load_meshes(&mut file, &files).unwrap();
         let variational: VolumeAlgorithm =
             serde_json::from_str(r#"{"kind": "variational"}"#).unwrap();
         let (g, report) = super::grid(&file, &variational).unwrap();
@@ -2738,7 +1504,7 @@ mod tests {
         if let SurfaceShape::Stl { patches, .. } = &mut wrong.surfaces[0].shape {
             *patches = vec!["walls_typo".into()];
         }
-        let e = wrong.load_meshes(&files).unwrap_err();
+        let e = load_meshes(&mut wrong, &files).unwrap_err();
         assert!(
             e.message.contains("has no patch walls_typo"),
             "{}",
@@ -2811,7 +1577,7 @@ mod tests {
         );
         let files: BTreeMap<String, Vec<u8>> =
             [("elbow.step".to_string(), std::fs::read(path).unwrap())].into();
-        file.load_meshes(&files).unwrap();
+        load_meshes(&mut file, &files).unwrap();
         file
     }
 
@@ -2887,14 +1653,14 @@ mod tests {
         );
         let files: BTreeMap<String, Vec<u8>> =
             [("elbow.step".to_string(), std::fs::read(path).unwrap())].into();
-        let e = wrong.load_meshes(&files).unwrap_err().to_string();
+        let e = load_meshes(&mut wrong, &files).unwrap_err().to_string();
         assert!(e.contains("has no body pipe (it has elbow)"), "{e}");
         wrong.surfaces[0].shape = SurfaceShape::Step {
             file: "elbow.step".into(),
             bodies: vec!["elbow".into()],
             faces: vec![7],
         };
-        let e = wrong.load_meshes(&files).unwrap_err().to_string();
+        let e = load_meshes(&mut wrong, &files).unwrap_err().to_string();
         assert!(e.contains("has no face 7 in the bodies elbow"), "{e}");
     }
 
@@ -2936,7 +1702,7 @@ mod tests {
             std::fs::read(path).unwrap(),
         )]
         .into();
-        file.load_meshes(&files).unwrap();
+        load_meshes(&mut file, &files).unwrap();
         let r = (0.25 + a * a) / (2.0 * a);
         let zc = h + a - r;
         let roof_z = |y: f64| zc + (r * r - (y - 0.5) * (y - 0.5)).sqrt();
@@ -3027,7 +1793,7 @@ mod tests {
         let mut file = roof_chamber(h, s, [10, 16, 8]);
         let files: BTreeMap<String, Vec<u8>> =
             [("roof.stl".to_string(), roof_stl(h, s, a, 8, 32))].into();
-        file.load_meshes(&files).unwrap();
+        load_meshes(&mut file, &files).unwrap();
         let roof_z = |x: f64, y: f64| {
             h + (1.0 - (x - 1.0).abs()) * (s + a * (std::f64::consts::PI * y).sin())
         };
@@ -3112,7 +1878,7 @@ mod tests {
             std::fs::read(format!("{dir}split_chamber.step")).unwrap(),
         )]
         .into();
-        file.load_meshes(&files).unwrap();
+        load_meshes(&mut file, &files).unwrap();
         file
     }
 
@@ -3212,7 +1978,7 @@ mod tests {
         .unwrap();
         assert!(back.surfaces[0].edges.is_empty());
 
-        let refused = |r: Result<(TopologyFile, Value), EngineError>| r.unwrap_err().to_string();
+        let refused = |r: Result<(TopologyFile, Value), BlockError>| r.unwrap_err().to_string();
         let m = refused(crate::block_edit::set_edges(
             &file,
             "chamber",
@@ -3333,5 +2099,180 @@ mod tests {
                 assert!((r - 0.05).abs() < 1e-12, "{p:?}");
             }
         }
+    }
+
+    // The three tests below are of splits in `mesh-blocking`; they stand
+    // here because they judge the split by the engine's grid and the
+    // hand-off mesh.
+
+    /// Invariant (BS-21): with `stop: t_junction` the row stops at the
+    /// neighbouring blocks: no block outside the triangle's column is cut,
+    /// the shared side edges get T-junctions, the count solve makes every
+    /// sum add up, and the grid conforms with the volume kept. A split that
+    /// still cuts the neighbours, leaves a junction out or skips the count
+    /// solve breaks it; the sheet tests above never make a T-junction.
+    #[test]
+    fn a_t_junction_split_keeps_the_neighbours_whole() {
+        let f = two_layers();
+        let mut g = f.clone();
+        let s = split_triangle_with(
+            &mut g,
+            2,
+            13,
+            Some(7),
+            Some(3),
+            RowStop::TJunction,
+            &mut Change::default(),
+        )
+        .unwrap();
+        assert!(s.row_blocks.is_empty(), "{:?}", s.row_blocks);
+        assert_eq!(g.blocks.len(), 4 + 4, "the column's two blocks become six");
+        let counts = s.counts.as_ref().unwrap();
+        assert_eq!(counts.junctions, 3, "one per layer of the shared side");
+        assert_eq!(g.junctions.len(), 3);
+        assert!(counts.sums >= 3 && counts.tied_sheets >= 3, "{counts:?}");
+        let checked = check(&g).unwrap();
+        let cells: usize = g
+            .blocks
+            .iter()
+            .map(|b| b.cells.iter().product::<usize>())
+            .sum();
+        assert_eq!(checked["cells"].as_u64().unwrap() as usize, cells);
+        assert_eq!(counts.cells_after, cells);
+        let (grid, _) = crate::block::grid(&g, &crate::block::VolumeAlgorithm::Tfi).unwrap();
+        let vol: f64 = grid.volumes().iter().sum();
+        let vol0: f64 = algo::build(&f.topology().unwrap())
+            .unwrap()
+            .volumes()
+            .iter()
+            .sum();
+        assert!((vol - vol0).abs() < 1e-12 * vol0, "{vol} {vol0}");
+        assert!((grid.boundary_volume() - vol).abs() < 1e-12 * vol);
+        let names: Vec<&str> = g.patches.iter().map(|p| p.name.as_str()).collect();
+        let mesh = mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names))
+            .expect("the cells conform across the T-junction faces");
+        assert_eq!(mesh.summary().inverted_faces, 0);
+        let jmin = grid
+            .quality()
+            .iter()
+            .map(|q| q.min_jacobian)
+            .fold(f64::INFINITY, f64::min);
+        assert!(jmin > 0.0, "{jmin}");
+        // fewer cells than the sheet split, which cuts the neighbours too
+        let mut h = f.clone();
+        split_triangle(&mut h, 2, 13, Some(7), Some(3), &mut Change::default()).unwrap();
+        let sheet: usize = h
+            .blocks
+            .iter()
+            .map(|b| b.cells.iter().product::<usize>())
+            .sum();
+        assert!(h.blocks.len() > g.blocks.len());
+        eprintln!(
+            "t_junction: {} blocks {cells} cells; sheet: {} blocks {sheet} cells; {counts:?}",
+            g.blocks.len(),
+            h.blocks.len()
+        );
+    }
+
+    /// Invariant (BS-16, card A of step 3 "Automatic fallback"): when the
+    /// neighbour on a triangle cannot take a prism column, the automatic
+    /// join leaves it whole and makes the shared face a non-conformal
+    /// interface; `conformal_only` refuses. The joined hand-off mesh closes
+    /// every cell, has no inverted face, conserves the volume and the
+    /// interface area, and only the cells at the interface are polyhedra.
+    #[test]
+    fn a_box_neighbour_joins_non_conformally() {
+        let f = tet_on_box();
+        let mut refused_copy = f.clone();
+        assert!(
+            split_tet(
+                &mut refused_copy,
+                0,
+                None,
+                None,
+                RowStop::Sheet,
+                Join::ConformalOnly,
+                &mut Change::default()
+            )
+            .is_err()
+        );
+        let mut g = f.clone();
+        let split = split_tet(
+            &mut g,
+            0,
+            None,
+            None,
+            RowStop::Sheet,
+            Join::Auto,
+            &mut Change::default(),
+        )
+        .unwrap();
+        assert_eq!(split.join, "non_conformal");
+        assert!(split.fallback.is_some());
+        assert_eq!(split.interfaces.len(), 1);
+        // cards C and E: the coarsest n0 from ceil(max(4, 5, 6) / 2) whose
+        // tet cells reach a scaled Jacobian of 0.4
+        assert_eq!(split.cells, 4);
+        assert_eq!(g.blocks.len(), 5);
+        assert_eq!(g.blocks[1].cells, [4, 5, 6], "the box stays as it was");
+        check(&g).unwrap();
+        let (grid, _) = crate::block::grid(&g, &crate::block::VolumeAlgorithm::Tfi).unwrap();
+        let (report, handoff, _) = crate::block::validate(&g, &grid).unwrap();
+        let joins = report["interfaces"].as_array().unwrap();
+        assert_eq!(joins.len(), 1);
+        let j = &joins[0];
+        assert_eq!(j["coarse_faces"].as_u64(), Some(4 * 5));
+        // snapping moves points by at most 2 % of a local edge, so a cell
+        // face's overlay pieces differ from it by about that much
+        assert!(j["max_area_error"].as_f64().unwrap() < 0.02, "{j}");
+        assert!(j["max_gap"].as_f64().unwrap() < 1e-12, "{j}");
+        let summary = handoff.summary();
+        assert_eq!(summary.inverted_faces, 0);
+        let hex_volume: f64 = grid.volumes().iter().sum();
+        let poly_volume: f64 = handoff.cell_volumes().iter().map(|x| x.0).sum();
+        assert!(
+            (poly_volume / hex_volume - 1.0).abs() < 1e-9,
+            "{poly_volume} {hex_volume}"
+        );
+        let poly = report["polyhedra"].as_u64().unwrap() as usize;
+        // the box's top layer and the tet cells on the triangle, at most
+        assert!(poly > 0 && poly <= 4 * 5 + 3 * 5 * 6 + 3 * 3 * 3, "{poly}");
+        assert!(
+            handoff
+                .patches
+                .iter()
+                .all(|p| !p.name.starts_with("interface"))
+        );
+    }
+
+    /// Invariant (BS-20): on a topology that is not extruded along z the
+    /// trigger finds the prism-shaped column by geometry, keeps the split
+    /// that lowers its blocks' worst angle (48° to 30°) and lifts their
+    /// worst scaled Jacobian above 0.4 (0.16 to 0.52), prefers the
+    /// T-junction end with fewer cells, and the result checks and
+    /// conforms. A trigger that keeps any split, ignores the Jacobian or
+    /// only runs on extruded layouts breaks it; the 2D trigger tests never
+    /// leave the plane.
+    #[test]
+    fn the_3d_trigger_keeps_a_prism_split_that_helps() {
+        let f = turned(&two_layers());
+        let o = InsertOptions {
+            max_added_share: 2.0,
+            ..Default::default()
+        };
+        let i = insert_prism_splits(&f, &o).unwrap();
+        assert_eq!(i.kept.len(), 1, "{:?}", i.skipped);
+        let k = &i.kept[0];
+        assert_eq!(k.split.stop, RowStop::TJunction);
+        let m = &k.measured;
+        assert!(m.touched_before_deg - m.touched_after_deg > 15.0, "{k:?}");
+        assert!(m.touched_scaled_jacobian_before < 0.2);
+        assert!(m.touched_scaled_jacobian_after >= MIN_SCALED_JACOBIAN);
+        assert!(i.after.max_nonorthogonality_deg < i.before.max_nonorthogonality_deg);
+        assert_eq!(i.after.folded_corners, 0);
+        crate::block::check(&i.file).unwrap();
+        let (grid, _) = crate::block::grid(&i.file, &crate::block::VolumeAlgorithm::Tfi).unwrap();
+        let names: Vec<&str> = i.file.patches.iter().map(|p| p.name.as_str()).collect();
+        mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names)).unwrap();
     }
 }

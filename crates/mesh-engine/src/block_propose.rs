@@ -462,7 +462,7 @@ fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &
     };
     let checked = match block::check(&c.file) {
         Ok(v) => v,
-        Err(e) => return failed("block.check", e),
+        Err(e) => return failed("block.check", e.into()),
     };
     let (grid, smoother) = match block::grid(&c.file, &crate::settings::default_block_algorithm()) {
         Ok(g) => g,

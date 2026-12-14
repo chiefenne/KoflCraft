@@ -9,15 +9,15 @@ use std::collections::BTreeSet;
 use mesh_algorithms::block as algo;
 use mesh_core::block::{BLOCK_FACES, block_edges, corner_slot, face_corner_slot, face_key};
 use mesh_core::geometry::Vec3;
-use mesh_io::handoff::PatchRole;
+use mesh_core::patch::PatchRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::block::{
+use crate::{BlockError, ErrorCode};
+use crate::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, PatchFile, SurfaceFile,
     SurfaceShape, TopologyFile, check,
 };
-use crate::{EngineError, ErrorCode};
 
 /// One edit of a topology.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -94,7 +94,7 @@ pub enum Edit {
         /// which keep their blocks with a T-junction and carry the new
         /// cells in their counts (BS-21).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop: Option<crate::block_triangle::RowStop>,
+        stop: Option<crate::triangle::RowStop>,
     },
     /// Split a block shaped like a tetrahedron (three faces at `corner`
     /// are triangles, each with one flat corner) into the four hexahedra
@@ -113,9 +113,9 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop: Option<crate::block_triangle::RowStop>,
+        stop: Option<crate::triangle::RowStop>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        join: Option<crate::block_tet::Join>,
+        join: Option<crate::tet::Join>,
     },
     /// Rename a patch and/or set its role.
     SetPatch {
@@ -154,8 +154,8 @@ pub struct Change {
     pub fallback: Option<String>,
 }
 
-pub(crate) fn refused(message: impl std::fmt::Display) -> EngineError {
-    EngineError::new(ErrorCode::InvalidArguments, message)
+pub(crate) fn refused(message: impl std::fmt::Display) -> BlockError {
+    BlockError::new(ErrorCode::InvalidArguments, message)
 }
 
 pub(crate) fn key(a: usize, b: usize) -> (usize, usize) {
@@ -179,7 +179,7 @@ fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
 }
 
 /// The blocks and axes that carry `edge`; refused when it is no block edge.
-fn carriers(file: &TopologyFile, edge: [usize; 2]) -> Result<Vec<(usize, usize)>, EngineError> {
+fn carriers(file: &TopologyFile, edge: [usize; 2]) -> Result<Vec<(usize, usize)>, BlockError> {
     let k = key(edge[0], edge[1]);
     let found: Vec<(usize, usize)> = (0..file.blocks.len())
         .flat_map(|b| {
@@ -323,11 +323,7 @@ fn drop_loose_edges(file: &mut TopologyFile) {
         .retain(|e| keys.contains(&key(e.vertices[0], e.vertices[1])));
 }
 
-fn remove_vertex(
-    file: &mut TopologyFile,
-    v: usize,
-    change: &mut Change,
-) -> Result<(), EngineError> {
+fn remove_vertex(file: &mut TopologyFile, v: usize, change: &mut Change) -> Result<(), BlockError> {
     if v >= file.vertices.len() {
         return Err(refused(format!("vertex {v} does not exist")));
     }
@@ -374,7 +370,7 @@ fn add_block(
     patch: Option<&str>,
     role: Option<PatchRole>,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     let mut shared = BTreeSet::new();
     let mut open = Vec::new();
     for f in 0..6 {
@@ -407,7 +403,7 @@ fn remove_block(
     patch: Option<&str>,
     role: Option<PatchRole>,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     if b >= file.blocks.len() {
         return Err(refused(format!("block {b} does not exist")));
     }
@@ -651,7 +647,7 @@ fn split_block(
     axis0: usize,
     at: usize,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     if b0 >= file.blocks.len() || axis0 > 2 {
         return Err(refused(format!(
             "block {b0} axis {axis0} does not exist (axes are 0, 1, 2)"
@@ -945,7 +941,7 @@ fn split_block(
 }
 
 /// Apply one edit; the result is checked (BS-05) or refused.
-pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change), EngineError> {
+pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change), BlockError> {
     // the input must be a valid topology, so a refusal names this edit
     check(file)?;
     if !file.junctions.is_empty()
@@ -1075,7 +1071,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             cells,
             stop,
         } => {
-            crate::block_triangle::split_triangle_with(
+            crate::triangle::split_triangle_with(
                 &mut out,
                 *block,
                 *vertex,
@@ -1092,7 +1088,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             stop,
             join,
         } => {
-            crate::block_tet::split_tet(
+            crate::tet::split_tet(
                 &mut out,
                 *block,
                 *corner,
@@ -1108,7 +1104,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             }
             let Some(i) = out.patches.iter().position(|p| &p.name == name) else {
                 let known: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
-                return Err(EngineError::new(
+                return Err(BlockError::new(
                     ErrorCode::UnknownPatch,
                     format!("no patch `{name}` (patches: {})", known.join(", ")),
                 ));
@@ -1154,7 +1150,7 @@ pub fn set_surface(
     shape: Option<&SurfaceShape>,
     patch: Option<&str>,
     faces: Option<&[[usize; 4]]>,
-) -> Result<(TopologyFile, Change), EngineError> {
+) -> Result<(TopologyFile, Change), BlockError> {
     check(file)?;
     if name.is_empty() {
         return Err(refused("a surface needs a name"));
@@ -1178,7 +1174,7 @@ pub fn set_surface(
         (Some(p), _) => {
             let Some(found) = file.patches.iter().find(|q| q.name == p) else {
                 let known: Vec<&str> = file.patches.iter().map(|q| q.name.as_str()).collect();
-                return Err(EngineError::new(
+                return Err(BlockError::new(
                     ErrorCode::UnknownPatch,
                     format!("no patch `{p}` (patches: {})", known.join(", ")),
                 ));
@@ -1260,7 +1256,7 @@ pub fn set_edges(
     choice: EdgeChoice,
     edges: &[usize],
     faces: &[usize],
-) -> Result<(TopologyFile, Value), EngineError> {
+) -> Result<(TopologyFile, Value), BlockError> {
     check(file)?;
     let Some(at) = file.surfaces.iter().position(|s| s.name == surface) else {
         let known: Vec<&str> = file
@@ -1358,7 +1354,7 @@ pub fn set_edges(
 
 /// The contents of a topology for `block.list`: vertices, blocks, edges
 /// with their curves and laws, patches with roles, surfaces, the check.
-pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
+pub fn list(file: &TopologyFile) -> Result<Value, BlockError> {
     let checked = check(file)?;
     let curve = |c: &CurveFile| match c {
         CurveFile::Line => "line",
@@ -1388,7 +1384,7 @@ pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{TemplateConfig, template};
+    use crate::{TemplateConfig, template};
 
     fn pipe() -> TopologyFile {
         template(&TemplateConfig::PipeOgrid {
@@ -1411,7 +1407,7 @@ mod tests {
     #[test]
     fn revolutions_follow_block_edits() {
         let mut f = pipe();
-        f.revolutions = vec![crate::block::RevolutionFile {
+        f.revolutions = vec![crate::RevolutionFile {
             name: "rings".into(),
             point: [0.0, 0.0, 0.0],
             axis: [1.0, 0.0, 0.0],
@@ -1444,7 +1440,7 @@ mod tests {
             "{held:?}"
         );
         // a triangle split of a held block: the wedge's working split
-        let mut w = crate::block_triangle::tests::wedge();
+        let mut w = crate::fixtures::wedge();
         let split = Edit::SplitTriangle {
             block: 0,
             vertex: 1,
@@ -1453,7 +1449,7 @@ mod tests {
             stop: None,
         };
         assert!(apply(&w, &split).is_ok(), "the split itself works");
-        w.revolutions = vec![crate::block::RevolutionFile {
+        w.revolutions = vec![crate::RevolutionFile {
             blocks: vec![0],
             ..f.revolutions[0].clone()
         }];
