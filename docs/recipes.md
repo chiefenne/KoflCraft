@@ -43,3 +43,4 @@ its gallery entry.
 | 144 | [Let KoflCraft choose the meshes of a cycle](recipes/motion.md#motion-plan) | [Meshes that move](recipes/motion.md) |
 | 146 | [Give a rotor its own cell zone](recipes/polyhedral.md#zones) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](recipes/block.md#propose-blocks) | [Block-structured meshes](recipes/block.md) |
+| 180 | [Block a coil or a ring that has no opening](recipes/block.md#propose-coil) | [Block-structured meshes](recipes/block.md) |

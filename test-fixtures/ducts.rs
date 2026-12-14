@@ -416,6 +416,38 @@ pub fn bent_pipe() -> Duct {
     tube(&rings, 0.5, 48)
 }
 
+/// A round pipe bent to a hook: diameter 1, a leg of length 0.5 along x,
+/// a bend of 270° with centreline radius 1.5 in the xy plane and a leg of
+/// length 0.5 along -y, so the pipe ends heading back past its start;
+/// rings every 0.1 on the legs and every 3° in the bend, 48 sides.
+pub fn hook_pipe() -> Duct {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut rings = Vec::new();
+    for j in 0..5 {
+        rings.push((
+            Vec3::new(0.5 + j as f64 * 0.1, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            z,
+        ));
+    }
+    for j in 0..90 {
+        let phi = (3.0 * j as f64).to_radians();
+        rings.push((
+            Vec3::new(1.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
+            Vec3::new(-phi.sin(), phi.cos(), 0.0),
+            z,
+        ));
+    }
+    for j in 0..=5 {
+        rings.push((
+            Vec3::new(-0.5, 1.5 - j as f64 * 0.1, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            z,
+        ));
+    }
+    tube(&rings, 0.5, 48)
+}
+
 /// A round concentric reducer: radius 0.5 over x = 0..3, a cone to radius
 /// 0.3 over x = 3..4, radius 0.3 over x = 4..7; rings every 0.1, 48 sides.
 pub fn reducer() -> Duct {
@@ -727,4 +759,55 @@ pub fn slot() -> Duct {
         s.push((-0.5 + 0.25 * a.cos(), 0.25 * a.sin()));
     }
     swept(&straight_rings(4.0), &s)
+}
+
+/// A tube that closes on itself, without an opening: the section (as for
+/// [`swept`]) carried through `rings` and from the last ring back to the
+/// first. Every facet is wall.
+pub fn closed_swept(rings: &[(Vec3, Vec3, Vec3)], section: &[(f64, f64)]) -> Duct {
+    let (count, sides) = (rings.len(), section.len());
+    let mut d = Duct::default();
+    for &(c, n1, n2) in rings {
+        for &(u, v) in section {
+            d.vertices.push(c + n1 * u + n2 * v);
+        }
+    }
+    let at = |j: usize, i: usize| (j % count) * sides + i % sides;
+    for j in 0..count {
+        for i in 0..sides {
+            let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+            d.triangles.extend([[a, b, c], [a, c, e]]);
+            d.roles.extend([0, 0]);
+        }
+    }
+    d
+}
+
+/// A closed coil: a round tube of diameter 1 (32 sides) along a closed
+/// curve with five lobes, at the distance 5 + 0.5 cos 5a from the z axis
+/// and the height 0.5 sin 5a at the angle a; 240 rings. No opening.
+pub fn coil() -> Duct {
+    let centre = |a: f64| {
+        let r = 5.0 + 0.5 * (5.0 * a).cos();
+        Vec3::new(r * a.cos(), r * a.sin(), 0.5 * (5.0 * a).sin())
+    };
+    let rings: Vec<(Vec3, Vec3, Vec3)> = (0..240)
+        .map(|j| {
+            let a = std::f64::consts::TAU * j as f64 / 240.0;
+            let tangent = centre(a + 1e-6) - centre(a - 1e-6);
+            let tangent = tangent / tangent.length();
+            // the frame: outward from the axis, made square to the tangent
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            let n1 = out - tangent * out.dot(tangent);
+            let n1 = n1 / n1.length();
+            (centre(a), n1, tangent.cross(n1))
+        })
+        .collect();
+    let section: Vec<(f64, f64)> = (0..32)
+        .map(|i| {
+            let b = std::f64::consts::TAU * i as f64 / 32.0;
+            (0.5 * b.cos(), 0.5 * b.sin())
+        })
+        .collect();
+    closed_swept(&rings, &section)
 }

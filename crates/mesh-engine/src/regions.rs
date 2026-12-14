@@ -32,6 +32,11 @@ pub struct RegionOptions {
     pub heat_m: f64,
     pub classify: ClassifyOptions,
     pub second_pass: bool,
+    /// Take a part without an inlet and an outlet when it is one closed
+    /// tube (a ring, a coil): its scaffold is cut open at one section,
+    /// whose two sides become the inlet and the outlet of the potential
+    /// (`mesh_algorithms::fields::loop_cut`). Off, such a part is refused.
+    pub closed_loops: bool,
 }
 
 impl Default for RegionOptions {
@@ -41,6 +46,7 @@ impl Default for RegionOptions {
             heat_m: 3.0,
             classify: ClassifyOptions::default(),
             second_pass: true,
+            closed_loops: false,
         }
     }
 }
@@ -197,6 +203,10 @@ pub(crate) struct Analysis {
     pub ps: fields::FieldStats,
     pub scaffold_seconds: f64,
     pub field_seconds: f64,
+    /// The part has no opening and is one closed tube: `mesh` is its
+    /// scaffold cut open at one section (tetrahedra the section crosses,
+    /// faces and area of one of its sides).
+    pub loop_cut: Option<(usize, usize, f64)>,
 }
 
 /// Scaffold, wall distance and potential of an STL and the role of each of
@@ -210,11 +220,33 @@ pub(crate) fn analyse(
     let (surface, sha) = crate::surface::import_closed(stl, None)?;
     let facets = surface.facets().len();
     let roles = facet_roles(map, facets, &sha)?;
-    if !roles.contains(&Role::Inlet) || !roles.contains(&Role::Outlet) {
+    let (inlet, outlet) = (roles.contains(&Role::Inlet), roles.contains(&Role::Outlet));
+    // a part without an opening may be one closed tube
+    let closed = opts.closed_loops && !inlet && !outlet;
+    if !closed && !(inlet && outlet) {
         return Err(bad(
             ErrorCode::InvalidPatchMap,
             "the map needs at least one inlet and one outlet patch (set them with patch.set_role)",
         ));
+    }
+    if closed {
+        // A closed surface without a handle (a ball, a pipe with its ends
+        // capped) has no loop to cut open; say so before the scaffold is
+        // built. Its vertices less half its facets are 2 for every such
+        // shell, and 2 less with every handle.
+        let mut used: Vec<usize> = surface
+            .facets()
+            .iter()
+            .flat_map(|f| f.triangle.vertices)
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        if 2 * used.len() >= facets + 4 {
+            return Err(bad(
+                ErrorCode::InvalidPatchMap,
+                "the map has no inlet and no outlet patch, and the part has no loop that could be cut open instead: a part without openings is blocked only when it is one closed tube (a ring, a coil). Set an inlet and an outlet with patch.set_role",
+            ));
+        }
     }
     let volume = surface.volume();
     let h = match opts.size {
@@ -275,8 +307,27 @@ pub(crate) fn analyse(
         faces: sc.boundary.iter().map(|&(f, t)| (f, role_of(t))).collect(),
     };
     let fem = Fem::new(&mesh).map_err(|e| bad(ErrorCode::GenerationFailed, e))?;
-    let adjacent = fields::neighbours(&mesh.tets);
     let t0 = Instant::now();
+    let (mesh, fem, loop_cut) = if closed {
+        let cut = fields::loop_cut::cut_loop(&mesh, &fem, fields::loop_cut::Section::Harmonic)
+            .map_err(|e| {
+                bad(
+                    ErrorCode::InvalidPatchMap,
+                    format!(
+                        "the map has no inlet and no outlet patch, and the part is not a closed tube that could be cut open instead: {e} (set an inlet and an outlet with patch.set_role)"
+                    ),
+                )
+            })?;
+        let fem = Fem::new(&cut.mesh).map_err(|e| bad(ErrorCode::GenerationFailed, e))?;
+        (
+            cut.mesh,
+            fem,
+            Some((cut.split, cut.cap_faces, cut.cap_area)),
+        )
+    } else {
+        (mesh, fem, None)
+    };
+    let adjacent = fields::neighbours(&mesh.tets);
     let (d, ds) = fields::heat_distance(&mesh, &fem, opts.heat_m)
         .map_err(|e| bad(ErrorCode::InvalidPatchMap, e))?;
     let (p, ps) = fields::potential(&mesh, &fem).map_err(|e| bad(ErrorCode::InvalidPatchMap, e))?;
@@ -309,6 +360,7 @@ pub(crate) fn analyse(
         ps,
         scaffold_seconds,
         field_seconds,
+        loop_cut,
     })
 }
 

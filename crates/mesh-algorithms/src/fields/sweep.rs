@@ -94,6 +94,11 @@ pub struct SweepOptions {
     /// which is all the sweep fill has a section grid for; [`fill`] never
     /// takes other sections, whatever this says.
     pub any_corners: bool,
+    /// The mesh is a closed tube cut open at one section
+    /// ([`super::loop_cut`]): a region that runs from the inlet side of
+    /// that section to its outlet side closes on itself
+    /// ([`Skeleton::closed`]). [`fill`] never takes such a region.
+    pub closed_loop: bool,
 }
 
 impl Default for SweepOptions {
@@ -111,6 +116,7 @@ impl Default for SweepOptions {
             mitre_blend: true,
             h_grid: true,
             any_corners: false,
+            closed_loop: false,
         }
     }
 }
@@ -637,6 +643,16 @@ pub struct Skeleton {
     /// to station: the ring corners (`corner_at`), or the sharp corners of
     /// sections that have another number of them than four or none.
     pub anchors: Vec<Vec<f64>>,
+    /// The sweep closes on itself: its last station is its first once
+    /// more (the same loop, the same anchors), and its two ends are the
+    /// two sides of the section a closed tube was cut open at
+    /// ([`SweepOptions::closed_loop`]).
+    pub closed: bool,
+    /// The turn a frame carried without twist round a closed sweep came
+    /// back with, which was taken back evenly along its stations
+    /// (degrees; 0 for an open sweep, for a loop in a plane and for
+    /// sections with sharp corners, which need no frame).
+    pub loop_turn_deg: f64,
     pub ends: [End; 2],
     /// Whether each cut met the calm limits (ports always do).
     pub calm_ends: [bool; 2],
@@ -1057,6 +1073,9 @@ pub fn skeleton(
     };
     let start_port = has(Role::Inlet) && pmin.abs() < 1e-9;
     let end_port = has(Role::Outlet) && (pmax - 1.0).abs() < 1e-9;
+    // a closed tube cut open: the region runs from one side of the cut to
+    // the other, so it comes back on itself
+    let closed = opts.closed_loop && start_port && end_port;
     let eps = 1e-7 * span;
     let samples: Vec<f64> = (0..SAMPLES)
         .map(|j| pmin + span * (j as f64 + 0.5) / SAMPLES as f64)
@@ -1251,9 +1270,15 @@ pub fn skeleton(
     for (k, &l) in levels.iter().enumerate() {
         let (pts, _, _, _, _) =
             probe(l).ok_or_else(|| format!("no closed wall loop at p = {l:.4}"))?;
+        // towards the next station; at the last one, from the station
+        // before (the way from the first station to the last is no
+        // direction of a sweep that turns back: it is across the last
+        // station of a U-bend and nothing at all round a closed loop)
+        let centre = |l: f64| probe(l).map(|q| q.2).unwrap_or(Vec3::ZERO);
         let along_dir = if k + 1 < levels.len() {
-            probe(levels[k + 1]).map(|q| q.2).unwrap_or(Vec3::ZERO)
-                - probe(l).map(|q| q.2).unwrap_or(Vec3::ZERO)
+            centre(levels[k + 1]) - centre(l)
+        } else if k > 0 {
+            centre(l) - centre(levels[k - 1])
         } else {
             flow
         };
@@ -1282,9 +1307,11 @@ pub fn skeleton(
             }
         }
         let (n, c, area, flatness) = metrics(&pts, along_dir);
-        // ends are planar; so is a station pinned to a mitre edge when its
-        // loop is (nearly) the mitre plane
-        let planar = k == 0 || k == levels.len() - 1 || (pinned[k].is_some() && flatness <= 0.02);
+        // ends are planar (the section a closed tube was cut open at is no
+        // end); so is a station pinned to a mitre edge when its loop is
+        // (nearly) the mitre plane
+        let end = !closed && (k == 0 || k == levels.len() - 1);
+        let planar = end || (pinned[k].is_some() && flatness <= 0.02);
         // project the loop onto the STL (and the plane of a planar station)
         let plane = planar.then_some((c, n));
         let mut pts: Vec<Vec3> = pts.iter().map(|&x| on_wall(stl, x, plane)).collect();
@@ -1304,6 +1331,14 @@ pub fn skeleton(
             corners,
             planar,
         });
+    }
+    if closed {
+        // the last station is the first once more
+        let last = rings.len() - 1;
+        rings[last] = Ring {
+            level: levels[last],
+            ..rings[0].clone()
+        };
     }
     // stations next to a mitre plane: blended planes (classical mitre)
     let mut blended_stations = 0;
@@ -1407,6 +1442,7 @@ pub fn skeleton(
             .collect()
     };
     let mut corner_at: Vec<[f64; 4]> = Vec::with_capacity(rings.len());
+    let mut loop_turn_deg = 0.0;
     if other.is_some() {
         // no ring corners: the anchors are the sharp corners
     } else if transition {
@@ -1453,11 +1489,30 @@ pub fn skeleton(
             u = a - r0.normal * a.dot(r0.normal);
         }
         let mut u = unit(u);
+        let mut frames = Vec::with_capacity(rings.len());
         for (k, r) in rings.iter().enumerate() {
             if k > 0 {
                 let q = &rings[k - 1];
                 u = transport(q.centroid, q.normal, u, r.centroid, r.normal);
             }
+            frames.push(u);
+        }
+        if closed {
+            // A frame carried without twist round a loop that does not lie
+            // in a plane comes back turned. The turn is taken back evenly
+            // along the loop, so the last station has the frame of the
+            // first.
+            let last = rings.len() - 1;
+            let (n0, u0, u1) = (rings[0].normal, frames[0], frames[last]);
+            let turn = n0.dot(u0.cross(u1)).atan2(u0.dot(u1));
+            loop_turn_deg = turn.to_degrees();
+            for (k, u) in frames.iter_mut().enumerate() {
+                let a = -turn * k as f64 / last as f64;
+                let v = rings[k].normal.cross(*u);
+                *u = *u * a.cos() + v * a.sin();
+            }
+        }
+        for (r, &u) in rings.iter().zip(&frames) {
             let s = arc(r);
             let v = r.normal.cross(u);
             let mut at = [0.0; 4];
@@ -1487,10 +1542,33 @@ pub fn skeleton(
             corner_at.push(at);
         }
     }
-    let anchors: Vec<Vec<f64>> = match other {
+    let mut anchors: Vec<Vec<f64>> = match other {
         Some((count, _)) => matched(count),
         None => corner_at.iter().map(|at| at.to_vec()).collect(),
     };
+    if closed {
+        // the anchors of the last station are those of the first: a
+        // section whose corners come back on other corners (a square tube
+        // twisted by a quarter turn round its loop) has no layout that
+        // closes
+        let last = rings.len() - 1;
+        let s = arc(&rings[0]);
+        let perimeter = s[s.len() - 1];
+        let same = anchors[0].iter().zip(&anchors[last]).all(|(a, b)| {
+            let d = (a - b).rem_euclid(perimeter);
+            d.min(perimeter - d) <= 1e-6 * perimeter
+        });
+        if !same {
+            return Err(
+                "the section comes back turned after the loop: its corners do not meet themselves again"
+                    .into(),
+            );
+        }
+        anchors[last] = anchors[0].clone();
+        if !corner_at.is_empty() {
+            corner_at[last] = corner_at[0];
+        }
+    }
     let sharp_at = if other.is_some() {
         vec![true; rings.len()]
     } else {
@@ -1503,6 +1581,8 @@ pub fn skeleton(
         corner_at,
         sharp_at,
         anchors,
+        closed,
+        loop_turn_deg,
         ends: [
             if start_port { End::Port } else { End::Cut },
             if end_port { End::Port } else { End::Cut },
@@ -1539,6 +1619,8 @@ pub fn fill(
         corner_at,
         sharp_at,
         anchors: _,
+        closed: _,
+        loop_turn_deg: _,
         ends,
         calm_ends,
         pinned: _,
@@ -1559,9 +1641,11 @@ pub fn fill(
         region,
         adjacent,
         stl,
-        // the section grid of the fill is for four sharp corners or none
+        // the section grid of the fill is for four sharp corners or none,
+        // between two ends
         SweepOptions {
             any_corners: false,
+            closed_loop: false,
             ..opts
         },
     )?;

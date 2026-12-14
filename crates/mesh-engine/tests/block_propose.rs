@@ -760,3 +760,113 @@ fn the_wall_spacing_a_region_reached_is_reported() {
     let p = run("half_round", &ducts::half_round());
     assert!(one_sweep(&p)["gate"]["wall_spacing"].is_null());
 }
+
+// Invariant: a coil without openings is proposed as one pipe that closes
+// on itself: its scaffold is cut open at one section, the stations run
+// once round the loop, and the blocks of the last segment end on the
+// vertices of the first, so the wall is the only boundary and no face is
+// left open inside; the quality is the pipe template's. The coil does not
+// lie in a plane, so a frame carried round it comes back turned, and the
+// turn has to be taken back along the loop for the O-grid to meet itself.
+// A proposal that refused a part without an inlet, left two sets of
+// vertices at the cut (a slit across the tube) or closed the O-grid with
+// a twist breaks it; the unit tests of the cut and of the carry have no
+// scaffold and no round section on a loop out of its plane.
+#[test]
+fn closed_coil_is_blocked_as_a_pipe_that_closes_on_itself() {
+    let p = run("coil", &ducts::coil());
+    let region = one_sweep(&p);
+    // the section the scaffold was cut open at: the tube's 32-sided
+    // section, once
+    let section = 0.5 * 32.0 * 0.25 * (std::f64::consts::TAU / 32.0).sin();
+    let cut = &p.report["closed_loop"];
+    assert!(
+        (num(&cut["section_area"]) - section).abs() < 0.01 * section,
+        "{cut}"
+    );
+    assert_eq!(region["closed"], true);
+    assert_eq!(region["ends"].as_array().unwrap().len(), 0);
+    assert!(num(&region["loop_turn_deg"]).abs() > 5.0, "{region}");
+    assert_eq!(region["layout"], "ogrid");
+    // five blocks and eight vertices per segment, none for an end
+    let segments = region["segments"].as_array().unwrap().len();
+    assert!(segments >= 12, "{segments}");
+    let file = p.topology.as_ref().unwrap();
+    assert_eq!(file.blocks.len(), 5 * segments);
+    assert_eq!(file.vertices.len(), 8 * segments);
+    let names: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["walls"]);
+    // as good as the pipe template, and the grid fills the coil: every
+    // boundary face is a wall face
+    let (q, deg) = quality(file);
+    assert!(q > 0.78 && deg < 12.0, "{q} {deg}");
+    assert_eq!(region["gate"]["verdict"], "good");
+    assert!(
+        num(&region["gate"]["relative_volume_difference"]).abs() < 0.03,
+        "{}",
+        region["gate"]
+    );
+    let (g, _) = block::grid(file, &default_block_algorithm()).unwrap();
+    let wall = file.patches.iter().position(|p| p.name == "walls").unwrap();
+    assert!(g.boundary.iter().all(|b| b.1 == wall));
+    // the layout of the cross field closes too
+    let field = tried(region, "cross_field");
+    assert!(num(&field["min_scaled_jacobian"]) > 0.78, "{field}");
+    // the picture says what the region is
+    let svg = picture(&p, "coil", &[]);
+    let words: Vec<&str> = svg.split_whitespace().collect();
+    assert!(
+        words.join(" ").contains("pipe that closes on itself"),
+        "the picture does not name the closed pipe"
+    );
+}
+
+// Invariant: a part without openings that is no closed tube is refused
+// at once with what to do, before any scaffold is built: a pipe whose
+// caps are walls has no loop. A proposal that tried to cut it open would
+// spend the scaffold's time to say "not a closed tube", and one that took
+// it as a closed domain would hand back regions with no flow through
+// them.
+#[test]
+fn a_part_without_openings_and_without_a_loop_is_refused_with_the_way_out() {
+    let mut d = ducts::bent_pipe();
+    d.roles.fill(0);
+    let (stl, map) = ducts::files(&d);
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let t = std::time::Instant::now();
+    let e = match propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()) {
+        Ok(_) => panic!("a capped pipe without an inlet was proposed"),
+        Err(e) => e,
+    };
+    assert_eq!(e.code, ErrorCode::InvalidPatchMap);
+    assert!(
+        e.message.contains("no loop") && e.message.contains("patch.set_role"),
+        "{}",
+        e.message
+    );
+    assert!(t.elapsed().as_secs_f64() < 1.0);
+}
+
+// Invariant: a pipe that turns back past its start (a hook of 270°) is
+// blocked like any bent pipe, with the template's quality: the last
+// station faces the way the pipe arrives there. Taking its direction from
+// the way from the first station to the last (the bug this test came
+// with) turns the last loop over, since that way points against the flow
+// at the end of a hook. The bends of the other fixtures turn 90°.
+#[test]
+fn a_pipe_that_turns_back_keeps_its_last_station_the_right_way_round() {
+    let p = run("hook", &ducts::hook_pipe());
+    let region = one_sweep(&p);
+    assert_eq!(region["closed"], false);
+    assert_eq!(region["layout"], "ogrid");
+    let turn: f64 = region["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| num(&s["turn_deg"]))
+        .sum();
+    assert!((turn - 270.0).abs() < 6.0, "{turn}");
+    let (q, deg) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.78 && deg < 12.0, "{q} {deg}");
+    assert_eq!(region["gate"]["verdict"], "good");
+}

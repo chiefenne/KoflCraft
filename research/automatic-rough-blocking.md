@@ -632,7 +632,8 @@ ordinary pipe: `mesh_algorithms::fields::loop_cut::cut_loop` cuts the
 tetrahedral scaffold open at one section of the tube. The two sides of
 the section become boundary faces, an inlet where the loop starts and an
 outlet where it ends, on the same surface. Algorithm, tests and benchmark
-only: `block.propose` does not use it yet (next pull request).
+only in its own pull request; `block.propose` uses it from the next
+section on.
 
 **Method.**
 
@@ -750,7 +751,86 @@ nothing new after the cut except that the blocks have to close.
 cut at one section and keeps its other loop, which the regions will not
 see as a pipe. The section is the flattest of 24 levels, with no search
 between them. The seam depends on the numbering of the nodes (the seed
-is the first node); the section does not. Not used by a proposal yet.
+is the first node); the section does not.
+
+### Step 1a, part 4, continued: blocks that close on themselves
+
+`block.propose` now takes a part without openings when it is one closed
+tube. `kofl mesh coil.stl plan --mesher block --plan` with a patch map of
+walls only (`patch.propose` writes it for a bare STL) proposes one pipe
+whose last blocks end on its first.
+
+![The proposal of a closed coil](../docs/figures/research/closed-coil-proposal.png)
+
+**From the cut to the blocks.**
+
+- *Regions.* `regions::analyse` (option `closed_loops`, on for
+  proposals) cuts the scaffold of a part without inlet and outlet with
+  `cut_loop` and solves the wall distance and the potential on the cut
+  mesh. A closed surface without a handle cannot be a tube round a loop
+  (its vertices less half its facets are 2 per shell); such a part is
+  refused before the scaffold is built, with what to do.
+- *Stations.* `fields::sweep::skeleton` (option `closed_loop`) marks a
+  region that runs from one side of the cut to the other as closed. Its
+  last station is the first once more, loop and anchors, and neither is
+  put into a plane, since the section is no end of the part.
+- *The frame of a round section.* The ring corners of a round section
+  come from a frame carried along the stations without twist. Round a
+  loop that does not lie in a plane such a frame comes back turned (the
+  holonomy of the curve). The turn is taken back evenly along the
+  stations, so the O-grid meets itself. On the scripted coil the turn is
+  175° over 360 stations, half a degree per station.
+- *Sections with sharp corners* need no frame: their corners are matched
+  from station to station. If they come back on other corners (a square
+  tube twisted by a quarter turn round its loop), the region is not
+  blocked and says so.
+- *Blocks.* `block::propose::carry` leaves out the block station at the
+  end of a closed sweep; the blocks of the last segment take the
+  vertices of the first station. There are no start and finish patches.
+  The turn of the path is measured across the cut, so the segments
+  beside it are as long as the others (a torus: twelve segments of 30°).
+
+**Measured** on the scripted coil (a round tube of diameter 1 along a
+closed curve of five lobes that rises and falls, 35 diameters long, 32
+sides, 15,360 facets): one region, 29 segments, 145 blocks, O-grid
+recommended with the quality of the pipe template (smallest scaled
+Jacobian 0.806, largest non-orthogonality 8.6°; the straight pipe has
+0.808 and 8.2°), cross-field layout 0.843, volume 1.9 % under the
+scaffold's (16 straight cells around a circle). The proposal takes 30
+to 35 s: scaffold 18 to 21 s, cut and fields 6 s, blocks and gate 4 s.
+Confirming and gridding takes 2 s.
+
+**Read-back by FoehnCraft** (by hand, `foehn mesh FILE --json`; not in
+the tests): 8,112 cells, all hexahedra, one boundary (`walls`, 2,704
+faces), no inverted face, no negative volume, no warning, every cell
+closed to 1e-16, largest non-orthogonality 8.6°.
+
+**A bug found on the way.** The last station of every sweep took its
+direction from the way from the first station to the last. Round a loop
+that way is nothing; at the end of a pipe that turns back past its start
+it points against the flow, which turned the last loop over. A round
+pipe bent to a hook of 270° was not blocked for that reason (every
+layout folded in the smoother, after 135 s); it now has the template's
+quality (0.806, 55 blocks in 11 segments, 6 s). The direction is taken
+from the station before. Bends up to 90°, which is all the fixtures had,
+are not affected. The sweep fill of `--mesher auto` uses the same
+stations and has the same fix: it now fills the hook with 20,992
+hexahedra from port to port (smallest scaled Jacobian 0.70, no inverted
+face, 6 s; by hand, and what it did before the fix was not checked).
+
+**Limits.** The turn of a round section is taken back whole. The O-grid
+looks the same after a quarter turn, so at most 45° would do, at the
+price of renumbering the layout's vertices where the loop closes: not
+built, and not needed at half a degree per station, but a short loop
+with a large turn is twisted more. A part with two loops, or a closed
+tube with a chamber on it, is cut at one section and blocked as far as
+its regions are pipes (tried by hand on a ring with a bulge three times
+as wide over 60°: the bulge is listed as a chamber that is not blocked,
+the pipe on either side of it is blocked up to its cuts, and the
+proposal says it is not a whole blocking; no test). `--mesher auto` and
+`regions.propose` do not take a closed tube. A bare STL still needs its patch map (one call of
+`patch.propose`); a proposal straight from the bare file belongs to
+BS-35.
 
 ## 8. Sources also checked
 

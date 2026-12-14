@@ -332,7 +332,8 @@ for a topology, naming the tool that sets them.
 
 You do not have to write the topology of a pipe-like part by hand.
 `--mesher block` on a surface (a closed STL or a MurmelCraft `.vtkhdf`
-with an inlet and an outlet) proposes the blocks, and you confirm them
+with an inlet and an outlet, or a closed tube without openings) proposes
+the blocks, and you confirm them
 before anything is gridded (automatic rough blocking, BS-22 to BS-36,
 [research/automatic-rough-blocking.md](../research/automatic-rough-blocking.md)):
 
@@ -364,9 +365,10 @@ Each region is checked on a trial grid that is not written (`block.check`,
 the variational smoother without a folded cell, the smallest scaled
 Jacobian: 0.4 and above is good, 0.2 to 0.4 is kept and flagged, below 0.2
 the layout is not kept). Today pipes are blocked: straight pipes, bends,
-reducers, square to round transitions and square ducts with a mitre, and
+reducers, square to round transitions and square ducts with a mitre,
 pipes with any other section that keeps its sharp corners along the way
-(a half round, a quarter round, an L-shape, a slot).
+(a half round, a quarter round, an L-shape, a slot), and a tube that
+closes on itself (a ring, a coil), which has no inlet and no outlet.
 
 A region's section layouts are:
 
@@ -387,6 +389,24 @@ curves. Junctions, chambers and bodies in the
 flow are not blocked yet; they are listed with the reason, the picture
 shows them orange, and the result says that the proposal is not a whole
 blocking (`mesher.made`, `mesher.why`).
+
+**A coil or a ring without openings.** A part whose patch map has walls
+only (`kofl call patch.propose` writes such a map for a bare STL without
+openings) is blocked when it is one closed tube. Its line in the picture
+reads `pipe that closes on itself`: the blocks run once round the loop
+and the last ones end on the first, so the mesh has the wall as its only
+boundary. Inside, the part's scaffold is cut open at one section, the
+flattest of 24 sections of the loop, and the stations start and end
+there; `proposal.json` has the cut under `closed_loop` (`section_area`,
+`cut_tetrahedra`) and marks the region `closed`. A coil that does not
+lie in a plane would close its O-grid with a twist; the twist is spread
+evenly along the loop (`loop_turn_deg`: 175° on a coil of five lobes
+that is 35 diameters long, half a degree per station, which leaves the
+quality of the pipe template, 0.81). A part without openings that has no
+loop, such as
+a pipe whose caps are walls, is refused at once: set an inlet and an
+outlet with `patch.set_role`. `--mesher auto` and `regions.propose` still
+need an inlet and an outlet.
 
 **The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
 nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your

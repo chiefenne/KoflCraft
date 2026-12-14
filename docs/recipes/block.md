@@ -15,6 +15,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 71 | [Split a flat corner into three blocks](#triangle-split) |
 | 76 | [Look at the blocks: colour by block and explode in MurmelCraft](#explode-blocks) |
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](#propose-blocks) |
+| 180 | [Block a coil or a ring that has no opening](#propose-coil) |
 
 ---
 
@@ -201,3 +202,31 @@ A part with a junction or a chamber is blocked only in its pipes (the
 result says "proposed blocking of a part of the domain"), and `--confirm`
 does not grid it: mesh such a part with `kofl mesh part.stl out --mesher
 auto`.
+
+<a id="propose-coil"></a>
+## 180. Block a coil or a ring that has no opening
+
+A tube that closes on itself (a cooling coil, a ring line) has no inlet
+and no outlet, and needs none. Its patch map has walls only;
+`patch.propose` writes it for a bare STL:
+
+```
+kofl call patch.propose --input propose.json    # {"surface": "coil.stl", "output": "coil.patches.json"}
+kofl mesh coil.stl plan --mesher block --plan --patches coil.patches.json
+```
+
+`plan/blocks.svg` then has one line, for example `0: 145 blocks, layout
+ogrid (pipe that closes on itself, 100 % of the volume), quality 0.81
+(good); other layouts: cross_field (0.84)`: the blocks run once round
+the loop and the last ones end on the first, so nothing is left open
+inside. Confirm and grid as in recipe 176:
+
+```
+kofl mesh plan/blocks.json coil-mesh --confirm
+```
+
+The mesh has one boundary, the wall (8,112 hexahedra for a coil of five
+lobes, 35 diameters long, at the default 16 cells around; the proposal
+takes about 30 s, the grid 2 s). A part without openings that is no
+closed tube (a pipe whose caps are walls) is refused at once with what
+to do: give it an inlet and an outlet with `patch.set_role`.

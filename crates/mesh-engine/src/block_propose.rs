@@ -103,6 +103,10 @@ impl Default for ProposeOptions {
             // as the sweep fill, whose stations these are
             region: RegionOptions {
                 second_pass: false,
+                // a part without openings that is one closed tube (a ring,
+                // a coil) is cut open at one section and blocked as a
+                // sweep that closes on itself
+                closed_loops: true,
                 ..RegionOptions::default()
             },
             cells_around: c.cells_around,
@@ -362,23 +366,28 @@ fn region_file(
     let mut out: Vec<PatchFile> = Vec::new();
     let mut end_patches = [String::new(), String::new()];
     let n = sk.rings.len();
-    for (e, (carried, ring)) in [(START, 0), (FINISH, n - 1)].into_iter().enumerate() {
-        let (name, role) = match sk.ends[e] {
-            End::Port => {
-                let p = patches
-                    .nearest(sk.rings[ring].centroid, |r| {
-                        matches!(r, Role::Inlet | Role::Outlet)
-                    })
-                    .ok_or_else(|| {
-                        bad(
-                            ErrorCode::InvalidPatchMap,
-                            "the map has no inlet or outlet facets",
-                        )
-                    })?;
+    // a sweep that closes on itself has no ends
+    let ends = if sk.closed {
+        Vec::new()
+    } else {
+        vec![(START, 0), (FINISH, n - 1)]
+    };
+    for (e, (carried, ring)) in ends.into_iter().enumerate() {
+        let port = match sk.ends[e] {
+            End::Port => patches.nearest(sk.rings[ring].centroid, |r| {
+                matches!(r, Role::Inlet | Role::Outlet)
+            }),
+            End::Cut => None,
+        };
+        let (name, role) = match port {
+            Some(p) => {
                 let def = &patches.map.patches[p];
                 (def.name.clone(), def.role)
             }
-            End::Cut => (
+            // a cut before a region of another kind, or the section a
+            // closed tube was cut open at (a part without openings has no
+            // port to name the end after)
+            None => (
                 format!("cut_{region}_{}", if e == 0 { "start" } else { "end" }),
                 PatchRole::Interface,
             ),
@@ -680,6 +689,8 @@ pub fn propose(
                 // a section the catalogue has no layout for gets the one
                 // of its cross field
                 any_corners: true,
+                // the scaffold of a closed tube was cut open
+                closed_loop: a.loop_cut.is_some(),
                 ..SweepOptions::default()
             },
         ) {
@@ -835,7 +846,12 @@ pub fn propose(
         let s = &carried.swept;
         let end = |e: usize| {
             json!({
-                "kind": if sk.ends[e] == End::Port { "port" } else { "cut" },
+                // the section a closed tube was cut open at is no port
+                "kind": if sk.ends[e] == End::Port && a.loop_cut.is_none() {
+                    "port"
+                } else {
+                    "cut"
+                },
                 "patch": carried.end_patches[e],
                 "calm": sk.calm_ends[e],
             })
@@ -847,7 +863,16 @@ pub fn propose(
             "sharp_corners": if sk.sharp_at.iter().all(|&b| b) { sk.anchors[0].len() } else { 0 },
             "transition": sk.sharp_at.iter().any(|&b| b) && !sk.sharp_at.iter().all(|&b| b),
         });
-        entry["ends"] = json!([end(0), end(1)]);
+        // a sweep that closes on itself has none
+        entry["closed"] = json!(sk.closed);
+        if sk.closed {
+            entry["loop_turn_deg"] = json!(r6(sk.loop_turn_deg));
+        }
+        entry["ends"] = if sk.closed {
+            json!([])
+        } else {
+            json!([end(0), end(1)])
+        };
         entry["stations"] = json!(sk.rings.len());
         entry["length"] = json!(r6(sk.length));
         entry["cell_size"] = json!(r6(s.cell_size));
@@ -950,6 +975,11 @@ pub fn propose(
         "source_sha256": a.sha,
         "facets": a.facets,
         "volume": r6(a.volume),
+        "closed_loop": a.loop_cut.map(|(tets, faces, area)| json!({
+            "cut_tetrahedra": tets,
+            "section_faces": faces,
+            "section_area": r6(area),
+        })),
         "settings": {
             "cells_around": opts.cells_around,
             "first_height": opts.first_height,
@@ -1113,6 +1143,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
         };
         // the kinds of regions.propose in plain words
         let kind = match row["kind"].as_str().unwrap_or("region") {
+            "sweep" if row["closed"] == true => "pipe that closes on itself",
             "sweep" => "pipe",
             "obstacle" => "body in the flow",
             "box" => "chamber",
