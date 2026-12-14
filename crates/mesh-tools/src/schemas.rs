@@ -675,6 +675,18 @@ pub(crate) fn block_set_patch() -> Value {
     )
 }
 
+pub(crate) fn block_set_faces() -> Value {
+    input(
+        json!({"topology": path(), "output": path(),
+               "faces": {"type": "array", "minItems": 1,
+                         "items": {"type": "array", "items": index(), "minItems": 4, "maxItems": 4},
+                         "description": "Boundary faces of blocks by their four corners, in any order and winding"},
+               "patch": name(), "role": role(),
+               "surface": {"type": "string", "description": "The surface the faces lie on (the grid is put onto it); absent: none"}}),
+        &["role", "surface"],
+    )
+}
+
 pub(crate) fn block_surface_shape() -> Value {
     let axis = point();
     let near = json!({"type": "string", "minLength": 1,

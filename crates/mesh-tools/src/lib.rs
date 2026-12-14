@@ -975,6 +975,17 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_patch,
     },
     Tool {
+        id: "block.set_faces",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Put boundary faces of blocks onto a patch (created with `role` when new) and onto a surface or none (`surface` absent): they leave their old patch and surface, patches and surfaces left empty are removed. This is how faces new blocks leave on the outside are sorted, wall faces onto the wall surface and the rest to `open`. Refused for a face of no block, a face two blocks share, or an unknown surface. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_faces,
+        output_schema: schemas::block_edit_result,
+        run: block::set_faces,
+    },
+    Tool {
         id: "block.set_surface",
         version: 1,
         action: Action::WriteFiles,

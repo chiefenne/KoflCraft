@@ -161,6 +161,21 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<PatchRole>,
     },
+    /// Put boundary faces (given in any winding) on the patch `patch`,
+    /// created with `role` when absent (an existing patch takes `role`
+    /// when given), and on the surface `surface`, or on no surface when it
+    /// is absent; they leave every other patch and surface, and a patch or
+    /// surface left without faces goes (BS-40). Refused when a face is no
+    /// face of a block, is shared by two blocks, or is named twice, and
+    /// when `surface` names no surface of the file.
+    SetFaces {
+        faces: Vec<[usize; 4]>,
+        patch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<PatchRole>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+    },
 }
 
 /// What an edit changed.
@@ -199,7 +214,7 @@ pub(crate) fn key(a: usize, b: usize) -> (usize, usize) {
 }
 
 /// The edges of block `b` along each axis, as vertex keys.
-fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
+pub(crate) fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
     let v = &file.blocks[b].vertices;
     let mut out: [Vec<(usize, usize)>; 3] = Default::default();
     for (axis, c) in block_edges() {
@@ -215,7 +230,10 @@ fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
 }
 
 /// The blocks and axes that carry `edge`; refused when it is no block edge.
-fn carriers(file: &TopologyFile, edge: [usize; 2]) -> Result<Vec<(usize, usize)>, BlockError> {
+pub(crate) fn carriers(
+    file: &TopologyFile,
+    edge: [usize; 2],
+) -> Result<Vec<(usize, usize)>, BlockError> {
     let k = key(edge[0], edge[1]);
     let found: Vec<(usize, usize)> = (0..file.blocks.len())
         .flat_map(|b| {
@@ -286,7 +304,7 @@ pub(crate) fn face_vertices(v: &[usize; 8], f: usize) -> [usize; 4] {
 }
 
 /// How many blocks have a face with this key.
-fn face_users(file: &TopologyFile, k: [usize; 4]) -> usize {
+pub(crate) fn face_users(file: &TopologyFile, k: [usize; 4]) -> usize {
     file.blocks
         .iter()
         .map(|b| {
@@ -546,12 +564,15 @@ fn remove_block(
     b: usize,
     patch: Option<&str>,
     role: Option<PatchRole>,
+    gate: Gate,
     change: &mut Change,
 ) -> Result<(), BlockError> {
     if b >= file.blocks.len() {
         return Err(refused(format!("block {b} does not exist")));
     }
-    if file.blocks.len() == 1 {
+    // a file without blocks is no topology for the whole check, but the
+    // blocking editor starts from one and may go back to it (BS-40)
+    if file.blocks.len() == 1 && gate == Gate::Check {
         return Err(refused("the last block cannot be removed"));
     }
     let removed = file.blocks.remove(b);
@@ -596,6 +617,81 @@ fn remove_block(
     drop_loose_edges(file);
     drop_empty(file, change);
     change.blocks.push(b);
+    Ok(())
+}
+
+/// [`Edit::SetFaces`]: the faces, wound as their block has them, go to
+/// `patch` and to `surface` (or to no surface), away from the others.
+fn set_faces(
+    file: &mut TopologyFile,
+    faces: &[[usize; 4]],
+    patch: &str,
+    role: Option<PatchRole>,
+    surface: Option<&str>,
+    change: &mut Change,
+) -> Result<(), BlockError> {
+    if faces.is_empty() {
+        return Err(refused("give the faces to set"));
+    }
+    if patch.is_empty() {
+        return Err(refused("a patch needs a name"));
+    }
+    let on = match surface {
+        Some(name) => Some(
+            file.surfaces
+                .iter()
+                .position(|s| s.name == name)
+                .ok_or_else(|| {
+                    let known: Vec<&str> = file.surfaces.iter().map(|s| s.name.as_str()).collect();
+                    if known.is_empty() {
+                        refused(format!("no surface `{name}`: the file has no surfaces"))
+                    } else {
+                        refused(format!(
+                            "no surface `{name}` (surfaces: {})",
+                            known.join(", ")
+                        ))
+                    }
+                })?,
+        ),
+        None => None,
+    };
+    let mut keys = BTreeSet::new();
+    let mut wound = Vec::new();
+    for f in faces {
+        let k = face_key(*f);
+        let name = || format!("{}-{}-{}-{}", f[0], f[1], f[2], f[3]);
+        if k.windows(2).any(|w| w[0] == w[1]) {
+            return Err(refused(format!("face {} names a vertex twice", name())));
+        }
+        let found: Vec<[usize; 4]> = file
+            .blocks
+            .iter()
+            .flat_map(|b| (0..6).map(move |g| face_vertices(&b.vertices, g)))
+            .filter(|g| face_key(*g) == k)
+            .collect();
+        match found.len() {
+            0 => return Err(refused(format!("face {} is no face of a block", name()))),
+            1 => wound.push(found[0]),
+            _ => {
+                return Err(refused(format!(
+                    "face {} is shared by two blocks: no boundary face",
+                    name()
+                )));
+            }
+        }
+        if !keys.insert(k) {
+            return Err(refused(format!("face {} is named twice", name())));
+        }
+    }
+    unlist_faces(file, &keys);
+    list_faces(file, patch, role, wound.clone(), change);
+    if let Some(i) = on {
+        file.surfaces[i].faces.extend(wound);
+        change
+            .patches
+            .push(format!("surface {}", file.surfaces[i].name));
+    }
+    drop_empty(file, change);
     Ok(())
 }
 
@@ -1420,7 +1516,7 @@ pub fn apply_with(
             &mut change,
         )?,
         Edit::RemoveBlock { block, patch, role } => {
-            remove_block(&mut out, *block, patch.as_deref(), *role, &mut change)?
+            remove_block(&mut out, *block, patch.as_deref(), *role, gate, &mut change)?
         }
         Edit::SplitBlock { block, axis, at } => {
             split_block(&mut out, *block, *axis, *at, &mut change)?
@@ -1535,6 +1631,19 @@ pub fn apply_with(
             }
             change.patches.push(out.patches[i].name.clone());
         }
+        Edit::SetFaces {
+            faces,
+            patch,
+            role,
+            surface,
+        } => set_faces(
+            &mut out,
+            faces,
+            patch,
+            *role,
+            surface.as_deref(),
+            &mut change,
+        )?,
     }
     // a triangle or tet split replaces blocks by pieces that the meridian
     // lattice of a revolution does not follow

@@ -768,6 +768,64 @@ fn two_blocks_are_welded_at_a_face_through_kofl() {
     assert!(jacobian > 0.99, "min scaled Jacobian {jacobian}");
 }
 
+/// Invariant (BS-40, MurmelCraft BE-35): `block.set_faces` moves a block
+/// face given in any winding from its patch onto a new patch, wound as
+/// the block has it, refuses a face of no block without writing a file,
+/// and the result meshes with both patches. Breaks if the tool is not
+/// registered, if the face stays on its old patch too (the check refuses a
+/// face named twice), or if a wrong face is quietly accepted.
+#[test]
+fn a_face_is_set_on_a_new_patch_through_kofl() {
+    let dir = fresh("block-set-faces");
+    let walls = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let topo = serde_json::json!({
+        "format": "koflcraft.block-topology",
+        "format_version": "1.0",
+        "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                     [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        "blocks": [{"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [4, 4, 4]}],
+        "patches": [{"name": "walls", "role": "wall", "faces": walls}]
+    });
+    std::fs::write(dir.join("cube.json"), topo.to_string()).unwrap();
+    let set = |name: &str, faces: Value, output: &str| {
+        std::fs::write(
+            dir.join(name),
+            serde_json::json!({"topology": "cube.json", "output": output,
+                "faces": faces, "patch": "open", "role": "outlet"})
+            .to_string(),
+        )
+        .unwrap();
+        kofl_in(&dir, &["call", "block.set_faces", "--input", name])
+    };
+    let (ok, e) = set(
+        "bad.json",
+        serde_json::json!([[0, 1, 2, 4]]),
+        "bad-out.json",
+    );
+    assert!(!ok, "{e}");
+    assert!(!dir.join("bad-out.json").exists());
+    let (ok, e) = set("top.json", serde_json::json!([[7, 6, 5, 4]]), "open.json");
+    assert!(ok, "{e}");
+    let open: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("open.json")).unwrap()).unwrap();
+    let patches = open["patches"].as_array().unwrap();
+    assert_eq!(patches.len(), 2, "{open}");
+    assert_eq!(patches[0]["faces"].as_array().unwrap().len(), 5);
+    assert_eq!(patches[1]["name"], "open");
+    assert_eq!(patches[1]["role"], "outlet");
+    assert_eq!(patches[1]["faces"], serde_json::json!([[4, 5, 6, 7]]));
+    let (ok, m) = kofl_in(&dir, &["mesh", "open.json", "mesh"]);
+    assert!(ok, "{m}");
+    assert_eq!(m["report"]["cells"], serde_json::json!(64), "{m}");
+}
+
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
 /// the command line with a journal: list, set a chain count, a law and a
 /// patch role, refuse a move that turns a block inside out (no file
