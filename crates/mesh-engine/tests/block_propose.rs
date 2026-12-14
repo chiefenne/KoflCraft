@@ -882,3 +882,82 @@ fn a_pipe_that_turns_back_keeps_its_last_station_the_right_way_round() {
     assert!(q > 0.78 && deg < 12.0, "{q} {deg}");
     assert_eq!(region["gate"]["verdict"], "good");
 }
+
+// Invariant: a sector of a part of revolution between two symmetry planes
+// (a bowl of 45°, its section with sharp corners, also with bumps on its
+// wall that are no revolution) is blocked round its axis: the layout of
+// its meridional section carried from one cut plane to the other, the
+// blocks on the axis split so that none collapses, both cut faces on the
+// symmetry patch, the trial grid good and as large as the part. A
+// proposal that took the sector for a part without openings (refused: no
+// loop), cut its stations off the axis or let a block collapse there
+// breaks it; the unit tests of the stations see a cylinder and no gate.
+#[test]
+fn a_sector_of_a_bowl_is_blocked_round_its_axis() {
+    for (name, wave) in [("bowl-sector", 0.0), ("bowl-sector-bumps", 0.25)] {
+        let p = run(name, &ducts::bowl_sector(wave, 0.0));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{}", r["regions"]);
+        assert!((num(&r["sector"]["angle_deg"]) - 45.0).abs() < 1e-6);
+        let axis = &r["sector"]["axis_direction"];
+        assert!((num(&axis[2]).abs() - 1.0).abs() < 1e-9, "{axis}");
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{region}");
+        assert_eq!(region["section"]["on_axis"], true);
+        assert_eq!(region["section"]["corners"], 6);
+        assert_eq!(region["layout"], "cross_field");
+        for end in region["ends"].as_array().unwrap() {
+            assert_eq!(end["patch"], "symmetry", "{end}");
+        }
+        assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+        assert!(
+            num(&region["gate"]["relative_volume_difference"]).abs() < 0.01,
+            "{}",
+            region["gate"]
+        );
+        let file = p.topology.as_ref().unwrap();
+        assert_eq!(file.blocks.len(), 8);
+        let names: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["symmetry", "walls"]);
+        // the section reaches the axis at its two ends, and its layout
+        // has one vertex more on it; nothing else lies on the axis
+        let on_axis = file
+            .vertices
+            .iter()
+            .filter(|v| v[0].hypot(v[1]) < 1e-9)
+            .count();
+        assert_eq!(on_axis, 3);
+        let (q, _) = quality(file);
+        assert!(q > 0.5, "{name}: {q}");
+        // the picture says what the region is
+        let svg = picture(&p, name, &[]);
+        let words: Vec<&str> = svg.split_whitespace().collect();
+        assert!(
+            words.join(" ").contains("sector blocked round its axis"),
+            "the picture does not name the sector"
+        );
+    }
+}
+
+// Invariant: a sector whose meridional section rounds off at a fillet is
+// not blocked yet, and says why in the words of the section: the template
+// catalogue has no layout for its corners and its cross field gives none.
+// A report that said "no layout passed the gate" with no layout tried
+// breaks it, and so does one that blocked the section with a layout that
+// does not fit it; the sharp bowl of the test above has a layout.
+#[test]
+fn a_sector_with_a_rounded_section_says_why_it_is_not_blocked() {
+    let p = run("bowl-sector-round", &ducts::bowl_sector(0.0, 0.5));
+    let r = &p.report;
+    assert_eq!(r["complete"], false);
+    // nothing to grid, and the picture still shows the part
+    assert!(p.topology.is_none() && r["topology"].is_null());
+    assert!(picture(&p, "bowl", &[]).contains("<svg"));
+    let region = &r["regions"][0];
+    assert_eq!(region["route"], "not_blocked");
+    let reason = region["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("meridional section") && reason.contains("cross field gives none"),
+        "{reason}"
+    );
+}

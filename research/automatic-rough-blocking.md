@@ -1006,6 +1006,112 @@ the slopes itself: it gives the cut the end cells it measures.
   0.25, 0.20 (0.46, 0.56, 0.24, 0.21). Spacings chosen for the exact law
   in that template are a step of their own.
 
+### Step 1b, part 1: a sector of a part of revolution, blocked round its axis
+
+Many parts are bodies of revolution, or repeat round an axis, and are
+meshed as one sector cut between two planes through the axis, the cut
+faces symmetry planes (later periodic ones): a bowl, a combustion
+chamber, a wheel passage. Such a sector has no inlet and no outlet, and
+until now `block.propose` refused it. It now takes a part whose patches
+are walls and two plane symmetry faces that are not parallel
+(`mesh_algorithms::block::sector`): the axis is the line the two planes
+meet in, and the sector runs from the first face round to the second
+through the part. No scaffold and no fields are needed.
+
+**Method.**
+
+1. *Stations.* The half-planes through the axis at equal angles, the
+   first and the last in the cut planes. The slice of the wall facets by
+   the half-plane at the angle a is the meridional section there: a path
+   from the axis back to the axis when the part reaches the axis, a
+   closed loop when it does not. The angle round the axis is harmonic, so
+   these half-planes are the level sets that a potential between the two
+   cut faces would have, without its trouble at the axis (below). A
+   vertex closer to a cut plane than 1e-6 of the part's size counts as in
+   it, one that close to the axis as on it, and a station in a cut plane
+   is sliced a little inside and turned back. An STL holds single
+   precision, which puts the vertices of a cut plane on either side of it
+   by rounding, more so near the axis; without that rule a slice there
+   fell into two pieces (unit test on a turned cylinder sector with
+   rounded coordinates).
+2. *Anchors.* The two ends on the axis and the sharp corners of the wall
+   between them (a turn of more than 30° within 1 % of the perimeter).
+   Every station must have as many; otherwise the sections may change
+   round the axis (a bowl with bumps on its wall that is no revolution).
+3. *Layout.* The layout of the first section, from the template
+   catalogue (four anchors: one block) or the cross field (any number,
+   BS-25), carried round the axis as along a sweep: the wall vertices by
+   their loop parameter between the anchors, the inner ones by their mean
+   value coordinates in the section. Block stations come in pairs of
+   segments that turn at most 90° together; the cells along the turn are
+   counted on the longest path through the stations, the outer arc.
+4. *Blocks at the axis.* A block with a side on the axis would lose a
+   face there: turned round the axis, that side stays where it is.
+   `block.check` refuses such collapsed blocks, and a cell of a solver
+   needs a volume. Seen along the axis, a block over a pair of segments
+   is a slice of a pie; it is split as a triangle: a kite at the axis
+   (the axis edge, a point on each outer station at the fraction f of the
+   way out and one on the middle station at f / cos(β/2), β the turn of
+   the pair) and two blocks between the kite and the outer side. This is
+   the hexahedral split of a triangle that `block::tri_center` already
+   makes in a section (BS-20); f is the core fraction of the O-grid
+   (0.5). Every cell is a hexahedron, the edges round the axis are arcs
+   through the stations, and neighbouring kites share their edges.
+
+**Benchmark (ALG-16): stations from the angle against the potential.**
+The route of step 1a would take the two cut faces as an inlet and an
+outlet and sweep between them along the level sets of the flow
+potential. On a scripted bowl sector of 45° (radius 4, depth 2, a head,
+a liner, a crown and a floor, every section with six sharp corners), by
+its own route and by that of step 1a with the cut faces as inlet and
+outlet, at the default 16 cells around a section:
+
+| Bowl sector | Route | Time | Regions | Blocked | Smallest scaled Jacobian | Largest non-orthogonality | Volume |
+|---|---|---|---|---|---|---|---|
+| plain | sector (half-planes) | 0.16 s | 1 | 8 blocks, all | 0.61 | 16.9° | -0.5 % |
+| plain | potential (step 1a) | 3.7 s | junction 67 %, body in the flow 33 % | nothing | | | |
+| bumps on the wall | sector (half-planes) | 0.21 s | 1 | 8 blocks, all | 0.59 | 18.2° | -0.6 % |
+| bumps on the wall | potential (step 1a) | 4.4 s | junction 64 %, body in the flow 36 % | nothing | | | |
+
+The two cut faces meet along the axis, so the inlet and the outlet
+touch there: the potential jumps from 0 to 1 across the axis, every
+level set runs into it, and the skeleton sees a junction and a body in
+the flow where there is one sector. The angle round the axis is the
+potential such a sector would have without that seam, and it needs no
+scaffold. **Outcome: the half-planes are kept** for a part that is one
+sector. The potential stays the route of parts with openings.
+
+**Collapsed blocks or the split.** A block that degenerates to a prism at
+the axis (two of its vertices the same) is how a structured mesh of a
+revolution is often built, and what the draft of BS-24 named (a wedge
+piece). It needs the block model, the grid generator and the solver to
+take faces of no area; `block.check` refuses them today. The split needs
+none of that, costs two blocks per block at the axis, and keeps every
+cell a hexahedron: it is kept, and BS-24 says so (requirements v1.18).
+
+**More numbers.** The bowl with bumps and a wall spacing of 0.01 (growth
+1.2): 5,584 cells, smallest scaled Jacobian 0.59, largest
+non-orthogonality 49° on the trial grid, wall cells 0.0098 median and
+0.0127 largest, volume -0.6 %; FoehnCraft reads the grid back as 5,584
+hexahedra with no inverted face, largest non-orthogonality 64.0° and no
+face above 70° (by hand). Counting the cells along the turn on the path
+of the section's centroid instead of the outer arc gave one cell per
+22.5° at the rim, -2.4 % of the volume and faces of 76°. The same bowl
+with a fillet of radius 0.5 between its floor and its wall is not
+blocked: its cross field leaves a patch with 10 corners, and the report
+says so.
+
+**Limits.** A section that rounds off at a fillet has no layout yet: the
+singular points of its cross field sit beside the fillet; the wall ring
+from a distance level set (BS-23) is the next step. Only a part that is
+one sector between two symmetry faces in two planes: a half model (both
+cut faces in one plane), a full revolution, periodic cut faces (BS-26)
+and a revolved region inside a larger part (a chamber with a pipe) are
+not taken yet; `regions.propose` and `--mesher auto` do not know
+sectors. The sections must keep their number of sharp corners round the
+axis. With a wall spacing the cells grow by up to 3.8 from one to the
+next (above); where that happens has not been looked at yet.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

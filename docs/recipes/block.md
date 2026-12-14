@@ -16,6 +16,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 76 | [Look at the blocks: colour by block and explode in MurmelCraft](#explode-blocks) |
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](#propose-blocks) |
 | 180 | [Block a coil or a ring that has no opening](#propose-coil) |
+| 187 | [Block a sector of a part of revolution](#propose-sector) |
 
 ---
 
@@ -231,3 +232,38 @@ lobes, 35 diameters long, at the default 16 cells around; the proposal
 takes about 30 s, the grid 2 s). A part without openings that is no
 closed tube (a pipe whose caps are walls) is refused at once with what
 to do: give it an inlet and an outlet with `patch.set_role`.
+
+<a id="propose-sector"></a>
+## 187. Block a sector of a part of revolution
+
+A bowl or a chamber that is a body of revolution is often meshed as one
+sector, cut between two planes through its axis. Give the two cut faces
+the role `symmetry` and the walls the role `wall`; the sector needs no
+inlet and no outlet. For a bare STL of a 45° sector about z, the first
+cut face in the plane y = 0:
+
+```
+kofl call patch.init --input init.json          # {"surface": "sector.stl", "output": "init.patches.json"}
+kofl call patch.set_role --input wall.json      # {"surface": "sector.stl", "patches": "init.patches.json", "name": "duct", "role": "wall", "output": "walls.patches.json"}
+kofl call patch.select_plane --input cut0.json  # {"surface": "sector.stl", "patches": "walls.patches.json", "point": [0, 0, 0], "normal": [0, 1, 0], "name": "symmetry", "role": "symmetry", "output": "cut0.patches.json"}
+kofl call patch.select_plane --input cut1.json  # the same for the other cut face: "normal": [-1, 1, 0], "patches": "cut0.patches.json", "output": "sector.patches.json"
+kofl mesh sector.stl plan --mesher block --plan --patches sector.patches.json
+```
+
+(`duct` is the name of the STL's solid; `patch.init` names the patch
+after it.) `plan/blocks.svg` then has one line, for example `0: 8
+blocks, layout cross_field (sector blocked round its axis, 100 % of the
+volume), quality 0.59 (good)`. Seen from above, the blocks at the axis
+are a kite with two blocks outside it, so none of them collapses on the
+axis. Confirm and grid as in recipe 176:
+
+```
+kofl mesh plan/blocks.json sector-mesh --confirm
+```
+
+The mesh has the walls and one symmetry patch with both cut faces. The
+proposal takes well under a second. Ask for a wall spacing as for any
+proposal (`{"layers": {"first_height": 0.01, "growth": 1.2}}` in
+`settings.json`, then `--settings`): 5,584 hexahedra for a bowl sector 4
+wide with bumps on its wall. A section that rounds off at a fillet is not
+blocked yet; the picture and `proposal.json` say so with the reason.

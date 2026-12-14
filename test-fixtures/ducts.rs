@@ -1,6 +1,6 @@
 // Analytic square ducts for the region proposal (regions.propose): unions
 // of unit cubes, so the surface is exact and closed, with each boundary
-// face tagged wall, inlet or outlet.
+// face tagged wall, inlet, outlet or symmetry.
 // Provenance (LIC-10): written for KoflCraft by its contributors, MIT like
 // the repository; no tool, no third-party geometry.
 
@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use mesh_core::geometry::Vec3;
 
-/// Facet roles: 0 wall, 1 inlet, 2 outlet.
+/// Facet roles: 0 wall, 1 inlet, 2 outlet, 3 symmetry.
 #[derive(Default)]
 pub struct Duct {
     pub vertices: Vec<Vec3>,
@@ -116,8 +116,14 @@ pub fn files(d: &Duct) -> (Vec<u8>, String) {
     }
     s.push_str("endsolid duct\n");
     let roles: Vec<String> = d.roles.iter().map(|r| r.to_string()).collect();
+    // role 3: the symmetry faces of a part cut out of a larger one
+    let symmetry = if d.roles.contains(&3) {
+        ", {\"name\": \"symmetry\", \"role\": \"symmetry\"}"
+    } else {
+        ""
+    };
     let map = format!(
-        "{{\"patches\": [{{\"name\": \"walls\", \"role\": \"wall\"}}, {{\"name\": \"inlet\", \"role\": \"inlet\"}}, {{\"name\": \"outlet\", \"role\": \"outlet\"}}], \"facet_patch\": [{}]}}\n",
+        "{{\"patches\": [{{\"name\": \"walls\", \"role\": \"wall\"}}, {{\"name\": \"inlet\", \"role\": \"inlet\"}}, {{\"name\": \"outlet\", \"role\": \"outlet\"}}{symmetry}], \"facet_patch\": [{}]}}\n",
         roles.join(", ")
     );
     (s.into_bytes(), map)
@@ -810,4 +816,122 @@ pub fn coil() -> Duct {
         })
         .collect();
     closed_swept(&rings, &section)
+}
+
+/// The meridional section of the bowl sector ([`bowl_sector`]) as (r, z),
+/// from the axis at the head round the wall to the axis at the bowl's
+/// centre: the head (z = 0) out to r = 4, the liner down to the crown
+/// (z = -0.5), the crown in to the bowl's lip, the bowl's wall down to
+/// z = -1.5, a quarter round of radius 0.5 to its floor at z = -2, and the
+/// floor up as a cone to the axis at z = -1. `inset` moves the lip, the
+/// wall and the round in by that much (the wave of [`bowl_sector`]).
+pub fn bowl_section(inset: f64, round: f64) -> Vec<(f64, f64)> {
+    let mut p = Vec::new();
+    let line = |a: (f64, f64), b: (f64, f64), n: usize, p: &mut Vec<(f64, f64)>| {
+        for i in 0..n {
+            let t = i as f64 / n as f64;
+            p.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    };
+    let lip = 2.5 - inset;
+    line((0.0, 0.0), (4.0, 0.0), 16, &mut p);
+    line((4.0, 0.0), (4.0, -0.5), 2, &mut p);
+    line((4.0, -0.5), (lip, -0.5), 6, &mut p);
+    if round > 0.0 {
+        line((lip, -0.5), (lip, -2.0 + round), 4, &mut p);
+        for i in 0..8 {
+            let a = std::f64::consts::FRAC_PI_2 * i as f64 / 8.0;
+            p.push((
+                lip - round + round * a.cos(),
+                -2.0 + round - round * a.sin(),
+            ));
+        }
+    } else {
+        line((lip, -0.5), (lip, -2.0), 6, &mut p);
+    }
+    line((lip - round, -2.0), (0.0, -1.0), 10, &mut p);
+    p.push((0.0, -1.0));
+    p
+}
+
+/// One 45° sector of a round chamber with a piston bowl, its axis on the
+/// sector's edge: the section of [`bowl_section`] carried round the z axis
+/// from the plane y = 0 (angle 0) to the angle 45° in 12 steps. The two
+/// planes of the cut are symmetry faces (role 3), every other facet is
+/// wall. With `wave` the bowl's wall is not round: it comes in by
+/// `wave (1 + cos 8a) / 2` at the angle a, by `wave` at both planes of the
+/// cut and not at all half way between them, as a bowl with eight bumps
+/// on its wall.
+pub fn bowl_sector(wave: f64, round: f64) -> Duct {
+    let steps = 12;
+    let angle = std::f64::consts::FRAC_PI_4;
+    let sections: Vec<Vec<(f64, f64)>> = (0..=steps)
+        .map(|j| {
+            let a = angle * j as f64 / steps as f64;
+            bowl_section(wave * (1.0 + (8.0 * a).cos()) / 2.0, round)
+        })
+        .collect();
+    let n = sections[0].len();
+    let mut d = Duct::default();
+    // the two points on the axis once, the others once per step
+    d.vertices.push(Vec3::new(0.0, 0.0, 0.0));
+    d.vertices.push(Vec3::new(0.0, 0.0, -1.0));
+    let at = |j: usize, i: usize| -> usize {
+        if i == 0 {
+            0
+        } else if i == n - 1 {
+            1
+        } else {
+            2 + j * (n - 2) + i - 1
+        }
+    };
+    for (j, s) in sections.iter().enumerate() {
+        let a = angle * j as f64 / steps as f64;
+        for &(r, z) in &s[1..n - 1] {
+            d.vertices.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+        }
+    }
+    for j in 0..steps {
+        for i in 0..n - 1 {
+            let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+            if i == 0 {
+                d.triangles.push([a, b, c]);
+                d.roles.push(0);
+            } else if i == n - 2 {
+                d.triangles.push([a, b, e]);
+                d.roles.push(0);
+            } else {
+                d.triangles.extend([[a, b, c], [a, c, e]]);
+                d.roles.extend([0, 0]);
+            }
+        }
+    }
+    // the planes of the cut: the section triangulated (constrained
+    // Delaunay), facing out of the sector
+    for (j, out) in [(0, false), (steps, true)] {
+        let s = &sections[j];
+        let lo = [0.0 - 1.0, -3.0];
+        let hi = [5.0, 1.0];
+        let mut cdt = mesh_algorithms::planar::Cdt::new(lo, hi);
+        let ids: Vec<usize> = s
+            .iter()
+            .map(|&(r, z)| cdt.insert([r, z]).expect("a section point"))
+            .collect();
+        for i in 0..n {
+            cdt.constrain(ids[i], ids[(i + 1) % n])
+                .expect("a side of the section");
+        }
+        cdt.label_regions();
+        let local: HashMap<usize, usize> = ids.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        for t in 0..cdt.tris.len() {
+            if !cdt.alive[t] || cdt.region[t] == 0 {
+                continue;
+            }
+            let tri = cdt.tris[t].map(|v| at(j, local[&v]));
+            d.triangles
+                .push(if out { [tri[0], tri[2], tri[1]] } else { tri });
+            d.roles.push(3);
+        }
+    }
+    d
 }

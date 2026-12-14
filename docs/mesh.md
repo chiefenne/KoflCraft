@@ -367,8 +367,9 @@ Jacobian: 0.4 and above is good, 0.2 to 0.4 is kept and flagged, below 0.2
 the layout is not kept). Today pipes are blocked: straight pipes, bends,
 reducers, square to round transitions and square ducts with a mitre,
 pipes with any other section that keeps its sharp corners along the way
-(a half round, a quarter round, an L-shape, a slot), and a tube that
-closes on itself (a ring, a coil), which has no inlet and no outlet.
+(a half round, a quarter round, an L-shape, a slot), a tube that
+closes on itself (a ring, a coil), which has no inlet and no outlet, and
+a sector of a part of revolution between two symmetry planes.
 
 A region's section layouts are:
 
@@ -407,6 +408,25 @@ loop, such as
 a pipe whose caps are walls, is refused at once: set an inlet and an
 outlet with `patch.set_role`. `--mesher auto` and `regions.propose` still
 need an inlet and an outlet.
+
+**A sector of a part of revolution.** A part cut out of a body of
+revolution between two planes through its axis (a bowl, a chamber), with
+its two cut faces given the role `symmetry` and no inlet or outlet, is
+blocked round its axis. The axis is the line the two cut planes meet in.
+The stations are the meridional sections at equal angles from one cut
+face to the other; they may change round the axis (a bowl with bumps on
+its wall) as long as they keep the same sharp corners. The layout of the
+first section (one block for four corners, else the cross-field layout)
+is carried round the axis in pairs of segments that turn at most 90°
+together. Where the section touches the axis, each block there is split
+into a kite at the axis and two blocks outside it, so that no block
+collapses on the axis; every cell is a hexahedron. The cells along the
+turn are counted on the outer arc. Its line in the picture reads `sector
+blocked round its axis`; `proposal.json` has the axis and the angle under
+`sector`, and the region `section` (`corners`, `on_axis`). Both cut faces
+end on the symmetry patch. A section that rounds off at a fillet gets no
+layout yet and is listed as not blocked with the reason; a half model
+whose cut faces lie in one plane is no sector.
 
 **The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
 nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your
