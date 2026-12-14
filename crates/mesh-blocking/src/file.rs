@@ -386,6 +386,45 @@ impl TopologyFile {
             .map_err(|e| BlockError::new(ErrorCode::SerializationFailed, e))
     }
 
+    /// The entries the file must have whole before anything reads it: the
+    /// format and its version, the revolutions, the recipes of 1.1 and the
+    /// edge laws ([`TopologyFile::topology`] checks the same first). Reads
+    /// no wall.
+    pub(crate) fn check_entries(&self) -> Result<(), BlockError> {
+        self.check_format()?;
+        self.check_revolutions()?;
+        recipe::check(self)?;
+        if let Some(e) = self.edges.iter().find(|e| {
+            matches!(
+                e.distribution,
+                DistributionFile::Geometric { first, last } if first.is_some() == last.is_some()
+            )
+        }) {
+            return Err(invalid(format!(
+                "edge {:?}: a geometric law needs exactly one of first and last",
+                e.vertices
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_format(&self) -> Result<(), BlockError> {
+        if self.format != TOPOLOGY_FORMAT {
+            return Err(invalid(format!("the file is not a {TOPOLOGY_FORMAT}")));
+        }
+        if !TOPOLOGY_FORMAT_VERSIONS.contains(&self.format_version.as_str()) {
+            return Err(BlockError::new(
+                ErrorCode::UnsupportedSchema,
+                format!(
+                    "{TOPOLOGY_FORMAT} version {} is not supported (this build reads {})",
+                    self.format_version,
+                    TOPOLOGY_FORMAT_VERSIONS.join(" and ")
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The in-memory topology; format, version, edge laws and the recipes
     /// of 1.1 are checked.
     pub fn topology(&self) -> Result<BlockTopology, BlockError> {
