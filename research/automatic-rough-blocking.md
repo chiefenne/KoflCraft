@@ -1,0 +1,258 @@
+# Automatic rough blocking (B4): skeleton, sections, sweep
+
+**Status:** design note and decisions, 2026-12-14. No code yet. The
+maintainer decided the method and the scope on twelve decision cards and in
+words the same day and gave the go: requirements first (BS-22 to BS-36 in
+[section 4c](../docs/requirements.md#4c-block-structured-mesher-variant)),
+then the build in small steps.
+
+Builds on, and does not repeat:
+[block-structured-gridpro-gap.md](block-structured-gridpro-gap.md) (gap
+analysis, stages B0 to B7; this is stage B4),
+[field-region-proposal.md](field-region-proposal.md) (`regions.propose`),
+[sweep-fill.md](sweep-fill.md) (hexahedra in ducts),
+[block-smoother-benchmark.md](block-smoother-benchmark.md) (the variational
+smoother and the benchmark set),
+[block-geometry-attachment.md](block-geometry-attachment.md) (wall sliding),
+[block-triangle-split.md](block-triangle-split.md) (split pieces) and
+[non-conformal-block-join.md](non-conformal-block-join.md) (polyhedra next
+to blocks).
+
+## 1. What rough blocking delivers, and what exists
+
+Rough blocking turns a surface file into a coarse hexahedral wireframe that
+the engineer confirms. It does not place grid points. The variational
+smoother and wall sliding do that afterwards.
+
+- **Input.** A closed STL, a MurmelCraft surface file (`.vtkhdf`) or a STEP
+  file, with wall patches, openings and feature lines where they exist. A
+  bare closed STL is enough (BS-35).
+- **Output.** One `koflcraft.block-topology` that passes `block.check`:
+  vertices in rough positions, hexahedral blocks, and for every corner, edge
+  and face a wall patch, a feature line or "free". A report names what was
+  blocked, what was filled with split pieces and what fell back to
+  polyhedra.
+- **Then.** The engineer looks at the proposal, accepts it or edits it with
+  the `block.*` tools, and `kofl mesh` builds the grid.
+
+| Existing piece | What it gives rough blocking | State on main |
+|---|---|---|
+| `regions.propose`: heat distance, flow potential, Reeb skeleton, second pass | where the domain is a sweep, a junction, a chamber or an obstacle | built; writes no block topology |
+| Sweep fill of `--mesher auto`, square to round | hexahedra in ducts | built; its own model outside the block topology |
+| Block topology, `block.check`, integer count solve | the target format, conformity by construction | built |
+| Templates: pipe O-grid, elbow, C-grid, revolved rings, triangle, tetrahedron | ready pieces for skeleton branches and voids | built |
+| Variational smoother (fold-free), warm start | turns a rough wireframe into a valid grid, corners float | built |
+| Wall sliding on STL patches, creases and STEP faces; keep or relax edges | corners, edges and faces stay on their geometry | built |
+| Triangle, prism and tet splits with a measured trigger | all-hex fill of voids | built |
+| Non-conformal overlay join | polyhedral fallback next to blocks | built |
+| Engine head template script | a hand-scripted pattern of a good proposal | built, not automatic |
+| Feature lines in the surface file, heal checks | block edges that follow creases; a clean surface to start from | built |
+
+The missing link is small to name and hard to build: **nothing writes a
+block topology from geometry.** Every piece before and after that step
+exists.
+
+## 2. What the literature offers
+
+No method blocks general CFD geometry in 3D reliably and automatically. The
+finding of the November survey still holds in December 2026. What matters is
+where the robust parts are: 2D layouts, skeletons and sweeps are solved
+well; the full 3D problem is not.
+
+| Family | What it does | Sources (abstract pages opened 2026-12-14) | Verdict for B4 |
+|---|---|---|---|
+| Skeleton and medial axis | blocks follow the medial axis or the curve skeleton; a distance iso-surface gives the wall ring | [Ali, Tucker, Shahpar 2017](https://www.repository.cam.ac.uk/handle/1810/262813) (medial axis blocking is the best of the compared methods for aero-engine domains, internal flows above all; a hybrid with a distance iso-surface), [Ali et al. 2017](https://www.repository.cam.ac.uk/handle/1810/265761), [Livesu et al. 2016](https://diglib.eg.org/handle/10.1111/cgf13021) (hexahedra from the curve skeleton of tubular shapes) | **Backbone.** Half built: heat distance ridge and Reeb skeleton in `regions.propose` |
+| Cross-field quad layouts (2D) | a boundary-aligned cross field on a surface; its singular points and traced lines cut the surface into four-sided patches; integer counts by quantisation | [Queen's University Belfast](https://www.qub.ac.uk/research-centres/FiniteElementModellingGroup/ResearchTopics/Meshgeneration/AutomaticMulti-BlockDecompositionusingCrossFields) (blocks for CFD and FE from cross fields), Corman and Crane 2025 (Rectangular Surface Parameterization, [Crane's page](https://www.cs.cmu.edu/~kmcrane/)), [Couplet, Chemin, Bommes, Chien 2026](https://arxiv.org/abs/2604.03889) (feature alignment and sizing), Heuschling, Lim, Kobbelt 2026 (embedding of a given layout, [RWTH list](https://www.graphics.rwth-aachen.de/publications/)) | **Core new piece.** On duct sections and on walls. Robust in 2D |
+| Sweeps and product structures | find a direction along which the domain is a section carried along a path; 3D blocking becomes a 2D layout times a 1D stack | turbomachinery practice, for example the public description of [TurboGrid ATM](https://ansyshelp.ansys.com/public/views/secured/corp/v261/en/tg_user/tg_atm_chapt.html): the topology is computed on the hub and shroud layers | **Use.** Reduces 3D to the robust 2D case. Sweep fill exists |
+| Block layers grown from the wall | a quad block layout on the body surface is extruded outward layer by layer, then curved | [Roche, Breil, Calderan, Hocquellet, Ledoux 2024](https://claireroche.github.io/research%20note/talk/2024/03/07/research-note-imr) | Use for the wall ring. Option for external flow later |
+| Full 3D frame fields | frame field in the volume, singular lines, integer-grid map, motorcycle complex gives blocks | [Pietroni et al. 2022](https://arxiv.org/abs/2202.12670) (survey), [Brückler et al. 2022](https://arxiv.org/abs/2112.05793), [Mint 2025](https://diglib.eg.org/handle/10.1111/cgf70193), [NeurFrame 2026](https://arxiv.org/abs/2603.12820) | Research track (BS-18). Most general, not reliable on general parts, no control of wall layers |
+| Polycubes | deform the part to an axis-aligned shape, cut it into cuboids | [Li, Zhang, Smirnov, Abulnaga, Solomon 2021](https://arxiv.org/abs/2109.06279), [Snoep, Speckmann, Verbeek](https://arxiv.org/abs/2410.16865), [PolycubeNet 2026](https://arxiv.org/abs/2605.20274) | Not the main path. No interior singular lines, so no O-grids. Fits box-like chambers |
+| Learned decomposition | an agent or a network cuts a CAD part into blocks | [HexIt 2026](https://arxiv.org/abs/2611.10433), [DecompRL 2026](https://arxiv.org/abs/2611.12930), [Sandia 2025](https://www.osti.gov/biblio/2997308) | Research track. Planar CAD, no walls or layers, no guarantee |
+| Symmetry detection | vote in the space of rigid motions, cluster, verify | [Mitra, Guibas, Pauly 2006](https://graphics.stanford.edu/~niloy/research/approx_symmetry/approx_symm_sig_06.html) | **Use.** Cheap; cuts a wheel to one passage |
+
+Two observations from the key groups (OBJ-19). Crane's recent work has
+nothing on blocking itself, but two usable parts: the rectangular surface
+parameterisation above and a heat method for signed distance on imperfect
+surfaces (Feng and Crane 2024). Lévy's page lists no hexahedral work after
+2018.
+
+The cuboid paper of Li et al. carries the one result about people: in a
+study with 20 participants most preferred the mesh they made with guidance
+over the fully automatic ones. That supports "propose, then the engineer
+confirms" (BS-30).
+
+**Clean room.** Only papers, abstract pages and public product
+descriptions were read. No source code of any listed project was opened
+(LIC-13), so the licence register needs no new entry for this note.
+
+## 3. Blade passages and turbomachinery practice
+
+A blade passage is a product: a blade-to-blade surface stacked from hub to
+shroud. Turbomachinery meshers use exactly that. They block one periodic
+passage, put an O-grid around the blade with H blocks towards inlet, outlet
+and both periodic sides, and stack that layout across the span.
+
+What a vaned wheel asks of rough blocking:
+
+| Need | Why | State |
+|---|---|---|
+| Symmetry | the wheel repeats around its axis; one passage with periodic faces is enough, the rest is a rotated copy | detection is new; copy, rotate and periodic block operations are missing |
+| A periodic patch role | the two cut faces of a sector must be paired | missing: the roles are wall, inlet, outlet, symmetry, interface (BC-04 adds `periodic`) |
+| Span stack | hub and shroud are opposite walls; a harmonic field between them gives the stacking direction | new, same solver as the flow potential |
+| Blade as an obstacle | seen from inlet to outlet the blade is a body in the passage: O-grid around it, H blocks around that | the obstacle class exists in `regions.propose`; the layout does not |
+| Feature lines | blade edges and fillets must become block edges | derived by angle when the file has none |
+
+The general method has to arrive at the standard passage topology on its
+own. If it does, the same steps cover vaned diffusers, stators and fans. A
+dedicated turbomachinery template would be faster to build but proves
+nothing about the general path.
+
+What `regions.propose` does today with such a passage (to be shown on the
+scripted fixture of step 1c): it finds the structure along the flow, the
+run before the blade, the split at the leading edge, the two channels
+beside the blade as a loop around an obstacle, the merge behind the
+trailing edge and the run after it. Every region is still handed to the
+polyhedral mesher, because none of them is a pipe. That is the gap B4
+closes, in three parts: the section layout in the third direction (BS-25),
+reading a revolved or periodic sector as a sweep and not as a box (BS-24,
+BS-26), and the O-grid around the blade with H blocks at the split and the
+merge (BS-27, BS-28).
+
+## 4. The method: skeleton, sections, sweep
+
+Robust fields give two of the three block directions. The third is solved
+as a 2D layout on a section, where the methods are reliable. The result is
+carried through the volume and written as one block topology.
+
+| Block direction | Comes from | Gives |
+|---|---|---|
+| Along the flow | flow potential between the openings (lowest Laplacian mode when there are none), Reeb skeleton | where sweeps start, end, branch and loop |
+| Off the wall | heat distance | the wall ring (O-grid, layers) as a distance level set |
+| Across the section | boundary-aligned cross field on one section per region | block corners and block edges in the section |
+
+The steps, from surface file to confirmed blocking:
+
+1. **Read.** Surface, patches, openings and feature lines; heal checks
+   first. Exists.
+2. **Symmetry.** Find rotations and mirror planes, keep one sector, mark its
+   periodic faces. New (BS-26).
+3. **Fields and skeleton.** Heat distance, potential, Reeb skeleton on the
+   tet scaffold. Exists.
+4. **Classify regions by product structure.** Sweep, revolved ring, stack
+   between two opposite walls, body in a passage, chamber, junction.
+   Extends `regions.propose` (BS-24).
+5. **Section layout.** One representative section per region gets a cross
+   field; its singular points and traced lines give the 2D blocks, reduced
+   to the coarsest layout; a distance level set adds the wall ring. New,
+   the core (BS-25).
+6. **Carry.** The section layout is carried along the sweep, the revolution
+   or the stack and written with block operations: O-grid insert, copy,
+   rotate, periodic. Sweep fill and the templates end up in the one block
+   model (BS-27).
+7. **Join.** Known junction templates first; otherwise coarse tetrahedra
+   and prisms split into hexahedra; otherwise polyhedra through the overlay
+   join. Reported per region (BS-28). Mostly exists.
+8. **Assemble.** One topology, `block.check`, rough counts; corners, edges
+   and faces tied to patches and feature lines (BS-29). Exists.
+9. **Confirm.** A picture, a short report and named alternatives where the
+   topology is a real choice. The engineer accepts or edits, the smoother
+   builds the grid, the gate decides (BS-30, BS-31). New.
+
+**Benchmark rule (ALG-16).** The cross-field section layout (graphics
+candidate) is measured against a small catalogue of section templates
+(round to O-grid, four corners to one block, three corners to the triangle
+split) and against a medial axis layout (classical alternatives). It is
+kept only where no rung of the ladder gets worse. The measures are those of
+the gate: `block.check`, folds after the variational smoother, minimum
+scaled Jacobian, largest non-orthogonality, block count. The outcome is
+recorded here even when a template wins.
+
+**Gate (BS-31).** `block.check` passes and the variational smoother returns
+no folds. Per region the minimum scaled Jacobian decides: 0.4 or more is
+good, from 0.2 to 0.4 the region is kept and flagged, below 0.2 it takes
+the next route (junction template, split pieces, polyhedra).
+
+**Known risks.**
+
+- Junctions are the hard part: the ring of a branch lands on the wall ring
+  of another duct. First steps use split pieces or polyhedra there and say
+  so.
+- A section changes its topology along a sweep, for example at a blade
+  leading edge. The region ends there and a new one starts.
+- Traced lines of a cross field can spiral. They need stopping rules and
+  coarsening.
+- Without openings there is no flow potential. The Laplacian mode is a
+  weaker guide.
+- Thin gaps and small features inflate the block count.
+
+## 5. Test ladder
+
+Every fixture in the repository is synthetic: scripted with round numbers,
+provenance beside it (BS-32, LIC-10). Confidential parts are never used
+here (BS-36). A rung passes when the proposal passes `block.check`, the
+smoother returns a grid without folds, and the worst cell stays above the
+bound of the gate.
+
+| Step | Fixture | In the repository | What it proves |
+|---|---|---|---|
+| 1a | pipe, elbow, square to round, cylinder in a duct, T-junction | exists ([block-bench](../test-fixtures/block-bench/README.md)) | the proposal reaches the hand blockings |
+| 1a | closed coil: a tube that closes on itself, no openings | new | a sweep along a closed curve without a flow potential |
+| 1b | revolved bowl sector with the axis on its edge | new | a meridional section layout carried around the axis, wedge piece at the axis |
+| 1b | stepped round chamber with an offset pipe and a bend | new | O-grid sweeps with steps in the section, one eccentric join |
+| 1b | the fandisk (public benchmark solid of the graphics literature) | when its source and licence are recorded | a solid with sharp creases and corners where convex and concave edges meet |
+| 1c | vaned wheel sector as flow passage | new | symmetry, periodic faces, span stack, O-grid around the blade |
+| 1d | vaned wheel sector as a solid | new | solid part by revolve and sweep |
+| later | header with two flat tubes; shell with tubes inside; one junction of a jacket network | new | round to rectangle, O-grids around inner tubes, junction routes |
+| later | four-valve engine head | exists | distance to the hand-made template |
+
+## 6. Decisions (maintainer, 2026-12-14)
+
+| # | Choice | Answer |
+|---|---|---|
+| 1 | Main method | skeleton, sections, sweep |
+| 2 | Flow volume for a wheel | one passage with short inlet and outlet runs |
+| 3 | Repeating geometry | detect the symmetry, block one sector, copy |
+| 4 | How the engineer confirms | one proposal with named alternatives per region |
+| 5 | First targets | examples chosen for the first step, small cut-outs and academic cases; a wheel both as flow passage and as solid part |
+| 6 | Academic solid case | the fandisk |
+| 7 | Solid part in the first step | wheel sector by revolve and sweep; no general thin-wall method yet |
+| 8 | Mesh output for a periodic sector | both: the full part by copies and one sector with a periodic pair |
+| 9 | Quality gate of a region | two levels of the minimum scaled Jacobian: 0.4 good, 0.2 minimum |
+| 10 | How the engineer runs it | `kofl mesh PART OUT --mesher block --plan`; agents call `block.propose` |
+| 11 | Path to main | one pull request per sub-step, merged when the checks pass |
+| 12 | Go | requirements pull request first, then the build |
+
+**Periodic pairs and FoehnCraft.** Decision 8 needs a patch role `periodic`
+(BC-04) and a hand-off (FC-13). FoehnCraft pairs translated faces today
+(its D29 and D109 (1): two boundaries of type `periodic` that name each
+other, matched by face centroids moved by the translation). A rotated pair
+is not read yet. Until FoehnCraft has it, KoflCraft checks the pair itself
+(the same face set, node for node, under the rotation) and the full part by
+rotated copies is the mesh FoehnCraft reads.
+
+## 7. Sources also checked
+
+- Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
+  and [SIGGRAPH 2026](https://kesen.realtimerendering.com/sig2026.html)
+  (first 100,000 characters of each page; one related entry, Designing 3D
+  Anisotropic Frame Fields with Odeco Tensors, Zhu et al. 2025),
+  [Eurographics 2026](https://kesen.realtimerendering.com/eg2026Papers.htm)
+  (Volume Quantization with Flexible Singularities for Hexahedral Meshing,
+  Brückler and Campen; DiskScissors, Hinderink and Campen; the layout
+  embedding paper and a learned cuboid abstraction from Kobbelt's group),
+  [SGP 2025](https://diglib.eg.org/handle/10.2312/3607286) (Mint; Robust
+  Construction of Polycube Segmentations via Dual Loops; The Affine Heat
+  Method, Soliman and Sharp).
+- Group pages: [Keenan Crane](https://www.cs.cmu.edu/~kmcrane/),
+  [Bruno Lévy](https://brunolevy.github.io/),
+  [RWTH Aachen graphics](https://www.graphics.rwth-aachen.de/publications/)
+  (2026 list only).
+- Site searches for hexahedral, quad layout, polycube, frame field, medial
+  axis and skeleton work of 2024 to 2026 on the pages of ETH IGL, Toronto
+  DGP, NYU GCL, MIT GDP, TU Wien, discretization.de, MPI Informatics, LIX,
+  Stanford Geometry, UW GRAIL and Caltech Multi-Res returned nothing that
+  fits blocking. One search per group of sites, not a full reading of their
+  publication lists.
+- **Not opened:** the full texts behind the abstracts. Numbers quoted are
+  those on the abstract pages. Each build step reads the papers it
+  implements and records that in its own section of this note.

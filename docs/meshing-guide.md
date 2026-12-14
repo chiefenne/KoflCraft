@@ -185,6 +185,20 @@ topo.json out`.
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.
 
+**Planned, not built yet: automatic rough blocking** (requirements BS-22
+to BS-36, [design note](../research/automatic-rough-blocking.md)). Today
+you start from a template or build the topology with the `block.*` tools.
+The plan is one call, `kofl mesh PART OUT --mesher block --plan` (tool
+`block.propose`), that reads a closed STL, a surface file or a STEP file
+and writes a proposed block topology, a picture and a report: which
+regions are swept, revolved or stacked, which got split pieces or
+polyhedra, and the quality of each. You look at it, switch a region to a
+named alternative where there is a real choice, confirm, and `kofl mesh`
+builds the grid. A part that repeats around an axis is blocked as one
+sector and written as the full part or as one sector with a periodic
+pair. First steps: sweeps, revolved shapes, a periodic passage, a solid
+sector.
+
 ### Patch and BC tools ([reference](tools.md))
 
 `patch.init`, `patch.detect_ports`, `patch.propose`,
@@ -277,6 +291,8 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
+| block topology proposed from an STL, a surface file or a STEP file (`--mesher block --plan`, `block.propose`) | decided, not built (BS-22 to BS-36) | `block.template` and the `block.*` tools; auto for pipe-like parts |
+| one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |

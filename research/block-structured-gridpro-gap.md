@@ -226,6 +226,12 @@ collars included), the smoother's warm start and its check; the mapping
 onto another head waits until a second real head is at hand. Next is
 B4.
 
+**B4 started (maintainer, 2026-12-14).** Method, scope and gate were
+decided on twelve cards: skeleton, sections, sweep; requirements BS-22 to
+BS-36; note [automatic-rough-blocking.md](automatic-rough-blocking.md).
+The block operations of B6 (O-grid insert, copy, rotate, periodic) are
+built with B4 where a proposal needs them (BS-27).
+
 ## 10. Flagship fixture (card 2026-12-05 16:46 UTC)
 
 The full reference picture is a 4-valve head: two siamese ports, each a
