@@ -749,7 +749,29 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::block_recipes_round_trip_through_kofl",
 ]
 commands = ["python3 tools/checks/blocking_file_1_1.py"]
-gaps = "The recipes are kept, not used: no tool routes an edge by its way or moves a corner onto its tie yet (stages K3 one wall, K5 paths), and the check does not test that a line number exists on the surface or that a tied corner lies on its target (K3). Line numbers belong to the surface as read; on a changed surface they are mapped again only by Snap all again (K7). A triangle or tet split leaves its new corners free and its new blocks unnamed"
+gaps = "The recipes are kept, not used: no tool routes an edge by its way yet (stage K5 paths); the crate puts a dragged corner on its tie (Wall::place) and block.check warns when a line number does not exist or a tied corner is off its target (BS-38, stage K3), but no kofl tool moves a corner onto its tie. Line numbers belong to the surface as read; on a changed surface they are mapped again only by Snap all again (K7). A triangle or tet split leaves its new corners free and its new blocks unnamed"
+
+[[feature]]
+id = "block-wall-queries"
+title = "One wall for the blocking editor: snapping with the kind of tie, the pointer's ray, the normal, the tie check and duct sections on the triangle tree (BS-38)"
+requirements = ["BS-38"]
+grade = "partial"
+how = "mesh_blocking::wall: a Wall is one STL or STEP surface of a topology file with the grid's own shape (Phong-curved facets with sharp creases, or the exact STEP faces) and its lines numbered as block.check lists them. Wall::snap gives the point and the kind of tie (line corner, line, triangle corner when asked, wall, in the order of the editor's card 7); Wall::ray the first hit of a ray on the triangle tree (Möller and Trumbore 1997; a direction without a part along an axis keeps the boxes in that plane) and the point of the curved wall over it; Wall::normal and Wall::inset_normal the normal, the latter averaged over the triangles on the same side of a crease; Wall::place and Wall::gap put a tied corner on its target; check_ties and block.check (entry `ties`) warn when a tied corner is off its target, its line does not exist or its surface is not read, and hint a line tie for a wall tie on a line; Wall::cut, section, duct_normal, square and march cut sections down the tree, square a section to the duct and march it until the duct ends or branches. On a pipe of a million triangles: build 3.3 s, a ray 0.008 ms, a snap 0.006 ms, a section 0.6 ms, a squared section 37 ms, a march 41 ms (cloud, release build)"
+tests = [
+  "crates/mesh-algorithms/src/block/tri_queries.rs::a_ray_in_the_plane_of_a_box_face_hits",
+  "crates/mesh-algorithms/src/block/tri_queries.rs::near_and_plane_cut_find_what_a_walk_finds",
+  "crates/mesh-blocking/src/wall/tests.rs::a_corner_snaps_by_the_order_of_card_7",
+  "crates/mesh-blocking/src/wall/tests.rs::the_ray_finds_the_curved_wall",
+  "crates/mesh-blocking/src/wall/tests.rs::the_inset_normal_stays_on_its_face",
+  "crates/mesh-blocking/src/wall/tests.rs::the_tie_check_finds_corners_off_their_ties",
+  "crates/mesh-blocking/src/wall/tests.rs::a_tied_corner_is_placed_on_its_tie",
+  "crates/mesh-blocking/src/wall/tests.rs::a_section_is_cut_and_squared",
+  "crates/mesh-blocking/src/wall/tests.rs::a_march_stops_where_the_duct_ends_or_branches",
+  "crates/mesh-blocking/src/wall/tests.rs::the_walls_of_a_file",
+  "crates/mesh-blocking/src/wall/tests.rs::a_million_triangles_answer_under_the_pointer",
+]
+commands = ["python3 tools/checks/one_wall.py"]
+gaps = "Exact STEP surfaces have no triangles: the ray, the cuts, the sections and triangle corners find nothing on them yet (closest points, normals, lines and the tie check work). The open rims of an STL are no lines (block.check numbers only creases), so a corner on the rim of an open pipe snaps to the wall, not to a rim. The march follows one duct and stops at a branch; it does not choose a branch. No kofl tool exposes the queries: they serve MurmelCraft's window, and block.check shows the tie check. The STL and STEP readers stay in mesh-engine (block::load_meshes); a program that uses the crate alone fills TopologyFile::meshes itself"
 
 [[feature]]
 id = "block-mb1f-wall-sliding"

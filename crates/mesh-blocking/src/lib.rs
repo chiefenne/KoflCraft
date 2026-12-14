@@ -21,6 +21,9 @@
 //! - [`edit`]: the edits, each a pure function from one file to the next;
 //! - [`triangle`], [`tet`], [`insert`]: the triangle, tet and prism splits
 //!   behind the edits;
+//! - [`wall`]: one STL or STEP surface as the wall corners are tied to:
+//!   snapping with the kind of tie, the pointer's ray, the normal, the tie
+//!   check and the sections of a duct, each down the triangle tree;
 //! - [`algo`]: the grid algorithms the check and the edits build on
 //!   (curves, node distributions, the transfinite grid).
 //!
@@ -42,6 +45,7 @@ pub mod recipe;
 pub mod template;
 pub mod tet;
 pub mod triangle;
+pub mod wall;
 
 /// The grid algorithms of block topologies (`mesh-algorithms`).
 pub use mesh_algorithms::block as algo;
@@ -60,3 +64,7 @@ pub use file::{
 };
 pub use recipe::{FixedPoint, Tie, Way, has_recipes};
 pub use template::{ElementInput, SectionInput, TemplateConfig, template, template_with};
+pub use wall::{
+    March, MarchStop, Section, Snap, TieIssue, TieKind, TieProblem, Wall, WallHit, WallLine,
+    WallPoint, Walls, check_ties,
+};
