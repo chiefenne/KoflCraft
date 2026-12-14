@@ -20,6 +20,7 @@ pub mod propose;
 pub mod quality3d;
 pub mod revolved;
 pub mod section;
+pub mod sector;
 pub mod smooth;
 pub mod templates;
 pub mod tri_center;

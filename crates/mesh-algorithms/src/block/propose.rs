@@ -227,6 +227,10 @@ pub struct CarryOptions {
     pub change_rate: f64,
     /// The longest segment of a changing section, in diameters.
     pub max_change_length: f64,
+    /// The cells along a segment from its longest block edge (the outer
+    /// side of a turn about an axis), not from the length of its path:
+    /// no cell along it is then longer than the cell size.
+    pub along_longest: bool,
 }
 
 impl Default for CarryOptions {
@@ -240,6 +244,7 @@ impl Default for CarryOptions {
             bend_rate: 0.02,
             change_rate: 0.03,
             max_change_length: 1.0,
+            along_longest: false,
         }
     }
 }
@@ -264,6 +269,12 @@ pub struct Stations<'a> {
     /// is the first once more, and the blocks of the last segment end on
     /// the vertices the first segment starts from.
     pub closed: bool,
+    /// The stations turn about an axis that the section touches (a sector
+    /// of a part of revolution, [`super::sector`]): the side of each loop
+    /// from anchor m to anchor m + 1 lies on the axis, the same points at
+    /// every station. That side is no wall, and the blocks on it are split
+    /// so that none collapses onto the axis.
+    pub axis: Option<usize>,
 }
 
 impl<'a> From<&'a Skeleton> for Stations<'a> {
@@ -275,6 +286,7 @@ impl<'a> From<&'a Skeleton> for Stations<'a> {
             pinned: &s.pinned,
             on_wall: None,
             closed: s.closed,
+            axis: None,
         }
     }
 }
@@ -693,10 +705,31 @@ impl<'a> Param<'a> {
     }
 }
 
+/// Whether the loop parameter `u` lies on the side of the loop that is on
+/// the axis ([`Stations::axis`]), its two anchors included.
+fn on_axis(st: &Stations, anchors: usize, u: f64) -> bool {
+    match st.axis {
+        Some(m) => {
+            let (a, b) = (m as f64, (m + 1) as f64);
+            (u >= a && u <= b) || (m + 1 == anchors && u == 0.0)
+        }
+        None => false,
+    }
+}
+
 /// The position of layout vertex `v` at station `k`.
 fn vertex(layout: &SectionLayout, st: &Stations, param: &[Param], k: usize, v: usize) -> Vec3 {
     let w = layout.wall.len();
-    let on_wall = |u: f64| st.wall(k, param[k].point(u));
+    // the side on the axis is the axis: no wall to move its points onto
+    let anchors = param[k].at.len();
+    let on_wall = |u: f64| {
+        let p = param[k].point(u);
+        if on_axis(st, anchors, u) {
+            p
+        } else {
+            st.wall(k, p)
+        }
+    };
     if v < w {
         return on_wall(layout.wall[v]);
     }
@@ -993,6 +1026,68 @@ fn segments(st: &Stations, param: &[Param], diameter: f64, o: &CarryOptions) -> 
     out
 }
 
+/// The point at `t` (a share of the arc length) of a path from its first
+/// point to its last, with the path's points strictly before it and
+/// strictly after it.
+fn split_path(path: &[Vec3], t: f64) -> (Vec3, Vec<Vec3>, Vec<Vec3>) {
+    let s = {
+        let mut s = vec![0.0; path.len()];
+        for i in 1..path.len() {
+            s[i] = s[i - 1] + (path[i] - path[i - 1]).length();
+        }
+        s
+    };
+    let total = s.last().copied().unwrap_or(0.0);
+    let at_len = t * total;
+    let i = s
+        .partition_point(|&v| v <= at_len)
+        .clamp(1, path.len().max(2) - 1)
+        - 1;
+    let span = s.get(i + 1).copied().unwrap_or(total) - s[i];
+    let u = if span > 0.0 {
+        (at_len - s[i]) / span
+    } else {
+        0.0
+    };
+    let at = match path.get(i + 1) {
+        Some(&next) => path[i] + (next - path[i]) * u,
+        None => path[i],
+    };
+    let tiny = 1e-9 * total;
+    let before = (1..path.len().saturating_sub(1))
+        .filter(|&j| s[j] < at_len - tiny)
+        .map(|j| path[j])
+        .collect();
+    let after = (1..path.len().saturating_sub(1))
+        .filter(|&j| s[j] > at_len + tiny)
+        .map(|j| path[j])
+        .collect();
+    (at, before, after)
+}
+
+/// A block from its two faces (its k axis from `low` to `high`), the faces
+/// swapped when that is not right-handed.
+fn oriented(points: &[Vec3], low: [usize; 4], high: [usize; 4], cells: [usize; 3]) -> BlockSpec {
+    let p = |v: usize| points[v];
+    let [a, b, c, d] = low.map(p);
+    let [e, f, g, h] = high.map(p);
+    let di = (b - a) + (c - d) + (f - e) + (g - h);
+    let dj = (d - a) + (c - b) + (h - e) + (g - f);
+    let dk = (e - a) + (f - b) + (g - c) + (h - d);
+    let (low, high) = if di.cross(dj).dot(dk) >= 0.0 {
+        (low, high)
+    } else {
+        (high, low)
+    };
+    BlockSpec {
+        vertices: [
+            low[0], low[1], low[2], low[3], high[0], high[1], high[2], high[3],
+        ],
+        cells,
+        domain: "fluid".into(),
+    }
+}
+
 /// Carry `layout` along the stations and write the block topology.
 pub fn carry(
     st: &Stations,
@@ -1052,13 +1147,25 @@ pub fn carry(
         let k = if st.closed && k == n - 1 { 0 } else { k };
         vertex(layout, st, &param, k, v)
     };
+    // the layout's vertices on the side on the axis: the same points at
+    // every station, one block vertex each
+    let axis_vertex = |v: usize| v < w && on_axis(st, anchors, layout.wall[v]);
+    let mut index: Vec<Vec<usize>> = Vec::with_capacity(turns);
     let mut vertices = Vec::with_capacity(block_stations.len() * nv);
-    for &k in &block_stations {
-        for v in 0..nv {
-            vertices.push(pos(k, v));
-        }
+    for (s, &k) in block_stations.iter().enumerate() {
+        let row = (0..nv)
+            .map(|v| {
+                if s > 0 && axis_vertex(v) {
+                    index[0][v]
+                } else {
+                    vertices.push(pos(k, v));
+                    vertices.len() - 1
+                }
+            })
+            .collect();
+        index.push(row);
     }
-    let id = |s: usize, v: usize| (s % turns) * nv + v;
+    let id = |s: usize, v: usize| index[s % turns][v];
     // the layout's edges: how many quadrilaterals use each
     let key = |a: usize, b: usize| (a.min(b), a.max(b));
     let mut used: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -1114,15 +1221,45 @@ pub fn carry(
     let whole = |u: f64| (u - u.round()).abs() < 1e-12;
     let all_sharp = st.sharp_at.iter().all(|&s| s);
     let sharp_vertex = |v: usize| v < w && all_sharp && whole(layout.wall[v]);
+    // a vertex on the wall: every vertex of the loop but those inside the
+    // side on the axis (its two ends are where a wall meets the axis)
+    let wall_vertex = |v: usize| v < w && !(axis_vertex(v) && !whole(layout.wall[v]));
+    // an edge of the section on the axis
+    let axis_edge =
+        |a: usize, b: usize| on_wall(a, b).is_some() && axis_vertex(a) && axis_vertex(b);
+    // whether the other side at the anchor of wall vertex `v`, the one an
+    // edge along `side` does not run along, is a wall (not the axis)
+    let other_is_wall = |v: usize, side: usize| -> bool {
+        match st.axis {
+            None => true,
+            Some(m) => {
+                let a = (layout.wall[v].round() as usize) % anchors;
+                let other = if a == side {
+                    (a + anchors - 1) % anchors
+                } else {
+                    a
+                };
+                other != m
+            }
+        }
+    };
     // The ends of an edge that have a wall across them, where the wall
     // spacing goes when one is asked for: an end on the wall of an edge
     // that runs into the section, and an end in a sharp corner of an edge
-    // that runs along the wall (the corner's other wall is across it).
+    // that runs along the wall (the corner's other wall is across it; the
+    // axis is no wall).
     let wall_ends = |a: usize, b: usize| -> [bool; 2] {
-        if on_wall(a, b).is_some() || (sharp_vertex(a) && sharp_vertex(b)) {
-            [sharp_vertex(a), sharp_vertex(b)]
+        if let Some((x, y)) = on_wall(a, b) {
+            let side = (layout.wall[x].floor() as usize).min(anchors - 1);
+            let ends = [
+                sharp_vertex(x) && other_is_wall(x, side),
+                sharp_vertex(y) && other_is_wall(y, side),
+            ];
+            if x == a { ends } else { [ends[1], ends[0]] }
+        } else if sharp_vertex(a) && sharp_vertex(b) {
+            [true, true]
         } else {
-            [a < w, b < w]
+            [wall_vertex(a), wall_vertex(b)]
         }
     };
     // the fewest cells of an edge of this length with the wall spacing at
@@ -1215,12 +1352,78 @@ pub fn carry(
         count.insert(r, cells);
     }
     let cells_of = |a: usize, b: usize| -> usize { count[&root_of(a, b)] };
+    // the cells along each segment; about an axis every segment has as
+    // many, which the blocks split at the axis need (their two sides
+    // across the turn are one class)
+    let mut axial: Vec<usize> = segs
+        .iter()
+        .map(|seg| {
+            let length = if o.along_longest {
+                // the longest path of a vertex of the layout through the
+                // stations of the segment
+                let [a, b] = seg.stations;
+                (0..nv)
+                    .map(|v| {
+                        (a..b)
+                            .map(|k| (pos(k + 1, v) - pos(k, v)).length())
+                            .sum::<f64>()
+                    })
+                    .fold(seg.length, f64::max)
+            } else {
+                seg.length
+            };
+            ((length / cell).round() as usize).max(1)
+        })
+        .collect();
+    if st.axis.is_some() {
+        let most = axial.iter().copied().max().unwrap_or(1);
+        axial.iter_mut().for_each(|c| *c = most);
+    }
+    let law = |ends: [bool; 2]| match (o.first_height, ends) {
+        (Some(h), [true, true]) => Distribution::Tanh { first: h, last: h },
+        (Some(h), [true, false]) => Distribution::Geometric {
+            spacing: h,
+            at: EdgeEnd::Start,
+        },
+        (Some(h), [false, true]) => Distribution::Geometric {
+            spacing: h,
+            at: EdgeEnd::End,
+        },
+        _ => Distribution::Uniform,
+    };
+    // the quadrilaterals on the axis, each with its edge on it first
+    let mut on_axis_quads: Vec<[usize; 4]> = Vec::new();
+    for q in &layout.quads {
+        let at = (0..4).find(|&i| axis_edge(q[i], q[(i + 1) % 4]));
+        match at {
+            Some(i) => {
+                let q = [q[i], q[(i + 1) % 4], q[(i + 2) % 4], q[(i + 3) % 4]];
+                if axis_vertex(q[2]) || axis_vertex(q[3]) {
+                    return Err("a block of the section has more than one side on the axis".into());
+                }
+                on_axis_quads.push(q);
+            }
+            None if q.iter().any(|&v| axis_vertex(v)) => {
+                return Err(
+                    "a block of the section touches the axis in a corner alone; it would collapse there"
+                        .into(),
+                );
+            }
+            None => {}
+        }
+    }
+    if st.axis.is_some() && (segs.len() < 2 || !segs.len().is_multiple_of(2)) {
+        return Err(format!(
+            "the blocks at the axis need the turn in pairs of segments, and it has {}",
+            segs.len()
+        ));
+    }
+    let is_axis_quad = |q: &[usize; 4]| q.iter().filter(|&&v| axis_vertex(v)).count() >= 2;
     // blocks, patches
     let mut blocks = Vec::new();
     let mut wall_faces = Vec::new();
-    for (s, seg) in segs.iter().enumerate() {
-        let axial = ((seg.length / cell).round() as usize).max(1);
-        for q in &layout.quads {
+    for (s, &along) in axial.iter().enumerate() {
+        for q in layout.quads.iter().filter(|q| !is_axis_quad(q)) {
             blocks.push(BlockSpec {
                 vertices: [
                     id(s, q[0]),
@@ -1232,11 +1435,16 @@ pub fn carry(
                     id(s + 1, q[2]),
                     id(s + 1, q[3]),
                 ],
-                cells: [cells_of(q[0], q[1]), cells_of(q[1], q[2]), axial],
+                cells: [cells_of(q[0], q[1]), cells_of(q[1], q[2]), along],
                 domain: "fluid".into(),
             });
+        }
+        for q in &layout.quads {
             for i in 0..4 {
-                if let Some((a, b)) = on_wall(q[i], q[(i + 1) % 4]) {
+                if let Some((a, b)) = on_wall(q[i], q[(i + 1) % 4])
+                    && !axis_vertex(a)
+                    && !axis_vertex(b)
+                {
                     wall_faces.push([id(s, a), id(s, b), id(s + 1, b), id(s + 1, a)]);
                 }
             }
@@ -1246,38 +1454,38 @@ pub fn carry(
         layout
             .quads
             .iter()
+            .filter(|q| !is_axis_quad(q))
             .map(|q| [id(s, q[0]), id(s, q[1]), id(s, q[2]), id(s, q[3])])
             .collect()
     };
-    // edges: the section's edges at every block station
+    let (mut start_faces, mut finish_faces) = (end_faces(0), end_faces(segs.len()));
+    // edges: the section's edges at every block station (an edge on the
+    // axis once: it is the same at every station; one from the axis into
+    // the section is split with the blocks at the axis)
     let mut edges = Vec::new();
     for (s, &k) in block_stations.iter().enumerate() {
         for &(a, b) in used.keys() {
+            if (axis_vertex(a) || axis_vertex(b)) && !(axis_edge(a, b) && s == 0) {
+                continue;
+            }
             let (pa, pb) = (pos(k, a), pos(k, b));
             let (first, second, through) = match on_wall(a, b) {
                 Some((x, y)) => {
-                    let through = param[k]
-                        .between(layout.wall[x], layout.wall[y], 7)
-                        .into_iter()
-                        .map(|p| st.wall(k, p))
-                        .collect();
+                    let through = if axis_edge(x, y) {
+                        Vec::new()
+                    } else {
+                        param[k]
+                            .between(layout.wall[x], layout.wall[y], 7)
+                            .into_iter()
+                            .map(|p| st.wall(k, p))
+                            .collect()
+                    };
                     (x, y, through)
                 }
                 None => (a, b, curved(layout, &param[k], a, b).unwrap_or_default()),
             };
             let (p0, p1) = if first == a { (pa, pb) } else { (pb, pa) };
-            let distribution = match (o.first_height, wall_ends(first, second)) {
-                (Some(h), [true, true]) => Distribution::Tanh { first: h, last: h },
-                (Some(h), [true, false]) => Distribution::Geometric {
-                    spacing: h,
-                    at: EdgeEnd::Start,
-                },
-                (Some(h), [false, true]) => Distribution::Geometric {
-                    spacing: h,
-                    at: EdgeEnd::End,
-                },
-                _ => Distribution::Uniform,
-            };
+            let distribution = law(wall_ends(first, second));
             let curve = curve(p0, through, p1);
             if curve != Curve::Line || distribution != Distribution::Uniform {
                 edges.push(EdgeSpec {
@@ -1296,7 +1504,7 @@ pub fn carry(
         } else {
             (1..8).map(|j| a + j * (b - a) / 8).collect()
         };
-        for v in 0..nv {
+        for v in (0..nv).filter(|&v| !axis_vertex(v)) {
             let through: Vec<Vec3> = between.iter().map(|&k| pos(k, v)).collect();
             let curve = curve(pos(a, v), through, pos(b, v));
             if curve != Curve::Line {
@@ -1308,15 +1516,188 @@ pub fn carry(
             }
         }
     }
+    // The blocks at the axis. A quadrilateral with a side on the axis
+    // turned about it is a wedge, whose side on the axis would collapse.
+    // Over each pair of segments it is split as a triangle is split from
+    // its centre (the triangle split of the template catalogue): a kite at
+    // the axis, its corners on the two sides of the quadrilateral that
+    // leave the axis (at `core_fraction` of their length at the stations
+    // that end the pair, further out in the middle so that the kite has
+    // right angles there), and two blocks between the kite and the rest.
+    if st.axis.is_some() && !on_axis_quads.is_empty() {
+        // the points of a side that leaves the axis at block station s,
+        // from its vertex on the axis out
+        let side_path = |s: usize, o: usize, b: usize| -> Vec<Vec3> {
+            let k = block_stations[s];
+            let mut path = vec![pos(k, o)];
+            match on_wall(o, b) {
+                Some((x, y)) => {
+                    let mut between: Vec<Vec3> = param[k]
+                        .between(layout.wall[x], layout.wall[y], 15)
+                        .into_iter()
+                        .map(|p| st.wall(k, p))
+                        .collect();
+                    if x != o {
+                        between.reverse();
+                    }
+                    path.extend(between);
+                }
+                None => path.extend(curved(layout, &param[k], o, b).unwrap_or_default()),
+            }
+            path.push(pos(k, b));
+            path
+        };
+        let mut extra: HashMap<(usize, usize, usize), usize> = HashMap::new();
+        let mut done: std::collections::HashSet<(usize, usize)> = Default::default();
+        let mut wall_pie = Vec::new();
+        let f = o.core_fraction;
+        for q in &on_axis_quads {
+            let [oa, ob, bb, ba] = *q;
+            let n_out = cells_of(oa, ba);
+            let k_cells = cells_of(oa, ob);
+            let along_law = law(wall_ends(oa, ob));
+            for p in 0..segs.len() / 2 {
+                let ss = [2 * p, 2 * p + 1, 2 * p + 2];
+                // the turn of the pair, and how far out the kite's middle
+                // corner goes for right angles at its other two
+                let (n0, n2) = (
+                    st.rings[block_stations[ss[0] % turns]].normal,
+                    st.rings[block_stations[ss[2] % turns]].normal,
+                );
+                let beta = n0.dot(n2).clamp(-1.0, 1.0).acos();
+                let g = f / (0.5 * beta).cos();
+                if !(g > 0.0 && g < 0.95) {
+                    return Err(format!(
+                        "a pair of segments at the axis turns {:.0}°, too far for the blocks at the axis",
+                        beta.to_degrees()
+                    ));
+                }
+                let n_turn = axial[ss[0]];
+                let n_radial = ((n_out as f64 * (1.0 - f)).round() as usize).max(1);
+                // the corner of the kite on the side (o, b) at block station
+                // s, made once and shared with the quadrilateral beside
+                let mut corner = |s: usize,
+                                  o: usize,
+                                  b: usize,
+                                  t: f64,
+                                  vertices: &mut Vec<Vec3>,
+                                  edges: &mut Vec<EdgeSpec>|
+                 -> usize {
+                    let s = s % turns;
+                    if let Some(&v) = extra.get(&(o.min(b), o.max(b), s)) {
+                        return v;
+                    }
+                    let path = side_path(s, o, b);
+                    let (at, inside, outside) = split_path(&path, t);
+                    let v = vertices.len();
+                    vertices.push(at);
+                    extra.insert((o.min(b), o.max(b), s), v);
+                    // the side's two pieces: the one in the kite (none at
+                    // the middle station: it runs inside the kite) and the
+                    // one out to the rest of the section
+                    let ends = wall_ends(o, b);
+                    let outer_law = law([false, ends[1]]);
+                    let outer = curve(at, outside, pos(block_stations[s], b));
+                    if outer != Curve::Line || outer_law != Distribution::Uniform {
+                        edges.push(EdgeSpec {
+                            vertices: [v, id(s, b)],
+                            curve: outer,
+                            distribution: outer_law,
+                        });
+                    }
+                    if s.is_multiple_of(2) {
+                        let inner = curve(pos(block_stations[s], o), inside, at);
+                        if inner != Curve::Line {
+                            edges.push(EdgeSpec {
+                                vertices: [id(s, o), v],
+                                curve: inner,
+                                distribution: Distribution::Uniform,
+                            });
+                        }
+                    }
+                    v
+                };
+                let m0 = [
+                    corner(ss[0], oa, ba, f, &mut vertices, &mut edges),
+                    corner(ss[0], ob, bb, f, &mut vertices, &mut edges),
+                ];
+                let c1 = [
+                    corner(ss[1], oa, ba, g, &mut vertices, &mut edges),
+                    corner(ss[1], ob, bb, g, &mut vertices, &mut edges),
+                ];
+                let m2 = [
+                    corner(ss[2], oa, ba, f, &mut vertices, &mut edges),
+                    corner(ss[2], ob, bb, f, &mut vertices, &mut edges),
+                ];
+                let (o_ids, b0, b1, b2) = (
+                    [id(0, oa), id(0, ob)],
+                    [id(ss[0], ba), id(ss[0], bb)],
+                    [id(ss[1], ba), id(ss[1], bb)],
+                    [id(ss[2], ba), id(ss[2], bb)],
+                );
+                // the edges from one side of the quadrilateral to the
+                // other take the law of its side on the axis
+                for pair in [m0, c1, m2] {
+                    if along_law != Distribution::Uniform && done.insert((pair[0], pair[1])) {
+                        edges.push(EdgeSpec {
+                            vertices: pair,
+                            curve: Curve::Line,
+                            distribution: along_law,
+                        });
+                    }
+                }
+                let pieces = [
+                    (
+                        [o_ids[0], m0[0], c1[0], m2[0]],
+                        [o_ids[1], m0[1], c1[1], m2[1]],
+                        [n_turn, n_turn],
+                    ),
+                    (
+                        [m0[0], b0[0], b1[0], c1[0]],
+                        [m0[1], b0[1], b1[1], c1[1]],
+                        [n_radial, n_turn],
+                    ),
+                    (
+                        [c1[0], b1[0], b2[0], m2[0]],
+                        [c1[1], b1[1], b2[1], m2[1]],
+                        [n_radial, n_turn],
+                    ),
+                ];
+                for (low, high, [ci, cj]) in pieces {
+                    blocks.push(oriented(&vertices, low, high, [ci, cj, k_cells]));
+                }
+                // faces on the wall and at the ends of the turn
+                if on_wall(oa, ba).is_some() {
+                    for (low, _, _) in pieces {
+                        wall_pie.push(low);
+                    }
+                }
+                if on_wall(ob, bb).is_some() {
+                    for (_, high, _) in pieces {
+                        wall_pie.push(high);
+                    }
+                }
+                if !st.closed && ss[0] == 0 {
+                    start_faces.push([o_ids[0], m0[0], m0[1], o_ids[1]]);
+                    start_faces.push([m0[0], b0[0], b0[1], m0[1]]);
+                }
+                if !st.closed && ss[2] == segs.len() {
+                    finish_faces.push([o_ids[0], m2[0], m2[1], o_ids[1]]);
+                    finish_faces.push([m2[0], b2[0], b2[1], m2[1]]);
+                }
+            }
+        }
+        wall_faces.extend(wall_pie);
+    }
     let mut patches = Vec::new();
     if !st.closed {
         patches.push(PatchSpec {
             name: START.into(),
-            faces: end_faces(0),
+            faces: start_faces,
         });
         patches.push(PatchSpec {
             name: FINISH.into(),
-            faces: end_faces(segs.len()),
+            faces: finish_faces,
         });
     }
     patches.push(PatchSpec {
@@ -1537,6 +1918,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         assert!(winding(&rings[0]) > 0.99);
         let layout = catalogue(&st, 0.5).unwrap();
@@ -1602,6 +1984,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         let b = carry(&st, &catalogue(&st, 0.5).unwrap(), &CarryOptions::default()).unwrap();
         let ends: Vec<[usize; 2]> = b.segments.iter().map(|s| s.stations).collect();
@@ -1643,6 +2026,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: true,
+            axis: None,
         };
         assert!(winding(&rings[0]) > 0.99);
         let layout = catalogue(&st, 0.5).unwrap();
@@ -1669,6 +2053,7 @@ mod tests {
         // the same stations as an open sweep keep their two ends
         let open = Stations {
             closed: false,
+            axis: None,
             ..st
         };
         let o = carry(&open, &layout, &CarryOptions::default()).unwrap();
@@ -1685,6 +2070,7 @@ mod tests {
             pinned: &pinned[..3],
             on_wall: None,
             closed: true,
+            axis: None,
         };
         let e = carry(&short, &layout, &CarryOptions::default()).unwrap_err();
         assert!(e.contains("at least three segments"), "{e}");
@@ -1808,6 +2194,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         let names: Vec<&str> = alternatives(&st, 0.5).iter().map(|l| l.name).collect();
         assert_eq!(names, ["h_block", "ogrid"]);
@@ -1853,6 +2240,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         let mut l = SectionLayout::ogrid(0.5);
         l.quads.remove(0);
@@ -1936,6 +2324,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         assert!(catalogue(&st, 0.5).is_none());
         assert!(alternatives(&st, 0.5).is_empty());
@@ -1997,6 +2386,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         let layout = cross_field(&st, &field::Options::default()).unwrap();
         let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
@@ -2056,6 +2446,7 @@ mod tests {
             pinned: &pinned,
             on_wall: None,
             closed: false,
+            axis: None,
         };
         // all sharp: the field's layout is the one block of the catalogue
         let layout = cross_field(&st, &field::Options::default()).unwrap();
@@ -2129,6 +2520,7 @@ mod tests {
                 pinned: &pinned,
                 on_wall: None,
                 closed: false,
+                axis: None,
             };
             let layout = cross_field(&st, &field::Options::default()).unwrap();
             assert_eq!(layout.curves.len(), curved, "{name}");

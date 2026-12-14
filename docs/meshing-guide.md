@@ -232,9 +232,18 @@ A tube that closes on itself (a ring, a coil) needs no inlet and no
 outlet: with a patch map of walls only it is blocked as a pipe whose last
 blocks end on its first ([recipe 180](recipes/block.md#propose-coil)).
 
+A sector of a part of revolution (a bowl, a chamber cut between two
+planes through its axis) needs no inlet and no outlet either: give its
+two cut faces the role `symmetry` and it is blocked round its axis, the
+layout of its meridional section carried from one cut face to the other
+and the blocks at the axis split so that none collapses
+([recipe 185](recipes/block.md#propose-sector)). Its section needs sharp
+corners for now; a section that rounds off at a fillet is listed as not
+blocked.
+
 Not blocked yet, and said so in the picture, the report and the result:
-junctions, chambers, bodies in the flow, half models with a symmetry
-plane, STEP input. A proposal that blocks
+junctions, chambers, bodies in the flow, half models with one symmetry
+plane, a sector whose section rounds off, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
 for such a part. A pipe whose section changes its sharp corners along
 the way other than a square that rounds off is not blocked either.
@@ -247,8 +256,13 @@ How a tube without openings is cut open at one section, so it can be
 blocked like a pipe: [method and
 benchmark](../research/automatic-rough-blocking.md#step-1a-part-4-a-closed-tube-cut-open-and-its-benchmark).
 
-Next steps: revolved shapes, a periodic passage (one sector blocked and
-copied, or written with a periodic pair) and a solid sector.
+How a sector is sliced into stations round its axis and how the blocks at
+the axis are split: [method and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-1-a-sector-of-a-part-of-revolution-blocked-round-its-axis).
+
+Next steps: sections that round off (a wall ring), a revolved region
+inside a part, a periodic passage (one sector blocked and copied, or
+written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
 
