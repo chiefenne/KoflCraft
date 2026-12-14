@@ -1,0 +1,415 @@
+//! Automatic rough blocking (`block.propose`, BS-22 to BS-31) on scripted
+//! ducts: the hand-blocked ducts of the block benchmark are the bar.
+
+#[path = "../../../test-fixtures/ducts.rs"]
+mod ducts;
+
+use std::collections::BTreeMap;
+
+use mesh_algorithms::block::quality3d;
+use mesh_core::geometry::Vec3;
+use mesh_engine::ErrorCode;
+use mesh_engine::block::{self, TemplateConfig, TopologyFile};
+use mesh_engine::block_propose::{ProposeOptions, Proposed, propose};
+use mesh_engine::settings::default_block_algorithm;
+use serde_json::Value;
+
+fn dump(name: &str, p: &Proposed) {
+    if let Ok(dir) = std::env::var("KOFL_PROPOSE_OUT") {
+        std::fs::write(
+            format!("{dir}/{name}-proposal.json"),
+            serde_json::to_string_pretty(&p.report).unwrap(),
+        )
+        .unwrap();
+        if let Some(t) = &p.topology {
+            std::fs::write(
+                format!("{dir}/{name}-topology.json"),
+                serde_json::to_string_pretty(t).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn run_with(name: &str, d: &ducts::Duct, opts: &ProposeOptions) -> Proposed {
+    let (stl, map) = ducts::files(d);
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let p = propose(&stl, &map, opts, &BTreeMap::new()).unwrap();
+    dump(name, &p);
+    p
+}
+
+fn run(name: &str, d: &ducts::Duct) -> Proposed {
+    run_with(name, d, &ProposeOptions::default())
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+}
+
+/// Smallest scaled Jacobian and largest non-orthogonality of a topology's
+/// default grid (the variational smoother), as the gate measures them.
+fn quality(file: &TopologyFile) -> (f64, f64) {
+    let (g, _) = block::grid(file, &default_block_algorithm()).unwrap();
+    let (q, _) = quality3d::measure(&g);
+    assert_eq!(q.folded_corners, 0);
+    (q.min_scaled_jacobian, q.max_deg)
+}
+
+/// The one region of a proposal that is one sweep, checked as complete.
+fn one_sweep(p: &Proposed) -> &Value {
+    let r = &p.report;
+    assert_eq!(r["format"], "koflcraft.block-proposal");
+    assert_eq!(r["complete"], true, "{}", r["regions"]);
+    assert_eq!(r["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(r["blocked"]["volume_share"], 1.0);
+    let region = &r["regions"][0];
+    assert_eq!(region["route"], "sweep_blocks", "{region}");
+    region
+}
+
+/// The centres of the sections the blocks of a one-sweep proposal start
+/// and end at: the mean of each station's vertices.
+fn block_stations(file: &TopologyFile, per_station: usize) -> Vec<Vec3> {
+    file.vertices
+        .chunks(per_station)
+        .map(|c| {
+            c.iter()
+                .fold(Vec3::ZERO, |s, p| s + Vec3::new(p[0], p[1], p[2]))
+                / c.len() as f64
+        })
+        .collect()
+}
+
+// Invariant: a straight round pipe is proposed as the five blocks of the
+// pipe template, named after the input's patches, with its wall on the STL,
+// and its trial grid is as good as the template's at the same counts. A
+// proposal that cut a straight pipe into more blocks, lost the patch roles
+// or put block corners off the wall surface breaks it; the unit tests of
+// the carry have no STL, no patches and no gate.
+#[test]
+fn pipe_is_proposed_as_the_pipe_template() {
+    let d = ducts::revolved(
+        &[(0.0, 0.5), (1.0, 0.5), (2.0, 0.5), (3.0, 0.5), (4.0, 0.5)],
+        64,
+    );
+    let p = run("pipe", &d);
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "ogrid");
+    assert_eq!(region["alternatives"], serde_json::json!(["ogrid"]));
+    assert_eq!(region["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(region["ends"][0]["patch"], "inlet");
+    assert_eq!(region["ends"][1]["patch"], "outlet");
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert_eq!(gate["folded_corners"], 0);
+    // the trial grid has 16 cells around: the volume of the 16-gon's prism
+    let dv = num(&gate["relative_volume_difference"]);
+    assert!((-0.03..=0.0).contains(&dv), "volume off by {dv}");
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.blocks.len(), 5);
+    assert_eq!(t.blocks[0].cells, [4, 4, 20]);
+    assert_eq!(t.blocks[1].cells, [4, 2, 20]);
+    let roles: Vec<(String, String)> = t
+        .patches
+        .iter()
+        .map(|p| {
+            (
+                p.name.clone(),
+                serde_json::to_value(p.role)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        roles,
+        [("inlet", "inlet"), ("outlet", "outlet"), ("walls", "wall")]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+    );
+    // the wall is one STL surface with the input's wall patch, already read
+    assert_eq!(t.surfaces.len(), 1);
+    assert_eq!(t.surfaces[0].faces.len(), 4);
+    assert_eq!(
+        serde_json::to_value(&t.surfaces[0].shape).unwrap(),
+        serde_json::json!({"kind": "stl", "file": "surface.stl",
+            "patch_map": "patches.json", "patches": ["walls"]})
+    );
+    block::check(t).unwrap();
+    assert_eq!(p.patch_map.format, "koflcraft.patch-map");
+    assert_eq!(p.patch_map.facet_count, d.triangles.len());
+    // written and read back with the two files it names, it is the same
+    // topology with the same wall facets
+    let (stl, _) = ducts::files(&d);
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("surface.stl".to_string(), stl),
+        (
+            "patches.json".to_string(),
+            serde_json::to_vec(&p.patch_map).unwrap(),
+        ),
+    ]
+    .into();
+    let mut back: TopologyFile = serde_json::from_str(&serde_json::to_string(t).unwrap()).unwrap();
+    assert!(
+        block::check(&back).is_err(),
+        "the wall facets are not read yet"
+    );
+    back.load_meshes(&files).unwrap();
+    assert_eq!(&back, t);
+    assert_eq!(back.meshes, t.meshes);
+    block::check(&back).unwrap();
+    // the bar: the pipe template at the same counts
+    let hand = block::template(&TemplateConfig::PipeOgrid {
+        radius: 0.5,
+        length: 4.0,
+        core_fraction: Some(0.5),
+        core_cells: 4,
+        radial_cells: 2,
+        axial_cells: 20,
+        wall_spacing: None,
+    })
+    .unwrap();
+    let (hand_sj, hand_deg) = quality(&hand);
+    let (sj, deg) = (
+        num(&gate["min_scaled_jacobian"]),
+        num(&gate["max_non_orthogonality_deg"]),
+    );
+    eprintln!("pipe: proposal sj {sj:.3} {deg:.1} deg, template sj {hand_sj:.3} {hand_deg:.1} deg");
+    assert!(sj > hand_sj - 0.02 && deg < hand_deg + 2.0);
+}
+
+// Invariant: a reducer breaks where its cone starts and where it ends, so
+// the cone is a segment of its own between two straight ones. A carry
+// that judged the section's change from too few samples, or lost the break
+// at a change, gives one block over pipe, cone and pipe (its edges would
+// cut the kinks of the wall); no other case has a section that changes
+// along a straight path without sharp corners.
+#[test]
+fn reducer_breaks_at_the_cone() {
+    let p = run("reducer", &ducts::reducer());
+    let region = one_sweep(&p);
+    let segments = region["segments"].as_array().unwrap();
+    let changing: Vec<bool> = segments.iter().map(|s| s["changing"] == true).collect();
+    assert_eq!(changing, [false, true, false], "{segments:?}");
+    assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.blocks.len(), 15);
+    let x: Vec<f64> = block_stations(t, 8).iter().map(|c| c.x).collect();
+    for (got, want) in x.iter().zip([0.0, 3.0, 4.0, 7.0]) {
+        assert!((got - want).abs() < 0.12, "block stations at {x:?}");
+    }
+}
+
+// Invariant: the square to round transition is proposed with the 20
+// blocks of its hand blocking (an O-grid whose ring corners sit on the
+// square's corners, the transition cut in two), and its trial grid passes
+// the gate as good. A catalogue that took the one-block layout for a
+// section that is square at one end only, or ring corners that leave the
+// sharp corners, breaks it; the fill tests mesh this duct but build no
+// blocks.
+#[test]
+fn square_to_round_has_the_blocks_of_the_hand_blocking() {
+    let p = run("square_to_round", &ducts::square_to_round());
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "ogrid");
+    assert_eq!(region["section"]["transition"], true);
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    let t = p.topology.as_ref().unwrap();
+    let dir = format!(
+        "{}/../../test-fixtures/block-bench",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let hand: TopologyFile =
+        serde_json::from_slice(&std::fs::read(format!("{dir}/square_to_round.json")).unwrap())
+            .unwrap();
+    assert_eq!(t.blocks.len(), hand.blocks.len());
+    // the first station's ring corners are the square's corners
+    for v in 0..4 {
+        let c = t.vertices[v];
+        assert!(
+            c[0].abs() < 1e-5 && (c[1].abs() - 0.5).abs() < 1e-5 && (c[2].abs() - 0.5).abs() < 1e-5,
+            "ring corner {v} at {c:?}"
+        );
+    }
+}
+
+// Invariant: a bent round pipe breaks at the two ends of its bend and the
+// bend is cut into pieces of 30°, the blocks of the elbow template, and
+// the trial grid is as good as the template's. Stations' normals in place
+// of the path (the level sets tilt most of a diameter before a bend) move
+// the first break upstream; no other case has a curved path with a real
+// potential field.
+#[test]
+fn bent_pipe_breaks_at_the_bend_and_every_thirty_degrees() {
+    let p = run("bent_pipe", &ducts::bent_pipe());
+    let region = one_sweep(&p);
+    let segments = region["segments"].as_array().unwrap();
+    let bent: Vec<bool> = segments.iter().map(|s| s["bent"] == true).collect();
+    assert_eq!(bent, [false, true, true, true, false], "{segments:?}");
+    for s in &segments[1..4] {
+        let turn = num(&s["turn_deg"]);
+        // a station is 3.7° of this bend
+        assert!(
+            (turn - 30.0).abs() < 4.0,
+            "a piece turns {turn}: {segments:?}"
+        );
+    }
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.blocks.len(), 25);
+    let c = block_stations(t, 8);
+    // the bend runs from (2, 0, 0) to (3.5, 1.5, 0)
+    for (got, want) in [
+        (c[1], Vec3::new(2.0, 0.0, 0.0)),
+        (c[4], Vec3::new(3.5, 1.5, 0.0)),
+    ] {
+        assert!(
+            (got - want).length() < 0.12,
+            "break at {got:?}, bend end at {want:?}"
+        );
+    }
+    let hand = block::template(&TemplateConfig::Elbow {
+        radius: 0.5,
+        bend_radius: 1.5,
+        angle: 90.0,
+        inlet_length: 2.0,
+        outlet_length: 2.0,
+        core_fraction: Some(0.5),
+        core_cells: 4,
+        radial_cells: 2,
+        axial_cells: 32,
+        wall_spacing: None,
+    })
+    .unwrap();
+    assert_eq!(t.blocks.len(), hand.blocks.len());
+    let (hand_sj, hand_deg) = quality(&hand);
+    let (sj, deg) = (
+        num(&gate["min_scaled_jacobian"]),
+        num(&gate["max_non_orthogonality_deg"]),
+    );
+    eprintln!(
+        "bent pipe: proposal sj {sj:.3} {deg:.1} deg, template sj {hand_sj:.3} {hand_deg:.1} deg"
+    );
+    assert!(sj > hand_sj - 0.02 && deg < hand_deg + 2.0);
+}
+
+fn elbow() -> (Vec<u8>, Value) {
+    let dir = format!("{}/../../test-fixtures/elbow", env!("CARGO_MANIFEST_DIR"));
+    let stl = std::fs::read(format!("{dir}/elbow.stl")).unwrap();
+    let map =
+        serde_json::from_slice(&std::fs::read(format!("{dir}/patches.json")).unwrap()).unwrap();
+    (stl, map)
+}
+
+// Invariant: a square duct with a mitre bend is one block per leg, broken
+// at the mitre plane, with the O-grid as the named alternative; one call
+// switches the region to it, and a layout or region the proposal does not
+// have is refused with the names it has. Its patches come from a port
+// file, written out as a patch map. A proposal without the break at the
+// pinned mitre station lays one block around the corner (folded); the
+// choice and the port file have no other test.
+#[test]
+fn mitred_square_elbow_is_one_block_per_leg_with_an_alternative() {
+    let (stl, map) = elbow();
+    let opts = ProposeOptions::default();
+    let p = propose(&stl, &map, &opts, &BTreeMap::new()).unwrap();
+    dump("elbow", &p);
+    let region = one_sweep(&p);
+    assert_eq!(region["layout"], "h_block");
+    assert_eq!(
+        region["alternatives"],
+        serde_json::json!(["h_block", "ogrid"])
+    );
+    assert_eq!(region["section"]["sharp_corners"], 4);
+    assert_eq!(region["segments"].as_array().unwrap().len(), 2, "{region}");
+    assert_ne!(
+        region["gate"]["verdict"], "next_route",
+        "{}",
+        region["gate"]
+    );
+    assert_eq!(p.topology.as_ref().unwrap().blocks.len(), 2);
+    // the port file as a patch map: 44 facets, the two ports by their ranges
+    let m = &p.patch_map;
+    assert_eq!(m.facet_count, 44);
+    let names: Vec<&str> = m.patches.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["walls", "inlet", "outlet"]);
+    assert_eq!(m.facet_patch.iter().filter(|&&p| p == 1).count(), 2);
+    assert_eq!(m.facet_patch.iter().filter(|&&p| p == 2).count(), 2);
+    // the alternative
+    let choice: BTreeMap<usize, String> = [(0, "ogrid".to_string())].into();
+    let o = propose(&stl, &map, &opts, &choice).unwrap();
+    dump("elbow-ogrid", &o);
+    assert_eq!(o.report["regions"][0]["layout"], "ogrid");
+    assert_eq!(o.topology.as_ref().unwrap().blocks.len(), 10);
+    // an O-grid in a square bent at a mitre is the poorer choice: kept and
+    // flagged for the engineer (0.2 to 0.4), not dropped
+    assert_eq!(o.report["regions"][0]["gate"]["verdict"], "flagged");
+    assert_eq!(o.report["gate"]["flagged"], 1);
+    assert_eq!(o.report["complete"], true);
+    // what the proposal does not have
+    let choice: BTreeMap<usize, String> = [(0, "butterfly".to_string())].into();
+    let e = propose(&stl, &map, &opts, &choice).err().unwrap();
+    assert_eq!(e.code, ErrorCode::InvalidArguments);
+    assert!(e.message.contains("h_block, ogrid"), "{}", e.message);
+    let choice: BTreeMap<usize, String> = [(3, "ogrid".to_string())].into();
+    let e = propose(&stl, &map, &opts, &choice).err().unwrap();
+    assert_eq!(e.code, ErrorCode::InvalidArguments);
+    assert!(e.message.contains("regions 0 to 0"), "{}", e.message);
+}
+
+// Invariant: nothing is called blocked that is not (AG-08). A T-junction's
+// three arms are blocked up to their cuts, the cuts are interface patches,
+// the junction is listed as not blocked with its reason, and the proposal
+// says it is not complete. A report that summed the arms into a complete
+// proposal breaks it; every other case here is one sweep.
+#[test]
+fn tee_blocks_its_arms_and_says_what_is_left() {
+    let p = run("tee", &ducts::tee());
+    let r = &p.report;
+    assert_eq!(r["complete"], false);
+    let regions = r["regions"].as_array().unwrap();
+    let blocked: Vec<&Value> = regions
+        .iter()
+        .filter(|g| g["route"] == "sweep_blocks")
+        .collect();
+    let left: Vec<&Value> = regions
+        .iter()
+        .filter(|g| g["route"] == "not_blocked")
+        .collect();
+    assert_eq!((blocked.len(), left.len()), (3, 1), "{regions:?}");
+    assert_eq!(left[0]["kind"], "junction");
+    assert!(
+        left[0]["reason"].as_str().unwrap().contains("junction"),
+        "{}",
+        left[0]
+    );
+    assert_eq!(r["blocked"]["regions"], 3);
+    assert_eq!(r["gate"]["not_blocked"], 1);
+    let share = num(&r["blocked"]["volume_share"]);
+    assert!(share > 0.5 && share < 0.9, "blocked share {share}");
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.blocks.len(), 3);
+    block::check(t).unwrap();
+    let cuts: Vec<&str> = t
+        .patches
+        .iter()
+        .filter(|p| serde_json::to_value(p.role).unwrap() == "interface")
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(cuts.len(), 3, "{cuts:?}");
+    assert!(cuts.iter().all(|n| n.starts_with("cut_")), "{cuts:?}");
+    // each arm: one port, one cut
+    for g in blocked {
+        let kinds: Vec<&str> = g["ends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect();
+        assert!(kinds.contains(&"port") && kinds.contains(&"cut"), "{g}");
+    }
+}

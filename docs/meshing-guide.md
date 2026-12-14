@@ -185,19 +185,27 @@ topo.json out`.
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.
 
-**Planned, not built yet: automatic rough blocking** (requirements BS-22
-to BS-36, [design note](../research/automatic-rough-blocking.md)). Today
-you start from a template or build the topology with the `block.*` tools.
-The plan is one call, `kofl mesh PART OUT --mesher block --plan` (tool
+**In work: automatic rough blocking** (requirements BS-22 to BS-36,
+[design note](../research/automatic-rough-blocking.md)). Today you start
+from a template or build the topology with the `block.*` tools. The plan is
+one call, `kofl mesh PART OUT --mesher block --plan` (tool
 `block.propose`), that reads a closed STL, a surface file or a STEP file
 and writes a proposed block topology, a picture and a report: which
 regions are swept, revolved or stacked, which got split pieces or
 polyhedra, and the quality of each. You look at it, switch a region to a
-named alternative where there is a real choice, confirm, and `kofl mesh`
-builds the grid. A part that repeats around an axis is blocked as one
-sector and written as the full part or as one sector with a periodic
-pair. First steps: sweeps, revolved shapes, a periodic passage, a solid
-sector.
+named alternative where there is a real choice, confirm
+(`kofl mesh ... --confirm`, tool `block.confirm`), and `kofl mesh` builds
+the grid. A part that repeats around an axis is blocked as one sector and
+written as the full part or as one sector with a periodic pair.
+
+What is built so far sits in the engine only, with no command yet: the
+pipe regions of an STL (straight pipes, bends, reducers, square to round
+transitions, square ducts with a mitre) are proposed as blocks, with the
+O-grid for round sections and one block for sections with four sharp
+corners, the wall tied to the STL and a quality gate per region. Junctions,
+chambers and bodies in the flow are reported as not blocked. The command,
+the picture and the confirm step come next, then revolved shapes, a
+periodic passage and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -291,7 +299,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| block topology proposed from an STL, a surface file or a STEP file (`--mesher block --plan`, `block.propose`) | decided, not built (BS-22 to BS-36) | `block.template` and the `block.*` tools; auto for pipe-like parts |
+| block topology proposed from an STL, a surface file or a STEP file (`--mesher block --plan`, `block.propose`) | in work (BS-22 to BS-36): the engine proposes blocks for pipe regions, no command yet | `block.template` and the `block.*` tools; auto for pipe-like parts |
 | one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |

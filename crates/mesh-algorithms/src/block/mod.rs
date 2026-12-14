@@ -15,6 +15,7 @@ pub mod junction;
 pub mod layout;
 pub mod multi_element;
 pub mod overlay;
+pub mod propose;
 pub mod quality3d;
 pub mod revolved;
 pub mod smooth;

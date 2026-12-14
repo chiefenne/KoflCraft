@@ -588,17 +588,67 @@ impl Layout {
     }
 }
 
-/// The wall loop of one station, ready for the section grid.
-struct Ring {
-    level: f64,
-    points: Vec<Vec3>,
-    normal: Vec3,
-    centroid: Vec3,
-    area: f64,
-    flatness: f64,
+/// The wall loop of one station of a sweep: where a level set of the
+/// potential meets the wall, projected onto the source surface,
+/// counter-clockwise about `normal`.
+#[derive(Clone, Debug)]
+pub struct Ring {
+    pub level: f64,
+    pub points: Vec<Vec3>,
+    /// Unit normal along increasing p.
+    pub normal: Vec3,
+    pub centroid: Vec3,
+    pub area: f64,
+    /// Largest distance of the loop from its best plane over the section's
+    /// diameter.
+    pub flatness: f64,
     /// Indices of sharp corners in `points`.
-    corners: Vec<usize>,
-    planar: bool,
+    pub corners: Vec<usize>,
+    /// The loop was put into its best plane (a port, a cut or a mitre).
+    pub planar: bool,
+}
+
+/// The stations of a sweep before any grid is laid into them: the wall
+/// loops with their corners, carried from station to station. The sweep
+/// fill ([`fill`]) lays its section grid into them; the block proposal
+/// (`block::propose`) carries a section layout along them.
+#[derive(Clone, Debug)]
+pub struct Skeleton {
+    pub rings: Vec<Ring>,
+    /// The four ring corners of each station as arc lengths along its
+    /// loop, increasing from corner 0: the sharp corners of a section that
+    /// has four, else the points at 45° + 90° m of a rotation-minimising
+    /// frame, or the corners carried from the sharp sections of a
+    /// transition.
+    pub corner_at: Vec<[f64; 4]>,
+    /// Whether each station's section has four sharp corners.
+    pub sharp_at: Vec<bool>,
+    pub ends: [End; 2],
+    /// Whether each cut met the calm limits (ports always do).
+    pub calm_ends: [bool; 2],
+    /// Stations pinned to a sharp wall edge across the flow.
+    pub pinned: Vec<bool>,
+    pub feature_stations: usize,
+    pub missed_features: usize,
+    pub blended_stations: usize,
+    pub unblended_mitres: usize,
+    /// Axial spacing the stations were laid at, and the centreline length.
+    pub axial: f64,
+    pub length: f64,
+    /// Volume of the region's tetrahedra between the two end levels.
+    pub region_volume: f64,
+    /// The options with the first height resolved.
+    opts: SweepOptions,
+    sub: TetMesh,
+    f: Vec<f64>,
+    span: f64,
+}
+
+impl Skeleton {
+    /// The first cell height at the wall the options resolve to.
+    pub fn first_height(&self) -> f64 {
+        self.opts.first_height
+    }
 }
 
 /// Indices of sharp corners of a closed polygon: local maxima of the
@@ -935,17 +985,17 @@ pub fn hex_volume(p: [Vec3; 8]) -> f64 {
     v
 }
 
-/// Fill one sweep region: `region` marks its tetrahedra in `mesh`, `p` is
-/// the flow potential on the mesh nodes, `stl` the source wall for
-/// projection.
-pub fn fill(
+/// The stations of one sweep region: `region` marks its tetrahedra in
+/// `mesh`, `p` is the flow potential on the mesh nodes, `stl` the source
+/// wall for projection.
+pub fn skeleton(
     mesh: &TetMesh,
     p: &[f64],
     region: &[bool],
     adjacent: &[[Option<usize>; 4]],
     stl: &ClosestSet,
     opts: SweepOptions,
-) -> Result<SweepMesh, String> {
+) -> Result<Skeleton, String> {
     if opts.cells_around < 8 || !opts.cells_around.is_multiple_of(4) {
         return Err("cells_around must be a multiple of 4 and at least 8".into());
     }
@@ -1370,6 +1420,71 @@ pub fn fill(
             corner_at.push(at);
         }
     }
+    // the region's volume between the end levels (tets split by level)
+    let region_volume = slab_volume(&sub, &f, lo, hi);
+    Ok(Skeleton {
+        rings,
+        corner_at,
+        sharp_at,
+        ends: [
+            if start_port { End::Port } else { End::Cut },
+            if end_port { End::Port } else { End::Cut },
+        ],
+        calm_ends,
+        pinned: pinned.iter().map(Option::is_some).collect(),
+        feature_stations,
+        missed_features,
+        blended_stations,
+        unblended_mitres,
+        axial,
+        length,
+        region_volume,
+        opts,
+        sub,
+        f,
+        span,
+    })
+}
+
+/// Fill one sweep region: `region` marks its tetrahedra in `mesh`, `p` is
+/// the flow potential on the mesh nodes, `stl` the source wall for
+/// projection.
+pub fn fill(
+    mesh: &TetMesh,
+    p: &[f64],
+    region: &[bool],
+    adjacent: &[[Option<usize>; 4]],
+    stl: &ClosestSet,
+    opts: SweepOptions,
+) -> Result<SweepMesh, String> {
+    let Skeleton {
+        rings,
+        corner_at,
+        sharp_at,
+        ends,
+        calm_ends,
+        pinned: _,
+        feature_stations,
+        missed_features,
+        blended_stations,
+        unblended_mitres,
+        axial,
+        length: _,
+        region_volume,
+        opts,
+        sub,
+        f,
+        span,
+    } = skeleton(mesh, p, region, adjacent, stl, opts)?;
+    let sharp = sharp_at.iter().all(|&b| b);
+    let arc = |r: &Ring| -> Vec<f64> {
+        let n = r.points.len();
+        let mut s = vec![0.0; n + 1];
+        for i in 0..n {
+            s[i + 1] = s[i] + (r.points[(i + 1) % n] - r.points[i]).length();
+        }
+        s
+    };
     // layer heights and rows
     let mut heights = vec![0.0];
     for k in 0..opts.layers {
@@ -1564,8 +1679,6 @@ pub fn fill(
             "swept cells fold or vanish (smallest scaled Jacobian {min_sj:.3})"
         ));
     }
-    // the region's volume between the end levels (tets split by level)
-    let region_volume = slab_volume(&sub, &f, lo, hi);
     let stations = rings
         .iter()
         .map(|r| Station {
@@ -1583,10 +1696,7 @@ pub fn fill(
         hexes,
         boundary,
         stations,
-        ends: [
-            if start_port { End::Port } else { End::Cut },
-            if end_port { End::Port } else { End::Cut },
-        ],
+        ends,
         calm_ends,
         feature_stations,
         missed_features,
