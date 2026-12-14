@@ -553,6 +553,146 @@ fn block_stl_walls_mesh_from_the_command_line() {
     assert!(m.contains("no patch walls") && m.contains("wall"), "{e}");
 }
 
+/// Invariant (BS-37, format 1.1): the recipes of the blocking editor go
+/// in and out through `kofl call` (a corner tied to the STL wall, an edge
+/// way with a must-pass point, a block name), `block.list` shows them, the
+/// file says 1.1 while it holds one, `kofl mesh` grids it to the same mesh
+/// as the file without them, and with the last one cleared the file is
+/// byte for byte the 1.0 file it came from. Breaks if the grid starts to
+/// read a recipe, if a tool writes 1.1 for a plain file (older builds and
+/// MurmelCraft's pin could no longer read it), or if clearing leaves
+/// traces; the crate tests work in memory and never write a file.
+#[test]
+fn block_recipes_round_trip_through_kofl() {
+    let dir = fresh("block-recipes");
+    let write = |name: &str, v: Value| std::fs::write(dir.join(name), v.to_string()).unwrap();
+    let call = |name: &str, id: &str, v: Value| {
+        write(name, v);
+        kofl_in(&dir, &["call", id, "--input", name])
+    };
+    let (ok, e) = call(
+        "t.json",
+        "block.template",
+        serde_json::json!({"config": {"template": "pipe_ogrid", "radius": 0.05, "length": 0.2,
+            "core_cells": 4, "radial_cells": 3, "axial_cells": 3}, "output": "cyl.json"}),
+    );
+    assert!(ok, "{e}");
+    // the pipe wall as 64 x 8 facets in the solid `wall`
+    let (r, l, around, along) = (0.05, 0.2, 64, 8);
+    let p = |i: usize, j: usize| {
+        let a = std::f64::consts::TAU * (i % around) as f64 / around as f64;
+        [l * j as f64 / along as f64, r * a.cos(), r * a.sin()]
+    };
+    let mut stl = String::from("solid wall\n");
+    for j in 0..along {
+        for i in 0..around {
+            for t in [
+                [p(i, j), p(i + 1, j), p(i + 1, j + 1)],
+                [p(i, j), p(i + 1, j + 1), p(i, j + 1)],
+            ] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for v in t {
+                    stl.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+    }
+    stl.push_str("endsolid wall\n");
+    std::fs::write(dir.join("pipe.stl"), stl).unwrap();
+    let topo: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("cyl.json")).unwrap()).unwrap();
+    let wall = topo["surfaces"][0]["name"].as_str().unwrap().to_string();
+    let (ok, e) = call(
+        "s.json",
+        "block.set_surface",
+        serde_json::json!({"topology": "cyl.json", "output": "plain.json", "name": wall,
+            "shape": {"kind": "stl", "file": "pipe.stl", "patches": ["wall"]}, "patch": "walls"}),
+    );
+    assert!(ok, "{e}");
+    let plain = std::fs::read(dir.join("plain.json")).unwrap();
+    let face = serde_json::from_slice::<Value>(&plain).unwrap()["surfaces"][0]["faces"][0].clone();
+    let (a, b) = (face[0].as_u64().unwrap(), face[1].as_u64().unwrap());
+    let (ok, e) = call(
+        "1.json",
+        "block.set_tie",
+        serde_json::json!({"topology": "plain.json", "output": "r1.json", "vertex": a,
+            "tie": {"on": "wall", "surface": wall}}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "2.json",
+        "block.set_edge_way",
+        serde_json::json!({"topology": "r1.json", "output": "r2.json", "edge": [b, a],
+            "way": {"kind": "shortest", "surface": wall}, "must_pass": [[0.0, 0.05, 0.0]]}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "3.json",
+        "block.set_block_name",
+        serde_json::json!({"topology": "r2.json", "output": "r3.json", "block": 0, "name": "core"}),
+    );
+    assert!(ok, "{e}");
+    let r3: Value = serde_json::from_slice(&std::fs::read(dir.join("r3.json")).unwrap()).unwrap();
+    assert_eq!(r3["format_version"], "1.1");
+    assert_eq!(r3["ties"][a.to_string()]["on"], "wall", "{r3}");
+    assert_eq!(r3["blocks"][0]["name"], "core");
+    let (ok, listed) = call(
+        "l.json",
+        "block.list",
+        serde_json::json!({"topology": "r3.json"}),
+    );
+    assert!(ok, "{listed}");
+    assert_eq!(listed["result"]["ties"][0]["vertex"], a);
+    assert_eq!(listed["result"]["ties"][0]["surface"], wall);
+    let routed: Vec<&Value> = listed["result"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x.get("way").is_some())
+        .collect();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(
+        routed[0]["must_pass"],
+        serde_json::json!([[0.0, 0.05, 0.0]])
+    );
+    assert_eq!(listed["result"]["blocks"][0]["name"], "core");
+    // the grid reads no recipe: the same mesh from both files
+    let (ok, m0) = kofl_in(&dir, &["mesh", "plain.json", "mesh0"]);
+    assert!(ok, "{m0}");
+    let (ok, m1) = kofl_in(&dir, &["mesh", "r3.json", "mesh1"]);
+    assert!(ok, "{m1}");
+    let mesh = |d: &str| std::fs::read(dir.join(d).join("foehncraft.vtkhdf")).unwrap();
+    assert!(
+        mesh("mesh0") == mesh("mesh1"),
+        "the recipes changed the mesh"
+    );
+    for key in ["cells", "min_scaled_jacobian", "summary"] {
+        assert_eq!(m0["report"][key], m1["report"][key], "{key}");
+    }
+    // cleared again: the 1.0 file it came from, byte for byte
+    let (ok, e) = call(
+        "4.json",
+        "block.set_tie",
+        serde_json::json!({"topology": "r3.json", "output": "c1.json", "vertex": a}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "5.json",
+        "block.set_edge_way",
+        serde_json::json!({"topology": "c1.json", "output": "c2.json", "edge": [a, b]}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "6.json",
+        "block.set_block_name",
+        serde_json::json!({"topology": "c2.json", "output": "c3.json", "block": 0}),
+    );
+    assert!(ok, "{e}");
+    let cleared = std::fs::read(dir.join("c3.json")).unwrap();
+    assert!(cleared == plain, "{}", String::from_utf8_lossy(&cleared));
+}
+
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
 /// the command line with a journal: list, set a chain count, a law and a
 /// patch role, refuse a move that turns a block inside out (no file

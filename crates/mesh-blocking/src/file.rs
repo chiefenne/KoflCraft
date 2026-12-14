@@ -12,9 +12,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::invalid;
+use crate::recipe::{self, Tie, Way};
 use crate::{BlockError, ErrorCode};
 pub const TOPOLOGY_FORMAT: &str = "koflcraft.block-topology";
-pub const TOPOLOGY_FORMAT_VERSION: &str = "1.0";
+/// The newest version read and written: 1.1 adds the recipes of the
+/// blocking editor ([`crate::recipe`]). A file without them is written as
+/// 1.0 ([`TopologyFile::settle_version`]).
+pub const TOPOLOGY_FORMAT_VERSION: &str = "1.1";
+/// Every version this crate reads.
+pub const TOPOLOGY_FORMAT_VERSIONS: [&str; 2] = ["1.0", "1.1"];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -54,6 +60,34 @@ pub struct EdgeFile {
     pub curve: CurveFile,
     #[serde(default = "uniform")]
     pub distribution: DistributionFile,
+    /// How the edge finds its way on the geometry (1.1); its path is
+    /// `curve`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
+    /// Points the way passes through, in order from `vertices[0]` (1.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_pass: Vec<[f64; 3]>,
+}
+
+impl EdgeFile {
+    /// A straight edge with a uniform law and no recipe.
+    pub fn line(vertices: [usize; 2]) -> Self {
+        Self {
+            vertices,
+            curve: CurveFile::Line,
+            distribution: DistributionFile::Uniform,
+            way: None,
+            must_pass: Vec::new(),
+        }
+    }
+
+    /// Whether the entry says more than a straight, uniform edge.
+    pub fn is_plain(&self) -> bool {
+        self.curve == CurveFile::Line
+            && self.distribution == DistributionFile::Uniform
+            && self.way.is_none()
+            && self.must_pass.is_empty()
+    }
 }
 
 fn line() -> CurveFile {
@@ -73,6 +107,9 @@ pub struct BlockFile {
     pub cells: [usize; 3],
     #[serde(default = "fluid")]
     pub domain: String,
+    /// The block's own name, for lists, messages and the tree (1.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -208,6 +245,10 @@ pub struct TopologyFile {
     pub format: String,
     pub format_version: String,
     pub vertices: Vec<[f64; 3]>,
+    /// The tie of each tied corner, by vertex index (1.1); a corner
+    /// without one is free.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ties: std::collections::BTreeMap<usize, Tie>,
     #[serde(default)]
     pub edges: Vec<EdgeFile>,
     pub blocks: Vec<BlockFile>,
@@ -324,21 +365,45 @@ impl TopologyFile {
             .collect()
     }
 
-    /// The in-memory topology; format, version and edge laws are checked.
+    /// The lowest version that holds the file: 1.1 with a recipe, else
+    /// 1.0, so a file without recipes stays readable by older builds.
+    pub fn needed_version(&self) -> &'static str {
+        recipe::needed_version(self)
+    }
+
+    /// Set `format_version` to [`Self::needed_version`].
+    pub fn settle_version(&mut self) {
+        self.format_version = self.needed_version().into();
+    }
+
+    /// The file as it is written: at the version it needs, pretty JSON
+    /// with a final newline.
+    pub fn to_text(&self) -> Result<String, BlockError> {
+        let mut settled = self.clone();
+        settled.settle_version();
+        serde_json::to_string_pretty(&settled)
+            .map(|t| t + "\n")
+            .map_err(|e| BlockError::new(ErrorCode::SerializationFailed, e))
+    }
+
+    /// The in-memory topology; format, version, edge laws and the recipes
+    /// of 1.1 are checked.
     pub fn topology(&self) -> Result<BlockTopology, BlockError> {
         if self.format != TOPOLOGY_FORMAT {
             return Err(invalid(format!("the file is not a {TOPOLOGY_FORMAT}")));
         }
-        if self.format_version != TOPOLOGY_FORMAT_VERSION {
+        if !TOPOLOGY_FORMAT_VERSIONS.contains(&self.format_version.as_str()) {
             return Err(BlockError::new(
                 ErrorCode::UnsupportedSchema,
                 format!(
-                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION})",
-                    self.format_version
+                    "{TOPOLOGY_FORMAT} version {} is not supported (this build reads {})",
+                    self.format_version,
+                    TOPOLOGY_FORMAT_VERSIONS.join(" and ")
                 ),
             ));
         }
         self.check_revolutions()?;
+        recipe::check(self)?;
         let edges = self
             .edges
             .iter()
@@ -510,8 +575,9 @@ impl TopologyFile {
             revolutions: Vec::new(),
             proposal: None,
             format: TOPOLOGY_FORMAT.into(),
-            format_version: TOPOLOGY_FORMAT_VERSION.into(),
+            format_version: "1.0".into(),
             vertices: t.vertices.iter().copied().map(a3).collect(),
+            ties: Default::default(),
             edges: t
                 .edges
                 .iter()
@@ -536,6 +602,8 @@ impl TopologyFile {
                             DistributionFile::Tanh { first, last }
                         }
                     },
+                    way: None,
+                    must_pass: Vec::new(),
                 })
                 .collect(),
             blocks: t
@@ -545,6 +613,7 @@ impl TopologyFile {
                     vertices: b.vertices,
                     cells: b.cells,
                     domain: b.domain.clone(),
+                    name: None,
                 })
                 .collect(),
             patches: t

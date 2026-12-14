@@ -13,6 +13,7 @@ use mesh_core::patch::PatchRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::recipe::{self, FixedPoint, Tie, Way};
 use crate::{BlockError, ErrorCode};
 use crate::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, PatchFile, SurfaceFile,
@@ -116,6 +117,30 @@ pub enum Edit {
         stop: Option<crate::triangle::RowStop>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         join: Option<crate::tet::Join>,
+    },
+    /// Tie a corner to a point, a line or the wall of an STL or STEP
+    /// surface, or free it (`tie` absent) (format 1.1, BE-31).
+    SetTie {
+        vertex: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tie: Option<Tie>,
+    },
+    /// Set how one edge finds its way and the points it passes through,
+    /// from `edge[0]` to `edge[1]`, or take its recipe away (`way` absent)
+    /// (format 1.1, BE-32, BE-33). The curve stays as it is; routing the
+    /// path is the caller's.
+    SetEdgeWay {
+        edge: [usize; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        way: Option<Way>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        must_pass: Vec<[f64; 3]>,
+    },
+    /// Name a block, or take its name away (`name` absent) (format 1.1).
+    SetBlockName {
+        block: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Rename a patch and/or set its role.
     SetPatch {
@@ -234,11 +259,7 @@ fn edge_entry(file: &mut TopologyFile, edge: [usize; 2]) -> (&mut EdgeFile, bool
     {
         Some(i) => i,
         None => {
-            file.edges.push(EdgeFile {
-                vertices: edge,
-                curve: CurveFile::Line,
-                distribution: DistributionFile::Uniform,
-            });
+            file.edges.push(EdgeFile::line(edge));
             file.edges.len() - 1
         }
     };
@@ -276,15 +297,18 @@ fn unlist_faces(file: &mut TopologyFile, keys: &BTreeSet<[usize; 4]>) {
 }
 
 /// Patches and surfaces left without faces are removed.
+/// A surface that a tie or an edge way names stays (format 1.1).
 fn drop_empty(file: &mut TopologyFile, change: &mut Change) {
+    let named = recipe::named_surfaces(file);
     for p in file.patches.iter().filter(|p| p.faces.is_empty()) {
         change.removed_patches.push(p.name.clone());
     }
-    for s in file.surfaces.iter().filter(|s| s.faces.is_empty()) {
+    let gone = |s: &SurfaceFile| s.faces.is_empty() && !named.contains(&s.name);
+    for s in file.surfaces.iter().filter(|s| gone(s)) {
         change.removed_patches.push(format!("surface {}", s.name));
     }
     file.patches.retain(|p| !p.faces.is_empty());
-    file.surfaces.retain(|s| !s.faces.is_empty());
+    file.surfaces.retain(|s| !gone(s));
 }
 
 /// Add faces to the patch `name`, created with `role` when absent.
@@ -336,13 +360,16 @@ fn remove_vertex(file: &mut TopologyFile, v: usize, change: &mut Change) -> Resu
         || file
             .surfaces
             .iter()
-            .any(|s| s.faces.iter().any(|f| f.contains(&v)));
+            .any(|s| s.faces.iter().any(|f| f.contains(&v)))
+        || recipe::uses_vertex(file, v);
     if used {
         return Err(refused(format!(
-            "vertex {v} is still used by a block, edge, patch or surface; remove those first"
+            "vertex {v} is still used by a block, edge, patch, surface or edge way; remove those first"
         )));
     }
     file.vertices.remove(v);
+    // its tie goes with it; the other ties follow the renumbering
+    recipe::vertex_removed(file, v);
     let shift = |i: &mut usize| {
         if *i > v {
             *i -= 1;
@@ -641,6 +668,86 @@ fn circle(a: Vec3, b: Vec3, c: Vec3) -> Option<(Vec3, f64)> {
     Some((centre, (a - centre).length()))
 }
 
+/// The must-pass points of an edge entry, in order from vertex `from`.
+fn passes_from(e: &EdgeFile, from: usize) -> Vec<[f64; 3]> {
+    let mut p = e.must_pass.clone();
+    if e.vertices[0] != from {
+        p.reverse();
+    }
+    p
+}
+
+/// The two halves of a split edge's nodes, cut at node `k`.
+fn part_of(nodes: &[Vec3], k: usize) -> [&[Vec3]; 2] {
+    [&nodes[..=k], &nodes[k..]]
+}
+
+/// Which of two polylines lies nearer to `p` (0 or 1).
+fn nearer_half(halves: [&[Vec3]; 2], p: Vec3) -> usize {
+    let gap = |line: &[Vec3]| {
+        line.windows(2)
+            .map(|w| {
+                let d = w[1] - w[0];
+                let t = ((p - w[0]).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+                (w[0] + d * t - p).length()
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    usize::from(gap(halves[1]) < gap(halves[0]))
+}
+
+/// The tie of a new corner in the middle of edge `p`–`q` (a split): on a
+/// line when both ends are (a fixed corner where lines meet counts as on
+/// it), on the wall when both ends are tied to one surface and the edge
+/// runs on it (a face of that surface holds it, or its way names it);
+/// else free. A triangle corner is never inherited.
+fn tie_between(file: &TopologyFile, p: usize, q: usize) -> Option<Tie> {
+    let (a, b) = (file.ties.get(&p)?, file.ties.get(&q)?);
+    let surface = a.surface();
+    if surface != b.surface() {
+        return None;
+    }
+    let line = |t: &Tie| match t {
+        Tie::Line { line, .. } => Some(Some(*line)),
+        Tie::Fixed {
+            at: FixedPoint::LineCorner,
+            ..
+        } => Some(None),
+        _ => None,
+    };
+    if let (Some(la), Some(lb)) = (line(a), line(b)) {
+        // a line corner fits any line; two corners name none
+        let on = match (la, lb) {
+            (Some(x), Some(y)) if x == y => Some(x),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            _ => None,
+        };
+        if let Some(line) = on {
+            return Some(Tie::Line {
+                surface: surface.to_string(),
+                line,
+            });
+        }
+    }
+    let k = key(p, q);
+    let on_face = file
+        .surfaces
+        .iter()
+        .find(|s| s.name == surface)
+        .is_some_and(|s| {
+            s.faces
+                .iter()
+                .any(|f| (0..4).any(|i| key(f[i], f[(i + 1) % 4]) == k))
+        });
+    let by_way = file.edges.iter().any(|e| {
+        key(e.vertices[0], e.vertices[1]) == k
+            && e.way.as_ref().and_then(Way::surface) == Some(surface)
+    });
+    (on_face || by_way).then(|| Tie::Wall {
+        surface: surface.to_string(),
+    })
+}
+
 fn split_block(
     file: &mut TopologyFile,
     b0: usize,
@@ -773,6 +880,9 @@ fn split_block(
             let m = file.vertices.len() - 1;
             new_vertex.insert(key(p, q), m);
             change.added_vertices.push(m);
+            if let Some(tie) = tie_between(file, p, q) {
+                file.ties.insert(m, tie);
+            }
             let old = old_edges
                 .iter()
                 .find(|x| key(x.vertices[0], x.vertices[1]) == key(p, q));
@@ -824,13 +934,33 @@ fn split_block(
                     } else {
                         fitted_law(part, &curve, &like)
                     };
-                    if curve != CurveFile::Line || distribution != DistributionFile::Uniform {
-                        new_edges.push(EdgeFile {
-                            vertices: [from, to],
-                            curve,
-                            distribution,
-                        });
-                        change.fitted_edges.push([from, to]);
+                    // both halves keep the way; a must-pass point goes to
+                    // the half it lies nearer to
+                    let way = old.way.as_ref().map(|w| {
+                        if old.vertices[0] == s {
+                            w.clone()
+                        } else {
+                            w.reversed()
+                        }
+                    });
+                    let must_pass: Vec<[f64; 3]> = passes_from(old, s)
+                        .into_iter()
+                        .filter(|p| (nearer_half(part_of(&nodes, ks), v3(*p)) == 0) == (h == 0))
+                        .collect();
+                    let entry = EdgeFile {
+                        vertices: [from, to],
+                        curve,
+                        distribution,
+                        way,
+                        must_pass,
+                    };
+                    if !entry.is_plain() {
+                        if entry.curve != CurveFile::Line
+                            || entry.distribution != DistributionFile::Uniform
+                        {
+                            change.fitted_edges.push([from, to]);
+                        }
+                        new_edges.push(entry);
                     }
                 }
             }
@@ -846,6 +976,8 @@ fn split_block(
         let old = file.blocks[b].clone();
         let mut low = old.clone();
         let mut high = old.clone();
+        // the low half keeps the block's index and name (format 1.1)
+        high.name = None;
         for (_, c) in block_edges().into_iter().filter(|(ax, _)| *ax == a) {
             let mut e = c;
             e[a] = 1;
@@ -905,6 +1037,8 @@ fn split_block(
                     vertices: [p, q],
                     curve,
                     distribution,
+                    way: None,
+                    must_pass: Vec::new(),
                 });
                 change.fitted_edges.push([p, q]);
             }
@@ -1053,6 +1187,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
                 vertices: *vertices,
                 cells: *cells,
                 domain: domain.clone().unwrap_or_else(|| "fluid".into()),
+                name: None,
             },
             patch.as_deref(),
             *role,
@@ -1098,6 +1233,60 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
                 &mut change,
             )?;
         }
+        Edit::SetTie { vertex, tie } => {
+            if *vertex >= out.vertices.len() {
+                return Err(refused(format!(
+                    "vertex {vertex} does not exist (the file has {})",
+                    file.vertices.len()
+                )));
+            }
+            match tie {
+                Some(t) => {
+                    out.ties.insert(*vertex, t.clone());
+                }
+                None => {
+                    out.ties.remove(vertex);
+                }
+            }
+            change.vertices.push(*vertex);
+        }
+        Edit::SetEdgeWay {
+            edge,
+            way,
+            must_pass,
+        } => {
+            carriers(file, *edge)?;
+            if way.is_none() && !must_pass.is_empty() {
+                return Err(refused(
+                    "must-pass points need a way that passes through them",
+                ));
+            }
+            let (e, flipped) = edge_entry(&mut out, *edge);
+            e.way = if flipped {
+                way.as_ref().map(Way::reversed)
+            } else {
+                way.clone()
+            };
+            e.must_pass = must_pass.clone();
+            if flipped {
+                e.must_pass.reverse();
+            }
+            change.edges.push(*edge);
+            // an entry with nothing left to say goes, as if never written
+            let k = key(edge[0], edge[1]);
+            out.edges
+                .retain(|x| key(x.vertices[0], x.vertices[1]) != k || !x.is_plain());
+        }
+        Edit::SetBlockName { block, name } => {
+            let Some(b) = out.blocks.get_mut(*block) else {
+                return Err(refused(format!(
+                    "block {block} does not exist (the file has {})",
+                    file.blocks.len()
+                )));
+            };
+            b.name = name.clone();
+            change.blocks.push(*block);
+        }
         Edit::SetPatch { name, rename, role } => {
             if rename.is_none() && role.is_none() {
                 return Err(refused("give `rename`, `role` or both"));
@@ -1134,6 +1323,8 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             r.name
         )));
     }
+    // 1.1 when a recipe came in, 1.0 when the last one went
+    out.settle_version();
     check(&out)?;
     Ok((out, change))
 }
@@ -1166,6 +1357,11 @@ pub fn set_surface(
             return Err(refused(format!("no surface `{name}` to remove")));
         };
         out.surfaces.remove(i);
+        // the ties and ways on it go with it (format 1.1)
+        let (untied, unrouted) = recipe::surface_removed(&mut out, name);
+        change.vertices = untied;
+        change.edges = unrouted;
+        out.settle_version();
         out.reference = None;
         change.reference_removed = file.reference.is_some();
         return Ok((out, change));
@@ -1223,8 +1419,9 @@ pub fn set_surface(
         }
         out.surfaces[i].faces = chosen;
         let kept = out.surfaces[i].name.clone();
+        let named = recipe::named_surfaces(&out);
         out.surfaces
-            .retain(|s| s.name == kept || !s.faces.is_empty());
+            .retain(|s| s.name == kept || !s.faces.is_empty() || named.contains(&s.name));
     }
     // the analytic volume of a template no longer holds on other geometry
     change.reference_removed = file.reference.is_some();
@@ -1352,8 +1549,9 @@ pub fn set_edges(
     ))
 }
 
-/// The contents of a topology for `block.list`: vertices, blocks, edges
-/// with their curves and laws, patches with roles, surfaces, the check.
+/// The contents of a topology for `block.list`: vertices, blocks (with
+/// their names), the ties of corners, edges with their curves, laws, ways
+/// and must-pass points, patches with roles, surfaces, the check.
 pub fn list(file: &TopologyFile) -> Result<Value, BlockError> {
     let checked = check(file)?;
     let curve = |c: &CurveFile| match c {
@@ -1365,10 +1563,34 @@ pub fn list(file: &TopologyFile) -> Result<Value, BlockError> {
         "vertices": file.vertices.iter().enumerate()
             .map(|(i, p)| json!({"index": i, "point": p})).collect::<Vec<_>>(),
         "blocks": file.blocks.iter().enumerate()
-            .map(|(i, b)| json!({"index": i, "vertices": b.vertices, "cells": b.cells, "domain": b.domain}))
+            .map(|(i, b)| {
+                let mut v = json!({"index": i, "vertices": b.vertices, "cells": b.cells, "domain": b.domain});
+                if let Some(name) = &b.name {
+                    v["name"] = json!(name);
+                }
+                v
+            })
+            .collect::<Vec<_>>(),
+        "ties": file.ties.iter()
+            .map(|(v, t)| {
+                let mut out = json!({"vertex": v});
+                if let (Value::Object(o), Ok(Value::Object(t))) = (&mut out, serde_json::to_value(t)) {
+                    o.extend(t);
+                }
+                out
+            })
             .collect::<Vec<_>>(),
         "edges": file.edges.iter()
-            .map(|e| json!({"vertices": e.vertices, "curve": curve(&e.curve), "distribution": e.distribution}))
+            .map(|e| {
+                let mut v = json!({"vertices": e.vertices, "curve": curve(&e.curve), "distribution": e.distribution});
+                if let Some(way) = &e.way {
+                    v["way"] = json!(way);
+                }
+                if !e.must_pass.is_empty() {
+                    v["must_pass"] = json!(e.must_pass);
+                }
+                v
+            })
             .collect::<Vec<_>>(),
         "patches": file.patches.iter()
             .map(|p| json!({"name": p.name, "role": p.role, "faces": p.faces.len()}))

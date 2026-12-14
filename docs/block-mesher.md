@@ -4,7 +4,9 @@ KoflCraft's second mesher (OBJ-21, milestone MB1, requirements section 4c)
 builds multi-block hexahedral meshes of classic CFD shapes: channels,
 pipes, elbows and airfoils. A **block topology** (`koflcraft.block-topology`
 1.0, a JSON file) holds the vertices, the hexahedral blocks with their cell
-counts, the edge curves and spacing laws and the boundary patches.
+counts, the edge curves and spacing laws and the boundary patches. Version
+1.1 adds, each optional, the recipes of MurmelCraft's blocking editor
+([below](#recipes-of-the-blocking-editor-format-11)).
 `kofl mesh` turns it into a validated mesh ([mesh.md](mesh.md#block-topologies)). Everything runs through the
 tool registry, so the same calls work from `kofl call`, from a journal
 script and from an agent over MCP ([tools.md](tools.md)).
@@ -372,6 +374,9 @@ the edit and names the blocks, edge or face concerned:
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
 | `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role |
+| `block.set_tie` | tie a corner to a point, a line or the wall of an STL or STEP surface, or free it (1.1) |
+| `block.set_edge_way` | how an edge finds its way on the geometry, with must-pass points (1.1) |
+| `block.set_block_name` | name a block (1.1) |
 
 For example, split the core block of a pipe halfway along its axis:
 
@@ -382,6 +387,64 @@ For example, split the core block of a pipe halfway along its axis:
 ```
 kofl call block.split_block --input split.json
 ```
+
+## Recipes of the blocking editor (format 1.1)
+
+MurmelCraft's blocking editor builds a blocking on a loaded surface. Besides
+the blocks it keeps how each corner and edge was put on the geometry, so a
+dragged corner stays on its line or wall and a changed geometry can be
+snapped again (BS-37). Format 1.1 holds these recipes; every entry is
+optional:
+
+```json
+{
+  "format": "koflcraft.block-topology",
+  "format_version": "1.1",
+  "vertices": [[0, 0, 0], [1, 0, 0], ...],
+  "ties": {
+    "0": {"on": "fixed", "surface": "wall", "at": "line_corner"},
+    "1": {"on": "line", "surface": "wall", "line": 4},
+    "5": {"on": "wall", "surface": "wall"}
+  },
+  "edges": [
+    {"vertices": [0, 1], "curve": {"kind": "spline", "through": [[0.5, 0.02, 0]]},
+     "way": {"kind": "line", "surface": "wall", "line": 4}},
+    {"vertices": [1, 5], "way": {"kind": "shortest", "surface": "wall"},
+     "must_pass": [[1.0, 0.3, 0.1]]}
+  ],
+  "blocks": [{"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [8, 8, 8], "name": "inlet core"}],
+  ...
+}
+```
+
+| Entry | What it says |
+|---|---|
+| `ties` | by vertex index; a corner without a tie is free. `fixed`: it stays at a point of the surface, `at` `line_corner` (where kept lines end or meet) or `triangle_corner` (a corner of the STL's triangles; not on STEP surfaces). `line`: it slides along line `line`, numbered as `block.check` lists them under `surface_edges` (STL crease numbers, STEP edge numbers). `wall`: it slides on the surface. |
+| `way` of an edge | `rule` (the default rule: along a kept line where both ends lie on it, else the shortest path on the wall, else straight), `line` (along a line; `forward` false takes the other way round a closed line), `shortest`, `plane_cut` (with a `normal`), `nearest`, `straight`, `mean_bend` (bent as the four edges `of` bend on average: the inner edge of an O-grid). |
+| `must_pass` of an edge | points the way passes through, in order from the edge's first vertex; not with `line` or `mean_bend`. |
+| `name` of a block | the block's own name, for lists and messages; two blocks never share one. |
+
+`surface` always names an STL or STEP surface of the file. A surface that a
+tie or a way names stays in the file without faces, so a corner can be
+tied before its block has a wall face; removing the surface
+(`block.set_surface` with only its name) takes its ties and ways along.
+
+The grid reads none of the recipes: the path an edge found is its `curve`,
+as in 1.0, and `kofl mesh` grids a 1.1 file to the same mesh as the file
+without them. A file that holds no recipe is written as 1.0, byte for byte
+as before, so older builds keep reading what the editor did not touch;
+a file that says 1.0 but holds a recipe is refused.
+
+The edits keep the recipes whole: a removed vertex takes its tie along and
+the ties of later vertices move down with them; a vertex that a
+`mean_bend` follows is not removed. A split keeps the way of an edge on
+both halves, gives each must-pass point to the half it lies by, ties the
+new corner to the line both ends are on (or to the wall when both ends are
+on one surface and the edge runs on it), and leaves the block's name on the
+half that keeps its index. A triangle or tet split ties none of its new
+corners and names none of its new blocks. A way given from the edge's
+other end is stored in the file's edge direction (a `line` way's
+`forward` and the must-pass order turn with it).
 
 ## T-junctions
 

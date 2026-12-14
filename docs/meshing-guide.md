@@ -178,6 +178,13 @@ geometry (`block.set_surface` on a cylinder, torus, STL or STEP faces;
 `split_tet`, `optimize_layout`; `block.check` any time) → `kofl mesh
 topo.json out`.
 
+The blocking editor in MurmelCraft keeps its recipes in the same file
+(format 1.1): the tie of each corner, the way and must-pass points of each
+edge and block names, set with `block.set_tie`, `block.set_edge_way` and
+`block.set_block_name`. The grid does not read them, so they combine with
+every grid and tool here; a file without them stays 1.0
+([reference](block-mesher.md#recipes-of-the-blocking-editor-format-11)).
+
 | Grid (`mesher.block.kind`) | What it does |
 |---|---|
 | `variational` (default) | TFI, then a fold-free smoother: all nodes move toward orthogonal cells, wall spacing kept, wall nodes slide on their surfaces and creases |

@@ -44,11 +44,13 @@ pub fn wedge() -> TopologyFile {
             vertices: b([0, 1, 2, 3]),
             cells: [4, 4, 1],
             domain: "fluid".into(),
+            name: None,
         },
         BlockFile {
             vertices: b([2, 4, 5, 3]),
             cells: [5, 4, 1],
             domain: "fluid".into(),
+            name: None,
         },
     ];
     let side = |p: usize, q: usize| [p, q, q + 6, p + 6];
@@ -77,6 +79,7 @@ pub fn wedge() -> TopologyFile {
     ];
     TopologyFile {
         revolutions: Vec::new(),
+        ties: Default::default(),
         format: TOPOLOGY_FORMAT.into(),
         format_version: TOPOLOGY_FORMAT_VERSION.into(),
         vertices,
@@ -171,10 +174,12 @@ pub fn tet() -> TopologyFile {
         vertices: [0, 1, 2, 3, 4, 5, 6, 7],
         cells: [4, 5, 6],
         domain: "fluid".into(),
+        name: None,
     };
     let faces: Vec<[usize; 4]> = (0..6).map(|f| face_vertices(&block.vertices, f)).collect();
     TopologyFile {
         revolutions: Vec::new(),
+        ties: Default::default(),
         format: TOPOLOGY_FORMAT.into(),
         format_version: TOPOLOGY_FORMAT_VERSION.into(),
         vertices,
@@ -221,6 +226,7 @@ pub fn tet_on_slab() -> TopologyFile {
         vertices: [base, base + 1, base + 2, base + 3, 0, 1, 2, 3],
         cells: [4, 5, 6],
         domain: "fluid".into(),
+        name: None,
     });
     let k0 = face_key([0, 1, 2, 3]);
     for p in &mut f.patches {
