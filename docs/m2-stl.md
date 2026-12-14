@@ -14,7 +14,7 @@ polyhedral mesher ([nonconvex-duct.md](nonconvex-duct.md)).
 
 ## Patch names from the STL
 
-ASCII `solid` labels supply patch names. Binary facets and unnamed ASCII solids default to `surface`. To supply or override them, make a patch map with the `patch.*` tools ([below](#boundary-patches)).
+ASCII `solid` labels supply patch names; a solid ends with `endsolid` or, as some exporters write it, `end solid`, with its name or without. Binary facets and unnamed ASCII solids default to `surface`. To supply or override them, make a patch map with the `patch.*` tools ([below](#boundary-patches)).
 
 ## Size sources
 

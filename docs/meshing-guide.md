@@ -4,7 +4,8 @@ One page to find the right tool. Every mesh comes from **one command**,
 `kofl mesh GEOMETRY OUTPUT` (MCP tool `mesh.build`), and the
 [settings](mesh.md#settings) decide what it builds:
 
-- a **closed STL** or a **MurmelCraft surface file** gives a
+- a **closed STL** (ASCII or binary; an ASCII solid may end with
+  `endsolid` or `end solid`) or a **MurmelCraft surface file** gives a
   **polyhedral mesh with prism wall layers** (the default), or with
   `--mesher auto` **hexahedra in the pipes and polyhedra in the rest**,
   joined in one mesh;

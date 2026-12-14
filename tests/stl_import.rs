@@ -29,6 +29,35 @@ fn the_unit_box_imports_with_its_solid_names() {
     assert!((surface.volume() - 1.0).abs() < 1e-12);
 }
 
+/// Invariant (BS-35): solids that end with `end solid` in two words, as
+/// some exporters write it, read like solids that end with `endsolid`,
+/// with or without the name; a different name after it is still refused.
+/// A reader that knew only `endsolid` refused such a file at the end of
+/// its first solid. No other test reads this ending.
+#[test]
+fn solids_may_end_with_end_solid_in_two_words() {
+    let text = std::str::from_utf8(UNIT_BOX).unwrap();
+    let named = text.replace("endsolid", "end solid");
+    let bare: String = text
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("endsolid") {
+                "end solid\n".to_string()
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    let reference = triangle_points(&import(UNIT_BOX).unwrap());
+    for t in [named, bare] {
+        let surface = import(t.as_bytes()).unwrap();
+        assert_eq!(surface.patch_names(), PATCHES);
+        assert_eq!(triangle_points(&surface), reference);
+    }
+    let wrong = text.replacen("endsolid west inlet", "end solid west outlet", 1);
+    assert!(import(wrong.as_bytes()).is_err());
+}
+
 #[test]
 fn binary_detection_and_explicit_patches_preserve_coplanar_labels() {
     let ascii = import(UNIT_BOX).unwrap();

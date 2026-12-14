@@ -75,11 +75,12 @@ id = "m2-stl"
 title = "M2 STL import: closed shells, ASCII and binary, patch names"
 requirements = ["M2", "GEO-02"]
 grade = "partial"
-how = "The unit box imports with its bounds, eight vertices, twelve facets and its six solid names; a binary copy is detected (also with a `solid` header) and per-facet names keep coplanar facets apart; open, inward, degenerate, duplicated, non-manifold and truncated shells and wrong patch counts or facet limits are refused, a dented (nonconvex) box imports"
+how = "The unit box imports with its bounds, eight vertices, twelve facets and its six solid names; a binary copy is detected (also with a `solid` header) and per-facet names keep coplanar facets apart; a solid may end with `end solid` in two words, as some exporters write it (BS-35); open, inward, degenerate, duplicated, non-manifold and truncated shells and wrong patch counts or facet limits are refused, a dented (nonconvex) box imports"
 tests = [
   "tests/stl_import.rs::the_unit_box_imports_with_its_solid_names",
   "tests/stl_import.rs::binary_detection_and_explicit_patches_preserve_coplanar_labels",
   "tests/stl_import.rs::invalid_stl_shells_are_rejected",
+  "tests/stl_import.rs::solids_may_end_with_end_solid_in_two_words",
 ]
 commands = []
 gaps = "One connected closed shell per STL. The convex STL mesher went with its command and its code (AG-22, maintainer card 2026-11-30): `kofl mesh` meshes every STL polyhedral or swept"
