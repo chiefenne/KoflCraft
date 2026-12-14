@@ -534,7 +534,33 @@ goes to the patch `open` (role unspecified), which the person names later.
 
 The editor may remove the last block (the file then has corners and no
 blocks, which its live check lists); `block.remove_block` keeps it.
-Bridge, corner fill and gap fill come with the editor's Connect tool.
+
+## Connecting blocks in the blocking editor
+
+The editor's Connect tool clicks two outside faces of blocks; the shared
+crate's module `build` answers with the edits of one undo step (BS-41):
+
+| Function | What the person does |
+| --- | --- |
+| `connect` | clicks two faces apart: a bridge on their eight corners; or two faces that share an edge and look into one corner: a block in that corner |
+| `gap_behind`, `fill_gap` | points at a face of a gap whose twelve edges are all block edges already: its four far corners, and one block that fills it |
+| `weld_faces` | welds one outside face onto another (Shift + click): one `WeldVertices` edit of its four corners |
+| `block_quads` | the six outward quads of a block, which the editor draws before a connection is made |
+
+The second face's corners go over the first's with the least twist: of the
+four pairings that turn one outside-wound ring against the other, the
+shortest. The far corners of a corner fill complete the parallelograms
+(`a + b - s` for the shared corner `s` and its neighbours `a`, `b` on the
+two faces) and settle within an eighth of the faces' side on a corner of
+the blocking, else on a line corner, a line or the wall, tied there. Where
+the chains a connection joins disagree, a bridge takes the first face's
+counts and a weld those of the face welded onto. In the file a weld is
+the edit `block.weld_vertices` with four pairs:
+
+```json
+{"topology": "two.json", "output": "welded.json",
+ "pairs": [[8, 1], [9, 2], [11, 6], [10, 5]]}
+```
 
 ## T-junctions
 

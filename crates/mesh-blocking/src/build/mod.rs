@@ -3,7 +3,11 @@
 //! clicked in any order, a block grown from a face (pulled off the wall,
 //! swept along a duct, or moved straight), a front of faces extruded, a
 //! chain split at the cell border nearest a point of an edge, blocks
-//! removed, down to none. Each answer is the list of [`Edit`]s that does
+//! removed, down to none; and (BS-41, stage M4 "Connect") a block that
+//! connects two outside faces (a bridge between faces apart, a corner
+//! fill between faces that share an edge), the fill of a gap closed by
+//! block edges all round, and the weld of one face onto another. Each
+//! answer is the list of [`Edit`]s that does
 //! it, as one step, with the file they make ([`Built`]): the edits run at
 //! the editor's gate ([`Gate::Sound`]), so a block the whole check refuses
 //! is still built and the editor's live check lists why (MurmelCraft
@@ -23,6 +27,7 @@
 //! [`TopologyFile::exact`] are not needed and the [`Built::file`] has
 //! none.
 
+mod connect;
 mod grow;
 #[cfg(test)]
 mod tests;
@@ -35,6 +40,7 @@ use mesh_core::geometry::Vec3;
 use mesh_core::patch::PatchRole;
 use serde::{Deserialize, Serialize};
 
+pub use connect::{Joint, block_quads, connect, fill_gap, gap_behind, weld_faces};
 pub use grow::{
     GrowWay, Grown, SectionFace, block_on_face, duct_line, extrude, front_of, grow, grow_way,
     section_under,

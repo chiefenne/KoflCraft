@@ -192,7 +192,11 @@ same way `kofl` reads them: from eight corners, by pulling, sweeping or
 extruding a face, by splitting a chain; new wall faces go to the patch
 named as their surface and the rest to `open`, and `block.set_faces` moves
 faces between patches by hand
-([reference](block-mesher.md#building-blocks-in-the-blocking-editor)).
+([reference](block-mesher.md#building-blocks-in-the-blocking-editor)). It
+connects blocks the same way: a bridge between two faces, a block in the
+corner between two faces that share an edge, one block in a gap closed by
+block edges all round, and one face welded onto another in one edit
+([reference](block-mesher.md#connecting-blocks-in-the-blocking-editor)).
 
 | Grid (`mesher.block.kind`) | What it does |
 |---|---|

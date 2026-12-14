@@ -806,7 +806,23 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::a_face_is_set_on_a_new_patch_through_kofl",
 ]
 commands = ["python3 tools/checks/blocking_build_edits.py"]
-gaps = "Bridge, corner fill and gap fill (the Connect tool, BE-26) and the O-grid, copy and mirror of BS-27 are not here: they come with MurmelCraft's stage M4. Faces are sorted by their corners' ties: a face whose corners are free stays on open even where it lies on the wall. The sweep follows one duct and stops at a branch or an end; it does not choose a branch. Only build.rs's edits and block.set_faces reach kofl: the other building functions serve MurmelCraft's window, whose saved files kofl reads and grids as any topology"
+gaps = "Bridge, corner fill, gap fill and the face weld are feature block-connect-edits (BS-41); the O-grid, copy and mirror of BS-27 come with stage K8. Faces are sorted by their corners' ties: a face whose corners are free stays on open even where it lies on the wall. The sweep follows one duct and stops at a branch or an end; it does not choose a branch. Only build.rs's edits and block.set_faces reach kofl: the other building functions serve MurmelCraft's window, whose saved files kofl reads and grids as any topology"
+
+[[feature]]
+id = "block-connect-edits"
+title = "Connecting blocks for MurmelCraft's blocking editor: bridge, corner fill, closed gap filled, face weld (BS-41)"
+requirements = ["BS-41"]
+grade = "partial"
+how = "mesh_blocking::build::connect takes two outside faces of blocks (corners in any order) and builds, at the editor's gate: for faces apart a bridge on their eight corners, the second face's corners over the first's with the least twist among the four pairings that turn one outside-wound ring against the other (a bridge never folds by its pairing), reported as a gap when its twelve edges were all block edges; for faces that share an edge and both reach out to the side the other looks to a corner fill, whose two far corners complete the parallelograms and settle within an eighth of the faces' mean side on a corner of the blocking, else on a line corner, line or wall of a surface of the file (tied there), else stay free; faces sharing one or three corners, a face twice, faces in one plane are refused. gap_behind finds the four far corners of a closed gap behind an outside face (each joined to its face corner by a block edge on the face's outer side, joined round by block edges, on no block yet; the nearest of several) and fill_gap fills it with one block. weld_faces welds one outside face onto another in one WeldVertices edit with the same pairing, keeps the target's places and ties, sets the joined chains to the target's counts, and refuses a face onto itself, two faces of one block, a face already shared and shared corners the pairing would pull apart. block_quads gives the six outward quads of a block for the editor's preview. New blocks take counts and sort their faces as BS-40's. A pipe blocked from both ends and bridged, or welded instead, grids with kofl's variational smoother with no tangled cell"
+tests = [
+  "crates/mesh-blocking/src/build/tests.rs::two_faces_apart_are_bridged_without_a_twist",
+  "crates/mesh-blocking/src/build/tests.rs::a_closed_gap_is_filled_from_one_face",
+  "crates/mesh-blocking/src/build/tests.rs::a_corner_is_filled_and_its_far_corners_settle",
+  "crates/mesh-blocking/src/build/tests.rs::a_face_is_welded_onto_another_in_one_edit",
+  "crates/mesh-engine/src/block.rs::a_pipe_bridged_or_welded_the_editors_ways_grids",
+]
+commands = ["python3 tools/checks/blocking_connect_edits.py"]
+gaps = "A closed gap needs all twelve of its edges as block edges: a gap open to the wall on one side (a tee's junction between three arms) is bridged between two faces instead. A bridge between faces of different shapes takes the first face's counts and may come out skewed: the live check and the grid's quality say so. The corner fill's far corners settle by distance only (the nearest corner, line or wall within reach); they do not follow a line across the corner. No kofl tool calls these functions: they serve MurmelCraft's window, whose saved files kofl reads and grids as any topology"
 
 [[feature]]
 id = "block-mb1f-wall-sliding"

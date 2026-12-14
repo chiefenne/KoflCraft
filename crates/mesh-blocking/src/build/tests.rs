@@ -722,3 +722,450 @@ fn the_duct_line_follows_the_pipe() {
     assert_eq!(away.len(), 3);
     assert!((away[2].1.z - 0.5).abs() < 1e-12);
 }
+
+/// Unit cubes at integer places `(i, j, k)` with their cell counts, the
+/// corners they share shared, every outside face on the patch `open`.
+fn of_cubes(cubes: &[([usize; 3], usize)]) -> TopologyFile {
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut id = BTreeMap::new();
+    let mut blocks = Vec::new();
+    for &([i, j, k], cells) in cubes {
+        let mut corner = |di: usize, dj: usize, dk: usize| {
+            let at = (i + di, j + dj, k + dk);
+            *id.entry(at).or_insert_with(|| {
+                vertices.push([at.0 as f64, at.1 as f64, at.2 as f64]);
+                vertices.len() - 1
+            })
+        };
+        let v = [
+            corner(0, 0, 0),
+            corner(1, 0, 0),
+            corner(1, 1, 0),
+            corner(0, 1, 0),
+            corner(0, 0, 1),
+            corner(1, 0, 1),
+            corner(1, 1, 1),
+            corner(0, 1, 1),
+        ];
+        blocks.push(json!({"vertices": v, "cells": [cells, cells, cells]}));
+    }
+    let mut f: TopologyFile = serde_json::from_value(json!({
+        "format": TOPOLOGY_FORMAT, "format_version": "1.0",
+        "vertices": vertices, "blocks": blocks, "patches": [],
+    }))
+    .unwrap();
+    let faces: Vec<[usize; 4]> = boundary_faces(&f).into_iter().map(|(_, q)| q).collect();
+    let (f2, _) = run(
+        &f,
+        &[Edit::SetFaces {
+            faces,
+            patch: OPEN_PATCH.into(),
+            role: Some(PatchRole::Unspecified),
+            surface: None,
+        }],
+    )
+    .unwrap();
+    f = f2;
+    f
+}
+
+/// The corner of `f` at `p`.
+fn at(f: &TopologyFile, p: [f64; 3]) -> usize {
+    f.vertices
+        .iter()
+        .position(|q| (0..3).all(|k| (q[k] - p[k]).abs() < 1e-9))
+        .unwrap_or_else(|| panic!("no corner at {p:?}"))
+}
+
+/// The face of `f` on the four corners at these points, in this order.
+fn face_at(f: &TopologyFile, p: [[f64; 3]; 4]) -> [usize; 4] {
+    p.map(|q| at(f, q))
+}
+
+/// Invariant: two outside faces apart get a bridge on their eight old
+/// corners, whatever order the second face is given in: each corner of
+/// the second goes over the corner of the first across from it (no
+/// twist), the block is right-handed, the chains it joins take the first
+/// face's counts, and the whole check passes; the block's six quads face
+/// out of it. Breaks if the pairing turns one ring against the other the
+/// wrong way (a twisted or folded bridge), counts are not harmonised (the
+/// check refuses), or the block is left-handed. No other test bridges.
+#[test]
+fn two_faces_apart_are_bridged_without_a_twist() {
+    let f = of_cubes(&[([0, 0, 0], 4), ([3, 0, 0], 6)]);
+    let walls = Walls::of(&f);
+    let a = face_at(
+        &f,
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+    );
+    // the second face given turned and mirrored
+    let b = face_at(
+        &f,
+        [
+            [3.0, 1.0, 1.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 1.0],
+        ],
+    );
+    let (built, joint) = connect(&f, &walls, a, b, 5).unwrap();
+    assert_eq!(joint, Joint::Bridge);
+    assert_eq!(built.blocks, [2]);
+    assert!(built.corners.is_empty(), "a bridge adds no corner");
+    let g = &built.file;
+    assert!(handed(g, 2) > 0.0);
+    let v = g.blocks[2].vertices.map(|c| g.vertices[c]);
+    // every edge along x runs straight from x = 1 to x = 3
+    for (axis, c) in mesh_core::block::block_edges() {
+        let mut e = c;
+        e[axis] = 1;
+        let (p, q) = (
+            v[mesh_core::block::corner_slot(c[0], c[1], c[2])],
+            v[mesh_core::block::corner_slot(e[0], e[1], e[2])],
+        );
+        let differ = (0..3).filter(|&k| (p[k] - q[k]).abs() > 1e-12).count();
+        assert_eq!(differ, 1, "edge {p:?} to {q:?} is twisted");
+    }
+    let ck = check(g).unwrap();
+    assert_eq!(ck["blocks"], 3);
+    // the first face's counts won across the joined chains
+    assert!(g.blocks[1].cells.iter().filter(|&&n| n == 4).count() >= 2);
+    // the preview's quads face out of the block
+    let quads = block_quads(g, 2);
+    assert_eq!(quads.len(), 6);
+    let middle = mean(&v.map(v3));
+    for q in &quads {
+        let p = q.map(v3);
+        assert!(newell(&p).dot(mean(&p) - middle) > 0.0, "{q:?} faces in");
+    }
+    // refusals: one face twice, a face two blocks share, a missing corner
+    assert!(
+        connect(&f, &walls, a, a, 5)
+            .unwrap_err()
+            .message
+            .contains("same face")
+    );
+    let shared = connect(g, &walls, a, b, 5).unwrap_err();
+    assert!(
+        shared.message.contains("shared by two blocks"),
+        "{}",
+        shared.message
+    );
+    assert!(connect(&f, &walls, [0, 1, 2, 99], b, 5).is_err());
+}
+
+/// Invariant: in a plate of eight cubes round a hole, the face of a cube
+/// at the hole has a closed gap behind it (its twelve edges are block
+/// edges): gap_behind names its four far corners across from the face's,
+/// fill_gap fills it with one block whose four sides become shared, and
+/// connecting the two faces across the hole is reported as the gap; a
+/// face on the plate's rim has no gap behind it, and a filled gap is no
+/// gap any more. Breaks if the far ring is searched on the wrong side,
+/// not paired with the face, or found where an edge is missing (the
+/// Connect tool would offer a block where none fits). No other test
+/// fills a gap.
+#[test]
+fn a_closed_gap_is_filled_from_one_face() {
+    let cubes: Vec<([usize; 3], usize)> = (0..3)
+        .flat_map(|i| (0..3).map(move |j| ([i, j, 0], 3)))
+        .filter(|(c, _)| *c != [1, 1, 0])
+        .collect();
+    let f = of_cubes(&cubes);
+    let walls = Walls::of(&f);
+    check(&f).unwrap();
+    let face = face_at(
+        &f,
+        [
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [1.0, 2.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ],
+    );
+    let far = face_at(
+        &f,
+        [
+            [2.0, 1.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [2.0, 2.0, 1.0],
+            [2.0, 1.0, 1.0],
+        ],
+    );
+    assert_eq!(gap_behind(&f, face), Some(far));
+    let open_before = f.patches[0].faces.len();
+    let built = fill_gap(&f, &walls, face, 7).unwrap();
+    assert_eq!(built.blocks, [8]);
+    assert!(built.corners.is_empty());
+    let g = &built.file;
+    assert!(handed(g, 8) > 0.0);
+    assert_eq!(g.blocks[8].cells, [3, 3, 3], "counts from the neighbours");
+    check(g).unwrap();
+    let open = g.patches.iter().find(|p| p.name == OPEN_PATCH).unwrap();
+    assert_eq!(open.faces.len(), open_before - 4 + 2, "four sides shared");
+    assert_eq!(gap_behind(g, far), None, "filled");
+    // the two faces across the hole make the same block, named a gap
+    let across = face_at(
+        &f,
+        [
+            [2.0, 1.0, 0.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [2.0, 2.0, 0.0],
+        ],
+    );
+    let (bridged, joint) = connect(&f, &walls, face, across, 7).unwrap();
+    assert_eq!(joint, Joint::Gap);
+    assert_eq!(bridged.file.blocks[8].vertices, g.blocks[8].vertices);
+    // no gap behind a face on the rim
+    let rim = face_at(
+        &f,
+        [
+            [0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 2.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+    );
+    assert_eq!(gap_behind(&f, rim), None);
+    let none = fill_gap(&f, &walls, rim, 3).unwrap_err();
+    assert!(none.message.contains("no closed gap"), "{}", none.message);
+}
+
+/// Invariant: two faces that share an edge and look into one corner get
+/// a block there; its far corners complete the parallelograms and settle
+/// on a corner of the blocking within reach (no new corner then), else
+/// on a sharp line of the wall, tied to it. Faces that share one corner,
+/// or share an edge but lie in one plane, are refused. Breaks if the far
+/// corners are put on the wrong side of the shared edge, do not settle
+/// (a corner a hair off a block corner, a corner off the duct's crease),
+/// or the facing test lets a flat block through. No other test fills a
+/// corner.
+#[test]
+fn a_corner_is_filled_and_its_far_corners_settle() {
+    // two cubes on a diagonal, a third beside the corner between them
+    let f = of_cubes(&[([0, 0, 0], 4), ([1, 1, 0], 4), ([2, 0, 0], 4)]);
+    let walls = Walls::of(&f);
+    let a = face_at(
+        &f,
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+    );
+    let b = face_at(
+        &f,
+        [
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ],
+    );
+    let (built, joint) = connect(&f, &walls, a, b, 4).unwrap();
+    assert_eq!(joint, Joint::Corner);
+    assert!(built.corners.is_empty(), "both far corners were there");
+    let g = &built.file;
+    assert!(handed(g, 3) > 0.0);
+    let mut x: Vec<usize> = g.blocks[3].vertices.to_vec();
+    x.sort_unstable();
+    let mut want = vec![
+        at(&f, [1.0, 0.0, 0.0]),
+        at(&f, [2.0, 0.0, 0.0]),
+        at(&f, [2.0, 1.0, 0.0]),
+        at(&f, [1.0, 1.0, 0.0]),
+        at(&f, [1.0, 0.0, 1.0]),
+        at(&f, [2.0, 0.0, 1.0]),
+        at(&f, [2.0, 1.0, 1.0]),
+        at(&f, [1.0, 1.0, 1.0]),
+    ];
+    want.sort_unstable();
+    assert_eq!(x, want);
+    check(g).unwrap();
+    // refusals: one corner shared (two top faces), an edge in one plane
+    let top = |i: f64, j: f64| {
+        face_at(
+            &f,
+            [
+                [i, j, 1.0],
+                [i + 1.0, j, 1.0],
+                [i + 1.0, j + 1.0, 1.0],
+                [i, j + 1.0, 1.0],
+            ],
+        )
+    };
+    let one = connect(&f, &walls, top(0.0, 0.0), top(1.0, 1.0), 4).unwrap_err();
+    assert!(
+        one.message.contains("one corner or three"),
+        "{}",
+        one.message
+    );
+    let flat = face_at(
+        &f,
+        [
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [1.0, 2.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ],
+    );
+    let plane = connect(&f, &walls, a, flat, 4).unwrap_err();
+    assert!(plane.message.contains("one corner"), "{}", plane.message);
+
+    // in a square duct: two blocks on a diagonal of its section; the
+    // corner between them reaches the duct's crease
+    let d = duct();
+    let walls = Walls::of(&d);
+    // as the editor does: the wall's surface stays in the file while no
+    // face is on it yet (an edit drops a surface left without faces)
+    let walled = |b: &Built| {
+        let mut g = walled(b, &d);
+        if g.surfaces.is_empty() {
+            g.surfaces = d.surfaces.clone();
+        }
+        g
+    };
+    let low = [
+        [0.1, -R, -R],
+        [0.2, -R, -R],
+        [0.2, 0.0, -R],
+        [0.1, 0.0, -R],
+        [0.1, -R, 0.0],
+        [0.2, -R, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.1, 0.0, 0.0],
+    ];
+    let one = block_of_corners(&d, &walls, &low.map(new), 3).unwrap();
+    let g = walled(&one);
+    let s0 = at(&g, [0.1, 0.0, 0.0]);
+    let s1 = at(&g, [0.2, 0.0, 0.0]);
+    let up = [
+        old(s0),
+        old(s1),
+        new([0.2, R, 0.0]),
+        new([0.1, R, 0.0]),
+        new([0.1, 0.0, R]),
+        new([0.2, 0.0, R]),
+        new([0.2, R, R]),
+        new([0.1, R, R]),
+    ];
+    let two = block_of_corners(&g, &walls, &up, 3).unwrap();
+    let g = walled(&two);
+    let a = face_at(
+        &g,
+        [
+            [0.1, -R, 0.0],
+            [0.2, -R, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+        ],
+    );
+    let b = face_at(
+        &g,
+        [
+            [0.1, 0.0, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.2, 0.0, R],
+            [0.1, 0.0, R],
+        ],
+    );
+    let (built, joint) = connect(&g, &walls, a, b, 3).unwrap();
+    assert_eq!(joint, Joint::Corner);
+    assert_eq!(built.corners.len(), 2);
+    for &c in &built.corners {
+        let p = built.file.vertices[c];
+        assert!((p[1] + R).abs() < 1e-6 && (p[2] - R).abs() < 1e-6, "{p:?}");
+        assert!(
+            matches!(built.file.ties.get(&c), Some(Tie::Line { .. })),
+            "settled on the crease: {:?}",
+            built.file.ties.get(&c)
+        );
+    }
+    assert!(handed(&built.file, 2) > 0.0);
+    check(&walled(&built)).unwrap();
+}
+
+/// Invariant: a face welded onto another is one WeldVertices edit of its
+/// four corners onto the corners across (with the least twist, whatever
+/// order the faces are given in): the two blocks share the face, the
+/// face welded onto keeps its place and its counts win, both blocks stay
+/// right-handed and the whole check passes. A face onto itself, two faces
+/// of one block and a face already shared are refused. Breaks if the
+/// weld is split into single welds (corners renumbered in between), the
+/// pairing folds the moved block, or counts are left to disagree. No
+/// other test welds faces.
+#[test]
+fn a_face_is_welded_onto_another_in_one_edit() {
+    let f = of_cubes(&[([0, 0, 0], 4), ([2, 0, 0], 6)]);
+    let from = face_at(
+        &f,
+        [
+            [2.0, 0.0, 1.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [2.0, 1.0, 1.0],
+        ],
+    );
+    let onto = face_at(
+        &f,
+        [
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ],
+    );
+    let built = weld_faces(&f, from, onto).unwrap();
+    assert!(
+        matches!(&built.edits[0], Edit::WeldVertices { pairs } if pairs.len() == 4),
+        "{:?}",
+        built.edits
+    );
+    assert_eq!(
+        built.edits.len(),
+        3,
+        "the weld and a count for each direction of the face"
+    );
+    let g = &built.file;
+    assert_eq!(g.vertices.len(), 12);
+    assert!(handed(g, 0) > 0.0 && handed(g, 1) > 0.0);
+    // block 1 now starts at x = 1, on block 0's corners
+    let x: Vec<f64> = g.blocks[1]
+        .vertices
+        .iter()
+        .map(|&v| g.vertices[v][0])
+        .collect();
+    assert_eq!(x.iter().filter(|&&p| p == 1.0).count(), 4, "{x:?}");
+    assert_eq!(x.iter().filter(|&&p| p == 3.0).count(), 4, "{x:?}");
+    let ck = check(g).unwrap();
+    assert_eq!(ck["blocks"], 2);
+    assert_eq!(g.blocks[1].cells.iter().filter(|&&n| n == 4).count(), 2);
+    // refusals
+    let same = weld_faces(&f, onto, onto).unwrap_err();
+    assert!(same.message.contains("itself"), "{}", same.message);
+    let own = face_at(
+        &f,
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+    );
+    let flat = weld_faces(&f, own, onto).unwrap_err();
+    assert!(flat.message.contains("flatten"), "{}", flat.message);
+    let welded = weld_faces(g, [1, 2, 6, 5], [1, 2, 6, 5]).unwrap_err();
+    assert!(welded.message.contains("shared") || welded.message.contains("itself"));
+    let again = weld_faces(g, onto, own).unwrap_err();
+    assert!(
+        again.message.contains("shared by two blocks"),
+        "{}",
+        again.message
+    );
+}

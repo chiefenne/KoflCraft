@@ -21,7 +21,9 @@
 //! - [`edit`]: the edits, each a pure function from one file to the next;
 //! - [`build`]: the blocking editor's ways to build blocks (from eight
 //!   corners, grown from a face by a pull, a sweep or straight, a front
-//!   extruded, a chain split), each as the edits that do it;
+//!   extruded, a chain split) and to connect them (a bridge, a corner
+//!   fill, a closed gap filled, two faces welded), each as the edits that
+//!   do it;
 //! - [`triangle`], [`tet`], [`insert`]: the triangle, tet and prism splits
 //!   behind the edits;
 //! - [`wall`]: one STL or STEP surface as the wall corners are tied to:
