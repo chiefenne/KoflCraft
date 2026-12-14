@@ -16,6 +16,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 76 | [Look at the blocks: colour by block and explode in MurmelCraft](#explode-blocks) |
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](#propose-blocks) |
 | 180 | [Block a coil or a ring that has no opening](#propose-coil) |
+| 187 | [Block a sector of a part of revolution](#propose-sector) |
 
 ---
 
@@ -233,7 +234,7 @@ closed tube (a pipe whose caps are walls) is refused at once with what
 to do: give it an inlet and an outlet with `patch.set_role`.
 
 <a id="propose-sector"></a>
-## 185. Block a sector of a part of revolution
+## 187. Block a sector of a part of revolution
 
 A bowl or a chamber that is a body of revolution is often meshed as one
 sector, cut between two planes through its axis. Give the two cut faces

@@ -237,7 +237,7 @@ planes through its axis) needs no inlet and no outlet either: give its
 two cut faces the role `symmetry` and it is blocked round its axis, the
 layout of its meridional section carried from one cut face to the other
 and the blocks at the axis split so that none collapses
-([recipe 185](recipes/block.md#propose-sector)). Its section needs sharp
+([recipe 187](recipes/block.md#propose-sector)). Its section needs sharp
 corners for now; a section that rounds off at a fillet is listed as not
 blocked.
 
