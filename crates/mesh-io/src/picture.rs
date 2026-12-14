@@ -272,6 +272,37 @@ impl Panel {
     }
 }
 
+/// Legend layout: the pitch of two entries, the pitch of the lines of one
+/// wrapped entry, and the width a character of the legend is given (font
+/// size 13; wider than the average of the common sans-serif faces, so a
+/// line stays inside the picture with any of them).
+const LEGEND_ENTRY: f64 = 22.0;
+const LEGEND_LINE: f64 = 16.0;
+const LEGEND_CHAR: f64 = 6.6;
+
+/// `text` broken at spaces into lines of at most `room` characters; a
+/// word longer than that keeps a line of its own.
+fn wrap(text: &str, room: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut length = 0;
+    for word in text.split(' ') {
+        let n = word.chars().count();
+        if length > 0 && length + 1 + n > room {
+            lines.push(std::mem::take(&mut line));
+            length = 0;
+        }
+        if length > 0 {
+            line.push(' ');
+            length += 1;
+        }
+        line.push_str(word);
+        length += n;
+    }
+    lines.push(line);
+    lines
+}
+
 /// The SVG of the scene.
 pub fn svg(scene: &Scene) -> String {
     let views = views();
@@ -296,7 +327,22 @@ pub fn svg(scene: &Scene) -> String {
     }
     let png = png_indexed(width, height, &palette, &image);
     let top = 34.0;
-    let legend_h = 22.0 * scene.legend.len() as f64 + 16.0;
+    // SVG text does not wrap: a long legend line (a reason, a next step)
+    // is broken at word boundaries to the picture's width
+    let legend: Vec<(Option<[u8; 3]>, f64, Vec<String>)> = scene
+        .legend
+        .iter()
+        .map(|(colour, text)| {
+            let x = if colour.is_some() { 36.0 } else { 14.0 };
+            let room = ((width as f64 - x - 14.0) / LEGEND_CHAR) as usize;
+            (*colour, x, wrap(text, room))
+        })
+        .collect();
+    let legend_h = legend
+        .iter()
+        .map(|(_, _, lines)| LEGEND_ENTRY + LEGEND_LINE * (lines.len() as f64 - 1.0))
+        .sum::<f64>()
+        + 16.0;
     let total_h = top + height as f64 + legend_h;
     let mut s = String::new();
     let _ = write!(
@@ -354,9 +400,9 @@ pub fn svg(scene: &Scene) -> String {
             );
         }
     }
-    for (i, (colour, text)) in scene.legend.iter().enumerate() {
-        let y = top + height as f64 + 22.0 * i as f64 + 20.0;
-        let x = if let Some(c) = colour {
+    let mut y = top + height as f64 + 20.0;
+    for (colour, x, lines) in &legend {
+        if let Some(c) = colour {
             let _ = writeln!(
                 s,
                 "<rect x=\"14\" y=\"{:.0}\" width=\"14\" height=\"14\" fill=\"#{:02x}{:02x}{:02x}\" stroke=\"#3c3c3c\"/>",
@@ -365,15 +411,16 @@ pub fn svg(scene: &Scene) -> String {
                 c[1],
                 c[2]
             );
-            36.0
-        } else {
-            14.0
-        };
-        let _ = writeln!(
-            s,
-            "<text x=\"{x}\" y=\"{y:.0}\" font-size=\"13\">{}</text>",
-            escape(text)
-        );
+        }
+        for (k, line) in lines.iter().enumerate() {
+            let _ = writeln!(
+                s,
+                "<text x=\"{x}\" y=\"{:.0}\" font-size=\"13\">{}</text>",
+                y + LEGEND_LINE * k as f64,
+                escape(line)
+            );
+        }
+        y += LEGEND_ENTRY + LEGEND_LINE * (lines.len() as f64 - 1.0);
     }
     s.push_str("</svg>\n");
     s
@@ -603,6 +650,63 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
+    }
+
+    /// Keep: a legend line is read whole. SVG text does not wrap, so a long
+    /// reason ("not blocked: ...") ran out of the picture at its right edge
+    /// and was cut there. Each entry is broken at spaces into lines that
+    /// fit the width, no word is lost, and the picture grows by the added
+    /// lines. Writing an entry as one text element again breaks it; the
+    /// other tests use short legends or none.
+    #[test]
+    fn a_long_legend_line_is_wrapped_inside_the_picture() {
+        let points = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let draw = |legend: &[(Option<[u8; 3]>, String)]| {
+            svg(&Scene {
+                points: &points,
+                triangles: &[[0, 1, 2]],
+                group: &[0],
+                colours: &[[90, 140, 200]],
+                labels: &[],
+                title: "triangle",
+                legend,
+                lines: &[],
+            })
+        };
+        let height = |svg: &str| -> f64 {
+            let at = svg.find("height=\"").unwrap() + 8;
+            svg[at..].split('"').next().unwrap().parse().unwrap()
+        };
+        let texts = |svg: &str| -> Vec<String> {
+            svg.lines()
+                .filter(|l| l.contains("font-size=\"13\""))
+                .map(|l| {
+                    let from = l.find('>').unwrap() + 1;
+                    l[from..l.rfind("</text>").unwrap()].to_string()
+                })
+                .collect()
+        };
+        let words: Vec<String> = (0..80).map(|k| format!("word{k}")).collect();
+        let long = words.join(" ");
+        let short = draw(&[(Some([1, 2, 3]), "one line".to_string())]);
+        assert_eq!(texts(&short), ["one line"]);
+        let wrapped = draw(&[(Some([1, 2, 3]), long.clone()), (None, long.clone())]);
+        let lines = texts(&wrapped);
+        let room = (2.0 * PANEL_W as f64 - 14.0 - 14.0) / LEGEND_CHAR;
+        assert!(lines.len() >= 8, "{} lines", lines.len());
+        assert!(
+            lines.iter().all(|l| l.chars().count() as f64 <= room),
+            "a line is wider than the picture"
+        );
+        assert_eq!(lines.join(" "), format!("{long} {long}"), "no word is lost");
+        let added = (lines.len() - 2) as f64 * LEGEND_LINE + LEGEND_ENTRY;
+        assert!((height(&wrapped) - height(&short) - added).abs() < 1.0);
+        // a word longer than a line keeps its own line
+        assert_eq!(wrap("a bcdefgh i", 4), ["a", "bcdefgh", "i"]);
     }
 
     /// Keep: the block edges of a proposal are drawn over the part, and an

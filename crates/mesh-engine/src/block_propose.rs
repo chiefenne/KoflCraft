@@ -998,6 +998,14 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             labels.push((id.to_string(), Vec3::new(q[0], q[1], q[2])));
         }
         let percent = |key: &str| 100.0 * row[key].as_f64().unwrap_or(0.0);
+        // whole percent; a region too small for that is not "0 %"
+        let share = |percent: f64| {
+            if percent > 0.0 && percent < 0.5 {
+                "under 1 %".to_string()
+            } else {
+                format!("{percent:.0} %")
+            }
+        };
         // the kinds of regions.propose in plain words
         let kind = match row["kind"].as_str().unwrap_or("region") {
             "sweep" => "pipe",
@@ -1027,9 +1035,9 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             let (all, filled) = (percent("volume_share"), percent("blocked_share"));
             let volume = if all - filled >= 0.5 {
                 open_stretch = true;
-                format!("{filled:.0} % of the volume blocked, of {all:.0} %")
+                format!("{} of the volume blocked, of {}", share(filled), share(all))
             } else {
-                format!("{all:.0} % of the volume")
+                format!("{} of the volume", share(all))
             };
             format!(
                 "{id}: {blocks} block{}, layout {} ({kind}, {volume}){quality}{}",
@@ -1043,8 +1051,8 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             )
         } else {
             format!(
-                "{id}: not blocked ({kind}, {:.0} % of the volume): {}",
-                percent("volume_share"),
+                "{id}: not blocked ({kind}, {} of the volume): {}",
+                share(percent("volume_share")),
                 row["reason"].as_str().unwrap_or("no reason given")
             )
         };
