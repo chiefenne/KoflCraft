@@ -238,7 +238,10 @@ pictures](../research/automatic-rough-blocking.md#step-1a-part-3-the-section-lay
 
 Next steps: a closed coil, revolved shapes, a periodic passage (one
 sector blocked and copied, or written with a periodic pair) and a solid
-sector.
+sector. For the closed coil the first half is built and measured, not
+yet used by the command: the step that cuts a tube without openings open
+at one section, so it can be blocked like a pipe ([method and
+benchmark](../research/automatic-rough-blocking.md#step-1a-part-4-a-closed-tube-cut-open-and-its-benchmark)).
 
 ### Patch and BC tools ([reference](tools.md))
 

@@ -623,6 +623,135 @@ wall ring from a distance level set of part 3), a choice for the next
 step. The thin ring at small fillets and the missing reduction of part 3
 remain.
 
+### Step 1a, part 4: a closed tube cut open, and its benchmark
+
+A coil or a ring that closes on itself has no opening, so it has no inlet
+and no outlet for the flow potential, and with that no regions and no
+sweep stations. This part adds the step that makes such a part an
+ordinary pipe: `mesh_algorithms::fields::loop_cut::cut_loop` cuts the
+tetrahedral scaffold open at one section of the tube. The two sides of
+the section become boundary faces, an inlet where the loop starts and an
+outlet where it ends, on the same surface. Algorithm, tests and benchmark
+only: `block.propose` does not use it yet (next pull request).
+
+**Method.**
+
+1. *A seam.* The distance of every node from a seed node along the edges
+   of the mesh (Dijkstra 1959) has a front, at half the largest distance,
+   that runs both ways round a loop and crosses the tube twice. The
+   tetrahedra the front crosses come in connected pieces. A piece is a
+   section of a loop when it does not cut the mesh in two, which a count
+   decides: walking along the edges with +1 for each crossing upward and
+   -1 downward gives every node one number if the piece separates the
+   mesh, and a contradiction if a walk can cross it once and come back. A
+   part with no such piece is refused as "not a closed tube".
+2. *The potential round the loop.* A harmonic function with a jump of
+   one across the seam: the Dirichlet energy of the nodal values plus the
+   jump is minimised, which is one Laplace solve with the jump on the
+   right-hand side, no flux anywhere and one node pinned. In the words of
+   the graphics literature this is a discrete harmonic 1-form that is not
+   the gradient of a function (Tong, Alliez, Cohen-Steiner and Desbrun,
+   *Designing quadrangulations with discrete harmonic forms*, SGP 2006;
+   Gu and Yau, *Global conformal surface parameterization*, SGP 2003, use
+   the same forms on surfaces). The seam only says where the jump is
+   counted: moving it changes the values by a whole number on part of the
+   mesh and no level set.
+3. *The section.* 24 levels of that potential are looked at, and the
+   flattest one (largest distance from its best plane over its reach)
+   whose crossed tetrahedra are one piece is taken.
+4. *The cut.* Each crossed tetrahedron is split by the section into a
+   tetrahedron and a prism, or into two prisms. A prism becomes three
+   tetrahedra with the diagonal of each four-sided face through its node
+   of the smallest number, so two neighbours cut their shared face alike
+   (Dompierre, Labbé, Vallet and Camarero, *How to subdivide pyramids,
+   prisms and hexahedra into tetrahedra*, IMR 1999). The nodes on the
+   section exist twice, once per side. A cut point stays 5 % of an edge
+   away from its ends, so no piece is flat.
+
+After the cut the potential from the inlet to the outlet is the same
+harmonic function, so its level sets do not notice the cut: on a torus
+the potential of the cut mesh is the angle round the ring within 0.02
+(test). The volume is kept to 1e-9, both caps have the same nodes in
+space, and a part with an opening or without a loop is refused with the
+reason.
+
+**Sources, and what was opened.** The papers above were looked up for
+title, authors and venue only; their full texts were not opened. The
+jump formulation, the separation count and the prism table were written
+here and are checked by the tests (the prism rule on all six numberings
+of a prism: same three diagonals, each through the smallest node of its
+face, volume kept).
+
+**Benchmark (ALG-16): three ways to choose the section.**
+`cargo run --release -p mesh-algorithms --example loop_cut_benchmark`
+(20 s) cuts five structured rings of square section, side 1: a torus, a
+coil of five lobes that also rises and falls, a ring twice as wide over
+a quarter of its loop, a ring squeezed to half its width at one place,
+and a long coil with as many tetrahedra as the scaffold of a real coil.
+*Harmonic* is the section above. *Front* takes the piece of the distance
+front itself, the classical way to find a loop of a shape (a wave from a
+seed point). *Spectral* takes a nodal section of the Fiedler vector
+(Fiedler, *Algebraic connectivity of graphs*, 1973). Flatness is the
+largest distance of the section from its best plane over the section's
+side; tilt is the angle between that plane and the plane square to the
+centreline.
+
+| Ring | Tetrahedra | Section | Crossed | Flatness | Tilt | Side there / smallest | Time |
+|---|---|---|---|---|---|---|---|
+| torus | 9216 | Harmonic | 96 | 0.000 | 0.0° | 1.00 / 1.00 (at 278°) | 0.03 s |
+| torus | 9216 | Front | 228 | 0.065 | 39.1° | 1.00 / 1.00 (at 91°) | 0.02 s |
+| torus | 9216 | Spectral | 114 | 0.017 | 0.5° | 1.00 / 1.00 (at 90°) | 0.02 s |
+| coil of five lobes | 9216 | Harmonic | 112 | 0.024 | 3.2° | 1.00 / 1.00 (at 154°) | 0.02 s |
+| coil of five lobes | 9216 | Front | 98 | 0.094 | 31.5° | 1.00 / 1.00 (at 95°) | 0.01 s |
+| coil of five lobes | 9216 | Spectral | 120 | 0.050 | 3.3° | 1.00 / 1.00 (at 0°) | 0.03 s |
+| wide over a quarter | 9216 | Harmonic | 96 | 0.000 | 0.0° | 1.00 / 1.00 (at 161°) | 0.02 s |
+| wide over a quarter | 9216 | Front | 300 | 0.123 | 40.9° | 2.00 / 1.00 (at 84°) | 0.01 s |
+| wide over a quarter | 9216 | Spectral | 96 | 0.003 | 0.2° | 1.00 / 1.00 (at 181°) | 0.09 s |
+| squeezed at one place | 9216 | Harmonic | 96 | 0.003 | 0.0° | 1.00 / 0.50 (at 262°) | 0.02 s |
+| squeezed at one place | 9216 | Front | 180 | 0.054 | 34.4° | 1.00 / 0.50 (at 90°) | 0.01 s |
+| squeezed at one place | 9216 | Spectral | 96 | 0.004 | 0.0° | 1.00 / 0.50 (at 20°) | 0.23 s |
+| long coil of five lobes | 245760 | Harmonic | 466 | 0.011 | 0.2° | 1.00 / 1.00 (at 81°) | 2.16 s |
+| long coil of five lobes | 245760 | Front | 384 | 0.014 | 30.3° | 1.00 / 1.00 (at 91°) | 0.59 s |
+| long coil of five lobes | 245760 | Spectral | 528 | 0.012 | 0.3° | 1.00 / 1.00 (at 0°) | 3.29 s |
+
+The harmonic section is flat within 0.024 of the side and square to the
+centreline within 3.2° on every ring. The front is tilted by 30° to 41°
+everywhere (its distance runs along mesh edges and from one point, not
+along the tube), crosses up to three times the tetrahedra and lands on
+the wide part of the third ring. The spectral section is nearly as flat
+and as square (0.050 and 3.3° at worst), since the Fiedler vector of a
+ring is close to a harmonic function, but it is one fixed level, and it
+costs more: 1.5 to 2 times the harmonic section on the long structured
+coil (two runs), and far more on a real scaffold. In a trial of the next step on the
+scripted closed coil (a round tube of diameter 1, five lobes, 35
+diameters long; scaffold of 268,588 tetrahedra; timers in the code for
+one run, not part of the example) the Fiedler vector took 86.9 s (40
+rounds of inverse iteration, 40,771 solver iterations), the front 0.19 s
+and the harmonic potential 2.0 s (976 iterations), and the harmonic
+section was the same with either seam (720 tetrahedra crossed, area
+0.7802 against 0.7804 of the fixture's 32-sided section). The whole cut
+takes 4 s there.
+
+**Outcome (ALG-16): the harmonic section is kept**, with the front as
+its seam. It is the only one of the three whose section is a level set
+of the potential the sweep then uses, so the stations next to the cut
+are parallel to it. The front alone is too tilted to start a sweep from,
+and the spectral section brings nothing the harmonic one lacks at many
+times the cost. Both stay in the code as the benchmark's alternatives.
+
+**Why not a distance skeleton.** The draft of BS-34 named the distance
+skeleton for tube-like parts without openings. Sections square to a
+skeleton cross each other on the inner side of a tight bend; level sets
+of one harmonic function never cross. And the cut makes the closed tube
+a case of the pipe route that is already measured on the ladder, with
+nothing new after the cut except that the blocks have to close.
+
+**Limits.** One loop: a part with two loops (a ring with a bridge) is
+cut at one section and keeps its other loop, which the regions will not
+see as a pipe. The section is the flattest of 24 levels, with no search
+between them. The seam depends on the numbering of the nodes (the seed
+is the first node); the section does not. Not used by a proposal yet.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
