@@ -149,7 +149,10 @@ fn parse_ascii(
         let patch = if name.is_empty() { "surface" } else { name };
         loop {
             let (line, text) = next_line(&mut lines)?;
-            if let Some(end_name) = keyword(text, "endsolid") {
+            // `end solid` in two words as some exporters write it (BS-35)
+            let end = keyword(text, "endsolid")
+                .or_else(|| keyword(text, "end").and_then(|rest| keyword(rest, "solid")));
+            if let Some(end_name) = end {
                 if !end_name.is_empty() && end_name != name {
                     return Err(syntax(Some(line), "endsolid name differs from solid name"));
                 }
