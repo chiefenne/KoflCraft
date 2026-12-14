@@ -52,8 +52,8 @@ use crate::wall::{MarchStop, Walls};
 /// wall, and the faces a removed block opens.
 pub const OPEN_PATCH: &str = "open";
 
-/// A face lies on a wall when the wall's normals at its corners are, on
-/// the mean, at least this close to the face's normal (as a cosine)...
+/// A face lies on a wall when the wall's normal at its middle is at
+/// least this close to the face's normal (as a cosine)...
 const ON_WALL_ALIGN: f64 = 0.5;
 /// ...and its middle lies closer to the wall than this share of its mean
 /// side (a quarter of a pipe's round sags by 0.2).
@@ -180,9 +180,11 @@ pub(crate) fn common_surface<'a>(
 }
 
 /// The surface the block face `face` lies on, when it lies on a wall:
-/// its four corners are tied to that surface, the wall's normals at them
-/// stand along the face's normal (a face across a duct has them across)
-/// and its middle lies close to the wall.
+/// its four corners are tied to that surface, its middle lies close to
+/// the wall and the wall's normal there stands along the face's normal
+/// (a face across a duct has it across). The middle, not the corners,
+/// gives the normal: corners on the sharp lines of a square duct have
+/// the normal of either face that meets there.
 pub fn face_on_wall(file: &TopologyFile, walls: &Walls, face: [usize; 4]) -> Option<String> {
     let surface = common_surface(face.iter().map(|v| file.ties.get(v)))?;
     let wall = walls.get(surface)?;
@@ -191,13 +193,10 @@ pub fn face_on_wall(file: &TopologyFile, walls: &Walls, face: [usize; 4]) -> Opt
         .map(|&v| file.vertices.get(v).copied().map(v3))
         .collect::<Option<_>>()?;
     let n = unit(newell(&p))?;
-    let align = p
-        .iter()
-        .map(|&q| wall.normal(q).map_or(0.0, |m| m.dot(n).abs()))
-        .sum::<f64>()
-        / 4.0;
-    let middle = wall.closest(mean(&p))?.distance;
-    (align >= ON_WALL_ALIGN && middle < ON_WALL_MIDDLE * mean_side(&p)).then(|| surface.to_string())
+    let middle = wall.closest(mean(&p))?;
+    let align = middle.normal.dot(n).abs();
+    (align >= ON_WALL_ALIGN && middle.distance < ON_WALL_MIDDLE * mean_side(&p))
+        .then(|| surface.to_string())
 }
 
 /// The faces of block `b` that no other block shares, wound as the block

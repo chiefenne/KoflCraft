@@ -380,6 +380,17 @@ fn a_section_is_swept_along_the_duct() {
         );
         assert!(matches!(built.file.ties.get(&v), Some(Tie::Line { .. })));
     }
+    // every corner is on a crease, where the wall has two normals: the
+    // sides still go to the wall by their middles, the ends stay open
+    let count = |name: &str| {
+        built
+            .file
+            .patches
+            .iter()
+            .find(|p| p.name == name)
+            .map_or(0, |p| p.faces.len())
+    };
+    assert_eq!((count("duct"), count(OPEN_PATCH)), (4, 2));
     check(&walled(&built, &f)).unwrap();
 }
 
