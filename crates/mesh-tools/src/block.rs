@@ -98,16 +98,25 @@ pub(crate) fn check(input: Value, ctx: &Context) -> Run {
     let i: CheckInput = decode(input)?;
     let file = topology(ctx, &i.topology)?;
     let check = block::check(&file).map_err(|e| Diagnostic::from(e).with_path(&i.topology))?;
-    Ok(json!({
+    let mut result = json!({
         "format": BLOCK_RESULT_FORMAT,
         "format_version": crate::FORMAT_VERSION,
         "topology": i.topology,
         "check": check,
-    }))
+    });
+    // a proposed blocking says whether it is confirmed (BS-30)
+    if let Some(state) = &file.proposal {
+        result["proposal"] = json!(state);
+    }
+    Ok(result)
 }
 
 /// Write a topology and report the file with its check.
-fn write_topology(ctx: &Context, output: &str, file: &TopologyFile) -> Result<Value, Diagnostic> {
+pub(crate) fn write_topology(
+    ctx: &Context,
+    output: &str,
+    file: &TopologyFile,
+) -> Result<Value, Diagnostic> {
     let check = block::check(file)?;
     let mut bytes =
         serde_json::to_vec_pretty(file).map_err(|e| Diagnostic::new("serialization_failed", e))?;
@@ -257,7 +266,11 @@ pub struct AddVertexInput {
 
 /// An STL or STEP surface's files are named relative to the topology's
 /// folder, so an edited topology with one is written into the same folder.
-fn beside(topology_path: &str, output: &str, file: &TopologyFile) -> Result<(), Diagnostic> {
+pub(crate) fn beside(
+    topology_path: &str,
+    output: &str,
+    file: &TopologyFile,
+) -> Result<(), Diagnostic> {
     let folder = |p: &str| std::path::Path::new(p).parent().map(|q| q.to_path_buf());
     let stl = file.surfaces.iter().any(|s| s.shape.is_mesh());
     if stl && folder(topology_path) != folder(output) {

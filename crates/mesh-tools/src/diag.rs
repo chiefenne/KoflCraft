@@ -231,6 +231,15 @@ pub const CODES: &[Code] = &[
         ),
     ),
     code(
+        "BLOCK002",
+        "blocking_not_confirmed",
+        Error,
+        "The topology is a proposed blocking (BS-30) that the engineer has not confirmed, or one that blocks only part of the domain: it is not gridded.",
+        Some(
+            "Open the picture named in the message. If the blocking is right, run `kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm`; an assistant asks the person first.",
+        ),
+    ),
+    code(
         "IO001",
         "unsupported_format",
         Error,

@@ -14,6 +14,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 48 | [Edit a topology: split, recount, move](#block-edit) |
 | 71 | [Split a flat corner into three blocks](#triangle-split) |
 | 76 | [Look at the blocks: colour by block and explode in MurmelCraft](#explode-blocks) |
+| 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](#propose-blocks) |
 
 ---
 
@@ -136,3 +137,53 @@ Headless, as the gallery does it (`murmel run --script shot.json`):
 Needs MurmelCraft with `display.explode` (MurmelCraft PR #124). To make
 every gallery picture again:
 `MURMEL=/path/to/murmel python3 tools/gallery/block_gallery.py target/release/kofl target/gallery`.
+
+<a id="propose-blocks"></a>
+## 176. Let KoflCraft propose the blocks of a pipe, look, confirm
+
+For a part that is one pipe from an inlet to an outlet (straight, bent,
+with a reducer, square to round, a square duct with a mitre) you need no
+template. The STL needs its patch map with the roles inlet, outlet and
+wall, as for every `kofl mesh` (recipe 30 or 62 writes one).
+
+```
+kofl mesh duct.stl plan --mesher block --plan
+```
+
+Open `plan/blocks.svg`: the part from four sides with the block edges on
+it (solid in view, dashed behind the surface) and a line per region, for
+example `0: 25 blocks, layout ogrid (pipe, 100 % of the volume), quality
+0.81 (good)`. Quality is the smallest scaled Jacobian of a trial grid; a
+yellow region is kept but flagged (0.2 to 0.4), an orange one is not
+blocked and its line says why. Nothing is meshed yet.
+
+If the blocking is right, confirm and grid it:
+
+```
+kofl mesh plan/blocks.json duct-mesh --confirm
+```
+
+Without `--confirm` the proposal is refused and the message names the
+picture. To try the other layout of a region (its line lists them), edit
+`mesher.layouts` in `plan/settings.json` and propose again:
+
+```json
+{"mesher": {"default": "block", "layouts": {"0": "ogrid"}}}
+```
+
+```
+kofl mesh duct.stl plan-2 --plan --settings plan/settings.json
+```
+
+Finer blocks: `--level medium` or `fine` (24 or 32 cells around a
+section; 16 by default). A wall spacing: `"layers": {"first_height":
+0.01, "growth": 1.2}` in the settings (the height of the first cell in
+model units; a pipe of diameter 1 with a 90° bend then has 5,632 cells
+instead of 1,536, and the proposal takes about twice as long because its
+trial grid has the wall cells). Single counts and spacings are set on
+`plan/blocks.json` with the tools of recipe 48 before you confirm.
+
+A part with a junction or a chamber is blocked only in its pipes (the
+result says "proposed blocking of a part of the domain"), and `--confirm`
+does not grid it: mesh such a part with `kofl mesh part.stl out --mesher
+auto`.

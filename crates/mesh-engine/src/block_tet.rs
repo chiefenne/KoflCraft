@@ -656,6 +656,7 @@ pub(crate) mod tests {
             reference: None,
             meshes: Vec::new(),
             exact: Vec::new(),
+            proposal: None,
         }
     }
 

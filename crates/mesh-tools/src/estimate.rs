@@ -45,6 +45,11 @@ const AUTO_BASIS: &str = "the polyhedral mesh of the whole domain, which auto bu
     fits; where the pipes are swept the count differs either way (coarse: elbow 5,281 polyhedral, \
     19,200 swept; Manifold 59,580 polyhedral, 37,094 swept and polyhedral)";
 
+/// `cells_basis` of a proposed blocking (`--mesher block --plan`).
+const PROPOSAL_BASIS: &str = "a proposed blocking writes its plan folder (topology, picture, \
+    report) and no mesh; the cells of its grid are estimated from the proposal \
+    (kofl --check mesh PLAN_DIR/blocks.json MESH_DIR --confirm)";
+
 /// `cells_basis` of a Voronoi core with wall columns.
 const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built Voronoi core, \
     counted as two cells per wall triangle and layer (built: 0.76 on the elbow fixture, 2.08 on \
@@ -79,6 +84,11 @@ pub(crate) fn cells(
             if crate::build::is_topology(&i.geometry) {
                 let p = crate::build::prepare_block(&i, ctx)?;
                 return Ok((crate::build::block_cells(&i, &p.file)?, EXACT));
+            }
+            if crate::build::is_surface(&i.geometry) && crate::build::proposes(&i, ctx)? {
+                // a proposed blocking: checked as the call checks it, no mesh
+                crate::propose::prepare_build(&i, ctx)?;
+                return Ok((0, PROPOSAL_BASIS));
             }
             let p = crate::build::prepare(&i, ctx)?;
             basis = if p.resolved.fill.is_some() {

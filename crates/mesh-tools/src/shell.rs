@@ -124,6 +124,7 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         paraview: None,
         gmsh: None,
         plan: None,
+        confirm: None,
     };
     let p = prepare(&build, ctx)?;
     Ok(p.resolved.partition.shell_listing(Some(&p.stl))?)

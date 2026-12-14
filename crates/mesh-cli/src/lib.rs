@@ -25,7 +25,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mesh GEOMETRY.stl|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
-            [--plan]
+            [--plan] [--confirm]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl check ARTIFACT.json
@@ -48,6 +48,12 @@ only the plan. A block topology (`block.template` writes one) as the
 geometry is meshed by the block mesher (mesher.block: the grid
 algorithm, the variational smoother by default); its cell counts and
 patches are set in the topology with the `block.*` tools.
+`kofl mesh PART.stl PLAN_DIR --mesher block --plan` proposes the blocks
+of a part (automatic rough blocking): it writes blocks.json (the
+proposal), blocks.svg (the block edges on the part, a line per region)
+and proposal.json, and no mesh. Look at the picture; then
+`kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` confirms the
+proposal and grids it. Without --confirm a proposal is refused.
 `inspect`, `generate`, `check`, `report` and `export` are the M1 box
 reference of the acceptance run.
 A bundle hands its mesh to FoehnCraft as the blocked binary
@@ -306,6 +312,7 @@ fn mesh_input(
             ("--paraview", _) => ("paraview", json!(true), tail),
             ("--gmsh", _) => ("gmsh", json!(true), tail),
             ("--plan", _) => ("plan", json!(true), tail),
+            ("--confirm", _) => ("confirm", json!(true), tail),
             (_, [value, tail @ ..]) => {
                 let value = text(value)?;
                 let number = || {

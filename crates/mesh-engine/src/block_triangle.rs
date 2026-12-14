@@ -1218,6 +1218,7 @@ pub fn optimized(
     )
     .map_err(refused)?;
     let mut out = TopologyFile::from_topology(&t, file.reference.clone());
+    out.proposal = file.proposal.clone();
     out.patches = file.patches.clone();
     out.interfaces = file.interfaces.clone();
     // the optimiser moves vertices; the blocks stay as they were
@@ -1527,6 +1528,7 @@ pub(crate) mod tests {
             reference: None,
             meshes: Vec::new(),
             exact: Vec::new(),
+            proposal: None,
         }
     }
 

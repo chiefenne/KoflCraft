@@ -11,6 +11,16 @@ script and from an agent over MCP ([tools.md](tools.md)).
 
 Pictures and commands of every template: [Example gallery](gallery/block.md); short recipes: [recipes/block.md](recipes/block.md).
 
+A topology does not have to be written by hand: for a pipe-like part
+`kofl mesh PART.stl PLAN_DIR --mesher block --plan` (tool `block.propose`)
+proposes one from the surface, with a picture to look at, and
+`kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` grids it once you
+have confirmed it ([mesh.md](mesh.md#proposed-blocks---mesher-block---plan-then---confirm)).
+A proposed topology is an ordinary one with the extra key `proposal`
+(`confirmed`, `complete`, and the names of its picture and report); every
+tool on this page reads and edits it, `block.check` and `block.list` show
+the state, and an edit keeps it.
+
 The concept and the literature are in
 [research/block-structured-concept.md](../research/block-structured-concept.md);
 the grade and the gaps of every part are on the [status page](status.md).
@@ -439,6 +449,8 @@ too, with the same keep rule as the prism splits.
 
 ## Limits
 
+- Proposed blocks (`block.propose`) cover pipe regions only so far;
+  junctions, chambers and bodies in the flow are listed as not blocked.
 - Hexahedral blocks only; one layer of blocks for the 2D-extruded tools
   (`split_triangle`, `optimize_layout`).
 - The block mesher writes `foehncraft.vtu`, not yet the blocked

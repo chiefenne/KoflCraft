@@ -47,6 +47,7 @@ route yet. **helper**: prepares input or checks.
 | &nbsp;&nbsp;merge across poor faces | two or more cells become one where a face is more non-orthogonal than an angle | | `advanced.merge_cells_above` | opt-in |
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
+| &nbsp;&nbsp;proposed blocks (rough blocking) | a block topology proposed from the surface of a pipe-like part, with a picture and a report; gridded after your confirm | STL or `.vtkhdf` with inlet and outlet | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` (`block.propose`, `block.confirm`) | experimental |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
@@ -77,6 +78,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
+| one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction or a chamber is only partly blocked: use auto |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
@@ -185,27 +187,43 @@ topo.json out`.
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.
 
-**In work: automatic rough blocking** (requirements BS-22 to BS-36,
-[design note](../research/automatic-rough-blocking.md)). Today you start
-from a template or build the topology with the `block.*` tools. The plan is
-one call, `kofl mesh PART OUT --mesher block --plan` (tool
-`block.propose`), that reads a closed STL, a surface file or a STEP file
-and writes a proposed block topology, a picture and a report: which
-regions are swept, revolved or stacked, which got split pieces or
-polyhedra, and the quality of each. You look at it, switch a region to a
-named alternative where there is a real choice, confirm
-(`kofl mesh ... --confirm`, tool `block.confirm`), and `kofl mesh` builds
-the grid. A part that repeats around an axis is blocked as one sector and
-written as the full part or as one sector with a periodic pair.
+**Proposed blocks (automatic rough blocking, first step)** (requirements
+BS-22 to BS-36, [design note](../research/automatic-rough-blocking.md),
+[reference](mesh.md#proposed-blocks---mesher-block---plan-then---confirm)).
+For a pipe-like part you do not need a template:
 
-What is built so far sits in the engine only, with no command yet: the
-pipe regions of an STL (straight pipes, bends, reducers, square to round
-transitions, square ducts with a mitre) are proposed as blocks, with the
-O-grid for round sections and one block for sections with four sharp
-corners, the wall tied to the STL and a quality gate per region. Junctions,
-chambers and bodies in the flow are reported as not blocked. The command,
-the picture and the confirm step come next, then revolved shapes, a
-periodic passage and a solid sector.
+```sh
+kofl mesh part.stl plan --mesher block --plan   # proposal: blocks.json, blocks.svg, proposal.json
+kofl mesh plan/blocks.json out --confirm        # after you looked at plan/blocks.svg
+```
+
+The proposal follows the regions of `regions.propose`: every pipe region
+gets a section layout (`ogrid` for round sections, `h_block` for sections
+with four sharp corners, the other one as named alternative) carried along
+the pipe and broken where a bend or a change of section starts and ends
+and every 30° of a bend; the wall is tied to the STL. Each region passes a
+quality gate on a trial grid (smallest scaled Jacobian 0.4 good, 0.2 to
+0.4 kept and flagged, below 0.2 the next layout). The picture shows the
+block edges on the part and says per region what it got and why.
+
+| Step | Command or tool | What you get |
+|---|---|---|
+| propose | `kofl mesh part.stl plan --mesher block --plan` (`block.propose`) | `plan/blocks.svg` to look at, `blocks.json` (a topology marked "proposal, not confirmed"), `proposal.json`, `settings.json` |
+| another layout | `mesher.layouts` in `plan/settings.json`, then propose again with `--settings` (or `layouts` of `block.propose`) | the region with its other layout |
+| edit (optional) | any `block.*` tool on `plan/blocks.json` | counts, spacings, vertices; the proposal state stays |
+| confirm and grid | `kofl mesh plan/blocks.json out --confirm` | the mesh; without `--confirm` the proposal is refused (BLOCK002) |
+| confirm only | `block.confirm` | a confirmed copy of the topology, which `kofl mesh` grids without the flag |
+
+An assistant proposes but does not confirm: over MCP the server asks you
+before `block.confirm` or a build with `confirm` runs.
+
+Not blocked yet, and said so in the picture, the report and the result:
+junctions, chambers, bodies in the flow, closed loops without openings,
+half models with a symmetry plane, STEP input. A proposal that blocks
+only part of the domain is not gridded by `--confirm`; use `--mesher auto`
+for such a part. Next steps: the cross-field section layout, a closed
+coil, revolved shapes, a periodic passage (one sector blocked and copied,
+or written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -256,8 +274,8 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | `layers.yield_on` | yes | no | no | no | – | not with shells, zones, opening layers |
 | symmetry planes, several openings | yes | limited | limited | limited | yes | opening layers need the median dual (else `layers.openings.count: 0`); auto: no symmetry plane behind a cut |
 | rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
-| bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface` |
-| MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface |
+| bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface`, or the blocks proposed from the STL (`--mesher block --plan`, pipes only) |
+| MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface, or as the part of a proposal |
 | prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
 | `advanced.merge_cells_above` | yes | no | ? | ? | – | Voronoi refuses it; auto: in the polyhedral part, untested |
 | STEP geometry | yes | ? | ? | ? | yes | polyhedral: wall on the exact faces, patches snapped to whole CAD faces; Voronoi, hex core and auto share that wall but are untested; sweeps of auto follow the start mesh |
@@ -289,6 +307,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
 | hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
 | block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
+| block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
@@ -299,7 +318,8 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| block topology proposed from an STL, a surface file or a STEP file (`--mesher block --plan`, `block.propose`) | in work (BS-22 to BS-36): the engine proposes blocks for pipe regions, no command yet | `block.template` and the `block.*` tools; auto for pipe-like parts |
+| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, closed loops, half models with a symmetry plane, revolved and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
+| proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
@@ -317,7 +337,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 
 ```sh
 # mesh
-kofl mesh GEOMETRY OUT [--level coarse|medium|fine] [--mesher polyhedral|auto]
+kofl mesh GEOMETRY OUT [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
     [--settings S.json] [--patches P.json] [--plan] [--min-size X] [--max-size X]
     [--handoff vtkhdf|vtu] [--paraview] [--gmsh]
 kofl --check mesh GEOMETRY OUT
@@ -334,6 +354,8 @@ kofl call block.set_count | block.set_distribution | block.move_vertex | block.s
 kofl call block.split_triangle | block.split_tet | block.optimize_layout --input in.json
 kofl call step.inspect | block.set_surface | block.set_edges --input in.json
 kofl mesh topo.json OUT
+kofl mesh PART.stl PLAN --mesher block --plan      # proposed blocks: look at PLAN/blocks.svg
+kofl mesh PLAN/blocks.json OUT --confirm           # confirm and grid (or: kofl call block.confirm)
 
 # motion
 kofl motion build CONFIG.json BUNDLE      kofl motion check BUNDLE

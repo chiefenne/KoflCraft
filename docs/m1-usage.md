@@ -75,11 +75,14 @@ Before a build tool (`start-build`) runs over MCP, the server estimates it with 
 [policy]
 start_build = "allow"     # allow, ask, refuse or default
 exceed_limits = "ask"
+confirm_blocking = "ask"  # confirming a proposed blocking (BS-30)
 write_outside_roots = "refuse"  # only refuse or default (AG-14)
 overwrite = "refuse"            # only refuse or default: outputs are always new
 
 [limits]                  # any MCP limit, for example
 max_build_cells = 2000000
 ```
+
+A proposed blocking (`block.propose`, [mesh.md](mesh.md#proposed-blocks---mesher-block---plan-then---confirm)) is confirmed by the person, not by the assistant (BS-30): a call of `block.confirm`, or of `mesh.build` with `confirm`, asks through the same `elicitation/create` ("Confirm the proposed blocking …?", field `approve`) and runs only on accept with `approve` true. A decline gives TOOL010; a client that cannot be asked gets TOOL009 with the command the person runs (`kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm`). `confirm_blocking = "allow"` lets an unattended run confirm, `"refuse"` gives TOOL011. A `mesh.build` with `confirm` then goes through the build approval above as every build does.
 
 An approval holds for one call; approvals that persist ("always") and wall-time limits are not built yet.

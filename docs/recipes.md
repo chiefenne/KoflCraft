@@ -14,7 +14,7 @@ its gallery entry.
 
 | Page | What it covers | Recipes |
 |---|---|---|
-| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft | 37, 44b, 48, 71, 76 |
+| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them | 37, 44b, 48, 71, 76, 176 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, STEP |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
@@ -42,3 +42,4 @@ its gallery entry.
 | 140 | [Move a body in a mesh file of any geometry](recipes/motion.md#motion-mesh-file) | [Meshes that move](recipes/motion.md) |
 | 144 | [Let KoflCraft choose the meshes of a cycle](recipes/motion.md#motion-plan) | [Meshes that move](recipes/motion.md) |
 | 146 | [Give a rotor its own cell zone](recipes/polyhedral.md#zones) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](recipes/block.md#propose-blocks) | [Block-structured meshes](recipes/block.md) |

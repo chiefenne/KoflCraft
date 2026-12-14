@@ -287,6 +287,51 @@ Three findings on the way:
   before a bend the stations cut the duct at an angle, which makes their
   loops longer. The change of a section is measured across the path.
 
+### Step 1a, part 2: the command, the picture and the confirm
+
+`kofl mesh PART PLAN_DIR --mesher block --plan` (tool `block.propose`)
+writes the proposal as a plan folder: `blocks.json`, `blocks.svg`,
+`proposal.json`, a copy of the surface with `patches.json` (the topology's
+wall surface reads both from its own folder, so the folder moves as a
+whole) and `settings.json` with the layout of every region
+(`mesher.layouts`). Nothing is meshed.
+
+**The confirm** (maintainer card of 2026-12-14: a flag on `kofl mesh` and
+a tool). The proposed topology carries a state, `proposal: {confirmed,
+complete, picture, report}`. `kofl mesh PLAN_DIR/blocks.json OUT` refuses
+it while `confirmed` is false and names the picture and the command;
+`--confirm` on that command is the engineer's confirm and grids it, with
+the proposal file left as it was; `block.confirm` writes a confirmed copy
+instead. The state is a key of the topology file and not a second file,
+so that a proposal cannot lose it on the way through the edit tools: every
+`block.*` edit keeps it, and `block.check` and `block.list` show it. A
+proposal that blocks only part of the domain is not gridded by
+`--confirm` (AG-08: its grid would be a mesh with holes); `block.confirm`
+takes `incomplete` for the engineer who adds the missing blocks by hand
+or wants the blocked regions alone, and the mesh then says that it is a
+part. Over MCP the confirm is the person's: the server asks through the
+client before `block.confirm` or a build with `confirm` runs, and refuses
+when the client cannot ask (policy `confirm_blocking`, default `ask`).
+
+**The picture** is the plan picture of `auto` (four views, one flat colour
+per region) with the block edges drawn over it. An edge is tested against
+the depth of the surface in each view: solid where it is in view, dashed
+and faint where the surface hides it, so the O-grid inside a pipe reads as
+inside. A pipe region that ends at a junction is blocked only between its
+end stations; the stretch behind its last block is drawn in the colour of
+"not blocked", and its line gives the blocked share beside the region's
+(found on the T-junction, where the arms' regions are 93 % of the volume
+and their blocks 66 %).
+
+Times on the scripted ducts, 16 cells around: 3 to 4 s per proposal (the
+scaffold and the fields take most of it), under 1 s for the grid of the
+confirmed proposal.
+
+Not built in this part: the cross-field layout and its benchmark (next),
+closed loops without openings, half models with a symmetry plane (the
+half T-junction of the test fixtures gets no sweep stations: its wall
+loops are open at the plane), STEP input.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

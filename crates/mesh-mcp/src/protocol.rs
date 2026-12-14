@@ -75,6 +75,9 @@ fn envelope_schema(result: Value) -> Value {
     })
 }
 
+/// The tick box of a build approval.
+const START: (&str, &str) = ("Start this build", "Run it once with the limits lifted");
+
 impl Session {
     pub fn new(ctx: Context, journal: Option<Journal>, policy: Policy) -> Self {
         let ctx = Context {
@@ -92,9 +95,15 @@ impl Session {
     }
 
     /// Ask the person through the client (MCP elicitation) whether this
-    /// build may start. `Ok(true)` only for an explicit accept with
-    /// `approve: true`.
-    fn ask(&mut self, peer: &mut dyn Peer, message: String) -> Result<bool, Diagnostic> {
+    /// build may start, or whether a proposed blocking is confirmed
+    /// (`title` and `description` of the tick box say which). `Ok(true)`
+    /// only for an explicit accept with `approve: true`.
+    fn ask(
+        &mut self,
+        peer: &mut dyn Peer,
+        message: String,
+        (title, description): (&str, &str),
+    ) -> Result<bool, Diagnostic> {
         if !self.can_ask {
             return Err(Diagnostic::new("approval_required", message));
         }
@@ -109,8 +118,8 @@ impl Session {
                     "requestedSchema": {
                         "type": "object",
                         "properties": {
-                            "approve": {"type": "boolean", "title": "Start this build",
-                                         "description": "Run it once with the limits lifted"}
+                            "approve": {"type": "boolean", "title": title,
+                                         "description": description}
                         },
                         "required": ["approve"]
                     }
@@ -121,12 +130,70 @@ impl Session {
         Ok(result["action"] == "accept" && result["content"]["approve"] == true)
     }
 
+    /// The confirm of a proposed blocking (BS-30) is the person's: a call
+    /// that confirms one (`block.confirm`, or `mesh.build` with `confirm`)
+    /// runs only after the person said yes through the client, unless the
+    /// policy allows it. `Some` is the refusal.
+    fn confirm_blocking(
+        &mut self,
+        tool: &mesh_tools::Tool,
+        args: &Value,
+        peer: &mut dyn Peer,
+    ) -> Option<Envelope> {
+        let topology = match tool.id {
+            "block.confirm" => args["topology"].as_str(),
+            "mesh.build" if args["confirm"] == true => args["geometry"].as_str(),
+            _ => return None,
+        };
+        let refuse = |d: Diagnostic| Some(Envelope::error(tool.id, tool.version, d));
+        let what = format!(
+            "the proposed blocking {}; its picture (blocks.svg) and report (proposal.json) are in the same folder",
+            topology.unwrap_or("of this call")
+        );
+        match self.policy.confirm_blocking {
+            Rule::Refuse => refuse(Diagnostic::new(
+                "policy_refused",
+                format!(
+                    "confirm_blocking is refused: the engineer confirms {what} with kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm"
+                ),
+            )),
+            Rule::Ask | Rule::Default => match self.ask(
+                peer,
+                format!(
+                    "Confirm {what}? A proposed blocking is gridded only after you have looked at it."
+                ),
+                (
+                    "Confirm this blocking",
+                    "I have looked at the picture and the blocking is right",
+                ),
+            ) {
+                Ok(true) => None,
+                Ok(false) => refuse(Diagnostic::new(
+                    "approval_declined",
+                    format!("the person did not confirm {what}"),
+                )),
+                // no way to ask: the person confirms on the command line
+                Err(d) => refuse(Diagnostic::new(
+                    "approval_required",
+                    format!(
+                        "{} An assistant cannot confirm a blocking on its own: the person runs kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm, or the policy file sets confirm_blocking = \"allow\".",
+                        d.message
+                    ),
+                )),
+            },
+            Rule::Allow => None,
+        }
+    }
+
     /// A tools/call under the policy: estimate a build, then allow, ask or
     /// refuse; a build that hits an input limit counts as over the limits.
     fn call(&mut self, name: &str, args: Value, peer: &mut dyn Peer) -> Envelope {
         let Some(tool) = mesh_tools::find(name) else {
             return call_journaled(name, args, &self.ctx, self.journal.as_ref());
         };
+        if let Some(refused) = self.confirm_blocking(tool, &args, peer) {
+            return refused;
+        }
         if tool.action != Action::StartBuild {
             return call_journaled(name, args, &self.ctx, self.journal.as_ref());
         }
@@ -168,7 +235,7 @@ impl Session {
                         format!("start_build is refused: {what}"),
                     ));
                 }
-                Rule::Ask => match self.ask(peer, format!("Start this build? {what}")) {
+                Rule::Ask => match self.ask(peer, format!("Start this build? {what}"), START) {
                     Ok(true) => {}
                     Ok(false) => return refuse(Diagnostic::new("approval_declined", what)),
                     Err(d) => return refuse(d),
@@ -203,6 +270,7 @@ impl Session {
             Rule::Ask => match self.ask(
                 peer,
                 format!("This build is over the MCP limits. Start it anyway? {what}"),
+                START,
             ) {
                 Ok(true) => {}
                 Ok(false) => return refuse(Diagnostic::new("approval_declined", what)),

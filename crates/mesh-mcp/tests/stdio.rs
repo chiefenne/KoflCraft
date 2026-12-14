@@ -515,3 +515,144 @@ fn builds_over_the_limits_need_approval() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+/// Invariant (BS-30, maintainer card of 2026-12-14): an assistant proposes
+/// a blocking but does not confirm it. `block.propose` runs without a
+/// prompt; `block.confirm` and `mesh.build` with `confirm` ask the person
+/// through MCP elicitation and run only on an explicit yes; a client that
+/// cannot ask gets TOOL009 with the command the person runs, a decline
+/// TOOL010, a `refuse` rule TOOL011, and nothing is written in those
+/// cases; `confirm_blocking = "allow"` lets an unattended run confirm.
+/// Without `confirm` a proposal is refused by the build itself (BLOCK002).
+/// Dropping the gate for `block.confirm` (a write tool, not a build), or
+/// treating a missing answer as a yes, breaks it; the build approval test
+/// never reaches a confirm.
+#[test]
+fn a_proposed_blocking_is_confirmed_by_the_person() {
+    let work = WorkDirectory::new();
+    let policies = WorkDirectory::new();
+    let elbow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/elbow");
+    for file in ["elbow.stl", "patches.json"] {
+        fs::copy(elbow.join(file), work.path().join(file)).unwrap();
+    }
+    let policy = |name: &str, text: &str| {
+        let path = policies.path().join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let allow = policy("allow.toml", "[policy]\nconfirm_blocking = \"allow\"\n");
+    let refuse = policy("refuse.toml", "[policy]\nconfirm_blocking = \"refuse\"\n");
+    let serve = |policy: Option<&Path>, requests: &[Value]| {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "--read-root".as_ref(),
+            work.path().as_os_str(),
+            "--write-root".as_ref(),
+            work.path().as_os_str(),
+        ];
+        if let Some(p) = policy {
+            args.extend(["--policy".as_ref(), p.as_os_str()]);
+        }
+        run_with(&args, requests)
+    };
+    let envelope = |r: &Value| r["result"]["structuredContent"].clone();
+    let confirm = |id: u32, output: &str| {
+        call(
+            id,
+            "block.confirm",
+            json!({ "topology": "plan/blocks.json", "output": output }),
+        )
+    };
+    let build = |id: u32, output: &str, confirm: bool| {
+        let mut args = json!({ "geometry": "plan/blocks.json", "output": output });
+        if confirm {
+            args["confirm"] = json!(true);
+        }
+        call(id, "mesh.build", args)
+    };
+
+    // the assistant proposes without a prompt; it cannot confirm, with the
+    // tool or with the build, when the client cannot ask the person
+    let mut requests = init_with(false).to_vec();
+    requests.extend([
+        call(
+            1,
+            "block.propose",
+            json!({ "surface": "elbow.stl", "output": "plan" }),
+        ),
+        confirm(2, "plan/a.json"),
+        build(3, "mesh-a", true),
+        build(4, "mesh-b", false),
+    ]);
+    let r = serve(None, &requests);
+    assert_eq!(r.len(), 5, "no elicitation request expected: {r:?}");
+    assert_eq!(envelope(&r[1])["status"], "finished", "{}", r[1]);
+    assert_eq!(envelope(&r[1])["result"]["confirmed"], false);
+    assert!(work.path().join("plan/blocks.svg").is_file());
+    for (k, what) in [(2, "block.confirm"), (3, "mesh.build with confirm")] {
+        let d = &envelope(&r[k])["diagnostics"][0];
+        assert_eq!(d["code"], "TOOL009", "{what}: {}", r[k]);
+        assert!(
+            d["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot confirm a blocking on its own"),
+            "{what}: {d}"
+        );
+    }
+    // without the confirm the build itself refuses the proposal
+    assert_eq!(envelope(&r[4])["diagnostics"][0]["code"], "BLOCK002");
+    for gone in ["plan/a.json", "mesh-a", "mesh-b"] {
+        assert!(!work.path().join(gone).exists(), "{gone}");
+    }
+
+    // the person declines: nothing written
+    let mut requests = init_with(true).to_vec();
+    requests.extend([confirm(1, "plan/b.json"), approval(1, false)]);
+    let r = serve(None, &requests);
+    assert_eq!(r[1]["method"], "elicitation/create");
+    let asked = r[1]["params"]["message"].as_str().unwrap();
+    assert!(
+        asked.contains("Confirm the proposed blocking plan/blocks.json")
+            && asked.contains("blocks.svg"),
+        "{asked}"
+    );
+    assert_eq!(
+        r[1]["params"]["requestedSchema"]["properties"]["approve"]["title"],
+        "Confirm this blocking"
+    );
+    assert_eq!(envelope(&r[2])["diagnostics"][0]["code"], "TOOL010");
+    assert!(!work.path().join("plan/b.json").exists());
+
+    // the person says yes: the confirmed copy, and the build with confirm
+    let mut requests = init_with(true).to_vec();
+    requests.extend([
+        confirm(1, "plan/c.json"),
+        approval(1, true),
+        build(2, "mesh-c", true),
+        approval(2, true),
+    ]);
+    let r = serve(None, &requests);
+    assert_eq!(envelope(&r[2])["status"], "finished", "{}", r[2]);
+    assert_eq!(envelope(&r[2])["result"]["proposal"]["confirmed"], true);
+    assert!(work.path().join("plan/c.json").is_file());
+    assert_eq!(r[3]["method"], "elicitation/create");
+    assert_eq!(envelope(&r[4])["status"], "finished", "{}", r[4]);
+    assert_eq!(
+        envelope(&r[4])["result"]["mesher"]["confirmed"]["by"],
+        "confirm of this call"
+    );
+    assert!(work.path().join("mesh-c/foehncraft.vtkhdf").is_file());
+
+    // the policy file: refuse, and allow for unattended runs
+    let mut requests = init_with(true).to_vec();
+    requests.push(confirm(1, "plan/d.json"));
+    let r = serve(Some(&refuse), &requests);
+    assert_eq!(r.len(), 2, "a refuse rule does not ask: {r:?}");
+    assert_eq!(envelope(&r[1])["diagnostics"][0]["code"], "TOOL011");
+    assert!(!work.path().join("plan/d.json").exists());
+    let mut requests = init_with(false).to_vec();
+    requests.push(confirm(1, "plan/e.json"));
+    let r = serve(Some(&allow), &requests);
+    assert_eq!(envelope(&r[1])["status"], "finished", "{}", r[1]);
+    assert!(work.path().join("plan/e.json").is_file());
+}

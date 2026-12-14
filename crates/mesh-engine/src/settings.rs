@@ -189,6 +189,11 @@ pub struct MesherSettings {
     /// smoother).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<VolumeAlgorithm>,
+    /// `block` on a surface (the proposed blocking, `--plan`): the section
+    /// layout of a region of the proposal, by its number (one of the
+    /// region's `alternatives` in `proposal.json`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layouts: BTreeMap<usize, String>,
 }
 
 /// The swept sections of `mesher.default: auto`.
@@ -334,7 +339,12 @@ pub fn resolve(
     check_format(settings)?;
     if settings.mesher.default == Some(MesherKind::Block) || settings.mesher.block.is_some() {
         return Err(invalid(
-            "mesher.default block meshes a block topology: give the topology (block.template writes one) as the geometry",
+            "mesher.default block grids a block topology, not a surface. For a surface it first proposes the blocking: run kofl mesh PART PLAN_DIR --mesher block --plan, look at PLAN_DIR/blocks.svg, then confirm and grid it with kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm (block.template writes the topology of a standard case)",
+        ));
+    }
+    if !settings.mesher.layouts.is_empty() {
+        return Err(invalid(
+            "mesher.layouts chooses the section layouts of a proposed blocking (mesher.default block with --plan); the polyhedral and auto meshers have none",
         ));
     }
     resolve_surface(data, patch_map, settings)
@@ -669,6 +679,11 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
     if !s.mesher.regions.is_empty() {
         return not_here("mesher.regions");
     }
+    if !s.mesher.layouts.is_empty() {
+        return Err(invalid(
+            "mesher.layouts does not apply to a block topology: the layouts are chosen when the blocking is proposed (kofl mesh PART DIR --mesher block --plan --settings FILE); the topology already has its blocks",
+        ));
+    }
     if let Some(m) = s.mesher.default
         && m != MesherKind::Block
     {
@@ -708,6 +723,162 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
         defaulted,
         handoff,
         extra,
+        settings: written,
+    })
+}
+
+/// The settings of a proposed blocking (`mesher.default: block` on a
+/// surface, with `--plan`): the proposal's options, the layout chosen per
+/// region and the settings with every choice written out (the caller
+/// fills in `mesher.layouts` with the layouts the proposal kept).
+pub struct ProposalResolved {
+    pub options: crate::block_propose::ProposeOptions,
+    pub layouts: BTreeMap<usize, String>,
+    pub settings: MeshSettings,
+}
+
+/// The settings of a proposed blocking. The keys that shape it are
+/// `size.level` (cells around a section: 16, 24, 32),
+/// `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height`
+/// and `growth` (the wall spacing of the block edges; uniform edges
+/// without) and `mesher.layouts`. Every other key belongs to a mesh, which
+/// a proposal does not write, and is refused by name.
+pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, EngineError> {
+    check_format(settings)?;
+    let s = settings;
+    let not_here = |key: &str, instead: &str| {
+        Err(invalid(format!(
+            "{key} does not apply to a proposed blocking (mesher.default block on a surface): {instead}"
+        )))
+    };
+    let counts = "the proposal takes its cell size from size.level or mesher.sweep.cells_around; counts and spacings of single edges are set on it afterwards (kofl call block.set_count, block.set_distribution)";
+    if s.size.min.is_some() {
+        return not_here("size.min", counts);
+    }
+    if s.size.max.is_some() {
+        return not_here("size.max", counts);
+    }
+    if !s.size.sources.is_empty() || !s.size.frames.is_empty() {
+        return not_here("size.sources", counts);
+    }
+    let wall = "the wall spacing of the blocks is layers.first_height with layers.growth";
+    if s.layers.count.is_some() {
+        return not_here("layers.count", wall);
+    }
+    if !s.layers.none_on.is_empty() || !s.layers.yield_on.is_empty() {
+        return not_here("layers.none_on and layers.yield_on", wall);
+    }
+    if s.layers.openings != OpeningLayerSettings::default() {
+        return not_here("layers.openings", wall);
+    }
+    if !s.shells.is_empty() {
+        return not_here(
+            "shells",
+            "blocks around zero-thickness shells are not proposed yet",
+        );
+    }
+    if s.zones.is_some() {
+        return not_here("zones", "rotor and stator zones are not proposed yet");
+    }
+    if s.advanced != AdvancedSettings::default() {
+        return not_here("advanced", "it holds keys of the polyhedral mesher");
+    }
+    if s.mesher.core.is_some() {
+        return not_here("mesher.core", "it is the core of the polyhedral mesher");
+    }
+    if s.mesher.sweep.axial_size.is_some() {
+        return not_here(
+            "mesher.sweep.axial_size",
+            "the cells along a pipe take the size of the cells around it; change a count with kofl call block.set_count",
+        );
+    }
+    if !s.mesher.regions.is_empty() {
+        return not_here(
+            "mesher.regions",
+            "it chooses the mesher of the regions of auto; the layout of a region of the proposal is mesher.layouts",
+        );
+    }
+    let grid = "it belongs to the grid: pass it when gridding the confirmed proposal (kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm)";
+    if s.mesher.block.is_some() {
+        return not_here("mesher.block", grid);
+    }
+    if s.output != OutputSettings::default() {
+        return not_here("output", grid);
+    }
+    if let Some(m) = s.mesher.default
+        && m != MesherKind::Block
+    {
+        return Err(invalid(
+            "a proposed blocking is mesher.default block (or --mesher block)",
+        ));
+    }
+    let d = crate::block_propose::ProposeOptions::default();
+    let cells_around = s
+        .mesher
+        .sweep
+        .cells_around
+        .unwrap_or(s.size.level.unwrap_or_default().cells_around());
+    if cells_around < 8 || !cells_around.is_multiple_of(4) {
+        return Err(invalid(
+            "mesher.sweep.cells_around must be a multiple of 4 and at least 8",
+        ));
+    }
+    let core_fraction = s.mesher.sweep.core_fraction.unwrap_or(d.core_fraction);
+    if !(core_fraction > 0.2 && core_fraction < 0.8) {
+        return Err(invalid(
+            "mesher.sweep.core_fraction must be above 0.2 and below 0.8",
+        ));
+    }
+    positive("layers.first_height", s.layers.first_height)?;
+    if s.layers.growth.is_some() && s.layers.first_height.is_none() {
+        return Err(invalid(
+            "layers.growth is the growth from the wall cell layers.first_height, which is not set (without it the block edges are uniform)",
+        ));
+    }
+    let max_growth = s.layers.growth.unwrap_or(d.max_growth);
+    if !(max_growth > 1.0 && max_growth <= 2.0) {
+        return Err(invalid("layers.growth must be above 1 and at most 2"));
+    }
+    for (region, name) in &s.mesher.layouts {
+        if name.is_empty() {
+            return Err(invalid(format!(
+                "mesher.layouts: region {region} has an empty layout name"
+            )));
+        }
+    }
+    let written = MeshSettings {
+        format: Some(SETTINGS_FORMAT.into()),
+        format_version: Some(SETTINGS_VERSION),
+        size: SizeSettings {
+            level: s.size.level,
+            ..SizeSettings::default()
+        },
+        layers: LayerSettings {
+            first_height: s.layers.first_height,
+            growth: s.layers.first_height.map(|_| max_growth),
+            ..LayerSettings::default()
+        },
+        mesher: MesherSettings {
+            default: Some(MesherKind::Block),
+            sweep: SweepSettings {
+                cells_around: Some(cells_around),
+                core_fraction: Some(core_fraction),
+                axial_size: None,
+            },
+            layouts: s.mesher.layouts.clone(),
+            ..MesherSettings::default()
+        },
+        ..MeshSettings::default()
+    };
+    Ok(ProposalResolved {
+        options: crate::block_propose::ProposeOptions {
+            cells_around,
+            first_height: s.layers.first_height,
+            max_growth,
+            core_fraction,
+            ..d
+        },
+        layouts: s.mesher.layouts.clone(),
         settings: written,
     })
 }
@@ -843,6 +1014,7 @@ fn written_out(
                 .unwrap_or_default(),
             regions: s.mesher.regions.clone(),
             block: None,
+            layouts: BTreeMap::new(),
         },
         shells: p.shells.clone(),
         zones: p.zones.clone(),
@@ -873,4 +1045,90 @@ fn written_out(
 /// (`source_sha256`, see [`crate::surface`]).
 pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
     crate::surface::source_digest(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(v: serde_json::Value) -> MeshSettings {
+        serde_json::from_value(v).unwrap()
+    }
+
+    // Invariant (BS-30): the settings of a proposed blocking are the few
+    // keys that shape it (level or cells around, core fraction, wall
+    // spacing, the layout per region), written out so that a rerun with
+    // them proposes the same blocks; a key of a mesh is refused by name
+    // instead of being dropped silently, and the mesh settings refuse
+    // `mesher.layouts`. A resolver that ignored `mesher.layouts`, or took
+    // `size.max` without effect, breaks it; the CLI test passes one
+    // settings file only.
+    #[test]
+    fn proposal_settings_are_resolved_and_foreign_keys_refused() {
+        let r = resolve_proposal(&MeshSettings::default()).unwrap();
+        assert_eq!(r.options.cells_around, 16);
+        assert_eq!(r.options.first_height, None);
+        assert!(r.layouts.is_empty());
+        let w = serde_json::to_value(&r.settings).unwrap();
+        assert_eq!(w["mesher"]["default"], "block");
+        assert_eq!(w["mesher"]["sweep"]["cells_around"], 16);
+        assert_eq!(w["mesher"]["sweep"]["core_fraction"], 0.5);
+        assert!(w.get("layers").is_none(), "{w}");
+
+        let r = resolve_proposal(&settings(serde_json::json!({
+            "size": {"level": "fine"},
+            "layers": {"first_height": 0.01, "growth": 1.2},
+            "mesher": {"sweep": {"core_fraction": 0.6}, "layouts": {"0": "ogrid"}},
+        })))
+        .unwrap();
+        assert_eq!(r.options.cells_around, 32);
+        assert_eq!(r.options.first_height, Some(0.01));
+        assert_eq!(r.options.max_growth, 1.2);
+        assert_eq!(r.options.core_fraction, 0.6);
+        assert_eq!(r.layouts.get(&0).map(String::as_str), Some("ogrid"));
+        // what it wrote resolves to the same
+        let again = resolve_proposal(&r.settings).unwrap();
+        assert_eq!(again.options, r.options);
+        assert_eq!(again.layouts, r.layouts);
+        // cells around wins over the level
+        let r = resolve_proposal(&settings(serde_json::json!({
+            "size": {"level": "fine"}, "mesher": {"sweep": {"cells_around": 20}},
+        })))
+        .unwrap();
+        assert_eq!(r.options.cells_around, 20);
+
+        for (bad, names) in [
+            (serde_json::json!({"size": {"max": 0.1}}), "size.max"),
+            (serde_json::json!({"layers": {"count": 5}}), "layers.count"),
+            (
+                serde_json::json!({"layers": {"growth": 1.2}}),
+                "layers.growth",
+            ),
+            (serde_json::json!({"advanced": {"rate": 0.3}}), "advanced"),
+            (
+                serde_json::json!({"mesher": {"regions": {"0": "sweep"}}}),
+                "mesher.regions",
+            ),
+            (
+                serde_json::json!({"mesher": {"block": {"kind": "tfi"}}}),
+                "mesher.block",
+            ),
+            (serde_json::json!({"output": {"gmsh": true}}), "output"),
+            (
+                serde_json::json!({"mesher": {"sweep": {"cells_around": 18}}}),
+                "cells_around",
+            ),
+            (serde_json::json!({"mesher": {"default": "auto"}}), "block"),
+        ] {
+            let e = resolve_proposal(&settings(bad.clone())).err();
+            assert!(
+                e.as_ref().is_some_and(|e| e.message.contains(names)),
+                "{bad}: {e:?}"
+            );
+        }
+        // the layouts belong to a proposal only
+        let layouts = settings(serde_json::json!({"mesher": {"layouts": {"0": "ogrid"}}}));
+        let e = resolve_block(&layouts).err().unwrap();
+        assert!(e.message.contains("mesher.layouts"), "{e:?}");
+    }
 }
