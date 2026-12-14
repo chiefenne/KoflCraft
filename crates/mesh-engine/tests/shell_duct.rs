@@ -37,6 +37,9 @@ fn pipe_with_shells(core: &str) -> serde_json::Value {
             })
             .collect();
         eprintln!("DIAG trig {}", bits.join(","));
+        for line in String::from_utf8_lossy(&stl).lines() {
+            eprintln!("DIAGSTL {line}");
+        }
     }
     v["volume_scaffold"]["build"]["thickness"] = serde_json::Value::Null;
     v["volume_scaffold"]["core"] = json!(core);
