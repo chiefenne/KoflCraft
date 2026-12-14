@@ -424,9 +424,20 @@ collapses on the axis; every cell is a hexahedron. The cells along the
 turn are counted on the outer arc. Its line in the picture reads `sector
 blocked round its axis`; `proposal.json` has the axis and the angle under
 `sector`, and the region `section` (`corners`, `on_axis`). Both cut faces
-end on the symmetry patch. A section that rounds off at a fillet gets no
-layout yet and is listed as not blocked with the reason; a half model
-whose cut faces lie in one plane is no sector.
+end on the symmetry patch. A fillet counts as a corner of the section (a
+turn of more than 60° within 5 % of the perimeter, its anchor where half
+the turn is reached): the section is laid out as if the fillet were the
+sharp corner where the straight walls beside it meet, and the wall gets
+no clustering of cells along it. Such a section also gets the layout
+`cross_field_ring`, a ring of thin blocks along the wall whose inner side
+has the cell spacing of its wall side, so that the wall spacing holds on
+the fillet too. With `layers.first_height` set, a layout whose tallest
+wall cell is more than 2 times smaller than another's is recommended
+before it; that is the ring on a filleted bowl (tallest wall cell 0.020
+for 0.01 asked, against 0.22 for the plain layout). A section that rounds
+off completely (two fillets that meet) gets no layout and is listed as
+not blocked with the reason; a half model whose cut faces lie in one
+plane is no sector.
 
 **The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
 nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your

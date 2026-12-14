@@ -871,11 +871,34 @@ pub fn bowl_sector(wave: f64, round: f64) -> Duct {
             bowl_section(wave * (1.0 + (8.0 * a).cos()) / 2.0, round)
         })
         .collect();
+    sector_of(&sections, angle)
+}
+
+/// One 45° sector of a thin disc whose rim is a half round: the section
+/// runs from the axis at the top (0, 0) out to (3, 0), round a half circle
+/// of radius 0.1 about (3, -0.1) and back in to the axis at (0, -0.2). The
+/// half round is one rounded corner that turns by half a turn, which no
+/// sharp corner stands for.
+pub fn half_round_rim_sector() -> Duct {
+    let mut s: Vec<(f64, f64)> = (0..12).map(|i| (3.0 * i as f64 / 12.0, 0.0)).collect();
+    for i in 0..16 {
+        let a = std::f64::consts::PI * i as f64 / 16.0;
+        s.push((3.0 + 0.1 * a.sin(), -0.1 + 0.1 * a.cos()));
+    }
+    s.extend((0..=12).map(|i| (3.0 - 3.0 * i as f64 / 12.0, -0.2)));
+    sector_of(&vec![s; 13], std::f64::consts::FRAC_PI_4)
+}
+
+/// The wall of a sector of `angle` about the z axis through the sections
+/// of `sections` (radius, height; from the axis round to the axis, one per
+/// step), the two planes of the cut as symmetry faces (role 3).
+fn sector_of(sections: &[Vec<(f64, f64)>], angle: f64) -> Duct {
+    let steps = sections.len() - 1;
     let n = sections[0].len();
     let mut d = Duct::default();
     // the two points on the axis once, the others once per step
-    d.vertices.push(Vec3::new(0.0, 0.0, 0.0));
-    d.vertices.push(Vec3::new(0.0, 0.0, -1.0));
+    d.vertices.push(Vec3::new(0.0, 0.0, sections[0][0].1));
+    d.vertices.push(Vec3::new(0.0, 0.0, sections[0][n - 1].1));
     let at = |j: usize, i: usize| -> usize {
         if i == 0 {
             0

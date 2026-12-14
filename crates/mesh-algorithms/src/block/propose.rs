@@ -51,6 +51,11 @@ pub enum Inner {
     /// gets the vertex at the same place in it; one that changes gets it
     /// moved smoothly along.
     Mean(Vec<f64>),
+    /// Off the wall vertex `wall`, into the section along the bisector of
+    /// the wall's inward normals there, `depth` times the square root of
+    /// the section's area from the wall (more at a corner, so that it is
+    /// that far from both sides): a vertex of a ring along the wall.
+    Off { wall: usize, depth: f64 },
 }
 
 /// An edge of a section layout through the section that is a curved line
@@ -86,10 +91,17 @@ pub struct SectionLayout {
     /// The edges through the section that are curved lines; every other
     /// edge off the wall is the straight line between its vertices.
     pub curves: Vec<CurvedEdge>,
+    /// The vertices of a ring along the wall ([`CROSS_FIELD_RING`]), each
+    /// with the wall vertex it is the copy of: the inner side of a ring
+    /// block takes the cell spacing of its side on the wall, so that the
+    /// lines across the thin ring stand on the wall. Empty without a ring.
+    pub copies: Vec<(usize, usize)>,
 }
 
 /// The name of the layout from a cross field ([`cross_field`]).
 pub const CROSS_FIELD: &str = "cross_field";
+/// The name of the cross-field layout inside a ring along the wall.
+pub const CROSS_FIELD_RING: &str = "cross_field_ring";
 
 impl SectionLayout {
     /// The O-grid of the pipe template: a core block and four ring blocks,
@@ -114,6 +126,7 @@ impl SectionLayout {
             ],
             samples: Vec::new(),
             curves: Vec::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -126,6 +139,7 @@ impl SectionLayout {
             quads: vec![[0, 1, 2, 3]],
             samples: Vec::new(),
             curves: Vec::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -174,6 +188,14 @@ impl SectionLayout {
                     {
                         return Some(
                             "an inner vertex needs one weight per sample point, summing to one"
+                                .into(),
+                        );
+                    }
+                }
+                Inner::Off { wall, depth } => {
+                    if *wall >= self.wall.len() || !(*depth > 0.0 && depth.is_finite()) {
+                        return Some(
+                            "a vertex off the wall needs a wall vertex and a depth above zero"
                                 .into(),
                         );
                     }
@@ -448,6 +470,78 @@ pub fn mean_value(polygon: &[P2], x: P2) -> Option<Vec<f64>> {
 /// Refused when the sections change between sharp corners and none (a
 /// square that rounds off): the field of one end is not that of the other.
 pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, String> {
+    field_layout(st, o, false)
+}
+
+/// The cross-field layout inside a ring of blocks along the wall
+/// ([`CROSS_FIELD_RING`]): every wall edge of [`cross_field`] gets a block
+/// between the wall and a copy of the edge moved in by the ring's
+/// thickness, and the layout's blocks keep to the inside of the ring. A
+/// corner of the layout that sits on a rounded corner of the wall leaves
+/// the wall so, and the cells along the wall stand square on it. No ring
+/// runs along the side on the axis. Refused like [`cross_field`].
+pub fn cross_field_ring(st: &Stations, o: &field::Options) -> Result<SectionLayout, String> {
+    field_layout(st, o, true)
+}
+
+/// Whether the first section of these stations has a rounded corner among
+/// its anchors: one that is laid out sharp ([`cross_field`]).
+pub fn rounded(st: &Stations) -> bool {
+    let Some(ring) = st.rings.first() else {
+        return false;
+    };
+    if st.sharp_at.first() != Some(&true) || ring.corners.is_empty() {
+        return false;
+    }
+    rounded_anchors(st).contains(&true)
+}
+
+/// Which anchors of the stations are rounded corners of the first section
+/// (laid out sharp, [`cross_field`]); all false where that cannot be told.
+fn rounded_anchors(st: &Stations) -> Vec<bool> {
+    let count = st.anchors.first().map_or(0, Vec::len);
+    let none = vec![false; count];
+    let Some(ring) = st.rings.first() else {
+        return none;
+    };
+    if st.sharp_at.first() != Some(&true) || ring.corners.is_empty() {
+        return none;
+    }
+    match sharpen(&plane_loop(ring), &ring.corners) {
+        Ok((_, _, rounded)) if rounded.len() == count => rounded,
+        _ => none,
+    }
+}
+
+/// A station's loop in its plane: 2D points about its centroid.
+fn plane_loop(ring: &Ring) -> Vec<P2> {
+    let (n, c) = (ring.normal, ring.centroid);
+    let in_plane = |p: Vec3| {
+        let r = p - c;
+        r - n * r.dot(n)
+    };
+    let Some(e1) = ring
+        .points
+        .iter()
+        .map(|&p| in_plane(p))
+        .find(|r| r.length() > 0.0)
+        .map(unit)
+    else {
+        return Vec::new();
+    };
+    let e2 = n.cross(e1);
+    ring.points
+        .iter()
+        .map(|&p| {
+            let r = p - c;
+            [r.dot(e1), r.dot(e2)]
+        })
+        .collect()
+}
+
+/// The layout of the section's cross field, with a ring along the wall when
+/// `ring` is set.
+fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<SectionLayout, String> {
     let (Some(ring), Some(anchors)) = (st.rings.first(), st.anchors.first()) else {
         return Err("a sweep needs at least two stations with their corners".into());
     };
@@ -482,16 +576,34 @@ pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, S
         let r = p - c;
         [r.dot(e1), r.dot(e2)]
     };
-    let loop2: Vec<P2> = ring.points.iter().map(|&p| flat(p)).collect();
+    let real: Vec<P2> = ring.points.iter().map(|&p| flat(p)).collect();
     let corners: &[usize] = if sharp { &ring.corners } else { &[] };
-    let layout = field::layout(&loop2, corners, o)?;
-    let outline = Outline::new(&loop2, corners, o.wall_points)?;
+    // a rounded corner is laid out sharp: the field of the section with
+    // its roundings would put a singular point beside each of them
+    let (loop2, corners, _) = sharpen(&real, corners)?;
+    let layout = field::layout(&loop2, &corners, o)?;
+    let outline = Outline::new(&loop2, &corners, o.wall_points)?;
     let perimeter = outline.perimeter();
-    // the anchors as arc lengths of the outline, increasing from anchor 0
+    // the anchors as arc lengths of the outline, increasing from anchor 0:
+    // a sharp anchor where it is, a rounded one at its sharpened corner
     let s3 = arc(&ring.points);
+    let sharp_arcs: Vec<(P2, f64)> = (0..outline.points.len())
+        .filter(|&i| outline.sharp[i])
+        .map(|i| (outline.points[i], outline.arc[i]))
+        .collect();
     let mut at: Vec<f64> = anchors
         .iter()
-        .map(|&a| outline.nearest(flat(at_arc(&ring.points, &s3, a))).0)
+        .map(|&a| {
+            let x = flat(at_arc(&ring.points, &s3, a));
+            match sharp_arcs
+                .iter()
+                .map(|&(p, s)| ((p[0] - x[0]).hypot(p[1] - x[1]), s))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                Some((_, s)) if !corners.is_empty() => s,
+                _ => outline.nearest(x).0,
+            }
+        })
         .collect();
     for m in 1..count {
         while at[m] <= at[m - 1] {
@@ -528,20 +640,255 @@ pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, S
         let (a, b) = side(m);
         a + (u - m as f64) * (b - a)
     };
+    // where each node of the layout goes in every section: on the wall at
+    // a loop parameter, inside by mean value coordinates, or off a wall
+    // vertex by the ring's thickness
+    #[derive(Clone, Copy)]
+    enum Place {
+        Wall(f64),
+        Mean(P2),
+        Off(usize, P2),
+    }
+    let mut places: Vec<Place> = layout
+        .nodes
+        .iter()
+        .map(|node| match node.kind {
+            NodeKind::Wall { .. } => Place::Wall(parameter(outline.nearest(node.at).0)),
+            NodeKind::Singular(_) | NodeKind::Crossing => Place::Mean(node.at),
+        })
+        .collect();
+    let mut quads: Vec<[usize; 4]> = layout.quads.clone();
+    // the lines through the section, with their points
+    let mut lines: Vec<([usize; 2], Vec<P2>)> = layout
+        .lines
+        .iter()
+        .filter(|l| !l.on_wall)
+        .map(|l| (l.nodes, l.points.clone()))
+        .collect();
+    let mut depth = 0.0;
+    // the ring's copies of the wall nodes (none without a ring)
+    let mut copies: Vec<usize> = Vec::new();
+    if ring_on {
+        let param_of = |x: P2| parameter(outline.nearest(x).0);
+        // the wall edges a ring runs along: not on the side on the axis
+        let ring_edges: Vec<[usize; 2]> = layout
+            .lines
+            .iter()
+            .filter(|l| l.on_wall)
+            .filter(|l| {
+                let mid = l.points[l.points.len() / 2];
+                !on_axis(st, count, param_of(mid))
+            })
+            .map(|l| l.nodes)
+            .collect();
+        if ring_edges.is_empty() {
+            return Err("the section has no wall for a ring".into());
+        }
+        let mut on_ring = vec![false; places.len()];
+        for e in &ring_edges {
+            on_ring[e[0]] = true;
+            on_ring[e[1]] = true;
+        }
+        // the thickness: a share of the distance from a ring node to the
+        // nearest other node of the layout
+        let nearest = (0..places.len())
+            .filter(|&i| on_ring[i])
+            .map(|i| {
+                let a = layout.nodes[i].at;
+                layout
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != i)
+                    .map(|(_, n)| (n.at[0] - a[0]).hypot(n.at[1] - a[1]))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let t = RING_SHARE * nearest;
+        if !(t.is_finite() && t > 0.0) {
+            return Err("the layout has no room for a ring along the wall".into());
+        }
+        // the inward mitre at a point of the outline: the bisector of the
+        // wall's inward normals before and after it, lengthened so that it
+        // stands the thickness off both
+        let delta = 0.01 * perimeter;
+        let mitre = |x: P2| -> P2 {
+            let s = outline.nearest(x).0;
+            let (a, b) = (outline.at_arc(s - delta), outline.at_arc(s + delta));
+            let unit2 = |v: P2| {
+                let l = v[0].hypot(v[1]);
+                if l > 0.0 {
+                    [v[0] / l, v[1] / l]
+                } else {
+                    [0.0, 0.0]
+                }
+            };
+            let (d_in, d_out) = (
+                unit2([x[0] - a[0], x[1] - a[1]]),
+                unit2([b[0] - x[0], b[1] - x[1]]),
+            );
+            // the outline runs counter-clockwise: inside is to the left
+            let (n_in, n_out) = ([-d_in[1], d_in[0]], [-d_out[1], d_out[0]]);
+            let m = unit2([n_in[0] + n_out[0], n_in[1] + n_out[1]]);
+            let cos = (m[0] * n_in[0] + m[1] * n_in[1]).max(0.3);
+            [m[0] / cos, m[1] / cos]
+        };
+        // the copies
+        let copy = &mut copies;
+        copy.resize(places.len(), usize::MAX);
+        for i in 0..places.len() {
+            if !on_ring[i] {
+                continue;
+            }
+            let x = layout.nodes[i].at;
+            let u = match places[i] {
+                Place::Wall(u) => u,
+                _ => return Err("a node of the wall is not on the wall".into()),
+            };
+            let place = if on_axis(st, count, u) {
+                // an end of the side on the axis: the copy slides along the
+                // axis to where the ring's inner side meets it
+                let m = st.axis.unwrap_or(0);
+                let (from, to) = side(m);
+                let axis_dir = {
+                    let (a, b) = (outline.at_arc(from), outline.at_arc(to));
+                    let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
+                };
+                let start = (u - m as f64).abs() < 1e-9;
+                let sign = if start { 1.0 } else { -1.0 };
+                let along = [axis_dir[0] * sign, axis_dir[1] * sign];
+                // the wall leaves this end away from the axis
+                let s0 = outline.nearest(x).0;
+                let w = if start {
+                    outline.at_arc(s0 - delta)
+                } else {
+                    outline.at_arc(s0 + delta)
+                };
+                let d = {
+                    let v = [w[0] - x[0], w[1] - x[1]];
+                    let l = v[0].hypot(v[1]);
+                    [v[0] / l, v[1] / l]
+                };
+                let sin = (along[0] * d[1] - along[1] * d[0]).abs().max(0.3);
+                let y = [x[0] + along[0] * t / sin, x[1] + along[1] * t / sin];
+                Place::Wall(param_of(y))
+            } else {
+                let m = mitre(x);
+                Place::Off(i, [x[0] + m[0] * t, x[1] + m[1] * t])
+            };
+            copy[i] = places.len();
+            places.push(place);
+        }
+        // the ring's blocks, each the way round of the block it lines
+        let mut ring_quads = Vec::with_capacity(ring_edges.len());
+        for &[a, b] in &ring_edges {
+            let forward = quads
+                .iter()
+                .any(|q| (0..4).any(|i| q[i] == a && q[(i + 1) % 4] == b));
+            let (a, b) = if forward { (a, b) } else { (b, a) };
+            ring_quads.push([a, b, copy[b], copy[a]]);
+        }
+        // the layout's blocks keep to the inside of the ring
+        for q in quads.iter_mut() {
+            for v in q.iter_mut() {
+                if copy[*v] != usize::MAX {
+                    *v = copy[*v];
+                }
+            }
+        }
+        quads.extend(ring_quads);
+        // where a node of the layout is in the plane of the section
+        let position = |i: usize| -> P2 {
+            match places[i] {
+                Place::Mean(x) | Place::Off(_, x) => x,
+                Place::Wall(u) => outline.at_arc(arc_of(u)),
+            }
+        };
+        // lines that ended on the wall end at the copy: their points
+        // within the ring go
+        for (nodes, points) in lines.iter_mut() {
+            for (end, node) in nodes.iter_mut().enumerate() {
+                let v = *node;
+                if copy[v] == usize::MAX {
+                    continue;
+                }
+                let w = layout.nodes[v].at;
+                let reach = 1.5 * t;
+                let keep: Vec<P2> = points
+                    .iter()
+                    .copied()
+                    .filter(|p| (p[0] - w[0]).hypot(p[1] - w[1]) > reach)
+                    .collect();
+                let c = copy[v];
+                let cx = position(c);
+                let mut new = keep;
+                if end == 0 {
+                    new.insert(0, cx);
+                } else {
+                    new.push(cx);
+                }
+                *points = new;
+                *node = c;
+            }
+        }
+        // the inner side of the ring: the wall edge moved in
+        for &[a, b] in &ring_edges {
+            if let (Some(line), true) = (
+                layout
+                    .lines
+                    .iter()
+                    .find(|l| l.on_wall && (l.nodes == [a, b] || l.nodes == [b, a])),
+                copy[a] != usize::MAX && copy[b] != usize::MAX,
+            ) {
+                let nodes = [copy[line.nodes[0]], copy[line.nodes[1]]];
+                let ends = nodes.map(position);
+                // the wall points the copies stand off: at a convex corner
+                // the copy is off the wall a little way along it, and the
+                // wall's points before that would take the line back
+                // behind the copy
+                let nearest = |c: P2| {
+                    (0..line.points.len())
+                        .min_by(|&i, &j| {
+                            let d = |k: usize| {
+                                (line.points[k][0] - c[0]).hypot(line.points[k][1] - c[1])
+                            };
+                            d(i).total_cmp(&d(j))
+                        })
+                        .unwrap_or(0)
+                };
+                let (from, to) = (nearest(ends[0]), nearest(ends[1]));
+                let mut pts = vec![ends[0]];
+                pts.extend(
+                    line.points
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i > from && i < to)
+                        .map(|(_, &x)| {
+                            let m = mitre(x);
+                            [x[0] + m[0] * t, x[1] + m[1] * t]
+                        }),
+                );
+                pts.push(ends[1]);
+                lines.push((nodes, pts));
+            }
+        }
+        depth = t / signed_area_abs_sqrt(&outline.points);
+    }
     // wall vertices in the order of the loop, then the inner ones
     let mut wall: Vec<(f64, usize)> = Vec::new();
     let mut inside: Vec<usize> = Vec::new();
-    for (i, node) in layout.nodes.iter().enumerate() {
-        match node.kind {
-            NodeKind::Wall { .. } => wall.push((parameter(outline.nearest(node.at).0), i)),
-            NodeKind::Singular(_) | NodeKind::Crossing => inside.push(i),
+    for (i, place) in places.iter().enumerate() {
+        match place {
+            Place::Wall(u) => wall.push((*u, i)),
+            Place::Mean(_) | Place::Off(..) => inside.push(i),
         }
     }
     wall.sort_by(|a, b| a.0.total_cmp(&b.0));
     if wall.windows(2).any(|w| w[1].0 <= w[0].0) {
         return Err("two wall vertices of the cross-field layout fall together".into());
     }
-    let mut number = vec![0usize; layout.nodes.len()];
+    let mut number = vec![0usize; places.len()];
     for (new, &(_, old)) in wall.iter().enumerate() {
         number[old] = new;
     }
@@ -557,11 +904,24 @@ pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, S
     let polygon: Vec<P2> = samples.iter().map(|&u| outline.at_arc(arc_of(u))).collect();
     let mut inner = Vec::with_capacity(inside.len());
     for &i in &inside {
-        let x = layout.nodes[i].at;
-        let weights = mean_value(&polygon, x)
-            .filter(|_| outline.inside(x))
-            .ok_or("an inner vertex of the cross-field layout is not inside the section")?;
-        inner.push(Inner::Mean(weights));
+        match places[i] {
+            Place::Mean(x) => {
+                let weights = mean_value(&polygon, x)
+                    .filter(|_| outline.inside(x))
+                    .ok_or("an inner vertex of the cross-field layout is not inside the section")?;
+                inner.push(Inner::Mean(weights));
+            }
+            Place::Off(parent, x) => {
+                if !outline.inside(x) {
+                    return Err("the ring along the wall leaves the section".into());
+                }
+                inner.push(Inner::Off {
+                    wall: number[parent],
+                    depth,
+                });
+            }
+            Place::Wall(_) => return Err("a wall vertex was taken for an inner one".into()),
+        }
     }
     // The lines of the field through the section that bend (beside a
     // curved wall they run along it): points on them, kept like the inner
@@ -569,15 +929,15 @@ pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, S
     // leave the block thicker in its middle than at its ends, and the cells
     // on the wall there thicker than the wall spacing asked for.
     let mut curves: Vec<CurvedEdge> = Vec::new();
-    for line in layout.lines.iter().filter(|l| !l.on_wall) {
-        let vertices = line.nodes.map(|v| number[v]);
-        if curves
-            .iter()
-            .any(|c| c.vertices == vertices || c.vertices == [vertices[1], vertices[0]])
+    for (nodes, p) in &lines {
+        let vertices = nodes.map(|v| number[v]);
+        if vertices[0] == vertices[1]
+            || curves
+                .iter()
+                .any(|c| c.vertices == vertices || c.vertices == [vertices[1], vertices[0]])
         {
             continue;
         }
-        let p = &line.points;
         let mut s = vec![0.0; p.len()];
         for i in 1..p.len() {
             s[i] = s[i - 1] + (p[i][0] - p[i - 1][0]).hypot(p[i][1] - p[i - 1][1]);
@@ -613,14 +973,280 @@ pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, S
         curves.push(CurvedEdge { vertices, through });
     }
     Ok(SectionLayout {
-        name: CROSS_FIELD,
+        name: if ring_on {
+            CROSS_FIELD_RING
+        } else {
+            CROSS_FIELD
+        },
         wall: wall.iter().map(|w| w.0).collect(),
         inner,
-        quads: layout.quads.iter().map(|q| q.map(|v| number[v])).collect(),
+        quads: quads.iter().map(|q| q.map(|v| number[v])).collect(),
         samples,
         curves,
+        copies: copies
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c != usize::MAX)
+            .map(|(v, &c)| (number[c], number[v]))
+            .collect(),
     })
 }
+
+/// The square root of a loop's area: the size the ring's thickness is a
+/// share of.
+fn signed_area_abs_sqrt(points: &[P2]) -> f64 {
+    let n = points.len();
+    let area: f64 = 0.5
+        * (0..n)
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                a[0] * b[1] - a[1] * b[0]
+            })
+            .sum::<f64>();
+    area.abs().sqrt().max(f64::MIN_POSITIVE)
+}
+
+/// The ring along the wall is this share of the distance from a wall
+/// vertex of the layout to its nearest other vertex.
+const RING_SHARE: f64 = 0.3;
+
+/// The section with its rounded corners made sharp: a corner whose turn is
+/// spread over a stretch of the loop (a fillet) is replaced by the point
+/// where the straight runs on either side of that stretch meet. Sharp
+/// corners stay. Returns the new loop, the indices of all its corners, and
+/// for each corner (in the order of their indices in `points`) whether it
+/// was rounded.
+type Sharpened = (Vec<P2>, Vec<usize>, Vec<bool>);
+fn sharpen(points: &[P2], corners: &[usize]) -> Result<Sharpened, String> {
+    let n0 = points.len();
+    let mut sorted = corners.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.is_empty() || n0 < 4 || sorted.iter().any(|&c| c >= n0) {
+        return Ok((points.to_vec(), corners.to_vec(), vec![false; sorted.len()]));
+    }
+    // The loop without its tiny pieces (a slice through two facets of a
+    // curved wall leaves a piece of a ten-thousandth beside each facet
+    // edge, in any direction): the corners stay.
+    let perimeter0: f64 = (0..n0)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n0]);
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        })
+        .sum();
+    let tiny = TINY_PIECE * perimeter0;
+    let mut keep: Vec<usize> = Vec::with_capacity(n0);
+    for i in 0..n0 {
+        let corner = sorted.binary_search(&i).is_ok();
+        let far =
+            |j: usize| (points[i][0] - points[j][0]).hypot(points[i][1] - points[j][1]) >= tiny;
+        let after_last = keep.last().is_none_or(|&j| far(j));
+        let before_first = i + 1 < n0 || far(keep[0]);
+        if corner || (after_last && before_first) {
+            keep.push(i);
+        }
+    }
+    let q: Vec<P2> = keep.iter().map(|&i| points[i]).collect();
+    let on_q: Vec<usize> = sorted
+        .iter()
+        .filter_map(|c| keep.binary_search(c).ok())
+        .collect();
+    let stretches = stretches_of(&q, &on_q)?;
+    // back to the points of the loop: a stretch from before the first point
+    // starts at a negative index, one past the last ends past n0
+    let nq = q.len() as isize;
+    let orig = |j: isize| keep[j.rem_euclid(nq) as usize] as isize + n0 as isize * j.div_euclid(nq);
+    let stretches: Vec<(isize, isize, P2)> = stretches
+        .into_iter()
+        .map(|(a, b, x)| (orig(a), orig(b), x))
+        .collect();
+    let (m, n) = (stretches.len(), n0);
+    // the new loop: every vertex outside the stretches, each stretch as its
+    // corner point
+    let mut skip = vec![None; n];
+    for (k, &(a, b, x)) in stretches.iter().enumerate() {
+        for i in a..=b {
+            let i = i.rem_euclid(n as isize) as usize;
+            if skip[i].is_some() {
+                return Err("two rounded corners of the section overlap".into());
+            }
+            skip[i] = Some((k, i == a.rem_euclid(n as isize) as usize, x));
+        }
+    }
+    let mut loop2 = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(m);
+    for (i, &p) in points.iter().enumerate() {
+        match skip[i] {
+            None => loop2.push(p),
+            Some((_, true, x)) => {
+                out.push(loop2.len());
+                loop2.push(x);
+            }
+            Some((_, false, _)) => {}
+        }
+    }
+    if out.len() != m || loop2.len() < 3 {
+        return Err("the rounded corners of the section leave no loop".into());
+    }
+    let rounded = stretches.iter().map(|&(a, b, _)| a != b).collect();
+    Ok((loop2, out, rounded))
+}
+
+/// The stretch of every corner of the loop (sorted, deduplicated): its
+/// first and last index (from the corner back and on, negative or past the
+/// end where it wraps) and its sharp point; a sharp corner's stretch is the
+/// corner alone. See [`sharpen`].
+fn stretches_of(points: &[P2], corners: &[usize]) -> Result<Vec<(isize, isize, P2)>, String> {
+    let n = points.len();
+    let at = |i: isize| points[i.rem_euclid(n as isize) as usize];
+    let length = |i: isize| {
+        let (a, b) = (at(i), at(i + 1));
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    };
+    let perimeter: f64 = (0..n as isize).map(length).sum();
+    let direction = |i: isize| {
+        let (a, b) = (at(i), at(i + 1));
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if l > 0.0 {
+            [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+    let angle = |u: P2, v: P2| {
+        (u[0] * v[1] - u[1] * v[0])
+            .atan2(u[0] * v[0] + u[1] * v[1])
+            .abs()
+            .to_degrees()
+    };
+    // the turn at a point over a short stretch either side
+    let short = SHARP_REACH * perimeter;
+    let turn_at = |c: usize| {
+        let c = c as isize;
+        let (mut i, mut back) = (c - 1, 0.0);
+        while back + length(i) < short && i > c - n as isize / 4 {
+            back += length(i);
+            i -= 1;
+        }
+        let (mut j, mut ahead) = (c, 0.0);
+        while ahead + length(j) < short && j < c + n as isize / 4 {
+            ahead += length(j);
+            j += 1;
+        }
+        angle(direction(i), direction(j))
+    };
+    let mut sorted = corners.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let m = sorted.len();
+    // (first vertex of the stretch, last vertex, the corner point)
+    let mut stretches: Vec<(isize, isize, P2)> = Vec::new();
+    for k in 0..m {
+        let c = sorted[k] as isize;
+        // the window: a twentieth of the loop either side, at most half
+        // way to the next corners
+        let prev = sorted[(k + m - 1) % m] as isize;
+        let next = sorted[(k + 1) % m] as isize;
+        let gap = |from: isize, to: isize| -> f64 {
+            let mut d = 0.0;
+            let mut i = from;
+            while i.rem_euclid(n as isize) != to.rem_euclid(n as isize) {
+                d += length(i);
+                i += 1;
+            }
+            d
+        };
+        let reach_back = if m > 1 {
+            (0.5 * gap(prev, c)).min(WINDOW * perimeter)
+        } else {
+            WINDOW * perimeter
+        };
+        let reach_ahead = if m > 1 {
+            (0.5 * gap(c, next)).min(WINDOW * perimeter)
+        } else {
+            WINDOW * perimeter
+        };
+        let (mut lo, mut back) = (c, 0.0);
+        while back + length(lo - 1) <= reach_back {
+            back += length(lo - 1);
+            lo -= 1;
+        }
+        let (mut hi, mut ahead) = (c, 0.0);
+        while ahead + length(hi) <= reach_ahead {
+            ahead += length(hi);
+            hi += 1;
+        }
+        let (d_in, d_out) = (direction(lo), direction(hi - 1));
+        // a corner that turns over the window as much as at its point is
+        // sharp
+        if lo >= c || hi <= c || angle(d_in, d_out) - turn_at(sorted[k]) <= ROUNDED_DEG {
+            stretches.push((c, c, at(c)));
+            continue;
+        }
+        // the stretch that turns: back and on from the corner to where the
+        // loop runs straight (two pieces in a row in one direction), at
+        // most half way to the next corners; a loop still turning there is
+        // cut there, its runs the last pieces looked at
+        let half_back = if m > 1 {
+            0.5 * gap(prev, c)
+        } else {
+            0.5 * perimeter
+        };
+        let half_ahead = if m > 1 {
+            0.5 * gap(c, next)
+        } else {
+            0.5 * perimeter
+        };
+        let (mut a, mut back) = (c, 0.0);
+        while back + length(a - 1) + length(a - 2) <= half_back
+            && angle(direction(a - 1), direction(a - 2)) > STRAIGHT_DEG
+        {
+            back += length(a - 1);
+            a -= 1;
+        }
+        let (mut b, mut ahead) = (c, 0.0);
+        while ahead + length(b) + length(b + 1) <= half_ahead
+            && angle(direction(b), direction(b + 1)) > STRAIGHT_DEG
+        {
+            ahead += length(b);
+            b += 1;
+        }
+        let (d_in, d_out) = (direction(a - 1), direction(b));
+        let (p, q) = (at(a), at(b));
+        let det = d_in[0] * d_out[1] - d_in[1] * d_out[0];
+        if det.abs() < (20f64).to_radians().sin() {
+            return Err(
+                "a rounded corner of the section turns too little or too far to be laid out sharp"
+                    .into(),
+            );
+        }
+        let t = ((q[0] - p[0]) * d_out[1] - (q[1] - p[1]) * d_out[0]) / det;
+        let x = [p[0] + d_in[0] * t, p[1] + d_in[1] * t];
+        let span = gap(lo, hi);
+        if !(t.is_finite() && (x[0] - at(c)[0]).hypot(x[1] - at(c)[1]) <= span) {
+            return Err(
+                "a rounded corner of the section does not sharpen to a point near it".into(),
+            );
+        }
+        stretches.push((a, b, x));
+    }
+    Ok(stretches)
+}
+
+/// A corner whose turn over [`WINDOW`] of the loop either side exceeds its
+/// turn within [`SHARP_REACH`] (of the loop, either side) by more than
+/// this (degrees) is rounded.
+const ROUNDED_DEG: f64 = 20.0;
+const SHARP_REACH: f64 = 0.002;
+/// A rounded corner is told from a sharp one within this share of the
+/// loop either side.
+const WINDOW: f64 = 0.05;
+/// The loop runs straight where two pieces in a row turn less than this
+/// (degrees) from each other.
+const STRAIGHT_DEG: f64 = 3.0;
+/// Pieces of the loop shorter than this share of it are left out when its
+/// corners are sharpened.
+const TINY_PIECE: f64 = 1e-3;
 
 /// A line of a cross-field layout counts as curved when it leaves the chord
 /// of its ends by more than this share of the chord.
@@ -739,7 +1365,45 @@ fn vertex(layout: &SectionLayout, st: &Stations, param: &[Param], k: usize, v: u
             c + (on_wall(layout.wall[*wall]) - c) * *fraction
         }
         Inner::Mean(weights) => mean(layout, &param[k], weights),
+        Inner::Off { wall, depth } => {
+            let u = layout.wall[*wall];
+            on_wall(u)
+                + inward(st, &param[k], k, u, anchors) * (*depth * st.rings[k].area.abs().sqrt())
+        }
     }
+}
+
+/// The inward mitre at loop parameter `u` of station `k`: the bisector of
+/// the wall's inward normals just before and after `u`, as long as it must
+/// be to stand one unit off both.
+fn inward(st: &Stations, param: &Param, k: usize, u: f64, anchors: usize) -> Vec3 {
+    let ring = &st.rings[k];
+    let n = anchors as f64;
+    let delta = 0.02;
+    let (a, x, b) = (
+        param.point((u - delta).rem_euclid(n)),
+        param.point(u),
+        param.point((u + delta).rem_euclid(n)),
+    );
+    // which way round the loop runs about the station's normal
+    let c = ring.centroid;
+    let m = ring.points.len();
+    let turn: f64 = (0..m)
+        .map(|i| {
+            (ring.points[i] - c)
+                .cross(ring.points[(i + 1) % m] - c)
+                .dot(ring.normal)
+        })
+        .sum();
+    let sign = if turn >= 0.0 { 1.0 } else { -1.0 };
+    let (d_in, d_out) = (unit(x - a), unit(b - x));
+    let (n_in, n_out) = (
+        ring.normal.cross(d_in) * sign,
+        ring.normal.cross(d_out) * sign,
+    );
+    let mid = unit(n_in + n_out);
+    let cos = mid.dot(n_in).max(0.3);
+    mid * (1.0 / cos)
 }
 
 /// The weighted mean of a station's loop points at the layout's samples.
@@ -1218,9 +1882,20 @@ pub fn carry(
         }
     }
     // a wall vertex where two walls meet at a sharp corner in every section
+    // (a rounded corner, laid out sharp, has no wall across it)
     let whole = |u: f64| (u - u.round()).abs() < 1e-12;
     let all_sharp = st.sharp_at.iter().all(|&s| s);
-    let sharp_vertex = |v: usize| v < w && all_sharp && whole(layout.wall[v]);
+    let rounded = rounded_anchors(st);
+    let sharp_vertex = |v: usize| {
+        v < w
+            && all_sharp
+            && whole(layout.wall[v])
+            && !(layout.copies.is_empty()
+                && rounded
+                    .get((layout.wall[v].round() as usize) % anchors)
+                    .copied()
+                    .unwrap_or(false))
+    };
     // a vertex on the wall: every vertex of the loop but those inside the
     // side on the axis (its two ends are where a wall meets the axis)
     let wall_vertex = |v: usize| v < w && !(axis_vertex(v) && !whole(layout.wall[v]));
@@ -1248,7 +1923,7 @@ pub fn carry(
     // that runs into the section, and an end in a sharp corner of an edge
     // that runs along the wall (the corner's other wall is across it; the
     // axis is no wall).
-    let wall_ends = |a: usize, b: usize| -> [bool; 2] {
+    let wall_ends_of = |a: usize, b: usize| -> [bool; 2] {
         if let Some((x, y)) = on_wall(a, b) {
             let side = (layout.wall[x].floor() as usize).min(anchors - 1);
             let ends = [
@@ -1260,6 +1935,14 @@ pub fn carry(
             [true, true]
         } else {
             [wall_vertex(a), wall_vertex(b)]
+        }
+    };
+    // the inner side of a ring block: the ends of its side on the wall
+    let copy_of = |v: usize| layout.copies.iter().find(|c| c.0 == v).map(|c| c.1);
+    let wall_ends = |a: usize, b: usize| -> [bool; 2] {
+        match (copy_of(a), copy_of(b)) {
+            (Some(x), Some(y)) if on_wall(x, y).is_some() => wall_ends_of(x, y),
+            _ => wall_ends_of(a, b),
         }
     };
     // the fewest cells of an edge of this length with the wall spacing at
@@ -2598,6 +3281,179 @@ mod tests {
                 thinnest > 0.9 * first && tallest < bound * first,
                 "{name}: the wall cells are {thinnest} to {tallest} tall, the wall spacing is {first}"
             );
+        }
+    }
+
+    /// A square of side 1 about the origin whose corner (0.5, 0.5) is
+    /// rounded with radius 0.2 in eight facets; its corners are points 0,
+    /// 10, 22 (the middle of the fillet) and 34.
+    fn rounded_square() -> Vec<(f64, f64)> {
+        let line = |p: &mut Vec<(f64, f64)>, a: (f64, f64), b: (f64, f64), n: usize| {
+            p.extend((0..n).map(|i| {
+                let t = i as f64 / n as f64;
+                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+            }));
+        };
+        let mut p = Vec::new();
+        line(&mut p, (-0.5, -0.5), (0.5, -0.5), 10);
+        line(&mut p, (0.5, -0.5), (0.5, 0.3), 8);
+        p.extend((0..8).map(|i| {
+            let a = std::f64::consts::FRAC_PI_2 * i as f64 / 8.0;
+            (0.3 + 0.2 * a.cos(), 0.3 + 0.2 * a.sin())
+        }));
+        line(&mut p, (0.3, 0.5), (-0.5, 0.5), 8);
+        line(&mut p, (-0.5, 0.5), (-0.5, -0.5), 10);
+        p
+    }
+
+    // Invariant: a rounded corner (the wall turns over a stretch, here a
+    // fillet) is laid out sharp at the point where the straight runs on
+    // either side of the stretch meet, and said to be rounded; every point
+    // off the stretch stays where it is, and a section with sharp corners
+    // alone stays as it is. The cross field of the section with its
+    // rounding puts a singular point beside the fillet and no layout comes
+    // out; a sharpening that moved the straight runs, or took a sharp
+    // corner for a rounded one, would move the blocks off the wall. The
+    // sector and engine tests see the rounding only through the blocks.
+    #[test]
+    fn a_rounded_corner_is_laid_out_sharp_where_its_straight_runs_meet() {
+        let p: Vec<P2> = rounded_square().iter().map(|&(x, y)| [x, y]).collect();
+        let (sharp, corners, rounded) = sharpen(&p, &[0, 10, 22, 34]).unwrap();
+        assert_eq!(rounded, [false, false, true, false]);
+        assert_eq!(corners.len(), 4);
+        let at = corners.iter().map(|&c| sharp[c]).collect::<Vec<_>>();
+        for (x, want) in at
+            .iter()
+            .zip([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]])
+        {
+            assert!((x[0] - want[0]).hypot(x[1] - want[1]) < 1e-9, "{at:?}");
+        }
+        // the fillet's points between its two runs go, the others stay
+        assert!(
+            sharp.len() < p.len() && sharp.len() >= p.len() - 8,
+            "{}",
+            sharp.len()
+        );
+        for x in &sharp {
+            let on_run = p.iter().any(|q| q == x);
+            assert!(on_run || (x[0] - 0.5).hypot(x[1] - 0.5) < 1e-9, "{x:?}");
+        }
+        // sharp corners alone: nothing changes
+        let square: Vec<P2> = (0..40)
+            .map(|i| {
+                let (side, t) = (i / 10, (i % 10) as f64 / 10.0);
+                match side {
+                    0 => [-0.5 + t, -0.5],
+                    1 => [0.5, -0.5 + t],
+                    2 => [0.5 - t, 0.5],
+                    _ => [-0.5, 0.5 - t],
+                }
+            })
+            .collect();
+        let (same, corners, rounded) = sharpen(&square, &[0, 10, 20, 30]).unwrap();
+        assert_eq!((same, corners), (square, vec![0, 10, 20, 30]));
+        assert_eq!(rounded, [false; 4]);
+    }
+
+    // Invariant: with a wall spacing asked, a block edge along the wall
+    // gets it at a sharp corner (the other wall is across the edge there)
+    // and not at a rounded corner laid out sharp, where the wall goes on
+    // smoothly: there the layout's block corner sits on the rounding and
+    // the cells along the wall would only shrink towards it (the rounded
+    // bowl's trial grid reached a scaled Jacobian of 0.03 so, 0.31 without).
+    // Inside a ring along the wall the inner side of every ring block takes
+    // the law of its wall side, so the lines across the ring stand on the
+    // wall. The sector test sees the ring round an axis, not the law at a
+    // rounded corner of a sweep.
+    #[test]
+    fn a_rounded_corner_gets_no_wall_spacing_along_the_wall() {
+        let (rings, at, sharp, pinned) = cornered_stations(
+            11,
+            |_| rounded_square(),
+            straight_frame(0.1),
+            &[0, 10, 22, 34],
+        );
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+            closed: false,
+            axis: None,
+        };
+        assert!(rounded(&st));
+        assert_eq!(rounded_anchors(&st), [false, false, true, false]);
+        let o = CarryOptions {
+            first_height: Some(0.01),
+            ..CarryOptions::default()
+        };
+        let law = |b: &SweptBlocks, x: usize, y: usize| {
+            b.topology
+                .edges
+                .iter()
+                .find(|e| e.vertices == [x, y])
+                .map(|e| e.distribution)
+                .unwrap_or(Distribution::Uniform)
+        };
+        let layout = cross_field(&st, &field::Options::default()).unwrap();
+        assert_eq!(layout.wall, [0.0, 1.0, 2.0, 3.0]);
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        let start = Distribution::Geometric {
+            spacing: 0.01,
+            at: EdgeEnd::Start,
+        };
+        let end = Distribution::Geometric {
+            spacing: 0.01,
+            at: EdgeEnd::End,
+        };
+        assert_eq!(law(&b, 1, 2), start);
+        assert_eq!(law(&b, 2, 3), end);
+        assert!(matches!(law(&b, 0, 1), Distribution::Tanh { .. }));
+        // the ring: its inner side as its wall side
+        let ring = cross_field_ring(&st, &field::Options::default()).unwrap();
+        assert_eq!(ring.quads.len(), 1 + 4);
+        assert_eq!(ring.copies.len(), 4);
+        let b = carry(&st, &ring, &o).unwrap();
+        check(&b.topology).unwrap();
+        for m in 0..4 {
+            let copy = |v: usize| ring.copies.iter().find(|c| c.1 == v).map(|c| c.0).unwrap();
+            let (x, y) = (m, (m + 1) % 4);
+            let (cx, cy) = (copy(x), copy(y));
+            let inner = b
+                .topology
+                .edges
+                .iter()
+                .find(|e| e.vertices == [cx, cy] || e.vertices == [cy, cx])
+                .map(|e| (e.vertices[0] == cx, e.distribution))
+                .unwrap();
+            let wall = law(&b, x, y);
+            assert_ne!(wall, Distribution::Uniform);
+            assert_eq!(
+                if inner.0 { inner.1 } else { flip(inner.1) },
+                wall,
+                "side {m}"
+            );
+        }
+        let g = grid::build(&b.topology).unwrap();
+        assert!(min_jacobian(&g) > 0.0);
+    }
+
+    fn flip(d: Distribution) -> Distribution {
+        match d {
+            Distribution::Geometric { spacing, at } => Distribution::Geometric {
+                spacing,
+                at: match at {
+                    EdgeEnd::Start => EdgeEnd::End,
+                    EdgeEnd::End => EdgeEnd::Start,
+                },
+            },
+            Distribution::Tanh { first, last } => Distribution::Tanh {
+                first: last,
+                last: first,
+            },
+            d => d,
         }
     }
 }

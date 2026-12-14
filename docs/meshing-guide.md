@@ -209,7 +209,9 @@ sections, `h_block` for sections with four sharp corners) and
 sections without a template (half round, quarter round, L-shape, slot).
 Every layout of a region is measured on a trial grid (smallest scaled
 Jacobian 0.4 good, 0.2 to 0.4 kept and flagged, below 0.2 not kept) and
-the best one is recommended, a template on a near tie. The picture shows
+the best one is recommended, a template on a near tie; with a wall
+spacing asked, a layout whose tallest wall cell is more than 2 times
+smaller wins whatever its quality. The picture shows
 the block edges on the part and says per region what it got, what the
 other layouts reached, and why. A wall spacing (`layers.first_height`) is
 set on the block edges that leave a wall and holds on every grid line
@@ -237,13 +239,18 @@ planes through its axis) needs no inlet and no outlet either: give its
 two cut faces the role `symmetry` and it is blocked round its axis, the
 layout of its meridional section carried from one cut face to the other
 and the blocks at the axis split so that none collapses
-([recipe 187](recipes/block.md#propose-sector)). Its section needs sharp
-corners for now; a section that rounds off at a fillet is listed as not
+([recipe 187](recipes/block.md#propose-sector)). A fillet in the section
+counts as a corner: the section is laid out as if it were sharp there.
+Such a section also gets the layout `cross_field_ring`, a ring of thin
+blocks along the wall, which keeps the wall spacing on the fillet; with
+`layers.first_height` set it is the one recommended
+([recipe 190](recipes/block.md#propose-rounded-sector)). A section that
+rounds off completely (a disc with a half-round rim) is listed as not
 blocked.
 
 Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, half models with one symmetry
-plane, a sector whose section rounds off, STEP input. A proposal that blocks
+plane, a sector whose section rounds off completely, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
 for such a part. A pipe whose section changes its sharp corners along
 the way other than a square that rounds off is not blocked either.
@@ -258,9 +265,12 @@ benchmark](../research/automatic-rough-blocking.md#step-1a-part-4-a-closed-tube-
 
 How a sector is sliced into stations round its axis and how the blocks at
 the axis are split: [method and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-1-a-sector-of-a-part-of-revolution-blocked-round-its-axis).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-1-a-sector-of-a-part-of-revolution-blocked-round-its-axis);
+how fillets are laid out and the wall ring compares with the plain
+layout: [method and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-2-rounded-sections-of-a-sector).
 
-Next steps: sections that round off (a wall ring), a revolved region
+Next steps: the wall ring in sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
