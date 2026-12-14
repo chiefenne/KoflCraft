@@ -1,0 +1,1 @@
+- **STL reader: a solid may end with `end solid`.** Some exporters end an ASCII solid with `end solid` in two words instead of `endsolid`; the reader refused such a file at its last line. It now reads it like `endsolid`, with the solid's name or without; a different name is still refused (BS-35, tolerant reader).
