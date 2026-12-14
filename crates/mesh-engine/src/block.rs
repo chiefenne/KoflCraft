@@ -28,9 +28,10 @@ use crate::{EngineError, ErrorCode, MeshDirectory};
 
 pub use mesh_blocking::{
     BlockError, BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, ElementInput,
-    InterfaceFile, JunctionFile, PatchFile, ProposalState, Reference, RevolutionFile, SectionInput,
-    SurfaceFile, SurfaceShape, TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, TemplateConfig,
-    TopologyFile, cell_count, check, has_wall, surface_edges_json, template, template_with,
+    FixedPoint, InterfaceFile, JunctionFile, PatchFile, ProposalState, Reference, RevolutionFile,
+    SectionInput, SurfaceFile, SurfaceShape, TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION,
+    TOPOLOGY_FORMAT_VERSIONS, TemplateConfig, Tie, TopologyFile, Way, cell_count, check,
+    has_recipes, has_wall, surface_edges_json, template, template_with,
 };
 
 pub const ALGORITHM: &str = "block_tfi_v1";

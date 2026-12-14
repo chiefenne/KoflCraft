@@ -595,6 +595,70 @@ pub(crate) fn block_set_edge_curve() -> Value {
     )
 }
 
+/// The surface a tie or a way names.
+fn recipe_surface() -> Value {
+    json!({"type": "string", "minLength": 1, "description": "An STL or STEP surface of the topology"})
+}
+
+/// A line of a surface, numbered as `block.check` lists them.
+fn recipe_line() -> Value {
+    json!({"type": "integer", "minimum": 0,
+           "description": "STL crease number or STEP edge number, as block.check lists them under surface_edges"})
+}
+
+/// What a corner is tied to (format 1.1).
+pub(crate) fn block_tie() -> Value {
+    json!({"oneOf": [
+        input(json!({"on": {"const": "fixed"}, "surface": recipe_surface(),
+                     "at": {"type": "string", "enum": ["line_corner", "triangle_corner"],
+                            "description": "line_corner: where kept lines end or meet; triangle_corner: a corner of the STL's triangles"}}), &[]),
+        input(json!({"on": {"const": "line"}, "surface": recipe_surface(), "line": recipe_line()}), &[]),
+        input(json!({"on": {"const": "wall"}, "surface": recipe_surface()}), &[]),
+    ]})
+}
+
+/// How an edge finds its way (format 1.1).
+pub(crate) fn block_way() -> Value {
+    let pair = json!({"type": "array", "items": index(), "minItems": 2, "maxItems": 2});
+    json!({"oneOf": [
+        input(json!({"kind": {"const": "rule"}}), &[]),
+        input(json!({"kind": {"const": "line"}, "surface": recipe_surface(), "line": recipe_line(),
+                     "forward": {"type": "boolean", "description": "false: the other way round a closed line (default true)"}}),
+              &["forward"]),
+        input(json!({"kind": {"const": "shortest"}, "surface": recipe_surface()}), &[]),
+        input(json!({"kind": {"const": "plane_cut"}, "surface": recipe_surface(), "normal": point()}), &[]),
+        input(json!({"kind": {"const": "nearest"}, "surface": recipe_surface()}), &[]),
+        input(json!({"kind": {"const": "straight"}}), &[]),
+        input(json!({"kind": {"const": "mean_bend"},
+                     "of": {"type": "array", "items": pair, "minItems": 4, "maxItems": 4,
+                            "description": "The four edges whose mean bend the edge follows (an O-grid's inner edge)"}}), &[]),
+    ]})
+}
+
+pub(crate) fn block_set_tie() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "vertex": index(), "tie": block_tie()}),
+        &["tie"],
+    )
+}
+
+pub(crate) fn block_set_edge_way() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "edge": block_edge(), "way": block_way(),
+               "must_pass": {"type": "array", "items": point(),
+                             "description": "Points the way passes through, in order from the edge's first vertex"}}),
+        &["way", "must_pass"],
+    )
+}
+
+pub(crate) fn block_set_block_name() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "block": index(),
+               "name": {"type": "string", "minLength": 1}}),
+        &["name"],
+    )
+}
+
 pub(crate) fn block_move_vertex() -> Value {
     input(
         json!({"topology": path(), "output": path(), "vertex": {"type": "integer", "minimum": 0},

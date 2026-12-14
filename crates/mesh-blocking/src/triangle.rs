@@ -571,6 +571,8 @@ pub(crate) fn split_prisms(
         let n = ob.cells;
         let mut low = ob.clone();
         let mut high = ob.clone();
+        // the low half keeps the block's index and name (format 1.1)
+        high.name = None;
         // fractional grid index along `a` of each new vertex, from local 0
         let mut index: BTreeMap<usize, f64> = BTreeMap::new();
         for (_, c) in block_edges().into_iter().filter(|(ax, _)| *ax == a) {
@@ -666,6 +668,8 @@ pub(crate) fn split_prisms(
                     vertices: [p, q],
                     curve,
                     distribution,
+                    way: None,
+                    must_pass: Vec::new(),
                 });
                 change.fitted_edges.push([p, q]);
             }
@@ -712,16 +716,19 @@ pub(crate) fn split_prisms(
             );
             let nk = ob.cells[2];
             let qa = BlockFile {
+                name: None,
                 vertices: quad([at(ia), at(im), cen, mca]),
                 cells: [n_b, n_c, nk],
                 domain: ob.domain.clone(),
             };
             let qb = BlockFile {
+                name: None,
                 vertices: quad([at(ib), mbc, cen, at(im)]),
                 cells: [n_c, n_a, nk],
                 domain: ob.domain.clone(),
             };
             let qc = BlockFile {
+                name: None,
                 vertices: quad([at(ic), mca, cen, mbc]),
                 cells: [n_a, n_b, nk],
                 domain: ob.domain.clone(),
@@ -844,6 +851,8 @@ pub(crate) fn split_edge(
                 vertices: [a, b],
                 curve: c,
                 distribution: d,
+                way: None,
+                must_pass: Vec::new(),
             });
             change.fitted_edges.push([a, b]);
         }
@@ -1005,6 +1014,7 @@ pub(crate) fn rotated(b: &BlockFile, p: [usize; 3], s: [bool; 3]) -> BlockFile {
         vertices: v,
         cells: [b.cells[p[0]], b.cells[p[1]], b.cells[p[2]]],
         domain: b.domain.clone(),
+        name: b.name.clone(),
     }
 }
 

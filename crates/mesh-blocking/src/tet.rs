@@ -457,10 +457,12 @@ fn split_tet_with(
     };
     let cen = add(file, cc, change);
     let domain = r.domain.clone();
+    // the four pieces take no name: none of them is the block (format 1.1)
     let hex = |vertices: [usize; 8], cells: [usize; 3]| BlockFile {
         vertices,
         cells,
         domain: domain.clone(),
+        name: None,
     };
     let h = [
         hex([p0, m01, f3, m02, m03, f2, cen, f1], [a, bb, c]),
@@ -725,6 +727,7 @@ mod tests {
             ],
             cells: [f.blocks[0].cells[1], f.blocks[0].cells[2], 3],
             domain: "fluid".into(),
+            name: None,
         };
         let qk = face_key(quad);
         for p in &mut f.patches {
@@ -822,6 +825,7 @@ mod tests {
             vertices: [base, base + 1, base + 2, base + 3, base + 4, base + 5, 1, 0],
             cells: [4, 3, 2],
             domain: "fluid".into(),
+            name: None,
         });
         let faces: Vec<[usize; 4]> = (0..6)
             .map(|g| face_vertices(&f.blocks[1].vertices, g))

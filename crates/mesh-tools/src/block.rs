@@ -117,9 +117,8 @@ pub(crate) fn write_topology(
     file: &TopologyFile,
 ) -> Result<Value, Diagnostic> {
     let check = block::check(file)?;
-    let mut bytes =
-        serde_json::to_vec_pretty(file).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    bytes.push(b'\n');
+    // at the version it needs: a file without recipes stays 1.0
+    let bytes = file.to_text()?.into_bytes();
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
         .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
@@ -207,6 +206,66 @@ pub(crate) fn set_edge_curve(input: Value, ctx: &Context) -> Run {
     let e = Edit::SetCurve {
         edge: i.edge,
         curve: i.curve,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetTieInput {
+    pub topology: String,
+    pub output: String,
+    pub vertex: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tie: Option<mesh_engine::block::Tie>,
+}
+
+pub(crate) fn set_tie(input: Value, ctx: &Context) -> Run {
+    let i: SetTieInput = decode(input)?;
+    let e = Edit::SetTie {
+        vertex: i.vertex,
+        tie: i.tie,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEdgeWayInput {
+    pub topology: String,
+    pub output: String,
+    pub edge: [usize; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<mesh_engine::block::Way>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_pass: Vec<[f64; 3]>,
+}
+
+pub(crate) fn set_edge_way(input: Value, ctx: &Context) -> Run {
+    let i: SetEdgeWayInput = decode(input)?;
+    let e = Edit::SetEdgeWay {
+        edge: i.edge,
+        way: i.way,
+        must_pass: i.must_pass,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBlockNameInput {
+    pub topology: String,
+    pub output: String,
+    pub block: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+pub(crate) fn set_block_name(input: Value, ctx: &Context) -> Run {
+    let i: SetBlockNameInput = decode(input)?;
+    let e = Edit::SetBlockName {
+        block: i.block,
+        name: i.name,
     };
     edit(ctx, &i.topology, &i.output, e)
 }

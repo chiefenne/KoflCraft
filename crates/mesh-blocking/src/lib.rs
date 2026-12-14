@@ -15,6 +15,9 @@
 //! - [`check()`]: the counts, chains and faces of a topology, or every
 //!   issue found;
 //! - [`template()`]: complete topologies of standard cases;
+//! - [`recipe`]: what format 1.1 adds for the blocking editor: the tie
+//!   of each corner, the way and must-pass points of each edge, block
+//!   names;
 //! - [`edit`]: the edits, each a pure function from one file to the next;
 //! - [`triangle`], [`tet`], [`insert`]: the triangle, tet and prism splits
 //!   behind the edits;
@@ -35,6 +38,7 @@ pub mod file;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod insert;
+pub mod recipe;
 pub mod template;
 pub mod tet;
 pub mod triangle;
@@ -51,6 +55,8 @@ pub use error::{BlockError, ErrorCode, issues_error};
 pub use file::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, InterfaceFile, JunctionFile,
     PatchFile, ProposalState, Reference, RevolutionFile, SurfaceFile, SurfaceShape,
-    TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, TopologyFile, revolution_nodes,
+    TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, TOPOLOGY_FORMAT_VERSIONS, TopologyFile,
+    revolution_nodes,
 };
+pub use recipe::{FixedPoint, Tie, Way, has_recipes};
 pub use template::{ElementInput, SectionInput, TemplateConfig, template, template_with};
