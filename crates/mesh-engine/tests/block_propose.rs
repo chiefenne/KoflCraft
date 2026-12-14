@@ -227,8 +227,7 @@ fn square_to_round_has_the_blocks_of_the_hand_blocking() {
             .unwrap();
     assert_eq!(t.blocks.len(), hand.blocks.len());
     // the first station's ring corners are the square's corners
-    for v in 0..4 {
-        let c = t.vertices[v];
+    for (v, c) in t.vertices.iter().enumerate().take(4) {
         assert!(
             c[0].abs() < 1e-5 && (c[1].abs() - 0.5).abs() < 1e-5 && (c[2].abs() - 0.5).abs() < 1e-5,
             "ring corner {v} at {c:?}"
