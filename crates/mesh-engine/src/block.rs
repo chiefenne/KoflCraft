@@ -2277,21 +2277,11 @@ mod tests {
         mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names)).unwrap();
     }
 
-    /// Invariant (BS-40, MurmelCraft's M3 contract in-process): a pipe
-    /// blocked the editor's ways (the section under a wall point taken as
-    /// a face, swept along the pipe, its open end extruded, the chain
-    /// along the pipe split) grids with the default algorithm as `kofl
-    /// mesh` does: its wall faces lie on the STL, no cell is tangled, the
-    /// smoothing settles and the least scaled Jacobian stays above 0.2.
-    /// Breaks if the build ways leave wall faces off the wall, corners off
-    /// their ties, or blocks folded. The crate's own tests stop at the
-    /// check; this one grids.
-    #[test]
-    fn a_pipe_built_the_editors_ways_grids() {
-        use mesh_blocking::build::{
-            Corner, block_on_face, extrude, outside_faces, section_under, split,
-        };
-        use mesh_blocking::{SurfaceFile, SurfaceShape, Walls};
+    /// An empty blocking file on a round pipe of radius 0.05 and length
+    /// 0.4 along x (an STL surface `pipe` of 64 x 40 facet pairs), as the
+    /// editor starts on it.
+    fn editor_pipe() -> TopologyFile {
+        use mesh_blocking::{SurfaceFile, SurfaceShape};
         let (r, l) = (0.05, 0.4);
         let (around, rings) = (64, 41);
         let mut v = Vec::new();
@@ -2325,6 +2315,103 @@ mod tests {
             edges: Default::default(),
         });
         f.meshes.push(("pipe".into(), v, t));
+        f
+    }
+
+    /// The report of `g` gridded as `kofl mesh` grids it: no tangled
+    /// cell, the smoothing settled, the least scaled Jacobian above 0.2.
+    fn grids_cleanly(g: &TopologyFile) {
+        let (grid, smoothing) =
+            super::grid(g, &crate::settings::default_block_algorithm()).unwrap();
+        let (report, _, _) = validate(g, &grid).unwrap();
+        assert_eq!(
+            report["summary"]["tangled_cells"].as_u64(),
+            Some(0),
+            "{report}"
+        );
+        assert_eq!(smoothing["converged"].as_bool(), Some(true), "{smoothing}");
+        let least = report["min_scaled_jacobian"].as_f64().unwrap();
+        assert!(least > 0.2, "min scaled Jacobian {least}");
+    }
+
+    /// Invariant (BS-41, MurmelCraft's M4 contract in-process): a pipe
+    /// blocked from both ends (a section swept in from each end) and
+    /// bridged between the two inner faces grids as `kofl mesh` does,
+    /// and so does the same pipe with the second block's inner face
+    /// welded onto the first's instead: the bridge's four sides lie on
+    /// the wall (sorted there), the weld keeps one block of corners, no
+    /// cell is tangled, the smoothing settles, the least scaled Jacobian
+    /// stays above 0.2. Breaks if the bridge twists, its wall sides stay
+    /// open (kofl would not lay them on the pipe), or the weld folds the
+    /// moved block. The crate's own tests stop at the check; this one
+    /// grids.
+    #[test]
+    fn a_pipe_bridged_or_welded_the_editors_ways_grids() {
+        use mesh_blocking::Walls;
+        use mesh_blocking::build::{
+            Corner, Joint, block_on_face, connect, outside_faces, section_under, weld_faces,
+        };
+        let r = 0.05;
+        let f = editor_pipe();
+        let walls = Walls::of(&f);
+        let walled = |g: TopologyFile| {
+            let mut g = g;
+            g.meshes = f.meshes.clone();
+            g
+        };
+        // a section at `x` swept by `by` along the pipe
+        let swept = |g: &TopologyFile, x: f64, by: f64| {
+            let s = section_under(&walls, Vec3::new(x, 0.0, r)).unwrap();
+            let ring = s.corners.clone().map(|(p, tie)| Corner::New {
+                at: [p.x, p.y, p.z],
+                tie: Some(tie),
+            });
+            let p = s.corners.map(|c| c.0);
+            let n = (p[1] - p[0]).cross(p[3] - p[0]);
+            let by = if n.x > 0.0 { by } else { -by };
+            walled(block_on_face(g, &walls, &ring, by, false, 6).unwrap().file)
+        };
+        let g = swept(&f, 0.05, 0.1);
+        let g = swept(&g, 0.35, -0.1);
+        assert_eq!(g.blocks.len(), 2);
+        let inner = |g: &TopologyFile, b: usize, x: f64| {
+            outside_faces(g, b)
+                .into_iter()
+                .find(|q| q.iter().all(|&v| (g.vertices[v][0] - x).abs() < 2e-3))
+                .unwrap()
+        };
+        let (a, b) = (inner(&g, 0, 0.15), inner(&g, 1, 0.25));
+        let (bridged, joint) = connect(&g, &walls, a, b, 6).unwrap();
+        assert_eq!(joint, Joint::Bridge);
+        let bridged = walled(bridged.file);
+        crate::block::check(&bridged).unwrap();
+        let pipe = bridged.patches.iter().find(|p| p.name == "pipe").unwrap();
+        assert_eq!(pipe.faces.len(), 12, "the bridge's four sides are wall");
+        grids_cleanly(&bridged);
+
+        let welded = walled(weld_faces(&g, b, a).unwrap().file);
+        crate::block::check(&welded).unwrap();
+        assert_eq!(welded.vertices.len(), 12);
+        grids_cleanly(&welded);
+    }
+
+    /// Invariant (BS-40, MurmelCraft's M3 contract in-process): a pipe
+    /// blocked the editor's ways (the section under a wall point taken as
+    /// a face, swept along the pipe, its open end extruded, the chain
+    /// along the pipe split) grids with the default algorithm as `kofl
+    /// mesh` does: its wall faces lie on the STL, no cell is tangled, the
+    /// smoothing settles and the least scaled Jacobian stays above 0.2.
+    /// Breaks if the build ways leave wall faces off the wall, corners off
+    /// their ties, or blocks folded. The crate's own tests stop at the
+    /// check; this one grids.
+    #[test]
+    fn a_pipe_built_the_editors_ways_grids() {
+        use mesh_blocking::Walls;
+        use mesh_blocking::build::{
+            Corner, block_on_face, extrude, outside_faces, section_under, split,
+        };
+        let r = 0.05;
+        let f = editor_pipe();
         let walls = Walls::of(&f);
         let walled = |g: TopologyFile| {
             let mut g = g;
@@ -2362,16 +2449,6 @@ mod tests {
         let g = walled(split(&g, &walls, [0, along], 0.5).unwrap().file);
         crate::block::check(&g).unwrap();
         assert_eq!(g.blocks.len(), 3);
-        let (grid, smoothing) =
-            super::grid(&g, &crate::settings::default_block_algorithm()).unwrap();
-        let (report, _, _) = validate(&g, &grid).unwrap();
-        assert_eq!(
-            report["summary"]["tangled_cells"].as_u64(),
-            Some(0),
-            "{report}"
-        );
-        assert_eq!(smoothing["converged"].as_bool(), Some(true), "{smoothing}");
-        let least = report["min_scaled_jacobian"].as_f64().unwrap();
-        assert!(least > 0.2, "min scaled Jacobian {least}");
+        grids_cleanly(&g);
     }
 }
