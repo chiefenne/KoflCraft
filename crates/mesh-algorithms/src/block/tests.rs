@@ -107,6 +107,60 @@ fn channel_clusters_at_walls() {
     }
 }
 
+/// Invariant (BS-06): a law with a spacing holds on every grid line
+/// between the block edges that carry it, not on those edges alone. Here
+/// the wall of one block bulges out between its corners, so the lines off
+/// the wall in the middle are half as long again as the block's edges; the
+/// first cell of every one of them, on the block's faces and inside it, is
+/// the spacing asked for, and no cell folds. Blending the edges' fractions
+/// alone (the grid before December 2026) gives the middle lines a first
+/// cell 1.5 times as tall. The other grid tests have lines as long as
+/// their edges (channel) or check the edges' own spacing (pipe), where the
+/// blend and the law of each line agree.
+#[test]
+fn wall_spacing_holds_on_every_grid_line() {
+    use mesh_core::block::{Curve, Distribution, EdgeEnd, EdgeSpec};
+    let (h, n) = (0.01, [8, 12, 3]);
+    let mut t = channel([2.0, 1.0, 0.5], n, None).unwrap().topology;
+    // the wall y = 0 bulges to y = -0.5 half way along x
+    for (a, b, z) in [(0, 1, 0.0), (4, 5, 0.5)] {
+        t.edges.push(EdgeSpec {
+            vertices: [a, b],
+            curve: Curve::Arc {
+                through: Vec3::new(1.0, -0.5, z),
+            },
+            distribution: Distribution::Uniform,
+        });
+    }
+    for v in [[0, 3], [1, 2], [4, 7], [5, 6]] {
+        t.edges.push(EdgeSpec {
+            vertices: v,
+            curve: Curve::Line,
+            distribution: Distribution::Geometric {
+                spacing: h,
+                at: EdgeEnd::Start,
+            },
+        });
+    }
+    let g = build(&t).unwrap();
+    assert_conforming(&g);
+    let x = |i, j, k| g.points[g.block_corner(0, i, j, k)];
+    let mut middle = 0.0;
+    for k in 0..=n[2] {
+        for i in 0..=n[0] {
+            let first = (x(i, 1, k) - x(i, 0, k)).length();
+            assert!((first / h - 1.0).abs() < 0.01, "line ({i}, {k}): {first}");
+            if i == n[0] / 2 {
+                middle = (x(i, n[1], k) - x(i, 0, k)).length();
+            }
+        }
+    }
+    assert!((middle - 1.5).abs() < 1e-9, "{middle}");
+    for q in g.quality() {
+        assert!(q.min_jacobian > 0.0, "{q:?}");
+    }
+}
+
 /// Invariant: the pipe O-grid conforms, its wall nodes lie on the
 /// cylinder, and its volume equals the inscribed polygon prism exactly and
 /// πR²L within the chord error. A wrong face orientation map breaks the
@@ -1291,25 +1345,41 @@ mod variational {
         let r = smooth_variational(&mut g, &held).unwrap();
         assert!(r.converged && r.meridian_nodes > 1000, "{r:?}");
         assert!(r.tied_rings > 50 && r.untied_rings == 0, "{r:?}");
-        // every ring (one TFI meridian position at all azimuths) keeps one
-        // radius and one axial position
-        let spread = |g: &BlockGrid| {
-            let mut worst = 0.0f64;
-            for ring in super::super::attach::rings(&tfi.points, &held.revolutions[0]) {
-                let rho: Vec<f64> = ring
-                    .iter()
-                    .map(|&v| (g.points[v].y.powi(2) + g.points[v].z.powi(2)).sqrt())
-                    .collect();
-                let x: Vec<f64> = ring.iter().map(|&v| g.points[v].x).collect();
-                for vals in [rho, x] {
-                    let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
-                    let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    worst = worst.max(hi - lo);
-                }
-            }
-            worst
+        // every ring (one TFI meridian position at all azimuths) keeps its
+        // radius and axial position: its nodes move together, so the
+        // spread of their radii and axial positions stays what it was in
+        // the TFI grid. That is nothing for a lattice position at all
+        // azimuths; it is a few 1e-6 where the even wall spacing puts the
+        // first nodes off the wall of neighbouring lines at almost one
+        // radius (the lines lean by different angles), so that the rings,
+        // which join positions closer than 1e-5 of the reach, join them.
+        let rings = super::super::attach::rings(&tfi.points, &held.revolutions[0]);
+        let spreads = |g: &BlockGrid| -> Vec<f64> {
+            rings
+                .iter()
+                .flat_map(|ring| {
+                    let rho: Vec<f64> = ring
+                        .iter()
+                        .map(|&v| (g.points[v].y.powi(2) + g.points[v].z.powi(2)).sqrt())
+                        .collect();
+                    let x: Vec<f64> = ring.iter().map(|&v| g.points[v].x).collect();
+                    [rho, x].map(|vals| {
+                        let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                        let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        hi - lo
+                    })
+                })
+                .collect()
         };
-        assert!(spread(&g) < 1e-12, "{} tfi {}", spread(&g), spread(&tfi));
+        let at_tfi = spreads(&tfi);
+        let spread = |g: &BlockGrid| {
+            spreads(g)
+                .iter()
+                .zip(&at_tfi)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f64, f64::max)
+        };
+        assert!(spread(&g) < 1e-12, "{}", spread(&g));
         let (q, _) = measure(&g);
         assert_eq!(q.folded_corners, 0);
         assert!(off_azimuth(&g) < 1e-13, "{}", off_azimuth(&g));
@@ -1334,7 +1404,7 @@ mod variational {
         smooth_variational(&mut free, &options(&t.topology)).unwrap();
         assert!(off_azimuth(&free) > 1e-5, "{}", off_azimuth(&free));
         // the pipe is nearly symmetric anyway; untied, its rings still part
-        // far above rounding (9e-7 here)
+        // far above rounding (9e-7 here, against the TFI)
         assert!(spread(&free) > 1e-9, "{}", spread(&free));
     }
 

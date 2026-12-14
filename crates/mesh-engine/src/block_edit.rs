@@ -1861,9 +1861,14 @@ mod tests {
     /// keeps the spline wall's own points in each half and fits the halves'
     /// laws by arc length, so the wall nodes stay (measured 1.5e-8 chords).
     /// Interior nodes follow the TFI of the new blocks, which is not the
-    /// TFI of the whole: they move by up to 2.2e-3 chords on the airfoil
-    /// and, on the elbow, the projected wall face interiors slide along the
-    /// torus by 4.8e-5 (radius 0.5), all measured.
+    /// TFI of the whole: they move by up to 5.0e-2 chords on the airfoil,
+    /// at 2 chords from it, where its cells are 1.2 to 2.3 chords tall
+    /// (2.2e-3 before the wall cell was held on every grid line: the cut
+    /// gets a geometric law from the wall cell for its own length, while
+    /// the line it replaces keeps the interpolation's spacing with its wall
+    /// cell set, and the two differ inside), and, on the elbow,
+    /// the projected wall face interiors slide along the torus by 4.8e-5
+    /// (radius 0.5), all measured.
     #[test]
     fn curved_walls_survive_a_split() {
         let airfoil = template(&TemplateConfig::AirfoilCgrid {
@@ -1896,7 +1901,7 @@ mod tests {
         let wall = patch_gap(&airfoil, &a, &b, "airfoil_wall");
         let all = node_gap(&a, &b);
         assert!(wall < 1e-7, "{wall}");
-        assert!(all < 3e-3, "{all}");
+        assert!(all < 6e-2, "{all}");
 
         let elbow = template(&TemplateConfig::Elbow {
             radius: 0.5,

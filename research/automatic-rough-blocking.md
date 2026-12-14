@@ -620,7 +620,9 @@ block edges and follows the thickness of the block between them (above):
 exact spacing along a curved wall needs either the spacing set on every
 grid line by the grid generator or a wall ring of constant thickness (the
 wall ring from a distance level set of part 3), a choice for the next
-step. The thin ring at small fillets and the missing reduction of part 3
+step. The maintainer chose the spacing on every grid line (decision card,
+2026-12-14, 12:46 Vienna); it is built in part 5 below, and the numbers
+above are those of the grids before it. The thin ring at small fillets and the missing reduction of part 3
 remain.
 
 ### Step 1a, part 4: a closed tube cut open, and its benchmark
@@ -831,6 +833,129 @@ proposal says it is not a whole blocking; no test). `--mesher auto` and
 `regions.propose` do not take a closed tube. A bare STL still needs its patch map (one call of
 `patch.propose`); a proposal straight from the bare file belongs to
 BS-35.
+
+### Step 1a, part 5: the wall spacing on every grid line
+
+The maintainer chose on a decision card (2026-12-14, 12:46 Vienna) that
+the grid generator holds the wall spacing on every grid line, not only on
+the block edges, knowing that this changes every block grid a little.
+The alternatives on the card were a wall ring of constant thickness and
+leaving the grids as they were with the report of part 3.
+
+**Where the spacing was lost.** Measured first, on the trial grids of the
+proposals for 0.005 (a pipe of diameter 1): the transfinite interpolation
+(TFI) blends the fractions of a block's edges, so a line in the middle of
+a block takes the edges' first cell as a share of its own length. Where
+a block is thicker between its edges than at them the first cell grows
+by that ratio: 23 % on the pipe template, whose ring is thicker in the
+middle of each side than at the core's corners, 86 % with the
+cross-field O-grid on the same pipe, up to 3.2 times along the flat
+sides of a slot with the O-grid. The variational smoother changed these
+heights by less than 4 %, because its spacing term takes the TFI grid's
+own first cell as the target. So the place to fix it is the TFI.
+
+**Candidates** (ALG-16). The graphics literature that gives the layouts
+(cross fields, parameterisations) places nodes by a size field and has
+no first cell at a wall; this is classical algebraic grid generation,
+where stretching functions along grid lines are the tool (Thompson,
+Warsi and Mastin, *Numerical Grid Generation*, 1985, chapter 8; Vinokur,
+J. Comput. Phys. 50, 1983). One search found no source that names the
+two forms below; both are built here and judged by numbers.
+
+1. *The edges' law on every line.* Each line between edges that carry a
+   law with a spacing is spaced by that law for its own length (the
+   blend of the edges' fractions, each shifted by what its law changes
+   from the edge's length to the line's).
+2. *The end cell on every line (kept).* Each line keeps the distribution
+   the TFI gave it, mapped by a smooth function t(x) of its fractions,
+   t(0) = 0, t(1) = 1, whose slope at an end makes the cell there the
+   edges' one (their end cells blended like the node beside the end): a
+   cubic (Hermite) whose two end slopes are solved so that the node
+   beside an end with the edges' cell goes where that cell asks and the
+   node beside an end without one stays where it is, so the line meets
+   the block beyond that end as before; softened toward the line as it
+   is if it would put nodes out of order. Only ends on a boundary face
+   count (the block face across the line is in a patch); clustering
+   toward a face between two blocks, or along a wall toward a leading
+   edge, keeps the blend. Letting the other end follow (a parabola with
+   one slope, tried first) changes the cell there as much as the wall
+   cell changes and cost the slot's O-grid 0.09 instead of 0.03.
+
+In both, the nodes slide along the line: on the cubic through its nodes
+(Hermite pieces in the chord length with Bessel's tangents, de Boor, *A
+Practical Guide to Splines*, 1978, chapter IV), placed by the length
+along that cubic, so a line along a curved wall stays on it (within 2 %
+of a chord's sagitta on a quarter circle of 12 cells; the cubic's
+parameter alone runs 0.6 % fast at its ends, which the length table
+takes out). Faces first, then block interiors, each line family once
+(twice, alternating, where two directions of a face or block carry a
+law). A block whose lines are corrected is interpolated from its faces
+as they were before their own correction, then its lines are corrected:
+interpolating from the corrected faces and correcting again gives a
+different interior than a block split in two at the same place, whose
+cut is a face corrected once (2.3e-4 on a split pipe of radius 0.05,
+where the grids were the same before).
+
+**Benchmark.** `cargo run --release -p mesh-engine --example
+wall_spacing_benchmark` (2 minutes): seven scripted ducts, each layout,
+0.005 asked, heights of all wall cells after the variational smoother
+(median / largest) and the smallest scaled Jacobian:
+
+| duct, layout | before | 1. law per line | 2. end cell (kept) |
+|---|---|---|---|
+| pipe, O-grid template | 0.0061 / 0.0061, 0.820 | 0.0049 / 0.0049, 0.811 | 0.0049 / 0.0049, 0.817 |
+| pipe, cross field | 0.0093 / 0.0093, 0.858 | 0.0049 / 0.0049, 0.854 | 0.0049 / 0.0049, 0.858 |
+| bent pipe, O-grid | 0.0061 / 0.0062, 0.816 | 0.0049 / 0.0049, 0.808 | 0.0049 / 0.0050, 0.814 |
+| reducer, O-grid | 0.0061 / 0.0062, 0.818 | 0.0049 / 0.0050, 0.810 | 0.0049 / 0.0050, 0.816 |
+| half round, cross field | 0.0052 / 0.0099, 0.832 | 0.0050 / 0.0051, 0.843 | 0.0050 / 0.0051, 0.836 |
+| quarter round, cross field | 0.0051 / 0.0059, 0.807 | 0.0050 / 0.0051, 0.813 | 0.0050 / 0.0051, 0.810 |
+| slot, cross field | 0.0089 / 0.0098, 0.803 | 0.0050 / 0.0050, 0.799 | 0.0050 / 0.0050, 0.803 |
+| slot, O-grid | 0.0122 / 0.0162, 0.646 | 0.0048 / 0.0049, 0.573 | 0.0048 / 0.0049, 0.613 |
+| L-shape, cross field | 0.0056 / 0.0064, 0.828 | 0.0056 / 0.0063, 0.825 | 0.0056 / 0.0063, 0.827 |
+
+Both reach the spacing. What decided is what else they change. The law
+on every line changes the whole line: a longer line grows faster all
+the way out. On the coarse airfoil C-grid of the unit tests (24 cells
+round, 12 off the wall from 0.001 to 5 chords) the smallest scaled
+Jacobian of the TFI grid dropped from 0.50 to 0.34, and splitting a
+block no longer reproduced the grid (the cut gets a fitted two-sided
+law, which a whole line then follows: nodes 2.9e-3 apart on a pipe of
+radius 0.05, 0.22 chords on the airfoil). The end cell touches only the
+ends; with every end that carries a law counted, the airfoil still
+dropped to 0.39, because the rows along the airfoil, clustered toward
+its leading and trailing edges, were changed too. Counting only ends on
+a boundary face leaves the airfoil grids as they were (the smallest
+scaled Jacobian of every block the same to three digits at 24, 48 and
+96 cells round) and a split pipe grids as the whole again. Splitting the
+airfoil's front block moves its interior nodes by up to 5.0e-2 chords,
+2 chords from the airfoil where the cells are 1.2 to 2.3 chords tall
+(2.2e-3 before): the cut gets a geometric law from the wall cell for its
+own length, which is candidate 1 on that one line; the wall nodes stay.
+Hence 2, at boundary ends.
+
+Read by FoehnCraft (`foehn mesh`, by hand) after `kofl mesh --mesher
+block --plan` and `--confirm` with a first cell of 0.005, the confirmed
+grids are all hexahedra without an inverted face, and the largest
+non-orthogonality drops where the wall cells were uneven: half round
+59.5° to 28.8°, slot 74.8° to 61.1°, pipe 45.5° to 11.2° (the generator
+of main against this one, same proposals and cell counts).
+
+The cost is the slot's O-grid, which is not the recommended layout
+there: with the wall cells even all round, its thick sides grow faster
+toward the core, 0.65 to 0.61. Every other duct changes by less than
+0.005, up or down.
+
+The L-shaped duct does not improve: its lines run from wall to wall with
+the two-sided law of Vinokur, whose end spacings are slopes, so the
+edges themselves have first cells of 0.0057 for 0.005. That is the law,
+not the interpolation; a law that hits its end cells is a step of its
+own.
+
+**Limits.** The cell at the boundary holds on every line; the rest of a
+line keeps the shape of its interpolated spacing, so the growth away
+from the wall differs from line to line by a smooth factor. The coarse
+faces of T-junctions are not corrected. A face shared by two blocks is
+corrected as the first block that grids it sees its boundary faces.
 
 ## 8. Sources also checked
 

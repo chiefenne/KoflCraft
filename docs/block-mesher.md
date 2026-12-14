@@ -101,7 +101,17 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
 grid with wall sliding).
 
 - `{"kind": "tfi"}`: transfinite interpolation of faces and
-  blocks from the edge curves and laws.
+  blocks from the edge curves and laws. A law with a spacing (geometric,
+  two-sided) holds on every grid line between the block edges that carry
+  it, where it sets the cell at a boundary face (a wall above all), not on
+  those edges alone: each line keeps the spacing the interpolation gave
+  it, mapped smoothly so that its cell at that face is the edges' one, and
+  its nodes slide along the curve through them. So where a block is
+  thicker between its edges than at them (a ring under an arc, a pipe's
+  O-grid between its core corners) the first cell off the wall keeps the
+  spacing asked for. Clustering toward a face between two blocks, or along
+  a wall (an airfoil's leading and trailing edge), and blocks whose edges
+  are all uniform, are as before.
 - `{"kind": "elliptic"}`: TFI, then Thompson–Thames–Mastin smoothing of
   every node off the boundary, across block faces, with orthogonality and
   first-spacing control at wall patches (`wall_orthogonality: false`

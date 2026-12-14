@@ -182,7 +182,7 @@ topo.json out`.
 |---|---|
 | `variational` (default) | TFI, then a fold-free smoother: all nodes move toward orthogonal cells, wall spacing kept, wall nodes slide on their surfaces and creases |
 | `elliptic` (+ `wall_sliding`) | TFI, then Thompson–Thames–Mastin smoothing with wall orthogonality |
-| `tfi` | transfinite interpolation only |
+| `tfi` | transfinite interpolation only; an edge law with a spacing holds on every grid line between the edges that carry it |
 
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.
@@ -209,10 +209,10 @@ Jacobian 0.4 good, 0.2 to 0.4 kept and flagged, below 0.2 not kept) and
 the best one is recommended, a template on a near tie. The picture shows
 the block edges on the part and says per region what it got, what the
 other layouts reached, and why. A wall spacing (`layers.first_height`) is
-set on the block edges; the proposal gives what each region reached
+set on the block edges that leave a wall and holds on every grid line
+between them; the proposal gives what each region reached
 (`gate.wall_spacing`) and the picture says when a wall cell came out more
-than 1.5 times as tall, which happens under the curved walls of a
-cross-field layout (half round, slot).
+than 1.5 times as tall.
 
 | Step | Command or tool | What you get |
 |---|---|---|

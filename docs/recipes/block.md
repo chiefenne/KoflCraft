@@ -192,10 +192,11 @@ section; 16 by default). A wall spacing: `"layers": {"first_height":
 model units; a pipe of diameter 1 with a 90° bend then has 5,632 cells
 instead of 1,536, and the proposal takes about twice as long because its
 trial grid has the wall cells). The spacing is set on the block edges
-that leave the wall; where a block is thicker in its middle (under the
-arc of a half round) the cells there are taller, and the region's line
-then says `wall cells up to 0.00985 tall (0.005 asked)`; `proposal.json`
-has the numbers under `gate.wall_spacing`. Single counts and spacings are
+that leave the wall and holds on every grid line between them, also where
+a block is thicker in its middle (under the arc of a half round);
+`proposal.json` has what each region reached under `gate.wall_spacing`,
+and the region's line says `wall cells up to … tall (… asked)` when a wall
+cell came out more than 1.5 times as tall. Single counts and spacings are
 set on `plan/blocks.json` with the tools of recipe 48 before you confirm.
 
 A part with a junction or a chamber is blocked only in its pipes (the

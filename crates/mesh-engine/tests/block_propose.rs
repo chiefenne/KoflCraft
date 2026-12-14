@@ -699,14 +699,20 @@ fn the_best_layout_is_recommended_and_the_template_wins_a_near_tie() {
     assert_eq!(region["tried"].as_array().unwrap().len(), 1);
 }
 
-// Invariant: with a wall spacing asked for, the proposal says what the
-// trial grid of a region reached (`gate.wall_spacing`), and the picture
-// says it when a wall cell is more than 1.5 times as tall as asked. The
-// spacing is set on the block edges, so under the arc of a half round,
-// where the block is thicker in its middle, the cells are up to twice as
-// tall: a report that gave only the number asked for would pass that off
-// as reached. The flat walls of the L keep the spacing and get no note.
-// No other test asks a proposal for a wall spacing on these sections.
+// Invariant: with a wall spacing asked for, the trial grid of a region has
+// it on every wall, and the proposal says what it reached
+// (`gate.wall_spacing`). Under the arc of a half round and along the flat
+// sides of a slot the blocks of the cross-field layout are up to 2.8 times
+// as thick between their edges as at them; the grid generator spaces every
+// grid line by its edges' law for the line's own length, so the wall cells
+// there are as tall as asked. Spacing set on the block edges alone (the
+// grids before December 2026) made them up to twice as tall (0.0098 for
+// 0.005 under the arc, 0.0089 median along the slot). The L duct's lines
+// run from wall to wall with the two-sided law, whose first cell is a
+// little taller than asked on short lines. The picture says it when a wall
+// cell is more than 1.5 times as tall as asked. No other test asks a
+// proposal for a wall spacing; the grid test of every grid line has one
+// block and no proposal.
 #[test]
 fn the_wall_spacing_a_region_reached_is_reported() {
     let first = 0.005;
@@ -714,9 +720,11 @@ fn the_wall_spacing_a_region_reached_is_reported() {
         first_height: Some(first),
         ..ProposeOptions::default()
     };
-    for (name, d, noted) in [
-        ("half_round", ducts::half_round(), true),
-        ("l_duct", ducts::l_duct(), false),
+    // duct, then the bounds of the median and the largest wall cell
+    for (name, d, median_in, largest_below) in [
+        ("half_round", ducts::half_round(), (0.95, 1.05), 1.1),
+        ("slot", ducts::slot(), (0.95, 1.05), 1.1),
+        ("l_duct", ducts::l_duct(), (1.0, 1.2), 1.3),
     ] {
         let p = run_with(&format!("{name}-layers"), &d, &opts);
         let region = one_sweep(&p);
@@ -726,15 +734,19 @@ fn the_wall_spacing_a_region_reached_is_reported() {
         assert_eq!(num(&spacing["asked"]), first);
         let (median, largest) = (num(&spacing["median"]), num(&spacing["largest"]));
         assert!(
-            median > 0.9 * first && median < 1.2 * first,
+            median > median_in.0 * first && median < median_in.1 * first,
             "{name}: {median}"
         );
+        assert!(largest < largest_below * first, "{name}: {largest}");
         let svg = picture(&p, name, &[]);
-        if noted {
-            assert!(
-                largest > 1.5 * first && largest < 2.1 * first,
-                "{name}: {largest}"
-            );
+        assert!(!svg.contains("wall cells up to"), "{name}");
+        if name == "half_round" {
+            // a wall cell more than 1.5 times as tall as asked is named in
+            // the picture
+            let mut tall = p;
+            let largest = 1.62 * first;
+            tall.report["regions"][0]["gate"]["wall_spacing"]["largest"] = largest.into();
+            let svg = picture(&tall, name, &[]);
             // the legend's lines wrap: the words of the picture in a row
             let words: Vec<&str> = svg
                 .split(['<', '>'])
@@ -751,9 +763,6 @@ fn the_wall_spacing_a_region_reached_is_reported() {
                 "the picture says how tall the tallest wall cell is"
             );
             assert_eq!(digits3(first), "0.005");
-        } else {
-            assert!(largest < 1.5 * first, "{name}: {largest}");
-            assert!(!svg.contains("wall cells up to"), "{name}");
         }
     }
     // nothing asked, nothing reported
