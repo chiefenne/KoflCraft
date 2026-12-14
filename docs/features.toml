@@ -752,6 +752,20 @@ commands = ["python3 tools/checks/blocking_file_1_1.py"]
 gaps = "The recipes are kept, not used: no tool routes an edge by its way or moves a corner onto its tie yet (stages K3 one wall, K5 paths), and the check does not test that a line number exists on the surface or that a tied corner lies on its target (K3). Line numbers belong to the surface as read; on a changed surface they are mapped again only by Snap all again (K7). A triangle or tet split leaves its new corners free and its new blocks unnamed"
 
 [[feature]]
+id = "block-editor-edits"
+title = "Editor edits that warn, and the weld of vertices, for MurmelCraft's blocking editor (BS-38)"
+requirements = ["BS-38"]
+grade = "partial"
+how = "mesh_blocking::edit::apply_with(file, edit, Gate::Sound) asks only that the topology is sound (format, recipes, revolutions, edge laws whole, points finite, indices naming vertices that exist), not that it passes the whole check, so the blocking editor's live check warns and takes no edit back: an empty file takes its first corner and a block folded by a move can be moved back. The splits still ask the whole check of their input. kofl's tools keep the whole check before and after (Gate::Check, edit::apply). Edit WeldVertices (tool block.weld_vertices) puts the first vertex of each pair onto the second: blocks joined at a face share it and it leaves the patch, the welded vertices go and the others are numbered down, the kept vertex keeps its tie; a weld that collapses a block, a vertex welded twice, or welded and welded onto, is refused"
+tests = [
+  "crates/mesh-blocking/src/edit.rs::the_editor_gate_lets_an_edit_stand_and_the_check_finds_the_rest",
+  "crates/mesh-blocking/src/edit.rs::a_weld_joins_two_blocks_at_a_face",
+  "crates/mesh-cli/tests/kofl.rs::two_blocks_are_welded_at_a_face_through_kofl",
+]
+commands = ["python3 tools/checks/editor_edits.py"]
+gaps = "kofl's own tools have no warn gate: a topology that fails the check is not edited by them. The weld takes vertex pairs, not faces: a face weld is four pairs. A weld with T-junctions in the topology is refused, as most edits are"
+
+[[feature]]
 id = "block-mb1f-wall-sliding"
 title = "Block-structured variant MB1f: wall nodes slide along curved walls during elliptic smoothing (section contours, cylinder and torus surfaces)"
 requirements = ["BS-09", "BS-12"]

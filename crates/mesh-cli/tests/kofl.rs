@@ -693,6 +693,81 @@ fn block_recipes_round_trip_through_kofl() {
     assert!(cleared == plain, "{}", String::from_utf8_lossy(&cleared));
 }
 
+/// Invariant (BS-38, MurmelCraft BE-26): two unit cubes written side by
+/// side with their own corners are welded at a face through `kofl`: the
+/// four welded vertices go, the face is shared and leaves the patch, and
+/// the welded topology meshes as one block-structured grid of both cubes
+/// whose report shows no tangled cell. Breaks if the tool is not
+/// registered, if a face brought together stays on its patch (the check
+/// refuses the output and no file is written), or if the two blocks do
+/// not share their face nodes in the grid (twice the cells' faces there).
+#[test]
+fn two_blocks_are_welded_at_a_face_through_kofl() {
+    let dir = fresh("block-weld");
+    let cube = |x0: f64| -> Vec<[f64; 3]> {
+        vec![
+            [x0, 0.0, 0.0],
+            [x0 + 1.0, 0.0, 0.0],
+            [x0 + 1.0, 1.0, 0.0],
+            [x0, 1.0, 0.0],
+            [x0, 0.0, 1.0],
+            [x0 + 1.0, 0.0, 1.0],
+            [x0 + 1.0, 1.0, 1.0],
+            [x0, 1.0, 1.0],
+        ]
+    };
+    let faces = |o: usize| -> Vec<[usize; 4]> {
+        // the six faces of a block of corners o..o + 8, each wound outwards
+        vec![
+            [o, o + 3, o + 2, o + 1],
+            [o + 4, o + 5, o + 6, o + 7],
+            [o, o + 1, o + 5, o + 4],
+            [o + 1, o + 2, o + 6, o + 5],
+            [o + 2, o + 3, o + 7, o + 6],
+            [o + 3, o, o + 4, o + 7],
+        ]
+    };
+    let mut vertices = cube(0.0);
+    vertices.extend(cube(1.0));
+    let mut walls = faces(0);
+    walls.extend(faces(8));
+    let topo = serde_json::json!({
+        "format": "koflcraft.block-topology",
+        "format_version": "1.0",
+        "vertices": vertices,
+        "blocks": [
+            {"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [4, 4, 4]},
+            {"vertices": [8, 9, 10, 11, 12, 13, 14, 15], "cells": [4, 4, 4]}
+        ],
+        "patches": [{"name": "walls", "role": "wall", "faces": walls}]
+    });
+    std::fs::write(dir.join("two.json"), topo.to_string()).unwrap();
+    std::fs::write(
+        dir.join("weld.json"),
+        serde_json::json!({"topology": "two.json", "output": "one.json",
+            "pairs": [[8, 1], [11, 2], [12, 5], [15, 6]]})
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, e) = kofl_in(
+        &dir,
+        &["call", "block.weld_vertices", "--input", "weld.json"],
+    );
+    assert!(ok, "{e}");
+    let one: Value = serde_json::from_slice(&std::fs::read(dir.join("one.json")).unwrap()).unwrap();
+    assert_eq!(one["vertices"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        one["blocks"][1]["vertices"],
+        serde_json::json!([1, 8, 9, 2, 5, 10, 11, 6])
+    );
+    assert_eq!(one["patches"][0]["faces"].as_array().unwrap().len(), 10);
+    let (ok, m) = kofl_in(&dir, &["mesh", "one.json", "mesh"]);
+    assert!(ok, "{m}");
+    assert_eq!(m["report"]["cells"], serde_json::json!(128), "{m}");
+    let jacobian = m["report"]["min_scaled_jacobian"].as_f64().unwrap();
+    assert!(jacobian > 0.99, "min scaled Jacobian {jacobian}");
+}
+
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
 /// the command line with a journal: list, set a chain count, a law and a
 /// patch role, refuse a move that turns a block inside out (no file

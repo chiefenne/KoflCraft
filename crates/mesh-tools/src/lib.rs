@@ -887,6 +887,17 @@ pub static TOOLS: &[Tool] = &[
         run: block::remove_vertex,
     },
     Tool {
+        id: "block.weld_vertices",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Weld vertices: the first vertex of each pair is put onto the second, which takes its place in every block, edge, patch and surface face, and the first is removed (higher vertex indices move down). Block faces the welds bring together become shared and leave their patches and surfaces, so four pairs weld two blocks at a face. The kept vertex keeps its position and its tie. Refused when a weld would put two corners of one block on one point, a vertex is welded twice or both welded and welded onto. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_weld_vertices,
+        output_schema: schemas::block_edit_result,
+        run: block::weld_vertices,
+    },
+    Tool {
         id: "block.add_block",
         version: 1,
         action: Action::WriteFiles,
