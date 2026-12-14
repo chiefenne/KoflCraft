@@ -2276,4 +2276,102 @@ mod tests {
         let names: Vec<&str> = i.file.patches.iter().map(|p| p.name.as_str()).collect();
         mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names)).unwrap();
     }
+
+    /// Invariant (BS-40, MurmelCraft's M3 contract in-process): a pipe
+    /// blocked the editor's ways (the section under a wall point taken as
+    /// a face, swept along the pipe, its open end extruded, the chain
+    /// along the pipe split) grids with the default algorithm as `kofl
+    /// mesh` does: its wall faces lie on the STL, no cell is tangled, the
+    /// smoothing settles and the least scaled Jacobian stays above 0.2.
+    /// Breaks if the build ways leave wall faces off the wall, corners off
+    /// their ties, or blocks folded. The crate's own tests stop at the
+    /// check; this one grids.
+    #[test]
+    fn a_pipe_built_the_editors_ways_grids() {
+        use mesh_blocking::build::{
+            Corner, block_on_face, extrude, outside_faces, section_under, split,
+        };
+        use mesh_blocking::{SurfaceFile, SurfaceShape, Walls};
+        let (r, l) = (0.05, 0.4);
+        let (around, rings) = (64, 41);
+        let mut v = Vec::new();
+        for j in 0..rings {
+            for i in 0..around {
+                let a = std::f64::consts::TAU * i as f64 / around as f64;
+                v.push(Vec3::new(l * j as f64 / 40.0, r * a.cos(), r * a.sin()));
+            }
+        }
+        let id = |i: usize, j: usize| j * around + i % around;
+        let mut t = Vec::new();
+        for j in 0..rings - 1 {
+            for i in 0..around {
+                t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            }
+        }
+        let mut f: TopologyFile = serde_json::from_value(json!({
+            "format": mesh_blocking::TOPOLOGY_FORMAT, "format_version": "1.0",
+            "vertices": [], "blocks": [], "patches": [],
+        }))
+        .unwrap();
+        f.surfaces.push(SurfaceFile {
+            name: "pipe".into(),
+            shape: SurfaceShape::Stl {
+                file: "pipe.stl".into(),
+                patch_map: None,
+                patches: Vec::new(),
+            },
+            faces: Vec::new(),
+            edges: Default::default(),
+        });
+        f.meshes.push(("pipe".into(), v, t));
+        let walls = Walls::of(&f);
+        let walled = |g: TopologyFile| {
+            let mut g = g;
+            g.meshes = f.meshes.clone();
+            g
+        };
+        let s = section_under(&walls, Vec3::new(0.1, 0.0, r)).unwrap();
+        let ring = s.corners.clone().map(|(p, tie)| Corner::New {
+            at: [p.x, p.y, p.z],
+            tie: Some(tie),
+        });
+        let p = s.corners.map(|c| c.0);
+        let n = (p[1] - p[0]).cross(p[3] - p[0]);
+        let first = block_on_face(
+            &f,
+            &walls,
+            &ring,
+            if n.x > 0.0 { 0.1 } else { -0.1 },
+            false,
+            6,
+        )
+        .unwrap();
+        let g = walled(first.file);
+        let end = outside_faces(&g, 0)
+            .into_iter()
+            .find(|q| q.iter().all(|&v| g.vertices[v][0] > 0.15))
+            .unwrap();
+        let g = walled(extrude(&g, &walls, &[end], 0.1, false, 8).unwrap().file);
+        let along = (4..8)
+            .find(|&v| {
+                (g.vertices[v][1] - g.vertices[0][1]).abs() < 1e-3
+                    && (g.vertices[v][2] - g.vertices[0][2]).abs() < 1e-3
+            })
+            .unwrap();
+        let g = walled(split(&g, &walls, [0, along], 0.5).unwrap().file);
+        crate::block::check(&g).unwrap();
+        assert_eq!(g.blocks.len(), 3);
+        let (grid, smoothing) =
+            super::grid(&g, &crate::settings::default_block_algorithm()).unwrap();
+        let (report, _, _) = validate(&g, &grid).unwrap();
+        assert_eq!(
+            report["summary"]["tangled_cells"].as_u64(),
+            Some(0),
+            "{report}"
+        );
+        assert_eq!(smoothing["converged"].as_bool(), Some(true), "{smoothing}");
+        let least = report["min_scaled_jacobian"].as_f64().unwrap();
+        assert!(least > 0.2, "min scaled Jacobian {least}");
+    }
 }

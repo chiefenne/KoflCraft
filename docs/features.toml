@@ -788,6 +788,27 @@ commands = ["python3 tools/checks/editor_edits.py"]
 gaps = "kofl's own tools have no warn gate: a topology that fails the check is not edited by them. The weld takes vertex pairs, not faces: a face weld is four pairs. A weld with T-junctions in the topology is refused, as most edits are"
 
 [[feature]]
+id = "block-build-edits"
+title = "Building blocks for MurmelCraft's blocking editor: eight corners, a face pulled, swept or extruded, split, removed, wall faces sorted (BS-40)"
+requirements = ["BS-40"]
+grade = "partial"
+how = "mesh_blocking::build turns the editor's four ways of building into edits run with the editor's gate (Gate::Sound): block_of_corners takes eight corners, old or new with their ties: the first four are one face and the last four the face across, each clicked in any order; each ring is put in the order of its shortest round, the rings are paired by the shortest rising edges of the eight ways, and the block is turned right-handed; block_on_face pulls a wall quad along the inset normal (BS-39) until it reaches the wall across, sweeps a section along its duct with Wall::march (corners on a line follow the line where it crosses the far section, the others go to the wall; the far face snaps to line corners and lines within an eighth of its side, at a rim or a junction) or goes straight; extrude grows several outside faces together along their mean outward normal with shared new corners (a new corner within a twentieth of the side of a corner of the blocking takes that corner); front_of gives the outside faces edge-connected to a face that look the same way (Shift); section_under squares the duct's section under a wall point (BS-39) and puts four tied corners on it; duct_line gives the duct's centre line a sweep's pull is read along. A new block takes its counts from the chains it joins and the rest from the editor. Its outside faces are sorted by face_on_wall: all four corners tied to one wall, the face's normal within 60° of the wall's and its middle within 0.35 of its mean side of the wall, then patch = surface name (role wall) and onto the surface for the grid's projection, else patch open (role unspecified); the edit SetFaces (tool block.set_faces) moves boundary faces between patches and surfaces. split cuts a chain at the cell border nearest the pointer and ties the new corners on a wall face edge to that wall or its line, and split_preview gives the cut's quads for the pointer's preview without the walls; remove_blocks removes blocks together, and the editor's gate lets the last block go (kofl's tools keep it). A pipe built the editor's ways (a section swept both ways, the end face extruded, a chain split) grids with kofl's variational smoother with no tangled cell"
+tests = [
+  "crates/mesh-blocking/src/build/tests.rs::a_block_of_eight_corners_in_any_order",
+  "crates/mesh-blocking/src/build/tests.rs::a_wall_quad_is_pulled_off_the_wall",
+  "crates/mesh-blocking/src/build/tests.rs::a_section_is_swept_along_the_duct",
+  "crates/mesh-blocking/src/build/tests.rs::an_outside_face_and_a_front_are_extruded",
+  "crates/mesh-blocking/src/build/tests.rs::a_chain_is_split_and_new_wall_corners_stay_on_the_wall",
+  "crates/mesh-blocking/src/build/tests.rs::the_last_block_goes_only_in_the_editor",
+  "crates/mesh-blocking/src/build/tests.rs::faces_are_set_on_a_patch_and_a_surface",
+  "crates/mesh-blocking/src/build/tests.rs::the_duct_line_follows_the_pipe",
+  "crates/mesh-engine/src/block.rs::a_pipe_built_the_editors_ways_grids",
+  "crates/mesh-cli/tests/kofl.rs::a_face_is_set_on_a_new_patch_through_kofl",
+]
+commands = ["python3 tools/checks/blocking_build_edits.py"]
+gaps = "Bridge, corner fill and gap fill (the Connect tool, BE-26) and the O-grid, copy and mirror of BS-27 are not here: they come with MurmelCraft's stage M4. Faces are sorted by their corners' ties: a face whose corners are free stays on open even where it lies on the wall. The sweep follows one duct and stops at a branch or an end; it does not choose a branch. Only build.rs's edits and block.set_faces reach kofl: the other building functions serve MurmelCraft's window, whose saved files kofl reads and grids as any topology"
+
+[[feature]]
 id = "block-mb1f-wall-sliding"
 title = "Block-structured variant MB1f: wall nodes slide along curved walls during elliptic smoothing (section contours, cylinder and torus surfaces)"
 requirements = ["BS-09", "BS-12"]

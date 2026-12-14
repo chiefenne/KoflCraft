@@ -375,6 +375,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
 | `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role |
+| `block.set_faces` | put boundary faces of blocks on a patch and on a surface or none |
 | `block.set_tie` | tie a corner to a point, a line or the wall of an STL or STEP surface, or free it (1.1) |
 | `block.set_edge_way` | how an edge finds its way on the geometry, with must-pass points (1.1) |
 | `block.set_block_name` | name a block (1.1) |
@@ -501,6 +502,39 @@ wall that lies on a line). They are warnings: the grid reads no tie.
    "gap": 0.005, "tolerance": 4.2e-5, "message": "corner 12 is tied to line 3 of `wall` but lies 5.000e-3 from it ..."}],
  "hints": []}
 ```
+
+## Building blocks in the blocking editor
+
+MurmelCraft's blocking editor builds blocks through the shared crate's
+module `build` (BS-40), so a blocking the window builds is one `kofl`
+reads and grids. Each function returns the edits of one undo step, all run
+with the editor's gate, and the file they make:
+
+| Function | What the person does |
+| --- | --- |
+| `block_of_corners` | clicks eight corners, old or new, the four of one face in any order, then the four across; the rings are ordered and paired, the block turned right-handed |
+| `block_on_face` | pulls four corners on the wall off it (along the inset normal), sweeps a section along its duct (the march stops where the duct ends or branches), or goes straight (Alt) |
+| `extrude`, `front_of` | grows outside faces of blocks, together, along their mean normal; `front_of` gives the faces joined to one that look the same way (Shift) |
+| `section_under`, `duct_line` | the four tied corners of a squared section under a wall point; the duct's centre line a pull is read along |
+| `split`, `split_preview` | cuts the chain through an edge at the cell border nearest the pointer; new corners on a wall face edge go onto the wall or its line, tied; the preview gives the cut's quads under the pointer |
+| `remove_blocks` | removes blocks together; their faces left outside go to `open` |
+
+A new block takes its counts from the chains it joins; the others come from
+the editor. Its faces left outside are sorted: a face whose four corners
+are tied to one wall, whose normal lies within 60° of the wall's and whose
+middle lies on the wall goes to the patch named as that surface (role
+`wall`) and onto the surface, so the grid lies on the wall; any other face
+goes to the patch `open` (role unspecified), which the person names later.
+`block.set_faces` does the same by hand:
+
+```json
+{"topology": "duct.json", "output": "duct2.json",
+ "faces": [[12, 13, 17, 16]], "patch": "inlet", "role": "inlet"}
+```
+
+The editor may remove the last block (the file then has corners and no
+blocks, which its live check lists); `block.remove_block` keeps it.
+Bridge, corner fill and gap fill come with the editor's Connect tool.
 
 ## T-junctions
 

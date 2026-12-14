@@ -187,7 +187,12 @@ every grid and tool here; a file without them stays 1.0
 each tied corner against its line, line corner or wall and warns under
 `ties` when one is off it; the editor snaps, casts its ray and cuts its
 sections on the same wall through the shared crate
-([reference](block-mesher.md#the-wall-of-the-blocking-editor)).
+([reference](block-mesher.md#the-wall-of-the-blocking-editor)). It builds blocks the
+same way `kofl` reads them: from eight corners, by pulling, sweeping or
+extruding a face, by splitting a chain; new wall faces go to the patch
+named as their surface and the rest to `open`, and `block.set_faces` moves
+faces between patches by hand
+([reference](block-mesher.md#building-blocks-in-the-blocking-editor)).
 
 | Grid (`mesher.block.kind`) | What it does |
 |---|---|

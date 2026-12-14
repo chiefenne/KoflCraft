@@ -316,6 +316,30 @@ pub(crate) fn set_patch(input: Value, ctx: &Context) -> Run {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct SetFacesInput {
+    pub topology: String,
+    pub output: String,
+    pub faces: Vec<[usize; 4]>,
+    pub patch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PatchRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+pub(crate) fn set_faces(input: Value, ctx: &Context) -> Run {
+    let i: SetFacesInput = decode(input)?;
+    let e = Edit::SetFaces {
+        faces: i.faces,
+        patch: i.patch,
+        role: i.role,
+        surface: i.surface,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddVertexInput {
     pub topology: String,
     pub output: String,
