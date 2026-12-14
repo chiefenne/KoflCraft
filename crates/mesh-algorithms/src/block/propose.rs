@@ -260,6 +260,10 @@ pub struct Stations<'a> {
     /// point between two of their corners is off a curved wall by the
     /// chord's sag. `None`: the loops are the wall.
     pub on_wall: Option<&'a dyn Fn(usize, Vec3) -> Vec3>,
+    /// The sweep closes on itself ([`Skeleton::closed`]): the last station
+    /// is the first once more, and the blocks of the last segment end on
+    /// the vertices the first segment starts from.
+    pub closed: bool,
 }
 
 impl<'a> From<&'a Skeleton> for Stations<'a> {
@@ -270,6 +274,7 @@ impl<'a> From<&'a Skeleton> for Stations<'a> {
             sharp_at: &s.sharp_at,
             pinned: &s.pinned,
             on_wall: None,
+            closed: s.closed,
         }
     }
 }
@@ -307,7 +312,8 @@ pub struct Segment {
 /// A layout carried along a sweep.
 #[derive(Clone, Debug)]
 pub struct SweptBlocks {
-    /// Patches [`START`], [`FINISH`] and [`WALL`]; no surfaces.
+    /// Patches [`START`], [`FINISH`] and [`WALL`] ([`WALL`] alone for a
+    /// sweep that closes on itself); no surfaces.
     pub topology: BlockTopology,
     pub layout: SectionLayout,
     pub segments: Vec<Segment>,
@@ -801,11 +807,40 @@ fn segments(st: &Stations, param: &[Param], diameter: f64, o: &CarryOptions) -> 
                 .collect()
         })
         .collect();
+    // Round a closed sweep the path goes on behind its last station and
+    // before its first (station m is station 0), so a chord there runs
+    // across the place where the loop was cut open, up to the nearest
+    // pinned station on the other side.
+    let centre = |i: isize| -> Vec3 {
+        let i = if st.closed {
+            i.rem_euclid(m as isize)
+        } else {
+            i.clamp(0, m as isize)
+        };
+        st.rings[i as usize].centroid
+    };
+    let (first_pin, last_pin) = (ends[1] as isize, ends[ends.len() - 2] as isize);
     for piece in ends.windows(2) {
         let (lo, hi) = (piece[0], piece[1]);
+        let (reach_lo, reach_hi) = if st.closed {
+            (
+                if lo == 0 {
+                    last_pin - m as isize
+                } else {
+                    lo as isize
+                },
+                if hi == m {
+                    first_pin + m as isize
+                } else {
+                    hi as isize
+                },
+            )
+        } else {
+            (lo as isize, hi as isize)
+        };
         let tangent = |k: usize| -> Vec3 {
-            let (a, b) = (k.saturating_sub(window).max(lo), (k + window).min(hi));
-            unit(st.rings[b].centroid - st.rings[a].centroid)
+            let (k, window) = (k as isize, window as isize);
+            unit(centre((k + window).min(reach_hi)) - centre((k - window).max(reach_lo)))
         };
         for k in lo..hi {
             let t = tangent(k);
@@ -998,17 +1033,32 @@ pub fn carry(
     let segs = segments(st, &param, diameter, o);
     let nv = layout.vertices();
     let w = layout.wall.len();
-    // block stations and vertices
+    // Block stations and vertices. A sweep that closes on itself has no
+    // block station at its end: the blocks of its last segment end on the
+    // vertices of the first station.
     let mut block_stations: Vec<usize> = segs.iter().map(|s| s.stations[0]).collect();
-    block_stations.push(n - 1);
-    let pos = |k: usize, v: usize| vertex(layout, st, &param, k, v);
+    if st.closed {
+        if segs.len() < 3 {
+            return Err(format!(
+                "a sweep that closes on itself needs at least three segments, and this one has {}",
+                segs.len()
+            ));
+        }
+    } else {
+        block_stations.push(n - 1);
+    }
+    let turns = block_stations.len();
+    let pos = |k: usize, v: usize| {
+        let k = if st.closed && k == n - 1 { 0 } else { k };
+        vertex(layout, st, &param, k, v)
+    };
     let mut vertices = Vec::with_capacity(block_stations.len() * nv);
     for &k in &block_stations {
         for v in 0..nv {
             vertices.push(pos(k, v));
         }
     }
-    let id = |s: usize, v: usize| s * nv + v;
+    let id = |s: usize, v: usize| (s % turns) * nv + v;
     // the layout's edges: how many quadrilaterals use each
     let key = |a: usize, b: usize| (a.min(b), a.max(b));
     let mut used: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -1258,24 +1308,26 @@ pub fn carry(
             }
         }
     }
+    let mut patches = Vec::new();
+    if !st.closed {
+        patches.push(PatchSpec {
+            name: START.into(),
+            faces: end_faces(0),
+        });
+        patches.push(PatchSpec {
+            name: FINISH.into(),
+            faces: end_faces(segs.len()),
+        });
+    }
+    patches.push(PatchSpec {
+        name: WALL.into(),
+        faces: wall_faces.clone(),
+    });
     let topology = BlockTopology {
         vertices,
         edges,
         blocks,
-        patches: vec![
-            PatchSpec {
-                name: START.into(),
-                faces: end_faces(0),
-            },
-            PatchSpec {
-                name: FINISH.into(),
-                faces: end_faces(segs.len()),
-            },
-            PatchSpec {
-                name: WALL.into(),
-                faces: wall_faces.clone(),
-            },
-        ],
+        patches,
         surfaces: Vec::new(),
         junctions: Vec::new(),
         meshes: Vec::new(),
@@ -1484,6 +1536,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         assert!(winding(&rings[0]) > 0.99);
         let layout = catalogue(&st, 0.5).unwrap();
@@ -1548,6 +1601,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         let b = carry(&st, &catalogue(&st, 0.5).unwrap(), &CarryOptions::default()).unwrap();
         let ends: Vec<[usize; 2]> = b.segments.iter().map(|s| s.stations).collect();
@@ -1558,6 +1612,167 @@ mod tests {
         check(&b.topology).unwrap();
         let g = grid::build(&b.topology).unwrap();
         assert!(min_jacobian(&g) > 0.0);
+    }
+
+    // Invariant: a sweep that closes on itself (a ring) has no ends: the
+    // blocks of its last segment end on the vertices of its first station,
+    // every face across the tube is shared by two blocks, the wall is the
+    // only boundary and the grid fills the ring. A carry that kept a block
+    // station at the end (two sets of vertices in one place: a slit
+    // across the tube) or its start and finish patches breaks it; no open
+    // sweep of the other tests can.
+    #[test]
+    fn a_closed_sweep_ends_on_its_first_station() {
+        // a torus of radius 3 about z, tube of diameter 1: station 96 is
+        // station 0 once more
+        let n = 97;
+        let frame = move |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / (n - 1) as f64;
+            (
+                Vec3::new(3.0 * a.cos(), 3.0 * a.sin(), 0.0),
+                Vec3::new(-a.sin(), a.cos(), 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+        };
+        let (rings, at, sharp, pinned) =
+            stations(n, |_| circle(0.5, 64), frame, |_| [8, 24, 40, 56], false);
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+            closed: true,
+        };
+        assert!(winding(&rings[0]) > 0.99);
+        let layout = catalogue(&st, 0.5).unwrap();
+        let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
+        // twelve segments of 30°, five blocks and eight vertices each
+        assert_eq!(b.segments.len(), 12);
+        // (also the two beside the place the loop was cut open at: the
+        // turn of the path is measured across it)
+        let ends: Vec<[usize; 2]> = b.segments.iter().map(|s| s.stations).collect();
+        assert!(ends.iter().all(|e| e[1] - e[0] == 8), "{ends:?}");
+        assert!(b.segments.iter().all(|s| (s.turn_deg - 30.0).abs() < 1e-9));
+        assert_eq!(b.topology.blocks.len(), 60);
+        assert_eq!(b.topology.vertices.len(), 96);
+        let c = check(&b.topology).unwrap();
+        let names: Vec<&String> = c.boundary_faces.keys().collect();
+        assert_eq!(names, [WALL]);
+        assert_eq!(c.boundary_faces[WALL], 48);
+        // the grid: the 16-sided section round the ring
+        let g = grid::build(&b.topology).unwrap();
+        let exact =
+            0.5 * 16.0 * 0.25 * (std::f64::consts::TAU / 16.0).sin() * std::f64::consts::TAU * 3.0;
+        assert!((volume(&g) - exact).abs() < 0.01 * exact, "{}", volume(&g));
+        assert!(min_jacobian(&g) > 0.0);
+        // the same stations as an open sweep keep their two ends
+        let open = Stations {
+            closed: false,
+            ..st
+        };
+        let o = carry(&open, &layout, &CarryOptions::default()).unwrap();
+        assert_eq!(o.topology.vertices.len(), 104);
+        let c = check(&o.topology).unwrap();
+        assert_eq!((c.boundary_faces[START], c.boundary_faces[FINISH]), (5, 5));
+        // a sweep of two segments cannot close: its blocks would share
+        // both of their end faces
+        let few: Vec<Ring> = (0..3).map(|k| rings[k * 4].clone()).collect();
+        let short = Stations {
+            rings: &few,
+            anchors: &at[..3],
+            sharp_at: &sharp[..3],
+            pinned: &pinned[..3],
+            on_wall: None,
+            closed: true,
+        };
+        let e = carry(&short, &layout, &CarryOptions::default()).unwrap_err();
+        assert!(e.contains("at least three segments"), "{e}");
+    }
+
+    // Invariant: the stations of a closed tube that was cut open close on
+    // themselves: the last station is the first once more, loop and
+    // anchors, every station faces the way the tube runs, and the blocks
+    // carried along them have the wall as their only boundary. Stations
+    // whose last loop was taken at the far side of the cut on its own (the
+    // same curve with another first point and its own best plane) or was
+    // turned over (its direction taken from the way back to the start,
+    // which is no way at all round a loop) break it; the torus stations
+    // of the test above are built by hand and never see the cut.
+    #[test]
+    fn a_ring_cut_open_is_carried_as_blocks_that_close() {
+        use crate::fields::loop_cut::{self, Section, cut_loop};
+        use crate::fields::sweep::{SweepOptions, skeleton};
+        use crate::fields::{Fem, Role, neighbours, potential};
+        use crate::remesh::ClosestSet;
+        use crate::sizing::surface::Primitive;
+
+        // a ring of square section, side 1, radius 3
+        let mesh = loop_cut::ring(48, 4, |_| 3.0, |_| 1.0, |_| 0.0);
+        let fem = Fem::new(&mesh).unwrap();
+        let cut = cut_loop(&mesh, &fem, Section::Harmonic).unwrap();
+        let fem = Fem::new(&cut.mesh).unwrap();
+        let (p, _) = potential(&cut.mesh, &fem).unwrap();
+        let adjacent = neighbours(&cut.mesh.tets);
+        let wall = ClosestSet::new(
+            cut.mesh
+                .faces
+                .iter()
+                .filter(|(_, r)| *r == Role::Wall)
+                .map(|(f, _)| Primitive::Triangle(f.map(|v| cut.mesh.points[v])))
+                .collect(),
+        );
+        let stations = |closed_loop: bool| {
+            skeleton(
+                &cut.mesh,
+                &p,
+                &vec![true; cut.mesh.tets.len()],
+                &adjacent,
+                &wall,
+                SweepOptions {
+                    cells_around: 16,
+                    first_height: f64::NAN,
+                    closed_loop,
+                    ..SweepOptions::default()
+                },
+            )
+            .unwrap()
+        };
+        let sk = stations(true);
+        assert!(sk.closed);
+        let last = sk.rings.len() - 1;
+        assert_eq!(sk.rings[last].points, sk.rings[0].points);
+        assert_eq!(sk.anchors[last], sk.anchors[0]);
+        assert!(sk.sharp_at.iter().all(|&s| s));
+        assert_eq!(sk.loop_turn_deg, 0.0);
+        // every station faces the next one
+        for k in 0..last {
+            let way = sk.rings[k + 1].centroid - sk.rings[k].centroid;
+            assert!(sk.rings[k].normal.dot(way) > 0.0, "station {k}");
+            assert!(sk.rings[k + 1].normal.dot(way) > 0.0, "station {}", k + 1);
+        }
+        let st = Stations::from(&sk);
+        let b = carry(&st, &SectionLayout::one_block(), &CarryOptions::default()).unwrap();
+        assert_eq!(b.topology.blocks.len(), b.segments.len());
+        assert_eq!(b.topology.vertices.len(), 4 * b.segments.len());
+        let c = check(&b.topology).unwrap();
+        let names: Vec<&String> = c.boundary_faces.keys().collect();
+        assert_eq!(names, [WALL]);
+        let g = grid::build(&b.topology).unwrap();
+        let exact = loop_cut::volume(&mesh);
+        assert!((volume(&g) - exact).abs() < 0.02 * exact, "{}", volume(&g));
+        assert!(min_jacobian(&g) > 0.0);
+        // without the option the same mesh is an open tube whose two ends
+        // lie in one place
+        let open = stations(false);
+        assert!(!open.closed);
+        let o = carry(
+            &Stations::from(&open),
+            &SectionLayout::one_block(),
+            &CarryOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(check(&o.topology).unwrap().boundary_faces[START], 1);
     }
 
     // Invariant: a rectangular duct is one block per segment with its
@@ -1592,6 +1807,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         let names: Vec<&str> = alternatives(&st, 0.5).iter().map(|l| l.name).collect();
         assert_eq!(names, ["h_block", "ogrid"]);
@@ -1636,6 +1852,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         let mut l = SectionLayout::ogrid(0.5);
         l.quads.remove(0);
@@ -1718,6 +1935,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         assert!(catalogue(&st, 0.5).is_none());
         assert!(alternatives(&st, 0.5).is_empty());
@@ -1778,6 +1996,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         let layout = cross_field(&st, &field::Options::default()).unwrap();
         let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
@@ -1836,6 +2055,7 @@ mod tests {
             sharp_at: &sharp,
             pinned: &pinned,
             on_wall: None,
+            closed: false,
         };
         // all sharp: the field's layout is the one block of the catalogue
         let layout = cross_field(&st, &field::Options::default()).unwrap();
@@ -1908,6 +2128,7 @@ mod tests {
                 sharp_at: &sharp,
                 pinned: &pinned,
                 on_wall: None,
+                closed: false,
             };
             let layout = cross_field(&st, &field::Options::default()).unwrap();
             assert_eq!(layout.curves.len(), curved, "{name}");

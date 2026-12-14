@@ -225,9 +225,13 @@ cross-field layout (half round, slot).
 An assistant proposes but does not confirm: over MCP the server asks you
 before `block.confirm` or a build with `confirm` runs.
 
+A tube that closes on itself (a ring, a coil) needs no inlet and no
+outlet: with a patch map of walls only it is blocked as a pipe whose last
+blocks end on its first ([recipe 180](recipes/block.md#propose-coil)).
+
 Not blocked yet, and said so in the picture, the report and the result:
-junctions, chambers, bodies in the flow, closed loops without openings,
-half models with a symmetry plane, STEP input. A proposal that blocks
+junctions, chambers, bodies in the flow, half models with a symmetry
+plane, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
 for such a part. A pipe whose section changes its sharp corners along
 the way other than a square that rounds off is not blocked either.
@@ -236,12 +240,12 @@ How the cross-field layout is found, and how it compares with the
 templates and with a medial axis layout on ten sections: [benchmark and
 pictures](../research/automatic-rough-blocking.md#step-1a-part-3-the-section-layout-from-a-cross-field-and-its-benchmark).
 
-Next steps: a closed coil, revolved shapes, a periodic passage (one
-sector blocked and copied, or written with a periodic pair) and a solid
-sector. For the closed coil the first half is built and measured, not
-yet used by the command: the step that cuts a tube without openings open
-at one section, so it can be blocked like a pipe ([method and
-benchmark](../research/automatic-rough-blocking.md#step-1a-part-4-a-closed-tube-cut-open-and-its-benchmark)).
+How a tube without openings is cut open at one section, so it can be
+blocked like a pipe: [method and
+benchmark](../research/automatic-rough-blocking.md#step-1a-part-4-a-closed-tube-cut-open-and-its-benchmark).
+
+Next steps: revolved shapes, a periodic passage (one sector blocked and
+copied, or written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -336,7 +340,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, closed loops, half models with a symmetry plane, revolved and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
+| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, half models with a symmetry plane, revolved and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
