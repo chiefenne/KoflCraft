@@ -16,6 +16,7 @@
 
 use mesh_core::geometry::Vec3;
 
+use super::cross_field;
 use crate::fields::sweep::Ring;
 
 /// A sector: the half-planes from the angle 0 to `angle` about `axis`
@@ -146,6 +147,10 @@ pub struct SectorStations {
     pub axis: Option<usize>,
     /// The angle of every station (radians).
     pub angles: Vec<f64>,
+    /// The anchors that are rounded corners by the first section's cross
+    /// field, with their quarter turns
+    /// ([`super::propose::Stations::rounded`]).
+    pub rounded: Vec<(usize, i32)>,
 }
 
 /// A corner of a section: the wall turns by more than this (degrees) over a
@@ -221,9 +226,13 @@ pub fn stations(
     // back into the plane: the wall's facets end on the plane
     let nudge = 1e-3 * sector.angle / steps as f64;
     let mut rings = Vec::with_capacity(steps + 1);
-    let mut anchors = Vec::with_capacity(steps + 1);
+    let mut anchors: Vec<Vec<f64>> = Vec::with_capacity(steps + 1);
     let mut axis_side = None;
     let mut angles = Vec::with_capacity(steps + 1);
+    // the corners of the first section, where they are in it (radius,
+    // height), with the quarter turns of those its field gave
+    let mut reference: Vec<([f64; 2], Option<i32>)> = Vec::new();
+    let mut rounded: Vec<(usize, i32)> = Vec::new();
     for k in 0..=steps {
         let a = sector.angle * k as f64 / steps as f64;
         let cut = a.clamp(nudge, sector.angle - nudge);
@@ -236,29 +245,45 @@ pub fn stations(
         }
         let mut ring = ring(sector, a, path, size)
             .map_err(|e| format!("the section at {:.1}°: {e}", a.to_degrees()))?;
-        let (corners, at) = corners_at(&ring.0, ring.1);
+        let corners = if k == 0 {
+            // the corners of the first section: those its loop shows, and
+            // those its cross field needs on its roundings
+            let (mut corners, _) = corners_at(&ring.0, ring.1);
+            ring.0.corners = corners.clone();
+            let extra = super::propose::field_corners(&ring.0, &cross_field::Options::default());
+            corners.extend(extra.iter().map(|e| e.0));
+            corners.sort_unstable();
+            corners.dedup();
+            reference = corners
+                .iter()
+                .map(|&c| {
+                    let given = extra.iter().find(|e| e.0 == c).map(|e| e.1);
+                    (meridian(sector, ring.0.points[c]), given)
+                })
+                .collect();
+            rounded = reference
+                .iter()
+                .enumerate()
+                .filter_map(|(m, r)| r.1.map(|q| (m, q)))
+                .collect();
+            axis_side = ring.1.then(|| corners.len() - 1);
+            corners
+        } else {
+            if ring.1 != axis_side.is_some() {
+                return Err(format!(
+                    "the section at {:.1}° {} the axis and the first one {}",
+                    a.to_degrees(),
+                    if ring.1 { "reaches" } else { "does not reach" },
+                    if ring.1 { "does not" } else { "does" },
+                ));
+            }
+            follow(&ring.0, ring.1, &reference, sector)
+                .map_err(|e| format!("the section at {:.1}° {e}", a.to_degrees()))?
+        };
+        let s = arc(&ring.0.points);
+        anchors.push(corners.iter().map(|&i| s[i]).collect());
         ring.0.corners = corners;
-        if let Some(first) = anchors.first().map(Vec::<f64>::len)
-            && first != at.len()
-        {
-            return Err(format!(
-                "the section at {:.1}° has {} corners and the first one {first}; a sector is blocked when its section keeps its corners round the axis",
-                a.to_degrees(),
-                at.len()
-            ));
-        }
-        if k == 0 {
-            axis_side = ring.1.then(|| at.len() - 1);
-        } else if ring.1 != axis_side.is_some() {
-            return Err(format!(
-                "the section at {:.1}° {} the axis and the first one {}",
-                a.to_degrees(),
-                if ring.1 { "reaches" } else { "does not reach" },
-                if ring.1 { "does not" } else { "does" },
-            ));
-        }
         rings.push(ring.0);
-        anchors.push(at);
         angles.push(a);
     }
     let every = steps / (2 * pairs);
@@ -271,7 +296,80 @@ pub fn stations(
         anchors,
         axis: axis_side,
         angles,
+        rounded,
     })
+}
+
+/// A point of the sector in its half-plane: its distance from the axis and
+/// its height along it.
+fn meridian(sector: &Sector, p: Vec3) -> [f64; 2] {
+    [sector.radius(p), (p - sector.origin).dot(sector.axis)]
+}
+
+/// The corners of the first section in another one, in the same order.
+///
+/// A corner the first section shows itself (`None` in `reference`) is the
+/// nearest corner this section shows ([`corners_at`]) within
+/// [`SOFT_REACH`] of the loop from where the first section has it, the
+/// closest pairs first: a corner may move with the wall round the axis. A
+/// corner this section does not show, and every corner the field gave the
+/// first section, is the point of the loop nearest to where the first
+/// section has it, between its neighbours. Corners this section shows
+/// beside those (a bump that ends in this section) are none of the
+/// layout's.
+fn follow(
+    ring: &Ring,
+    on_axis: bool,
+    reference: &[([f64; 2], Option<i32>)],
+    sector: &Sector,
+) -> Result<Vec<usize>, String> {
+    let lost = "does not have the corners of the first one in their order; a sector is blocked when its section keeps its corners round the axis";
+    let p = &ring.points;
+    let n = p.len();
+    let m = reference.len();
+    let at: Vec<[f64; 2]> = p.iter().map(|&x| meridian(sector, x)).collect();
+    let apart = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let reach = SOFT_REACH * arc(p)[n];
+    let (own, _) = corners_at(ring, on_axis);
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (j, r) in reference.iter().enumerate() {
+        if r.1.is_some() {
+            continue;
+        }
+        for (i, &c) in own.iter().enumerate() {
+            let d = apart(r.0, at[c]);
+            if d <= reach {
+                pairs.push((d, j, i));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut placed: Vec<Option<usize>> = vec![None; m];
+    let mut used = vec![false; own.len()];
+    for &(_, j, i) in &pairs {
+        if placed[j].is_none() && !used[i] {
+            placed[j] = Some(own[i]);
+            used[i] = true;
+        }
+    }
+    for j in 0..m {
+        if placed[j].is_some() {
+            continue;
+        }
+        let lo = (0..j).rev().find_map(|i| placed[i]).map_or(0, |v| v + 1);
+        let hi = (j + 1..m).find_map(|i| placed[i]).unwrap_or(n);
+        let v = (lo..hi)
+            .min_by(|&a, &b| {
+                apart(at[a], reference[j].0).total_cmp(&apart(at[b], reference[j].0))
+            })
+            .ok_or(lost)?;
+        placed[j] = Some(v);
+    }
+    let corners: Vec<usize> = placed.into_iter().flatten().collect();
+    if corners.len() != m || corners.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(lost.into());
+    }
+    Ok(corners)
 }
 
 /// A slice of the wall: a path from one end to the other, or a closed
@@ -534,6 +632,38 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
         let d = (s[j] - s[i]).abs();
         d.min(perimeter - d) <= soft_reach
     };
+    // The turn of the loop at each point itself, between the pieces before
+    // and after it. The tiny pieces go first: a slice through two facets of
+    // a curved wall leaves a piece of a ten-thousandth of the loop beside a
+    // facet edge, in any direction.
+    let tiny = 1e-3 * perimeter;
+    let mut kept = vec![false; n];
+    let mut last: Option<usize> = None;
+    for (i, keep) in kept.iter_mut().enumerate() {
+        if last.is_none_or(|j| (p[i] - p[j]).length() >= tiny) {
+            *keep = true;
+            last = Some(i);
+        }
+    }
+    let at_point: Vec<f64> = (0..n)
+        .map(|i| {
+            if on_axis && (i == 0 || i == n - 1) {
+                return 180.0;
+            }
+            let far = |step: usize| {
+                let mut j = (i + step) % n;
+                while j != i && (p[j] - p[i]).length() < tiny {
+                    j = (j + step) % n;
+                }
+                p[j]
+            };
+            let (a, b) = (far(n - 1), far(1));
+            let (u, v) = (unit(p[i] - a), unit(b - p[i]));
+            u.dot(v).clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .collect();
+    // a corner that stands for a quarter turn by itself
+    let strong = |c: usize| at_point[c] >= STRONG_DEG;
     let mut soft: Vec<usize> = Vec::new();
     for i in 0..n {
         let peak = (0..n)
@@ -548,7 +678,8 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
         if sharp_here {
             continue;
         }
-        // the middle of the turn: where half of it is done, along the loop
+        // the turn of the rounding along the loop, without the corners in
+        // the window that stand for a quarter turn by themselves
         let (lo, hi) = window(i);
         let mut inside: Vec<(f64, usize)> = (0..n)
             .filter(|&k| !(on_axis && (k == 0 || k == n - 1)))
@@ -559,18 +690,35 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
         let mut walk: Vec<(f64, usize)> = Vec::with_capacity(inside.len());
         let mut done = 0.0;
         for &(_, k) in &inside {
-            let (prev, next) = ((k + n - 1) % n, (k + 1) % n);
-            let (u, v) = (unit(p[k] - p[prev]), unit(p[next] - p[k]));
-            done += u.dot(v).clamp(-1.0, 1.0).acos().to_degrees();
+            // the points beside a tiny piece turn as their neighbour does:
+            // one of them counts
+            if kept[k] && !strong(k) {
+                done += at_point[k];
+            }
             walk.push((done, k));
         }
+        // less than half a quarter turn beside a sharp corner is no corner
+        if done < STRONG_DEG {
+            continue;
+        }
+        // A rounding that turns by a quarter turn and a half or more is
+        // not one corner (a half round is two): its corners are left to
+        // the section's cross field (`propose::field_corners`), and the
+        // points of the rounding that turn most within their short stretch
+        // are none.
+        if done >= MOST_SOFT_DEG {
+            corners.retain(|&c| !close(i, c) || strong(c));
+            continue;
+        }
+        // one corner in the middle of the turn: where half of it is done
         let half = 0.5 * done;
         if let Some(&(_, mid)) = walk
             .iter()
             .min_by(|a, b| (a.0 - half).abs().total_cmp(&(b.0 - half).abs()))
         {
-            // the sharp corners the rounding takes in go
-            corners.retain(|&c| !close(mid, c) || (on_axis && (c == 0 || c == n - 1)));
+            // the corners the rounding takes in go, but those that stand
+            // for a quarter turn by themselves
+            corners.retain(|&c| !close(mid, c) || strong(c));
             soft.push(mid);
         }
     }
@@ -584,6 +732,14 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
 /// A rounded corner: the wall turns by more than this (degrees) within
 /// [`SOFT_REACH`] of the loop either side.
 pub const SOFT_DEG: f64 = 60.0;
+/// A stretch of the loop that turns by this much (degrees) or more is more
+/// than one corner.
+pub const MOST_SOFT_DEG: f64 = 135.0;
+/// A corner where the wall turns by this much (degrees) at the point itself
+/// stands for a quarter turn by itself (a cross field rounds the turn of a
+/// corner to quarter turns) and is not taken into a rounding beside it; a
+/// rounding that turns by less is no corner.
+pub const STRONG_DEG: f64 = 45.0;
 /// Half the stretch of the loop a rounded corner turns within, as a share
 /// of the loop.
 pub const SOFT_REACH: f64 = 0.05;
@@ -749,6 +905,7 @@ mod tests {
                 on_wall: None,
                 closed: false,
                 axis: ss.axis,
+                rounded: &ss.rounded,
             };
             let layout = catalogue(&st, 0.5).unwrap();
             assert_eq!(layout.quads.len(), 1);
@@ -802,6 +959,7 @@ mod tests {
             on_wall: None,
             closed: false,
             axis: ss.axis,
+            rounded: &ss.rounded,
         };
         let layout = catalogue(&st, 0.5).unwrap();
         let o = CarryOptions {
@@ -1006,6 +1164,7 @@ mod tests {
             on_wall: None,
             closed: false,
             axis: ss.axis,
+            rounded: &ss.rounded,
         };
         assert!(rounded(&st));
         let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
@@ -1129,6 +1288,7 @@ mod tests {
             on_wall: None,
             closed: false,
             axis: ss.axis,
+            rounded: &ss.rounded,
         };
         let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
         let depth = layout
@@ -1231,6 +1391,7 @@ mod tests {
             on_wall: None,
             closed: false,
             axis: ss.axis,
+            rounded: &ss.rounded,
         };
         let layout = cross_field_ring(&st, &cross_field::Options::default()).unwrap();
         let first = 0.01;
