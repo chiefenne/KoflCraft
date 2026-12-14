@@ -368,6 +368,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.set_edge_curve` | `line`, `arc` through a point, `spline` through points |
 | `block.move_vertex` | move a vertex `to` a point or `by` an offset |
 | `block.add_vertex`, `block.remove_vertex` | vertices |
+| `block.weld_vertices` | put the first vertex of each pair onto the second; faces brought together become shared |
 | `block.add_block`, `block.remove_block` | blocks, with the patches of their faces |
 | `block.split_block` | split a block (and its chain) along an axis after `at` cells |
 | `block.split_triangle` | turn a block with a flat corner into three around a centre |
@@ -387,6 +388,25 @@ For example, split the core block of a pipe halfway along its axis:
 ```
 kofl call block.split_block --input split.json
 ```
+
+### The blocking editor's gate
+
+`kofl`'s tools check the topology before and after each edit and refuse an
+edit that would leave it failing the check. MurmelCraft's blocking editor
+calls the same edits from the shared crate with a lighter gate
+(`mesh_blocking::edit::apply_with(file, edit, Gate::Sound)`, BS-38): the
+topology must only be sound (format, recipes, revolutions and edge laws
+whole, every point finite, every index naming a vertex that exists). What
+the whole check finds (a block turned inside out, counts that clash, a file
+without blocks yet) the editor lists and warns about, and the edit stands,
+so an empty file takes its first corner and a drag that folds a block can
+be dragged back. The splits (`split_block`, `split_triangle`, `split_tet`)
+still ask the whole check of the topology they start from. The gate reads
+no wall, so the editor may leave `TopologyFile::meshes` out of an edit.
+
+A weld (`block.weld_vertices`) joins blocks: weld the four corners of one
+block's face onto the four of another's, and the face is shared, leaves its
+patches and surfaces, and the four welded vertices go.
 
 ## Recipes of the blocking editor (format 1.1)
 
@@ -449,7 +469,7 @@ other end is stored in the file's edge direction (a `line` way's
 ## The wall of the blocking editor
 
 MurmelCraft's blocking editor asks its questions of the surface through the
-shared crate, so the window and the grid see the same wall (BS-38).
+shared crate, so the window and the grid see the same wall (BS-39).
 `mesh_blocking::Walls::of(&file)` makes one `Wall` of every STL or STEP
 surface whose facets or faces are read; each has the grid's own shape and
 its lines numbered as `block.check` lists them under `surface_edges`.

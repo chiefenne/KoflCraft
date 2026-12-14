@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One command that checks the wall of the blocking editor (BS-38, stage K3
+"""One command that checks the wall of the blocking editor (BS-39, stage K3
 of MurmelCraft's blocking editor) on this machine.
 
     python3 tools/checks/one_wall.py

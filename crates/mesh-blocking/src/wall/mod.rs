@@ -1,4 +1,4 @@
-//! One wall for everyone (K3 of the blocking editor, BS-38): the curved
+//! One wall for everyone (K3 of the blocking editor, BS-39): the curved
 //! wall KoflCraft grids on, as the surface that MurmelCraft's editor snaps
 //! corners to, casts the pointer's ray at and cuts sections from.
 //!
@@ -618,7 +618,7 @@ pub struct TieHint {
     pub message: String,
 }
 
-/// The tie check of a file (BS-38): every tied corner against its target
+/// The tie check of a file (BS-39): every tied corner against its target
 /// on `walls`. Issues are warnings: the editor keeps building while a
 /// corner is off (round 4), and the grid reads no tie.
 pub fn check_ties(file: &TopologyFile, walls: &Walls) -> (Vec<TieIssue>, Vec<TieHint>) {

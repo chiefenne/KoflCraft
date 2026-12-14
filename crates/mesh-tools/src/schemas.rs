@@ -741,6 +741,16 @@ pub(crate) fn block_remove_vertex() -> Value {
     )
 }
 
+pub(crate) fn block_weld_vertices() -> Value {
+    input(
+        json!({"topology": path(), "output": path(),
+               "pairs": {"type": "array", "minItems": 1,
+                         "items": {"type": "array", "items": index(), "minItems": 2, "maxItems": 2},
+                         "description": "Pairs [welded, kept]: the first vertex of each pair is put onto the second"}}),
+        &[],
+    )
+}
+
 pub(crate) fn block_add_block() -> Value {
     let count = json!({"type": "integer", "minimum": 1});
     input(

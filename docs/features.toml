@@ -749,12 +749,12 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::block_recipes_round_trip_through_kofl",
 ]
 commands = ["python3 tools/checks/blocking_file_1_1.py"]
-gaps = "The recipes are kept, not used: no tool routes an edge by its way yet (stage K5 paths); the crate puts a dragged corner on its tie (Wall::place) and block.check warns when a line number does not exist or a tied corner is off its target (BS-38, stage K3), but no kofl tool moves a corner onto its tie. Line numbers belong to the surface as read; on a changed surface they are mapped again only by Snap all again (K7). A triangle or tet split leaves its new corners free and its new blocks unnamed"
+gaps = "The recipes are kept, not used: no tool routes an edge by its way yet (stage K5 paths); the crate puts a dragged corner on its tie (Wall::place) and block.check warns when a line number does not exist or a tied corner is off its target (BS-39, stage K3), but no kofl tool moves a corner onto its tie. Line numbers belong to the surface as read; on a changed surface they are mapped again only by Snap all again (K7). A triangle or tet split leaves its new corners free and its new blocks unnamed"
 
 [[feature]]
 id = "block-wall-queries"
-title = "One wall for the blocking editor: snapping with the kind of tie, the pointer's ray, the normal, the tie check and duct sections on the triangle tree (BS-38)"
-requirements = ["BS-38"]
+title = "One wall for the blocking editor: snapping with the kind of tie, the pointer's ray, the normal, the tie check and duct sections on the triangle tree (BS-39)"
+requirements = ["BS-39"]
 grade = "partial"
 how = "mesh_blocking::wall: a Wall is one STL or STEP surface of a topology file with the grid's own shape (Phong-curved facets with sharp creases, or the exact STEP faces) and its lines numbered as block.check lists them. Wall::snap gives the point and the kind of tie (line corner, line, triangle corner when asked, wall, in the order of the editor's card 7); Wall::ray the first hit of a ray on the triangle tree (Möller and Trumbore 1997; a direction without a part along an axis keeps the boxes in that plane) and the point of the curved wall over it; Wall::normal and Wall::inset_normal the normal, the latter averaged over the triangles on the same side of a crease; Wall::place and Wall::gap put a tied corner on its target; check_ties and block.check (entry `ties`) warn when a tied corner is off its target, its line does not exist or its surface is not read, and hint a line tie for a wall tie on a line; Wall::cut, section, duct_normal, square and march cut sections down the tree, square a section to the duct and march it until the duct ends or branches. On a pipe of a million triangles: build 3.3 s, a ray 0.008 ms, a snap 0.006 ms, a section 0.6 ms, a squared section 37 ms, a march 41 ms (cloud, release build)"
 tests = [
@@ -772,6 +772,20 @@ tests = [
 ]
 commands = ["python3 tools/checks/one_wall.py"]
 gaps = "Exact STEP surfaces have no triangles: the ray, the cuts, the sections and triangle corners find nothing on them yet (closest points, normals, lines and the tie check work). The open rims of an STL are no lines (block.check numbers only creases), so a corner on the rim of an open pipe snaps to the wall, not to a rim. The march follows one duct and stops at a branch; it does not choose a branch. No kofl tool exposes the queries: they serve MurmelCraft's window, and block.check shows the tie check. The STL and STEP readers stay in mesh-engine (block::load_meshes); a program that uses the crate alone fills TopologyFile::meshes itself"
+
+[[feature]]
+id = "block-editor-edits"
+title = "Editor edits that warn, and the weld of vertices, for MurmelCraft's blocking editor (BS-38)"
+requirements = ["BS-38"]
+grade = "partial"
+how = "mesh_blocking::edit::apply_with(file, edit, Gate::Sound) asks only that the topology is sound (format, recipes, revolutions, edge laws whole, points finite, indices naming vertices that exist), not that it passes the whole check, so the blocking editor's live check warns and takes no edit back: an empty file takes its first corner and a block folded by a move can be moved back. The splits still ask the whole check of their input. kofl's tools keep the whole check before and after (Gate::Check, edit::apply). Edit WeldVertices (tool block.weld_vertices) puts the first vertex of each pair onto the second: blocks joined at a face share it and it leaves the patch, the welded vertices go and the others are numbered down, the kept vertex keeps its tie; a weld that collapses a block, a vertex welded twice, or welded and welded onto, is refused"
+tests = [
+  "crates/mesh-blocking/src/edit.rs::the_editor_gate_lets_an_edit_stand_and_the_check_finds_the_rest",
+  "crates/mesh-blocking/src/edit.rs::a_weld_joins_two_blocks_at_a_face",
+  "crates/mesh-cli/tests/kofl.rs::two_blocks_are_welded_at_a_face_through_kofl",
+]
+commands = ["python3 tools/checks/editor_edits.py"]
+gaps = "kofl's own tools have no warn gate: a topology that fails the check is not edited by them. The weld takes vertex pairs, not faces: a face weld is four pairs. A weld with T-junctions in the topology is refused, as most edits are"
 
 [[feature]]
 id = "block-mb1f-wall-sliding"

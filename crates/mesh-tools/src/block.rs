@@ -428,6 +428,24 @@ pub(crate) fn remove_vertex(input: Value, ctx: &Context) -> Run {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct WeldVerticesInput {
+    pub topology: String,
+    pub output: String,
+    pub pairs: Vec<[usize; 2]>,
+}
+
+pub(crate) fn weld_vertices(input: Value, ctx: &Context) -> Run {
+    let i: WeldVerticesInput = decode(input)?;
+    edit(
+        ctx,
+        &i.topology,
+        &i.output,
+        Edit::WeldVertices { pairs: i.pairs },
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddBlockInput {
     pub topology: String,
     pub output: String,

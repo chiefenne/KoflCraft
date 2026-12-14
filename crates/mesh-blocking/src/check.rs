@@ -35,7 +35,7 @@ pub fn check(file: &TopologyFile) -> Result<Value, BlockError> {
         },
         "surface_edges": surface_edges_json(&t),
     });
-    // corners tied to the wall against their targets (BS-38): warnings
+    // corners tied to the wall against their targets (BS-39): warnings
     if let Some(ties) = crate::wall::ties_json(file) {
         out["ties"] = ties;
     }
