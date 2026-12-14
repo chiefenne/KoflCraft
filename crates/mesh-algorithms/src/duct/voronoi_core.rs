@@ -430,14 +430,11 @@ pub(super) fn one_loop(rings: &[&Vec<usize>]) -> bool {
 
 /// Merge raw vertices closer than `tol` (single linkage) and give every
 /// group its final point id: the anchor of a group that holds a scaffold
-/// vertex, a new point otherwise. Two scaffold vertices are never merged,
-/// nor two that `apart` keeps apart (the same point on the two sides of a
-/// shell).
+/// vertex, a new point otherwise. Two scaffold vertices are never merged.
 fn weld_all(
     raw: &[Vec3],
     anchor: &[Option<usize>],
     tol: f64,
-    apart: &dyn Fn(usize, usize) -> bool,
     points: &mut Vec<Vec3>,
 ) -> Vec<usize> {
     fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -467,7 +464,7 @@ fn weld_all(
                         continue;
                     };
                     for &j in ids {
-                        if (raw[j] - p).dot(raw[j] - p) > tol * tol || apart(i, j) {
+                        if (raw[j] - p).dot(raw[j] - p) > tol * tol {
                             continue;
                         }
                         let (a, b) = (find(&mut parent, i), find(&mut parent, j));
@@ -1030,7 +1027,6 @@ fn build(
     let mut named: HashMap<Key, usize> = HashMap::new();
     let mut raw_points: Vec<Vec3> = Vec::new();
     let mut anchor: Vec<Option<usize>> = Vec::new();
-    let mut raw_keys: Vec<Key> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     const CHUNK: usize = 20_000;
     for start in (0..dom.tets.len()).step_by(CHUNK) {
@@ -1051,7 +1047,6 @@ fn build(
                             };
                             raw_points.push(p);
                             anchor.push(fixed);
-                            raw_keys.push(key);
                             raw_points.len() - 1
                         })
                     })
@@ -1071,35 +1066,7 @@ fn build(
             }
         }
     }
-    // a cut point on a cracked shell exists once per side, named by the
-    // node copies of that side: the two lie on one spot but must stay two
-    // points, or the front and back faces of the shell become one
-    let original: HashMap<usize, usize> = scaffold.twins.iter().copied().collect();
-    let canon = |key: Key| -> Key {
-        let o = |n: usize| original.get(&n).copied().unwrap_or(n);
-        let sort = |mut a: Vec<usize>| {
-            a.sort_unstable();
-            a
-        };
-        match key {
-            Key::V(n) => Key::V(o(n)),
-            Key::E(e, s) => {
-                let e = sort(e.iter().map(|&n| o(n)).collect());
-                Key::E([e[0], e[1]], s)
-            }
-            Key::F(f, s) => {
-                let f = sort(f.iter().map(|&n| o(n)).collect());
-                Key::F([f[0], f[1], f[2]], s)
-            }
-            x @ Key::X(_) => x,
-        }
-    };
-    let apart = |i: usize, j: usize| {
-        !original.is_empty()
-            && raw_keys[i] != raw_keys[j]
-            && canon(raw_keys[i]) == canon(raw_keys[j])
-    };
-    let final_id = weld_all(&raw_points, &anchor, weld_tol, &apart, &mut front.points);
+    let final_id = weld_all(&raw_points, &anchor, weld_tol, &mut front.points);
     drop(named);
     stats.welded_vertices = raw_points.len() - {
         let mut ids = final_id.clone();
@@ -2198,7 +2165,7 @@ mod tests {
             let pts: Vec<Vec3> = order.iter().map(|&i| raw[i]).collect();
             let anchor: Vec<Option<usize>> = order.iter().map(|&i| (i == 2).then_some(7)).collect();
             let mut points = vec![Vec3::ZERO; 8];
-            let id = weld_all(&pts, &anchor, 1e-3, &|_, _| false, &mut points);
+            let id = weld_all(&pts, &anchor, 1e-3, &mut points);
             let of = |i: usize| id[order.iter().position(|&o| o == i).unwrap()];
             assert_eq!([of(0), of(1), of(2)], [7, 7, 7]);
             assert_eq!(of(3), 8);
@@ -2206,13 +2173,7 @@ mod tests {
         }
         // two scaffold vertices stay two
         let mut points = vec![Vec3::ZERO; 2];
-        let id = weld_all(
-            &[p(0.0), p(1e-4)],
-            &[Some(0), Some(1)],
-            1e-3,
-            &|_, _| false,
-            &mut points,
-        );
+        let id = weld_all(&[p(0.0), p(1e-4)], &[Some(0), Some(1)], 1e-3, &mut points);
         assert_eq!(id, [0, 1]);
     }
 
