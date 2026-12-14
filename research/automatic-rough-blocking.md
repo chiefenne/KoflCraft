@@ -332,6 +332,156 @@ closed loops without openings, half models with a symmetry plane (the
 half T-junction of the test fixtures gets no sweep stations: its wall
 loops are open at the plane), STEP input.
 
+### Step 1a, part 3: the section layout from a cross field, and its benchmark
+
+The third block direction of the method (BS-25): the 2D blocks of one
+section, found from its outline alone. Built as an algorithm with its
+tests and the benchmark of ALG-16; proposals do not use it yet (next
+part).
+
+**Method** (`mesh_algorithms::block::cross_field`). A cross is four
+directions a quarter turn apart. A cross field that lies along the wall
+and is as smooth as possible inside is smooth everywhere but at a few
+singular points, where three or five blocks meet instead of four. The
+lines that leave those points along the field, with the wall, cut the
+section into four-sided patches.
+
+1. *Count.* A sharp corner takes m quarter turns of the wall's full turn
+   (m = its turning angle over 90°, rounded: 1 at a square corner, −1 at a
+   re-entrant one). The singular points carry the rest: their indices sum
+   to 4 − Σm quarter turns. A disc has four, a half disc two, a triangle
+   and a quarter disc one, a square and an L-shape none. This is known
+   before anything is solved, and the solver is checked against it.
+2. *Start.* The field is the unit vector z = e^{4iθ} on a triangulation of
+   the section (160 wall points, a lattice inside, cotangent Laplacian),
+   fixed to the wall tangent, harmonic inside and normalised, then 40
+   steps of "diffuse for a short time, normalise" (Merriman, Bence, Osher
+   steps for the Ginzburg–Landau energy, as Viertel and Osting use them).
+   Where z winds around a triangle there is a singular point.
+3. *Refine.* Step 2 alone is not enough: its points stick to the mesh (on
+   a disc between 0.75 and 0.82 of the radius, by mesh and time step).
+   With the points a_j of index k_j/4 known, the cross angle is
+   θ = Σ (k_j/4) arg(x − a_j) + H with H harmonic and known on the wall.
+   The energy of the field is smallest where the gradient of the regular
+   part of θ vanishes at every a_i (the renormalised energy of Bethuel,
+   Brezis and Hélein). A Levenberg–Marquardt iteration moves the points
+   there, one Laplace solve per trial. On a disc the four points land at
+   0.850 of the radius on both mesh sizes tried, the value that energy
+   gives for a disc, (3/11)^(1/8).
+4. *Trace.* The lines leave a singular point at the angles
+   φ = 4/(4 − k) · (c + m π/2), c the regular part there: three lines 120°
+   apart for index +¼, five for −¼. They follow the field by midpoint
+   steps of half a mesh size until they meet the wall or another singular
+   point (caught within two mesh sizes); a line longer than four
+   perimeters is refused, so none spirals. A corner with m ≤ 0 sends
+   1 − m lines of its own (two from a re-entrant corner).
+5. *Layout.* Lines, wall and crossings form a planar graph. Its faces are
+   the patches; a face without four corners refuses the layout.
+
+**Sources** (papers only, no code read): Kowalski, Ledoux, Frey, A PDE
+based approach to multidomain partitioning and quadrilateral meshing
+(21st International Meshing Roundtable, 2012); Fogg, Armstrong, Robinson,
+Automatic generation of multiblock decompositions of surfaces (IJNME 101,
+2015); Viertel and Osting, An approach to quad meshing based on harmonic
+cross-valued maps and the Ginzburg–Landau theory (SIAM J. Sci. Comput.
+41, 2019, [arXiv 1708.02316](https://arxiv.org/abs/1708.02316)); Bunin, A
+continuum theory for unstructured mesh generation in two dimensions
+(CAGD 25, 2008); Bethuel, Brezis, Hélein, Ginzburg–Landau Vortices
+(1994). For the medial axis layouts: Tam and Armstrong, 2D finite element
+mesh generation by medial axis subdivision (1991); Price, Armstrong and
+Sabin (1995). **Opened:** the abstract page of Viertel and Osting, and
+the search results that confirm the other titles. **Not opened:** the
+full texts. The formulas of steps 1, 3 and 4 were derived for this note
+from the statements above and checked by numbers: the count on ten
+sections, the disc radius on two meshes, the wall alignment within 4°.
+
+**Benchmark** (ALG-16). Ten sections, three layouts each: the cross
+field (graphics candidate), the template catalogue (the O-grid as
+proposals place it today, ring corners on the diagonals and the core half
+way in; one block for four sharp corners; the triangle split for three),
+and a medial axis layout (classical alternative). Each layout becomes a
+straight duct of that section (`block::section::extrude`, 48 cells
+around, two layers), gridded, smoothed by the variational smoother and
+measured like any block topology. Run:
+`cargo run --release -p mesh-algorithms --example section_layout_benchmark [-- DIR]`
+(45 s; with DIR a picture of every layout).
+
+![The thirty layouts](../docs/figures/research/section-layouts.png)
+
+Blocks / smallest scaled Jacobian / largest non-orthogonality of the
+smoothed grid. No layout has a folded corner.
+
+| Section | Singular points | Cross field | Catalogue | Medial axis |
+|---|---|---|---|---|
+| disc | 4 at 0.850 R | 5 / 0.85 / 12.1° | 5 / 0.82 / 15.8° | 12 / 0.85 / 11.1° |
+| square | 0 | 1 / 1.00 / 0° | 1 / 1.00 / 0° | 4 / 1.00 / 0° |
+| rectangle 3:1 | 0 | 1 / 1.00 / 0° | 1 / 1.00 / 0° | 6 / 1.00 / 0° |
+| triangle | 1 at the centroid | 3 / 0.87 / 11.7° | 3 / 0.87 / 11.5° | 3 / 0.87 / 11.5° |
+| half disc | 2 | 4 / 0.86 / 12.3° | none (2 sharp corners) | 6 / 0.85 / 11.2° |
+| quarter disc | 1 | 3 / 0.86 / 12.2° | 3 / 0.85 / 11.4° | 3 / 0.83 / 13.7° |
+| slot 3:1 | 4, inside the end caps | 5 / 0.84 / 13.1° | 5 / 0.63 / 40.3° | 20 / 0.85 / 10.4° |
+| ellipse 2:1 | 4, on the major axis | 10 / 0.85 / 16.0° | 5 / 0.76 / 20.9° | 12 / 0.79 / 17.5° |
+| rounded square (fillet 0.3 of the half width) | 4, close to the fillets | 5 / 0.84 / 16.7° | 5 / 0.82 / 19.8° | 44 / 0.71 / 19.0° |
+| L-shape | 0 | 3 / 1.00 / 0° | none (6 sharp corners) | 9 / 0.71 / 18.8° |
+
+The cross-field layout takes 0.01 to 0.9 s per section.
+
+**Outcome: the cross-field layout is kept.**
+
+- On the sections of the catalogue it gives the catalogue's topology
+  (O-grid, one block, triangle split) with the corners where the field
+  puts them, and its quality is never below the catalogue's (tested with
+  a margin of 0.02). On the slot the catalogue's square core costs 0.21
+  of scaled Jacobian and 27° of non-orthogonality; the field stretches
+  the core on its own.
+- It lays out the sections the catalogue has no entry for (half disc,
+  L-shape; any number of sharp corners), which today make a sweep region
+  "not blocked".
+- The medial axis layouts reach the same quality but need 1 to 9 times
+  the blocks, because every branch of the axis and every touching circle
+  adds lines (44 blocks on the rounded square). They were built by hand
+  here from the axis in closed form; no general medial axis code stands
+  behind them, so the comparison is of the best the method gives.
+- One section goes the other way: the ellipse 2:1 gets 10 blocks instead
+  of the O-grid's 5 (its singular points sit on the major axis and their
+  lines cross), at a better quality (0.85 against 0.76).
+
+The measure is the section alone. The rungs of the ladder (BS-32) are
+measured when the layout enters the proposals, and BS-25 keeps it only
+where no rung gets worse.
+
+**Limits, as built.**
+
+- *Thin rings at small fillets.* The singular points sit about 0.15
+  radii of curvature off a curved wall, so a rounded square gets a ring
+  only 0.03 half widths thick at its corners. The quality after smoothing
+  is good (0.84), but the ring is thinner than an engineer would draw it.
+  BS-25 asks for the wall ring from a distance level set and for the
+  coarsest layout that keeps the corners; neither is built.
+- *No reduction.* The layout is what the lines give (ellipse: 10 blocks).
+- *Corners by quarter turns.* A sharp corner counts as one quarter turn,
+  none, or one back (re-entrant) by rounding its turning angle; a cusp
+  counts as a square corner, and a corner near 45° is a judgement the
+  rounding makes silently.
+- *One wall loop.* A section with a hole (an annulus, a body in the
+  passage) is refused.
+- A layout with a face that has not four corners, or with a line that
+  does not end, is refused with its reason, so that a caller can fall
+  back to the catalogue.
+
+**Read-back of the grids of part 2 by FoehnCraft** (by hand, `foehn mesh
+FILE --json`; not in the tests). The confirmed proposals of five scripted
+ducts were gridded and read: pipe 960 cells, bent pipe 1,536, reducer
+1,728, square to round 1,104, mitred square elbow 480. All cells are
+hexahedra, no inverted face, no warning, every cell closed to 1e-16, the
+cell volumes sum to the volume inside the boundary; largest
+non-orthogonality 8.2°, 8.3°, 8.2°, 29.5° and 30.7°.
+
+Not built in this part: the layout inside `block.propose` (the sweep
+takes sections with four sharp corners or none today, so it needs anchors
+for any corner count and inner vertices that follow a changing section),
+the wall ring, the reduction, sections with holes.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

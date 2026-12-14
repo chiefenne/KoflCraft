@@ -7,6 +7,7 @@
 
 pub mod attach;
 pub mod counts;
+pub mod cross_field;
 pub mod distribution;
 pub mod edges;
 pub mod feature;
@@ -18,6 +19,7 @@ pub mod overlay;
 pub mod propose;
 pub mod quality3d;
 pub mod revolved;
+pub mod section;
 pub mod smooth;
 pub mod templates;
 pub mod tri_center;

@@ -221,7 +221,18 @@ Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, closed loops without openings,
 half models with a symmetry plane, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
-for such a part. Next steps: the cross-field section layout, a closed
+for such a part.
+
+A pipe whose section has a number of sharp corners other than four or
+none (a half round, a quarter round, an L-shaped duct) is not blocked
+yet either. The layout for such sections is built and measured (it comes
+from a cross field on the section: O-grid on a disc, 4 blocks on a half
+disc, 3 on an L-shape; [benchmark and
+picture](../research/automatic-rough-blocking.md#step-1a-part-3-the-section-layout-from-a-cross-field-and-its-benchmark)),
+but `block.propose` does not use it so far, and there is nothing to call
+or set for it.
+
+Next steps: that layout in the proposals as a named alternative, a closed
 coil, revolved shapes, a periodic passage (one sector blocked and copied,
 or written with a periodic pair) and a solid sector.
 
