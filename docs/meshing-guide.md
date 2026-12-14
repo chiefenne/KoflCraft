@@ -183,7 +183,11 @@ The blocking editor in MurmelCraft keeps its recipes in the same file
 edge and block names, set with `block.set_tie`, `block.set_edge_way` and
 `block.set_block_name`. The grid does not read them, so they combine with
 every grid and tool here; a file without them stays 1.0
-([reference](block-mesher.md#recipes-of-the-blocking-editor-format-11)).
+([reference](block-mesher.md#recipes-of-the-blocking-editor-format-11)). `block.check` checks
+each tied corner against its line, line corner or wall and warns under
+`ties` when one is off it; the editor snaps, casts its ray and cuts its
+sections on the same wall through the shared crate
+([reference](block-mesher.md#the-wall-of-the-blocking-editor)).
 
 | Grid (`mesher.block.kind`) | What it does |
 |---|---|

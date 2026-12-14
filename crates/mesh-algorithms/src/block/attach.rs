@@ -463,7 +463,13 @@ impl TriSurface {
             return e.0.closest(p);
         }
         let (t, w) = self.closest_flat(p)?;
-        let tri = self.triangles[t];
+        self.phong(t, w)
+    }
+
+    /// The Phong point and the interpolated unit normal of triangle `t` at
+    /// barycentric coordinates `w`.
+    pub fn phong(&self, t: usize, w: [f64; 3]) -> Option<(Vec3, Vec3)> {
+        let tri = self.triangles.get(t)?;
         let v = tri.map(|i| self.vertices[i]);
         let n = self.normals[t];
         let flat = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
@@ -476,6 +482,12 @@ impl TriSurface {
         Some((point, normal))
     }
 }
+
+/// Queries of the blocking editor on a [`TriSurface`] that walk its tree:
+/// the closest triangle, a ray, the triangles near a point, a plane cut.
+#[path = "tri_queries.rs"]
+mod tri_queries;
+pub use tri_queries::RayHit;
 
 /// Hints for the closest points of a node's curved entities
 /// ([`Attachment::hints`]).

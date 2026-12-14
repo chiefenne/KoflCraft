@@ -466,6 +466,42 @@ corners and names none of its new blocks. A way given from the edge's
 other end is stored in the file's edge direction (a `line` way's
 `forward` and the must-pass order turn with it).
 
+## The wall of the blocking editor
+
+MurmelCraft's blocking editor asks its questions of the surface through the
+shared crate, so the window and the grid see the same wall (BS-39).
+`mesh_blocking::Walls::of(&file)` makes one `Wall` of every STL or STEP
+surface whose facets or faces are read; each has the grid's own shape and
+its lines numbered as `block.check` lists them under `surface_edges`.
+
+| Query | What it answers |
+| --- | --- |
+| `snap(p, &Snap)` | the point a corner put at `p` goes to and its tie: the nearest line corner within reach, else a line, else (when asked for) a triangle corner, else the closest point of the wall; `WallPoint::tie` writes the tie for `block.set_tie` |
+| `ray(origin, direction)` | the first triangle the pointer's ray meets and the point of the curved wall over it |
+| `normal(p)`, `inset_normal(p, radius, toward)` | the wall normal; for an inset averaged over the triangles on the same side of a crease and turned to the side asked for |
+| `place(tie, p)`, `gap(tie, p)` | where a tied corner dragged to `p` goes (it slides on the wall or its line; a fixed corner goes to the nearest point of its kind), and how far `p` lies from it |
+| `cut`, `section`, `duct_normal`, `square`, `section_corners` | the loops a plane cuts, the one round a point, the plane of a duct through a wall point, a section turned square to its duct, the four corners of a block face on a section |
+| `march(centre, normal, distance)` | the section moved along the duct; it stops where the duct ends (`end`) or branches (`branch`) |
+
+Every query walks the triangle tree: on a pipe of a million triangles a
+ray takes about 0.01 ms, a section under 1 ms and a squared section some
+40 ms. Exact STEP surfaces have no triangles, so the ray, the cuts and
+triangle corners find nothing on them yet. The open rim of an STL is no
+line: `block.check` numbers creases only.
+
+`block.check` checks every tie of a 1.1 file against its target and lists
+the result under `ties`: how many were checked, the warnings (a corner off
+its target by more than 10⁻⁴ of the surface's diagonal, a line number the
+surface does not have, a surface not read) and hints (a corner tied to the
+wall that lies on a line). They are warnings: the grid reads no tie.
+
+```json
+"ties": {"checked": 7, "off": 1, "warnings": [
+  {"vertex": 12, "on": "line", "surface": "wall", "problem": "off_target",
+   "gap": 0.005, "tolerance": 4.2e-5, "message": "corner 12 is tied to line 3 of `wall` but lies 5.000e-3 from it ..."}],
+ "hints": []}
+```
+
 ## T-junctions
 
 A block corner may sit inside an edge of a bigger block: a T-junction

@@ -18,7 +18,7 @@ fn a3(p: Vec3) -> [f64; 3] {
 pub fn check(file: &TopologyFile) -> Result<Value, BlockError> {
     let t = file.topology()?;
     let c = algo::check(&t).map_err(issues_error)?;
-    Ok(json!({
+    let mut out = json!({
         "blocks": t.blocks.len(),
         "cells": c.cells,
         "points": c.points,
@@ -34,7 +34,12 @@ pub fn check(file: &TopologyFile) -> Result<Value, BlockError> {
             })).collect::<Vec<_>>(),
         },
         "surface_edges": surface_edges_json(&t),
-    }))
+    });
+    // corners tied to the wall against their targets (BS-39): warnings
+    if let Some(ties) = crate::wall::ties_json(file) {
+        out["ties"] = ties;
+    }
+    Ok(out)
 }
 
 /// The keep-or-relax class of every edge of the STL and STEP surfaces
