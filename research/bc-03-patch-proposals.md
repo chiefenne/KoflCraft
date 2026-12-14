@@ -42,10 +42,13 @@ Guided flow: `patch.propose` → `patch.set_role` / `patch.rename` /
    whose whole rim turns away at 60° to 120° into exactly one neighbouring
    region (a pipe of any section). **Box sides** are the other planes lying
    on a side of the bounding box (`xmin` … `zmax`).
-4. **Map**: openings `opening_1…` (by area), box sides by side, everything
-   else in `walls` (role wall), or one patch per region (`plane_1`,
-   `cylinder_1`, `sphere_1`, `wall_1`) with `merge_walls: false`. Openings
-   and box sides get no role.
+4. **The cut faces of a sector** (added 2026-12-14, see below): two plane
+   faces of a part cut out of a body that repeats round an axis.
+5. **Map**: openings `opening_1…` (by area), box sides by side, the cut
+   faces of a sector as `symmetry_1` and `symmetry_2` (role symmetry),
+   everything else in `walls` (role wall), or one patch per region
+   (`plane_1`, `cylinder_1`, `sphere_1`, `wall_1`) with
+   `merge_walls: false`. Openings and box sides get no role.
 
 ## Why not variational shape approximation (VSA) here
 
@@ -73,7 +76,102 @@ The classical alternative, feature-angle splitting alone (`patch.split`),
 gives the same regions on these surfaces but names them `<patch>_1…`
 without saying which is an opening, a box side or a cylinder.
 
+## The cut faces of a sector (2026-12-14)
+
+A bowl or a chamber is often meshed as one sector between two planes
+through its axis, and the blocking of such a sector (BS-24) starts from
+its two cut faces with the role symmetry. Before this step a proposal
+knew planes on the bounding box only: the cut face in the plane y = 0 was
+the box side `ymin` without a role, the one at 45° went into `walls`, and
+the engineer selected both with `patch.select_plane`, typing a point and
+a normal for each.
+
+**Method.** The cut planes are faces of the part, so nothing has to be
+searched in the space of all planes: the candidates are the plane regions
+of step 2. Two of them are the cut faces of a sector when all of this
+holds:
+
+1. the whole part lies behind both planes (within 1e-5 of its extent), so
+   it fills a wedge between them and turned copies do not overlap;
+2. the wedge is a whole fraction of a turn, 360° / n with n ≥ 3 (within
+   0.1 % of n);
+3. the two faces meet (they share an edge, which lies on the axis, the
+   line the two planes meet in);
+4. each face is the other turned about the axis: the same area, centroid
+   and extent in (distance from the axis, height along it), within
+   `fit_tolerance` (2 %) of the area and of the face's diagonal;
+5. the same other faces of the part end on both, as the walls of a body
+   that repeats round the axis run from one cut to the other;
+6. no other pair of faces of the part passes 1 to 5.
+
+Openings (step 3) are never candidates. The report gives the axis, the
+angle, n and `revolved`, the share of the other faces' area whose normals
+lie in the plane through the axis and the facet (within 5°): 1 for a body
+of revolution, less for a body that only repeats (a bowl with eight bumps
+on its wall: 0.74).
+
+**Why each test.** Every test is there for a part that passes all the
+others, and each is a case of
+`faces_that_only_look_like_cut_faces_are_left_alone`:
+
+| Part | Looks like a sector because | Fails |
+|---|---|---|
+| prism over a triangle with an apex of 50° | two alike faces that meet, same walls | 2: 360 / 50 is no whole number |
+| prism at 45° with legs of 1 and 2 | 45°, the faces meet, same walls | 4: not alike |
+| keyhole: a wedge of 45° closed by a round head | 45°, alike, meet, same walls | 1: the head swells out past both planes |
+| prism over an equal-sided triangle | every two of its three faces pass | 6: three pairs |
+| square duct with a bend and equal legs | its two ends are alike, at 90°, the same four walls end on both | 3: the ends do not meet |
+| mitred square elbow, its two outer walls | alike, at 90°, they meet at the outer corner | 5: each ends on its own pipe end |
+| cooling jacket, its two round pipe ends | alike, at 90° | 3 and 5, and they are openings |
+| box | adjacent faces at 90° | 4 or 5 (a face ends on the face across from the other) |
+
+The cooling jacket was the first false find: without tests 3 and 5 its
+two pipe ends became symmetry planes.
+
+**The alternative.** A general symmetry search (Mitra, Guibas, Pauly,
+*Partial and approximate symmetry detection for 3D geometry*, SIGGRAPH
+2006: pairs of surface samples vote for the transformations that map one
+onto the other, clusters of votes are the symmetries) finds rotations and
+mirror planes of a whole part, also ones that are no face of it; BS-26
+names it for the full part. Here it is not needed and would be the weaker
+tool: a sector is not symmetric about its cut planes (the copies are
+missing), so the votes of a sector alone do not show them, while the two
+cut faces are exact regions of the surface that six cheap tests tell from
+other planes. For a part of revolution that is a half model or a full
+body the axis is no line two faces meet in; there the fit of the normal
+lines to an axis (Pottmann, Randrup, *Rotational and helical surface
+approximation for reverse engineering*, Computing 1998) is the candidate.
+
+**Results** (release build, container):
+
+| Surface | facets | time | found |
+|---|---:|---:|---|
+| bowl sector of 45° (scripted, sharp section) | 1,014 | <1 ms | 45°, n = 8, axis z, revolved 1.00; head stays the box side `zmax` |
+| the same with eight bumps on the wall | 1,014 | <1 ms | 45°, n = 8, revolved 0.74 |
+| the same with a fillet of 0.5 | 1,170 | <1 ms | 45°, n = 8, revolved 1.00 |
+| quarter of a round duct (both cut faces box sides) | 4,592 | 1 ms | 90°, n = 4; the two ends stay box sides |
+| bends, tees, coil, slot, square to round, Manifold, cooling jacket, box | up to 90,894 | unchanged | no sector, the proposal they had |
+
+With the head made a wall, the bowl sector is blocked exactly as with the
+map written by hand (8 blocks, quality 0.61), and FoehnCraft reads the
+confirmed grid with the two cut faces as two flat boundaries.
+
+**Limits.** A sector that does not reach its axis (a ring: its cut faces
+do not meet) is not told from a bend with two alike ends and gets no
+proposal. A half model has one cut plane and no pair. A wall face that a
+feature edge splits between the two cuts fails test 5. A part that really
+is a wedge (a quarter-round tank) is proposed as a sector: the result
+says what was assumed, and `patch.set_role` changes it.
+
 ## Choices
+
+- The two cut faces of a sector get the role symmetry, one patch per
+  plane (2026-12-14). One patch per plane because FoehnCraft warns about
+  a symmetry boundary that is not flat (its BC013). The role because the
+  hand-over of the step asked for the cut faces "as symmetry planes" and
+  six signs must hold before a pair is taken; the result says what was
+  assumed. A decision card on role or no role was open when this was
+  written.
 
 - Box sides get no role. Decided by the maintainer on a card on 2026-11-25
   ("no role, ask the engineer"): a wrong silent wall on a symmetry plane or

@@ -74,7 +74,9 @@ kofl call bc.skeleton --input skeleton.json     # {"surface": ..., "patches": "p
 
 `patch.propose` splits the STL at feature edges, says what each face is
 (plane, cylinder, ...) and lists in `needs_role` the patches still
-without a role. `case.toml` has one `[boundary.<patch>]` per patch with
+without a role. The two cut faces of a sector (a bowl cut to one eighth
+round its axis) come out as `symmetry_1` and `symmetry_2` with the role
+symmetry ([recipe 187](block.md#propose-sector)). `case.toml` has one `[boundary.<patch>]` per patch with
 its FoehnCraft type and a TODO for each value. Gallery
 [70](../gallery/polyhedral.md#pipe-shells).
 

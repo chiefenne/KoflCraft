@@ -32,13 +32,33 @@
 //!    side of the bounding box. Both get no role: which opening is the
 //!    inlet, and whether a box side is a wall, a symmetry plane or a far
 //!    field, is the engineer's call.
+//! 4. A sector: a part cut out of a body that repeats round an axis, as a
+//!    bowl or a chamber meshed as one eighth. Its two cut faces are plane
+//!    faces the whole part lies behind, they stand at a whole fraction of
+//!    a turn (360° / n), they meet on the axis (the line their planes meet
+//!    in), each is the other turned about it (the same area, centroid and
+//!    extent along and across the axis), and the same faces of the part
+//!    end on both, as the walls of such a body run from one cut to the
+//!    other. The part is taken as a sector when exactly one pair of its
+//!    faces is like that. Pipe ends are never cut faces, so the two ends
+//!    of a bend stay openings; the outer walls of a mitred elbow fail the
+//!    last test (each ends on its own pipe end); a part that does not
+//!    reach its axis (a ring) is not told from a bend and gets no
+//!    proposal. The two faces are proposed as `symmetry_1` and
+//!    `symmetry_2` with the role symmetry, one patch per plane because a
+//!    flow solver wants a symmetry patch flat. A general symmetry search
+//!    (Mitra, Guibas and Pauly 2006, "Partial and approximate symmetry
+//!    detection for 3D geometry") is not needed for this: the cut planes
+//!    are faces of the part, so the candidates are few and exact.
 //!
 //! Every result is deterministic: regions are ordered by their lowest facet,
 //! names by kind and then area.
 
 use std::collections::BTreeSet;
 
+use mesh_algorithms::block::sector::{PlaneFace, Sector};
 use mesh_core::geometry::Vec3;
+use mesh_geometry::patches::FacetGeometry;
 use serde::Serialize;
 
 use crate::artifact::point;
@@ -57,6 +77,13 @@ pub const DEFAULT_FIT_TOLERANCE: f64 = 0.02;
 /// opening that is not capped by a single surrounding wall: 0.9 keeps round
 /// pipe ends (≈ 1) and leaves out squares (π/4).
 const OPENING_SCORE: f64 = 0.9;
+/// How far 360° / angle of two cut faces may be from a whole number,
+/// relative: 0.045° at 45°.
+const SECTOR_ANGLE_TOLERANCE: f64 = 1e-3;
+/// A facet belongs to a surface of revolution about an axis when its
+/// normal leaves the plane through the axis and its centroid by at most
+/// this angle (a third of the angle one flat facet spans round the axis).
+const REVOLVED_DEG: f64 = 5.0;
 
 /// Options of a proposal.
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +126,9 @@ pub enum Suggestion {
     /// A plane on a side of the bounding box: a symmetry plane, a far
     /// field, an opening of a channel, or a wall.
     BoxSide,
+    /// One of the two cut faces of a sector ([`SectorCuts`]): a symmetry
+    /// plane.
+    SectorCut,
     /// Everything else.
     Wall,
 }
@@ -146,12 +176,35 @@ pub struct Region {
     pub members: Vec<usize>,
 }
 
+/// The sector a part is, when it is one: cut out of a body that repeats
+/// round an axis, between two plane faces through that axis.
+#[derive(Clone, Debug, Serialize)]
+pub struct SectorCuts {
+    /// A point on the axis, the line the planes of the two cut faces meet
+    /// in.
+    pub axis_point: [f64; 3],
+    /// Unit vector along the axis; the angle runs counter-clockwise about
+    /// it from the first cut face to the second, through the part.
+    pub axis: [f64; 3],
+    pub angle_deg: f64,
+    /// How many sectors make the whole part: 360° / angle.
+    pub count: usize,
+    /// The patches of the two cut faces.
+    pub patches: [String; 2],
+    /// The share of the other faces' area that is a surface of revolution
+    /// about the axis: 1 for a body of revolution.
+    pub revolved: f64,
+}
+
 /// The proposal: the regions and the map built from them.
 #[derive(Clone, Debug, Serialize)]
 pub struct Proposal {
     pub format: &'static str,
     pub feature_angle_deg: f64,
     pub regions: Vec<Region>,
+    /// The sector the part is, when its two cut faces were found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector: Option<SectorCuts>,
     /// Patches whose role the proposal could not guess.
     pub needs_role: Vec<String>,
     #[serde(skip)]
@@ -283,6 +336,173 @@ fn normal_line_point(
         b = b + d * (total * d.dot(centre));
     }
     solve(m, b)
+}
+
+fn vec3(p: [f64; 3]) -> Vec3 {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+/// A cut face of a sector seen in its own half-plane through the axis:
+/// area, centroid and extent in (distance from the axis, height along it).
+#[derive(Clone, Copy)]
+struct Meridian {
+    area: f64,
+    centroid: [f64; 2],
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Meridian {
+    fn of(g: &FacetGeometry, facets: impl Iterator<Item = usize>, s: &Sector) -> Self {
+        let at = |x: Vec3| [s.radius(x), (x - s.origin).dot(s.axis)];
+        let mut m = Meridian {
+            area: 0.0,
+            centroid: [0.0; 2],
+            lo: [f64::INFINITY; 2],
+            hi: [f64::NEG_INFINITY; 2],
+        };
+        for f in facets {
+            let a = g.areas[f];
+            let c = at(g.centroids[f]);
+            m.area += a;
+            for k in 0..2 {
+                m.centroid[k] += a * c[k];
+            }
+            for v in g.corners(f) {
+                let p = at(v);
+                for k in 0..2 {
+                    m.lo[k] = m.lo[k].min(p[k]);
+                    m.hi[k] = m.hi[k].max(p[k]);
+                }
+            }
+        }
+        for k in 0..2 {
+            m.centroid[k] /= m.area.max(f64::MIN_POSITIVE);
+        }
+        m
+    }
+
+    /// The two faces are the same within `fit`: of the area, and of the
+    /// face's diagonal for the centroid and the extent.
+    fn like(&self, o: &Meridian, fit: f64) -> bool {
+        let size = (self.hi[0] - self.lo[0]).hypot(self.hi[1] - self.lo[1]);
+        let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|k| (a[k] - b[k]).abs() <= fit * size);
+        (self.area - o.area).abs() <= fit * self.area.max(o.area)
+            && near(self.centroid, o.centroid)
+            && near(self.lo, o.lo)
+            && near(self.hi, o.hi)
+    }
+}
+
+/// The share of the area of `facets` that is a surface of revolution about
+/// the axis of `s`: facets whose normal lies in the plane through the axis
+/// and their centroid, within [`REVOLVED_DEG`].
+fn revolved_share(g: &FacetGeometry, facets: impl Iterator<Item = usize>, s: &Sector) -> f64 {
+    let sin = REVOLVED_DEG.to_radians().sin();
+    let (mut all, mut round) = (0.0, 0.0);
+    for f in facets {
+        let around = s.axis.cross(g.centroids[f] - s.origin);
+        let l = around.length();
+        all += g.areas[f];
+        // a facet on the axis has no direction round it to lean in
+        if l <= 0.0 || (g.normals[f].dot(around) / l).abs() <= sin {
+            round += g.areas[f];
+        }
+    }
+    if all > 0.0 { round / all } else { 1.0 }
+}
+
+/// The two cut faces of a sector (step 4 of the module's method): the
+/// sector and the regions of its first and its second face. `None` when
+/// no pair of plane faces is like the cut faces of a sector, or more than
+/// one is.
+fn sector_cuts(
+    g: &FacetGeometry,
+    regions: &[Region],
+    tol: f64,
+    fit: f64,
+) -> Option<(Sector, [Vec<usize>; 2])> {
+    // the plane faces the whole part lies behind, the regions of one plane
+    // together: unit normal, a point, Σ area × centroid, area, regions
+    let mut planes: Vec<(Vec3, Vec3, Vec3, f64, Vec<usize>)> = Vec::new();
+    for (r, region) in regions.iter().enumerate() {
+        let (Some(normal), false) = (region.normal, region.suggestion == Suggestion::Opening)
+        else {
+            continue;
+        };
+        let (n, c) = (vec3(normal), vec3(region.centre));
+        if let Some(p) = planes
+            .iter_mut()
+            .find(|p| p.0.dot(n) > 1.0 - 1e-6 && (c - p.1).dot(p.0).abs() <= tol)
+        {
+            p.2 = p.2 + c * region.area;
+            p.3 += region.area;
+            p.4.push(r);
+            continue;
+        }
+        let behind = (0..g.len()).all(|f| g.corners(f).iter().all(|&v| (v - c).dot(n) <= tol));
+        if behind {
+            planes.push((n, c, c * region.area, region.area, vec![r]));
+        }
+    }
+    let facets = |p: usize| {
+        planes[p]
+            .4
+            .iter()
+            .flat_map(|&r| regions[r].members.iter().copied())
+    };
+    // the regions across the rim of a plane face (positions in `regions`)
+    let around = |p: usize| -> BTreeSet<usize> {
+        let own = &planes[p].4;
+        own.iter()
+            .flat_map(|&r| regions[r].neighbours.iter().copied())
+            .filter(|r| !own.contains(r))
+            .collect()
+    };
+    let mut found = None;
+    for a in 0..planes.len() {
+        for b in a + 1..planes.len() {
+            // the two faces meet (on the axis), and the same other faces
+            // end on both
+            let (mut at_a, mut at_b) = (around(a), around(b));
+            let meet = planes[b].4.iter().any(|r| at_a.contains(r));
+            at_a.retain(|r| !planes[b].4.contains(r));
+            at_b.retain(|r| !planes[a].4.contains(r));
+            if !meet || at_a != at_b {
+                continue;
+            }
+            let face = |p: usize| PlaneFace {
+                normal: planes[p].0,
+                centroid: planes[p].2 / planes[p].3,
+            };
+            let Some(sector) = Sector::between(face(a), face(b)) else {
+                continue;
+            };
+            // the part lies in the wedge between the two planes: its angle
+            // from their normals, which must be the one through the part
+            // (and not the rest of the turn)
+            let wedge = std::f64::consts::PI - planes[a].0.dot(planes[b].0).clamp(-1.0, 1.0).acos();
+            let turns = std::f64::consts::TAU / wedge;
+            if (sector.angle - wedge).abs() > 1e-3
+                || turns.round() < 3.0
+                || (turns - turns.round()).abs() > SECTOR_ANGLE_TOLERANCE * turns.round()
+            {
+                continue;
+            }
+            let (first, second) = (
+                Meridian::of(g, facets(a), &sector),
+                Meridian::of(g, facets(b), &sector),
+            );
+            if !first.like(&second, fit) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some((sector, [planes[a].4.clone(), planes[b].4.clone()]));
+        }
+    }
+    found
 }
 
 impl PatchSurface {
@@ -466,18 +686,46 @@ impl PatchSurface {
                 regions[r].opening_score = Some(c.score);
             }
         }
+        // the two cut faces of a sector, whatever else they look like; a
+        // vertex of a tilted plane is off it by the rounding of its
+        // coordinates, so the plane is ten times as thick as a box side
+        let sector = sector_cuts(g, &regions, 10.0 * tol, fit_tolerance);
+        let mut cut_of: Vec<Option<usize>> = vec![None; regions.len()];
+        if let Some((_, faces)) = &sector {
+            for (k, face) in faces.iter().enumerate() {
+                for &r in face {
+                    regions[r].suggestion = Suggestion::SectorCut;
+                    cut_of[r] = Some(k);
+                }
+            }
+        }
         for r in &mut regions {
             if r.suggestion == Suggestion::Wall && r.box_side.is_some() {
                 r.suggestion = Suggestion::BoxSide;
             }
         }
+        // a component that is rounding noise reads as zero
+        let tidy = |v: Vec3, scale: f64| {
+            let zero = |x: f64| if x.abs() <= 1e-12 * scale { 0.0 } else { x };
+            [zero(v.x), zero(v.y), zero(v.z)]
+        };
+        let sector = sector.map(|(s, _)| SectorCuts {
+            axis_point: tidy(s.origin, extent),
+            axis: tidy(s.axis, 1.0),
+            angle_deg: s.angle.to_degrees(),
+            count: (std::f64::consts::TAU / s.angle).round() as usize,
+            patches: ["symmetry_1".to_string(), "symmetry_2".to_string()],
+            revolved: revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
+        });
 
-        // names: openings by area, box sides by side, the rest by kind
+        // names: openings by area, box sides by side, the cut faces of a
+        // sector in its order, the rest by kind
         let mut order: Vec<usize> = (0..regions.len()).collect();
         let rank = |r: &Region| r.suggestion as usize;
         order.sort_by(|&a, &b| {
             rank(&regions[a])
                 .cmp(&rank(&regions[b]))
+                .then(cut_of[a].cmp(&cut_of[b]))
                 .then(regions[b].area.total_cmp(&regions[a].area))
                 .then(regions[a].id.cmp(&regions[b].id))
         });
@@ -516,6 +764,10 @@ impl PatchSurface {
                     };
                     (name, PatchRole::Unspecified)
                 }
+                Suggestion::SectorCut => (
+                    format!("symmetry_{}", cut_of[r].map_or(1, |k| k + 1)),
+                    PatchRole::Symmetry,
+                ),
                 Suggestion::Wall if merge_walls => ("walls".to_string(), PatchRole::Wall),
                 Suggestion::Wall => {
                     let k = region.kind as usize;
@@ -526,7 +778,7 @@ impl PatchSurface {
             };
             patch_of[r] = index_of(name, role, &mut patches);
         }
-        // patch order: openings, box sides, walls; each by area
+        // patch order: openings, box sides, cut faces, walls; each by area
         let mut facet_patch = vec![0usize; n];
         for (r, region) in regions.iter_mut().enumerate() {
             region.patch = patches[patch_of[r]].name.clone();
@@ -552,6 +804,7 @@ impl PatchSurface {
             format: PROPOSAL_FORMAT,
             feature_angle_deg,
             regions,
+            sector,
             needs_role,
             map,
         })

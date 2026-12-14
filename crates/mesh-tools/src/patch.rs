@@ -386,7 +386,8 @@ pub struct ProposeInput {
 }
 
 /// Split a bare closed STL into the faces an engineer names (BC-03):
-/// openings, box sides and walls, each with its primitive and evidence.
+/// openings, box sides, the cut faces of a sector and walls, each with its
+/// primitive and evidence.
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     use mesh_engine::proposals::ProposalOptions;
     let i: ProposeInput = decode(input)?;
@@ -410,7 +411,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         removed: Vec::new(),
     };
     let mut result = write(ctx, &s, &i.output, (proposal.map.clone(), change))?;
-    let next = if proposal.needs_role.is_empty() {
+    let mut next = if proposal.needs_role.is_empty() {
         "Every patch has a role. Rename patches with patch.rename, then write the FoehnCraft skeleton with bc.skeleton.".to_string()
     } else {
         format!(
@@ -418,13 +419,48 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
             proposal.needs_role.join(", ")
         )
     };
+    if let Some(sector) = &proposal.sector {
+        next = format!("{} {next}", sector_note(sector));
+    }
     result["proposal"] = json!({
         "feature_angle_deg": proposal.feature_angle_deg,
         "regions": proposal.regions,
         "needs_role": proposal.needs_role,
         "next": next,
     });
+    if let Some(sector) = &proposal.sector {
+        result["proposal"]["sector"] = json!(sector);
+    }
     Ok(result)
+}
+
+/// What a person reads about the sector a part was found to be: its angle,
+/// its axis, and what its two cut faces were proposed as.
+fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
+    // four significant digits, no trailing zeros, no -0
+    let digits = |x: f64| {
+        let t = format!("{x:.3e}").parse::<f64>().unwrap_or(x) + 0.0;
+        if t.abs() < 1e-9 {
+            "0".to_string()
+        } else {
+            format!("{t}")
+        }
+    };
+    let triple = |p: [f64; 3]| format!("({}, {}, {})", digits(p[0]), digits(p[1]), digits(p[2]));
+    format!(
+        "The part looks like one of {} sectors of {}\u{b0} of a {} about the line through {} along {}: its cut faces {} and {} are proposed as symmetry planes, one patch each. If they are walls after all, change them with patch.set_role.",
+        s.count,
+        digits(s.angle_deg),
+        if s.revolved >= 0.99 {
+            "body of revolution"
+        } else {
+            "body that repeats"
+        },
+        triple(s.axis_point),
+        triple(s.axis),
+        s.patches[0],
+        s.patches[1],
+    )
 }
 
 #[derive(Deserialize, Serialize)]

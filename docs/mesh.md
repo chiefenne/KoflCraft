@@ -58,7 +58,8 @@ settings.json of the build lists the openings under `layers.none_on`
 
 Every patch needs a role. A patch without one is refused with the command
 that gives it one (`kofl call patch.set_role`); for a bare STL,
-`kofl call patch.propose` finds the openings. A domain without any opening
+`kofl call patch.propose` finds the openings, and the two cut faces of a
+sector (proposed as symmetry planes). A domain without any opening
 (a closed cavity, walls only) is fine.
 
 ### STEP files
@@ -412,7 +413,9 @@ need an inlet and an outlet.
 **A sector of a part of revolution.** A part cut out of a body of
 revolution between two planes through its axis (a bowl, a chamber), with
 its two cut faces given the role `symmetry` and no inlet or outlet, is
-blocked round its axis. The axis is the line the two cut planes meet in.
+blocked round its axis. On a bare STL `kofl call patch.propose` finds
+the two cut faces and writes them as `symmetry_1` and `symmetry_2`
+(recipe 187). The axis is the line the two cut planes meet in.
 The stations are the meridional sections at equal angles from one cut
 face to the other; they may change round the axis (a bowl with bumps on
 its wall) as long as they keep the same sharp corners. The layout of the
@@ -423,8 +426,9 @@ into a kite at the axis and two blocks outside it, so that no block
 collapses on the axis; every cell is a hexahedron. The cells along the
 turn are counted on the outer arc. Its line in the picture reads `sector
 blocked round its axis`; `proposal.json` has the axis and the angle under
-`sector`, and the region `section` (`corners`, `on_axis`). Both cut faces
-end on the symmetry patch. A fillet counts as a corner of the section (a
+`sector`, and the region `section` (`corners`, `on_axis`). Each cut face
+ends on its symmetry patch (one patch for both works too, but a flow
+solver wants a symmetry boundary flat). A fillet counts as a corner of the section (a
 turn of more than 60° within 5 % of the perimeter, its anchor where half
 the turn is reached): the section is laid out as if the fillet were the
 sharp corner where the straight walls beside it meet, and the wall gets

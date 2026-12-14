@@ -366,7 +366,7 @@ pub static TOOLS: &[Tool] = &[
         id: "patch.propose",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Propose the patches of a bare closed STL (BC-03): split it at feature edges into faces, say what each is (plane, cylinder with axis and radius, sphere, freeform), mark the openings (pipe ends) and the planes on the bounding box (`xmin` … `zmax`), and write a map with `opening_1`, …, the box sides and `walls`. Openings and box sides get no role: set it with patch.set_role.",
+        summary: "Propose the patches of a bare closed STL (BC-03): split it at feature edges into faces, say what each is (plane, cylinder with axis and radius, sphere, freeform), mark the openings (pipe ends), the planes on the bounding box (`xmin` … `zmax`) and the two cut faces of a sector (a bowl or a chamber cut to one eighth round its axis), and write a map with `opening_1`, …, the box sides, `symmetry_1` and `symmetry_2` for the cut faces (role symmetry) and `walls`. Openings and box sides get no role: set it with patch.set_role.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {

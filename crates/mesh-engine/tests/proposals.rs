@@ -4,9 +4,12 @@ use mesh_core::geometry::Vec3;
 use mesh_engine::patches::{PatchRole, PatchSurface};
 use mesh_engine::proposals::{Kind, ProposalOptions, Suggestion};
 
+#[path = "../../../test-fixtures/ducts.rs"]
+mod ducts;
 #[path = "../../../test-fixtures/shapes.rs"]
 mod shapes;
 
+const ELBOW: &[u8] = include_bytes!("../../../test-fixtures/elbow/elbow.stl");
 const JACKET: &[u8] = include_bytes!("../../../test-fixtures/cooling-jacket/cooling-jacket.stl");
 const MANIFOLD: &[u8] = include_bytes!("../../../test-fixtures/manifold/manifold.stl");
 const MANIFOLD_PORTS: &str = include_str!("../../../test-fixtures/manifold/patches.json");
@@ -143,6 +146,221 @@ fn jacket_openings_and_cylinders() {
         .unwrap();
     assert!(p.map.patches.iter().any(|d| d.name == "cylinder_1"));
     assert_eq!(p.map.patches.len(), p.regions.len());
+}
+
+fn proposal_of(d: &ducts::Duct) -> mesh_engine::proposals::Proposal {
+    let s = PatchSurface::import(&ducts::files(d).0, None).unwrap();
+    s.propose_patches(ProposalOptions::default()).unwrap()
+}
+
+/// Keep rule (SW-18). Invariant (BC-03, BS-26): the two cut faces of a 45°
+/// sector of a bowl are found as what they are, the one in a side of the
+/// bounding box (y = 0) as well as the tilted one that is on no box side,
+/// and proposed as two patches with the role symmetry, one per plane; the
+/// report gives the axis they meet in, the angle and how many sectors make
+/// the part. The head stays a box side without a role. A proposal that
+/// knows box sides only puts the tilted face into `walls` (the state
+/// before this test), one patch for both faces is a symmetry patch that is
+/// not flat; no other test has a sector.
+#[test]
+fn the_cut_faces_of_a_sector_are_proposed_as_symmetry_planes() {
+    let p = proposal_of(&ducts::bowl_sector(0.0, 0.0));
+    assert_eq!(
+        names(&p),
+        [
+            ("zmax", PatchRole::Unspecified),
+            ("symmetry_1", PatchRole::Symmetry),
+            ("symmetry_2", PatchRole::Symmetry),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["zmax"]);
+    let sector = p.sector.as_ref().expect("a sector");
+    assert!((sector.angle_deg - 45.0).abs() < 1e-9 && sector.count == 8);
+    assert_eq!(sector.axis, [0.0, 0.0, 1.0]);
+    assert_eq!(sector.axis_point[..2], [0.0, 0.0]);
+    assert_eq!(sector.patches, ["symmetry_1", "symmetry_2"]);
+    assert_eq!(sector.revolved, 1.0);
+    // each patch is one plane: y = 0, and the plane at 45°
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    for (patch, normal) in [
+        ("symmetry_1", [0.0, -1.0, 0.0]),
+        ("symmetry_2", [-h, h, 0.0]),
+    ] {
+        let cuts: Vec<_> = p.regions.iter().filter(|r| r.patch == patch).collect();
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].suggestion, Suggestion::SectorCut);
+        let n = cuts[0].normal.unwrap();
+        assert!((0..3).all(|k| (n[k] - normal[k]).abs() < 1e-9), "{n:?}");
+    }
+    // the bowl with eight bumps on its wall repeats round the axis without
+    // being a body of revolution: still a sector, and the report says how
+    // much of its wall is round
+    let p = proposal_of(&ducts::bowl_sector(0.3, 0.0));
+    let sector = p.sector.as_ref().expect("a sector");
+    assert_eq!(sector.count, 8);
+    assert!(
+        sector.revolved > 0.5 && sector.revolved < 0.9,
+        "{}",
+        sector.revolved
+    );
+    // a quarter of a round duct: both cut faces are box sides, and they
+    // are the symmetry planes; its two ends stay box sides without a role
+    let p = proposal_of(&ducts::quarter_round());
+    assert_eq!(
+        names(&p),
+        [
+            ("xmin", PatchRole::Unspecified),
+            ("xmax", PatchRole::Unspecified),
+            ("symmetry_1", PatchRole::Symmetry),
+            ("symmetry_2", PatchRole::Symmetry),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    let sector = p.sector.as_ref().expect("a sector");
+    assert!((sector.angle_deg - 90.0).abs() < 1e-9 && sector.count == 4);
+    assert!((sector.axis_point[1] + 0.4).abs() < 1e-9 && (sector.axis_point[2] + 0.4).abs() < 1e-9);
+}
+
+/// A square duct of side 1 with a 90° bend of radius 1.5 between two legs
+/// of length 2, from the plane x = 0 to the plane y = 3.5.
+fn square_bend() -> ducts::Duct {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let mut rings = Vec::new();
+    for j in 0..4 {
+        let x = 0.5 * j as f64;
+        rings.push((Vec3::new(x, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), z));
+    }
+    for j in 0..30 {
+        let phi = (3.0 * j as f64).to_radians();
+        rings.push((
+            Vec3::new(2.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
+            Vec3::new(-phi.sin(), phi.cos(), 0.0),
+            z,
+        ));
+    }
+    for j in 0..=4 {
+        let y = 1.5 + 0.5 * j as f64;
+        rings.push((Vec3::new(3.5, y, 0.0), Vec3::new(-1.0, 0.0, 0.0), z));
+    }
+    ducts::swept(
+        &rings,
+        &[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)],
+    )
+}
+
+/// A prism from z = 0 to 1 over a keyhole: the wedge of 45° at the origin
+/// with legs of length 2, closed by a round head (the circle through the
+/// ends of the legs about the point 3.5 out on the line half way between
+/// them) that swells out past the planes of both legs.
+fn keyhole() -> ducts::Duct {
+    let half = 22.5f64.to_radians();
+    let c = (3.5 * half.cos(), 3.5 * half.sin());
+    let (a, b) = (
+        (2.0, 0.0),
+        (2.0 * (2.0 * half).cos(), 2.0 * (2.0 * half).sin()),
+    );
+    let rho = (a.0 - c.0).hypot(a.1 - c.1);
+    let from = (a.1 - c.1).atan2(a.0 - c.0);
+    let mut to = (b.1 - c.1).atan2(b.0 - c.0);
+    while to <= from {
+        to += std::f64::consts::TAU;
+    }
+    // the section about the head's centre, from where the caps are fanned
+    let mut section = vec![(-c.0, -c.1)];
+    section.extend((0..=48).map(|i| {
+        let t = from + (to - from) * i as f64 / 48.0;
+        (rho * t.cos(), rho * t.sin())
+    }));
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    ducts::swept(
+        &[
+            (Vec3::new(c.0, c.1, 0.0), x, y),
+            (Vec3::new(c.0, c.1, 1.0), x, y),
+        ],
+        &section,
+    )
+}
+
+/// A prism over the triangle with its apex at the origin, one leg of
+/// length `a` along +x and one of length `b` at `angle` (radians) from it,
+/// from z = 0 to 1.
+fn prism(angle: f64, a: f64, b: f64) -> shapes::Shape {
+    let (p, q) = (
+        Vec3::new(a, 0.0, 0.0),
+        Vec3::new(b * angle.cos(), b * angle.sin(), 0.0),
+    );
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let v = vec![Vec3::ZERO, p, q, up, p + up, q + up];
+    let f = vec![
+        [0, 1, 2],
+        [3, 5, 4],
+        [0, 1, 4],
+        [0, 4, 3],
+        [1, 2, 5],
+        [1, 5, 4],
+        [2, 0, 3],
+        [2, 3, 5],
+    ];
+    shapes::outward((v, f))
+}
+
+/// Keep rule (SW-18). Invariant (BC-03): two plane faces are the cut faces
+/// of a sector only when every sign of one is there. Each part here lacks
+/// one, and keeps the patches it had: the two faces of a prism at 50° (not
+/// a whole fraction of a turn), at 45° with legs of 1 and 2 (not alike),
+/// the two legs of a keyhole at 45° (its round head swells out past their
+/// planes: turned copies would overlap), the three faces of a prism at 60°
+/// (three pairs, none the one), the two
+/// ends of a square duct with a bend (alike, at 90°, the same four walls
+/// end on both, but they do not meet), the two outer walls of a mitred
+/// elbow (alike, at 90°, they meet, but each ends on its own pipe end),
+/// the two round pipe ends of the cooling jacket, the faces of a box. The
+/// same prism at 45° with equal legs is a sector. Dropping one of the
+/// tests in `sector_cuts` gives a part here two symmetry planes that an
+/// engineer has to find and undo; the sector test above has no part that
+/// is not one.
+#[test]
+fn faces_that_only_look_like_cut_faces_are_left_alone() {
+    let deg = f64::to_radians;
+    let of = |stl: &[u8]| {
+        PatchSurface::import(stl, None)
+            .unwrap()
+            .propose_patches(ProposalOptions::default())
+            .unwrap()
+    };
+    let p = of(&shapes::ascii_stl(&prism(deg(45.0), 2.0, 2.0)));
+    assert_eq!(p.sector.as_ref().map(|s| s.count), Some(8));
+    for (name, stl) in [
+        ("angle", shapes::ascii_stl(&prism(deg(50.0), 2.0, 2.0))),
+        ("not alike", shapes::ascii_stl(&prism(deg(45.0), 1.0, 2.0))),
+        ("sticks out", ducts::files(&keyhole()).0),
+        (
+            "three pairs",
+            shapes::ascii_stl(&prism(deg(60.0), 2.0, 2.0)),
+        ),
+        ("no meeting", ducts::files(&square_bend()).0),
+        ("own ends", ELBOW.to_vec()),
+        ("pipe ends", JACKET.to_vec()),
+        ("box", UNIT_BOX.to_vec()),
+    ] {
+        let p = of(&stl);
+        assert!(p.sector.is_none(), "{name}: {:?}", p.sector);
+        assert!(
+            p.regions
+                .iter()
+                .all(|r| r.suggestion != Suggestion::SectorCut),
+            "{name}"
+        );
+        assert!(
+            p.map.patches.iter().all(|d| d.role != PatchRole::Symmetry),
+            "{name}"
+        );
+    }
+    // the ends of the square bend are the box sides they were
+    let p = of(&ducts::files(&square_bend()).0);
+    let got: Vec<&str> = p.map.patches.iter().map(|d| d.name.as_str()).collect();
+    assert!(got.contains(&"xmin") && got.contains(&"ymax"), "{got:?}");
 }
 
 /// Out-of-range options are refused.

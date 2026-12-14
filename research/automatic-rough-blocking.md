@@ -1339,6 +1339,22 @@ corners the wall cells are still up to twice as tall as asked. Without
 a wall spacing the ring's cells grow by up to 6.5 into the section (one
 thin cell beside the plain ones); the plain layout is recommended there.
 
+### Step 1b, part 4: the cut faces of a bare sector
+
+Until here the engineer gave the blocking its sector by hand: two calls
+of `patch.select_plane` with a point and a normal each, because a patch
+proposal knew planes on the bounding box only and put a cut face at 45°
+into the walls. `patch.propose` now finds the two cut faces of a sector
+that reaches its axis and writes them as `symmetry_1` and `symmetry_2`
+with the role symmetry, one patch per plane (FoehnCraft warns about a
+symmetry boundary that is not flat). A bare bowl sector is blocked with
+`patch.propose`, one `patch.set_role` for its flat head and
+`kofl mesh sector.stl plan --mesher block --plan`; the blocks are the
+ones of the map written by hand. The six tests a pair of faces must
+pass, the parts each test is there for, the general symmetry search it
+was weighed against and the limits (a ring, a half model) are in the
+[note on patch proposals](bc-03-patch-proposals.md#the-cut-faces-of-a-sector-2026-12-14).
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

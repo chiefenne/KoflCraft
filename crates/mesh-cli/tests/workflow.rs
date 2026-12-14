@@ -915,6 +915,134 @@ fn kofl_mesh_proposes_blocks_and_grids_them_after_the_confirm() {
     assert!(!work.path().join("x").exists());
 }
 
+/// A 45° sector of a disc of radius 2 and height 1 about the z axis, from
+/// the plane y = 0, as ASCII STL: bottom, top, the round wall in 12 steps
+/// and the two cut faces.
+fn pie_sector_stl() -> String {
+    let steps = 12;
+    let at = |j: usize, z: f64| {
+        let a = std::f64::consts::FRAC_PI_4 * j as f64 / steps as f64;
+        [2.0 * a.cos(), 2.0 * a.sin(), z]
+    };
+    let (low, high) = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
+    for j in 0..steps {
+        facets.push([low, at(j + 1, 0.0), at(j, 0.0)]);
+    }
+    for j in 0..steps {
+        facets.push([high, at(j, 1.0), at(j + 1, 1.0)]);
+    }
+    for j in 0..steps {
+        facets.push([at(j, 0.0), at(j + 1, 0.0), at(j + 1, 1.0)]);
+        facets.push([at(j, 0.0), at(j + 1, 1.0), at(j, 1.0)]);
+    }
+    facets.push([low, at(0, 0.0), at(0, 1.0)]);
+    facets.push([low, at(0, 1.0), high]);
+    facets.push([low, at(steps, 1.0), at(steps, 0.0)]);
+    facets.push([low, high, at(steps, 1.0)]);
+    let mut text = String::from("solid pie\n");
+    for [a, b, c] in facets {
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        text.push_str(&format!(
+            "facet normal {} {} {}\nouter loop\n",
+            n[0] / l,
+            n[1] / l,
+            n[2] / l
+        ));
+        for p in [a, b, c] {
+            text.push_str(&format!("vertex {} {} {}\n", p[0], p[1], p[2]));
+        }
+        text.push_str("endloop\nendfacet\n");
+    }
+    text.push_str("endsolid pie\n");
+    text
+}
+
+/// Keep rule (SW-18). Invariant (BC-03, BS-26; UX): a bare STL of a sector
+/// is blocked with three kinds of command and no plane typed in:
+/// `patch.propose` finds the two cut faces, says so in `sector` and in
+/// `next`, and writes them as `symmetry_1` and `symmetry_2` with the role
+/// symmetry; `patch.set_role` makes the two flat ends walls; `kofl mesh
+/// PART DIR --mesher block --plan` picks the map up beside the STL and
+/// proposes the sector blocked round its axis.
+/// Breaks if: the tool drops the sector the engine found, its result
+/// leaves the schema of the tool, or the cut faces come out as one patch
+/// or without a role (then `kofl mesh` refuses the map). The engine tests
+/// do not go through the tool and the command line.
+#[test]
+fn a_bare_sector_is_proposed_patched_and_blocked() {
+    let work = WorkDirectory::new();
+    fs::write(work.path().join("pie.stl"), pie_sector_stl()).unwrap();
+    let call = |tool: &str, input: Value| {
+        fs::write(work.path().join("in.json"), input.to_string()).unwrap();
+        let envelope = work.envelope(&["call", tool, "--input", "in.json"]);
+        assert_eq!(envelope["status"], "finished", "{envelope}");
+        envelope["result"].clone()
+    };
+    let proposed = call(
+        "patch.propose",
+        serde_json::json!({"surface": "pie.stl", "output": "p0.json"}),
+    );
+    let proposal = &proposed["proposal"];
+    let sector = &proposal["sector"];
+    assert_eq!(sector["count"], 8);
+    assert!((sector["angle_deg"].as_f64().unwrap() - 45.0).abs() < 1e-9);
+    assert_eq!(sector["axis_point"][0], 0.0);
+    assert_eq!(sector["axis"][2].as_f64().unwrap().abs(), 1.0);
+    assert_eq!(sector["revolved"], 1.0);
+    assert_eq!(
+        sector["patches"],
+        serde_json::json!(["symmetry_1", "symmetry_2"])
+    );
+    assert_eq!(proposal["needs_role"], serde_json::json!(["zmin", "zmax"]));
+    let next = proposal["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("The part looks like one of 8 sectors of 45° of a body of revolution about the line through (0, 0, 0.5) along (0, 0, 1): its cut faces symmetry_1 and symmetry_2 are proposed as symmetry planes, one patch each."),
+        "{next}"
+    );
+    assert!(next.contains("Give zmin, zmax a role"), "{next}");
+    let cuts = proposal["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["suggestion"] == "sector_cut")
+        .count();
+    assert_eq!(cuts, 2);
+    call(
+        "patch.set_role",
+        serde_json::json!({"surface": "pie.stl", "patches": "p0.json", "output": "p1.json",
+            "name": "zmin", "role": "wall"}),
+    );
+    call(
+        "patch.set_role",
+        serde_json::json!({"surface": "pie.stl", "patches": "p1.json",
+            "output": "pie.patches.json", "name": "zmax", "role": "wall"}),
+    );
+    let plan = work.run(&["mesh", "pie.stl", "plan", "--mesher", "block", "--plan"]);
+    assert_eq!(plan["patches"], "pie.patches.json");
+    assert_eq!(plan["plan"]["complete"], true, "{}", plan["plan"]);
+    let report = read_json(&work.path().join("plan/proposal.json"));
+    assert_eq!(report["regions"][0]["route"], "sector_blocks");
+    let ends: Vec<&str> = report["regions"][0]["ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["patch"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["symmetry_1", "symmetry_2"]);
+    let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
+    assert!(svg.contains("sector blocked round its axis"));
+}
+
 /// Keep rule (SW-18). Invariant (AG-08, BS-30): a proposal that blocks
 /// only part of the domain says so in the result, the picture and the
 /// topology, and `--confirm` does not grid it (its grid would be a mesh
