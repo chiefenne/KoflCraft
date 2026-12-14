@@ -1258,6 +1258,7 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     assert_eq!(
         files,
         [
+            "foehncraft.report.toml",
             "foehncraft.vtkhdf",
             "mesh-evidence.json",
             "report.json",
@@ -1297,6 +1298,140 @@ fn kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it() {
     );
     let evidence = read_json(&work.path().join("coarse/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
+}
+
+/// Keep rule (FE-03, FE-06). Invariant: with `advanced.feature_lines` the
+/// wall remesh takes its feature lines from the keep or relax proposal:
+/// the T-junction half model keeps all 12 of its lines (rims, the junction
+/// curve, the borders on the symmetry plane; none relaxed), every patch
+/// keeps its area as without the setting, the pipes narrower than three
+/// cells are listed as a small feature with the size that resolves them,
+/// and the resolved settings carry the key so a rerun does the same.
+/// Breaks when the proposal's lines do not reach the remesh (areas drift
+/// or lines are missing from the report) or the setting is dropped on the
+/// way. About 20 seconds.
+#[test]
+fn tjunction_meshes_with_the_kept_feature_lines() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    std::fs::write(
+        work.path().join("lines.json"),
+        r#"{"advanced": {"feature_lines": true}}"#,
+    )
+    .unwrap();
+    let out = work.run(&[
+        "mesh",
+        "tjunction.vtkhdf",
+        "mesh",
+        "--settings",
+        "lines.json",
+    ]);
+    let settings = read_json(&work.path().join("mesh/settings.json"));
+    assert_eq!(settings["advanced"]["feature_lines"], true);
+    let report = out["report"].clone();
+    for p in report["patches"].as_array().unwrap() {
+        let (area, stl) = (p["area"].as_f64().unwrap(), p["stl_area"].as_f64().unwrap());
+        let limit = match p["name"].as_str() {
+            Some("walls") => 2e-3,
+            Some("symmetry") => 1e-9,
+            _ => 1e-4,
+        };
+        assert!((area / stl - 1.).abs() < limit, "{p}");
+    }
+    let lines = &report["scaffold"]["build"]["feature_lines"];
+    assert_eq!(lines["candidate_lines"], 12, "{lines}");
+    assert_eq!(lines["kept_lines"], 12, "{lines}");
+    assert_eq!(lines["relaxed_lines"], serde_json::json!([]), "{lines}");
+    let small = lines["small_features"].as_array().unwrap();
+    assert!(!small.is_empty(), "{lines}");
+    for s in small {
+        assert_eq!(s["kind"], "thin gap", "{s}");
+        assert!(s["action"]["resolve"].as_f64().unwrap() > 0.0, "{s}");
+    }
+    assert!(report["core_sphericity"]["minimum"].as_f64().unwrap() > 0.05);
+}
+
+/// Keep rule (FE-03, FE-07, FE-09). Invariant: what an engineer marks is
+/// what gets meshed. The tools prepare the T-junction's surface file
+/// (`edge.propose` keeps 12 lines, `edge.set` relaxes the junction curve
+/// by hand, `edge.list` shows it as relaxed by hand) and `kofl mesh` of
+/// the prepared file, without any setting, says its marks come from the
+/// surface file, keeps 11 lines and gives the wall remesh fewer feature
+/// edges than the 12 automatic lines do (the curve is meshed over).
+/// Breaks when the tools and the mesher disagree on the file, when the
+/// mesher runs its own proposal over the stored marks, or when a prepared
+/// file needs a setting to be followed. About 25 seconds.
+#[test]
+fn a_prepared_surface_file_is_meshed_with_its_marks() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    let call = |tool: &str, input: serde_json::Value| {
+        fs::write(work.path().join("input.json"), input.to_string()).unwrap();
+        work.run(&["call", tool, "--input", "input.json"])
+    };
+    let proposed = call(
+        "edge.propose",
+        serde_json::json!({"surface": "tjunction.vtkhdf", "output": "proposed.vtkhdf", "cell_size": 0.12}),
+    );
+    assert_eq!(
+        proposed["result"]["summary"]["keep"]["lines"], 12,
+        "{proposed}"
+    );
+    let listed = call(
+        "edge.list",
+        serde_json::json!({"surface": "proposed.vtkhdf"}),
+    );
+    let curve = listed["result"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["reason_code"] == 3)
+        .unwrap()["line"]
+        .clone();
+    let set = call(
+        "edge.set",
+        serde_json::json!({"surface": "proposed.vtkhdf", "output": "prepared.vtkhdf",
+                           "class": "relax", "lines": [curve]}),
+    );
+    assert_eq!(set["result"]["summary"]["relax"]["lines"], 1, "{set}");
+    let listed = call(
+        "edge.list",
+        serde_json::json!({"surface": "prepared.vtkhdf", "class": "relax"}),
+    );
+    assert_eq!(listed["result"]["lines"][0]["set"], "by hand", "{listed}");
+    let small = call(
+        "feature.small",
+        serde_json::json!({"surface": "prepared.vtkhdf"}),
+    );
+    assert_eq!(small["result"]["small_features"][0]["kind"], "thin gap");
+    let out = work.run(&["mesh", "prepared.vtkhdf", "mesh"]);
+    let build = &out["report"]["scaffold"]["build"];
+    let lines = &build["feature_lines"];
+    assert_eq!(lines["marks"], "the surface file", "{lines}");
+    assert_eq!(lines["kept_lines"], 11, "{lines}");
+    assert!(lines["kept_edges"].as_u64().unwrap() > 100, "{lines}");
+    // with all 12 lines the remesh has 448 feature edges; the curve's
+    // 33 are gone
+    assert!(build["feature_edges"].as_u64().unwrap() < 430, "{build}");
+    // FE-10: the run report gives how far the wall passes the relaxed
+    // curve (the curve is sharp, so the wall cuts it by a little)
+    let run: toml::Table = toml::from_str(
+        &fs::read_to_string(work.path().join("mesh/foehncraft.report.toml")).unwrap(),
+    )
+    .unwrap();
+    let relaxed: Vec<_> = run["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["class"].as_str() == Some("relax"))
+        .collect();
+    assert_eq!(relaxed.len(), 1, "{run}");
+    let d = relaxed[0]["max_distance"].as_float().unwrap();
+    assert!(d > 0.0 && d < 0.12, "{run}");
+    assert!(
+        out["report"]["core_sphericity"]["minimum"]
+            .as_f64()
+            .unwrap()
+            > 0.05
+    );
 }
 
 /// Keep rule (SW-18). Invariant: the T-junction half model, read straight
@@ -1375,4 +1510,164 @@ fn tjunction_half_model_meshes_from_the_surface_file() {
         assert!(s["thickness_ratio"].as_f64().unwrap() < 1.05, "{s}");
         assert!(s["cells"].as_u64().unwrap() > 0, "{s}");
     }
+}
+
+/// Keep rule (HEAL-09). Invariant: `kofl mesh` takes the smallest gap
+/// cell and a cell size set by hand from the prepared surface file. The
+/// T-junction prepared with smallest cell 0.1 lists a thin gap of about
+/// 0.21 that stops the run when the settings allow 0.09 (the message
+/// names the file's setting as a way out, and the report names both
+/// sizes); after `feature.small` resolves it by hand with 0.07 the same
+/// run meshes and reports the gap as resolved by hand with 0.07. Breaks
+/// when the mesher ignores the file's sizes or the hand-set size is lost
+/// on the way. Both runs leave their run report (HEAL-10): the stopped one
+/// beside the output with the nearest small feature by the file's number,
+/// the built one beside the mesh with the gap and all 12 kept lines
+/// followed. About 50 seconds.
+#[test]
+fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
+    let work = fixture_work("tjunction", &["tjunction.vtkhdf"]);
+    let call = |tool: &str, input: serde_json::Value| {
+        fs::write(work.path().join("input.json"), input.to_string()).unwrap();
+        work.run(&["call", tool, "--input", "input.json"])
+    };
+    call(
+        "edge.propose",
+        serde_json::json!({"surface": "tjunction.vtkhdf", "output": "p.vtkhdf",
+                           "cell_size": 0.12, "min_size": 0.1}),
+    );
+    fs::write(
+        work.path().join("s.json"),
+        r#"{"advanced": {"thickness": {"across": 3, "min_size": 0.09}}}"#,
+    )
+    .unwrap();
+    let error = work.fail(&["mesh", "p.vtkhdf", "stopped", "--settings", "s.json"]);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("small feature 0"), "{error}");
+    assert!(message.contains("surface file"), "{error}");
+    // HEAL-10: the failed run's report beside where the mesh would be
+    let failed: toml::Table =
+        toml::from_str(&fs::read_to_string(work.path().join("stopped.report.toml")).unwrap())
+            .unwrap();
+    assert_eq!(failed["outcome"].as_str(), Some("failed"), "{failed}");
+    assert_eq!(
+        failed["code"].as_str(),
+        Some("validation_failed"),
+        "{failed}"
+    );
+    assert_eq!(
+        failed["nearest_small_feature"]["number"].as_integer(),
+        Some(0),
+        "{failed}"
+    );
+    assert_eq!(
+        failed["surface_blake3"].as_str(),
+        Some(
+            blake3::hash(&fs::read(work.path().join("p.vtkhdf")).unwrap())
+                .to_hex()
+                .as_str()
+        )
+    );
+    let small = call(
+        "feature.small",
+        serde_json::json!({"surface": "p.vtkhdf", "output": "r.vtkhdf",
+                           "resolve": [0], "cell_size": 0.07}),
+    );
+    assert_eq!(
+        small["result"]["small_features"][0]["action"]["resolve"], 0.07,
+        "{small}"
+    );
+    let out = work.run(&["mesh", "r.vtkhdf", "mesh", "--settings", "s.json"]);
+    let lines = &out["report"]["scaffold"]["build"]["feature_lines"];
+    assert_eq!(lines["gap_min_size"]["surface_file"], 0.1, "{lines}");
+    assert_eq!(lines["gap_min_size"]["used"], 0.09, "{lines}");
+    assert!(lines["gap_min_size"]["warning"].is_string(), "{lines}");
+    let gap = &lines["small_features"][0];
+    assert_eq!(gap["action"]["resolve"], 0.07, "{gap}");
+    assert_eq!(gap["action"]["set"], "by hand", "{gap}");
+    // HEAL-10: the run report beside the mesh
+    let run: toml::Table = toml::from_str(
+        &fs::read_to_string(work.path().join("mesh/foehncraft.report.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(run["outcome"].as_str(), Some("meshed"));
+    assert_eq!(run["marks"].as_str(), Some("the surface file"));
+    let small = run["small_features"].as_array().unwrap();
+    assert_eq!(small.len(), 1, "{run}");
+    assert_eq!(small[0]["by_hand"].as_bool(), Some(true));
+    assert_eq!(small[0]["cell_size"].as_float(), Some(0.07));
+    assert!(small[0]["near"]["cells"].as_integer().unwrap() > 0, "{run}");
+    let lines = run["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 12, "{run}");
+    assert!(
+        lines.iter().all(|l| l["follows"].as_bool() == Some(true)),
+        "every kept line is followed: {run}"
+    );
+    assert!(run["mesh"]["cells"].as_integer().unwrap() > 1000);
+}
+
+/// Keep rule (SW-18). Invariant (STEP route 2, STP-05; card 2026-12-11):
+/// a STEP file is meshed by `kofl mesh` like an STL, its patches named
+/// with the same tools on its start mesh, every CAD face going whole to
+/// one patch, and its wall remeshed onto the exact faces: the report
+/// measures the wall against the exact STEP faces, within the chord
+/// tolerance, and the ports keep the area of their faces. A route that
+/// meshes the start mesh as an STL (deviation against its facets), or
+/// lets a patch take part of a face (a stray facet of the map), fails
+/// here; the crate tests check the remesher, not the command.
+#[test]
+fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("elbow.step"),
+        include_bytes!("../../../test-fixtures/block-bench/elbow.step"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("propose.json"),
+        r#"{"surface": "elbow.step", "output": "proposed.json"}"#,
+    )
+    .unwrap();
+    work.run(&["call", "patch.propose", "--input", "propose.json"]);
+    let mut map = read_json(&work.path().join("proposed.json"));
+    let names: Vec<String> = map["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["opening_1", "opening_2", "walls"]);
+    map["patches"][0]["role"] = "inlet".into();
+    map["patches"][1]["role"] = "outlet".into();
+    // one facet of the inlet face handed to the walls by mistake: the
+    // face still goes whole to the inlet
+    let facet = map["facet_patch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|p| p == 0)
+        .unwrap();
+    map["facet_patch"][facet] = 2.into();
+    fs::write(
+        work.path().join("elbow.patches.json"),
+        serde_json::to_vec(&map).unwrap(),
+    )
+    .unwrap();
+    let out = work.run(&["mesh", "elbow.step", "mesh", "--level", "coarse"]);
+    let report = &out["report"];
+    let deviation = &report["scaffold"]["wall_deviation"];
+    assert_eq!(deviation["measured_against"], "the exact STEP faces");
+    let tolerance = report["scaffold"]["build"]["settings"]["tolerance"]
+        .as_f64()
+        .unwrap();
+    let to_faces = deviation["max_scaffold_to_stl"].as_f64().unwrap();
+    assert!(to_faces <= 1.01 * tolerance, "{to_faces} vs {tolerance}");
+    // the ports are discs of radius 0.05: area within the polygon's loss
+    let disc = std::f64::consts::PI * 0.05 * 0.05;
+    for port in ["inlet", "outlet"] {
+        let a = report["patch_areas"][port].as_f64().unwrap();
+        assert!((a / disc - 1.0).abs() < 4e-3, "{port}: {a} vs {disc}");
+    }
+    let evidence = read_json(&work.path().join("mesh/mesh-evidence.json"));
+    assert_eq!(evidence["summary"]["inverted_faces"], 0);
 }

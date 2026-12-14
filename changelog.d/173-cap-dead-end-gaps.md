@@ -1,0 +1,1 @@
+- Feature lines: a thin gap narrower than one cell that ends blind (a clearance groove, a blind slot) is listed with the action `cap`, and `kofl mesh` closes it with a flat wall across its mouth before meshing (`capped_gaps` in the report). A gap open at both ends is never capped. The shared crate `mesh-features` has the new step `cap_gaps`/`apply_caps`.

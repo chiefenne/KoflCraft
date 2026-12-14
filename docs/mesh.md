@@ -21,6 +21,7 @@ The output directory holds what a solver needs:
 | `report.json` | sizes, cell counts, layer thicknesses, volume and patch areas against the STL |
 | `mesh-evidence.json` | the validation: closed cells, matching faces, no inverted face, no tangled cell (two faces of a cell passing through each other), digests of every file |
 | `settings.json` | the settings of this mesh with every choice written out |
+| `foehncraft.report.toml` | the run report for people and MurmelCraft ([below](#the-run-report)): per small feature what was done, the cells and the worst faces near it, poor places away from every feature, whether the wall follows each kept line |
 | `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
@@ -35,7 +36,8 @@ change is always one edit away from a mesh you know.
 ## Geometry
 
 `kofl mesh` reads a closed STL, a MurmelCraft surface file (`.vtkhdf`,
-the STL with the patches and roles you picked in MurmelCraft) or a block
+the STL with the patches and roles you picked in MurmelCraft), a STEP
+file (`.step`, `.stp`, [below](#step-files)) or a block
 topology (`.json`, see [below](#block-topologies)). The patches (which
 facets are inlet, outlet, wall or symmetry) come from, in this order:
 
@@ -55,6 +57,32 @@ Every patch needs a role. A patch without one is refused with the command
 that gives it one (`kofl call patch.set_role`); for a bare STL,
 `kofl call patch.propose` finds the openings. A domain without any opening
 (a closed cavity, walls only) is fine.
+
+### STEP files
+
+A STEP file is meshed on its exact CAD faces (STP-05, route 2):
+
+```sh
+kofl call patch.propose --input propose.json   # {"surface": "part.step", "output": "part.patches.json"}
+kofl call patch.set_role --input inlet.json    # name opening_1, role inlet, …
+kofl mesh part.step out
+```
+
+- The faces are tessellated into a start mesh that stands in for the STL:
+  the `patch.*` tools work on it, and its facet numbers are the same in
+  every run, so a patch map stays valid for the file.
+- Every CAD face goes whole to the patch most of its facets have, so a
+  port is exactly its face, even when a map hands a stray facet elsewhere.
+- The wall remesh projects every vertex onto the exact faces, follows the
+  sharp CAD edges (kept by the block mesher's rules for the smallest wall
+  cell) and the edges between patches on their exact curves, and refines
+  until the wall is within the chord tolerance of the exact faces. The
+  STL facet error does not raise the tolerance.
+- `report.json` measures the wall against the exact faces:
+  `scaffold.wall_deviation.measured_against` is `"the exact STEP faces"`.
+- A face the tessellator cannot mesh in its parameter plane, or a solid
+  that is not closed, is refused with the face number or the count of
+  open edges; `kofl call step.inspect` and the heal report list them.
 
 ## Settings
 
@@ -96,7 +124,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core` |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above` |
 
 Unknown keys are refused, so a typo never passes silently.
 
@@ -302,3 +330,90 @@ The MCP server has the same command as the tool `mesh.build`: `geometry`,
 `output`, and optionally `patches`, `settings`, `level`, `mesher`,
 `min_size`, `max_size`, `handoff`, `paraview`, `gmsh` and `plan`
 ([tools.md](tools.md)).
+
+## Merging cells across poor faces
+
+A face whose two cell centres lie almost in its plane (non-orthogonality
+near 90 degrees) is hard on a finite-volume solver. With
+
+```json
+{"advanced": {"merge_cells_above": 80}}
+```
+
+`kofl mesh` merges the two cells of every interior face above 80 degrees
+into one polyhedron, worst face first, where that makes the faces around
+them better; no point moves. A merge that would make a cell fail the
+solver rules, or a face worse than the worst before, is not kept; a cell
+next to the pair that makes a merge fail may join it, up to four cells in
+one. Two wall layer cells are never merged with each other. The setting
+is off by default and works with the median dual and hex cores
+(`mesher.core: voronoi` refuses it).
+
+- The report lists the outcome under `merged_cells`: merges and cells
+  removed, the interior faces above the angle and the worst angle before and
+  after, the refusals, and the 20 worst faces left with their place.
+- Merging removes poor faces; it does not move them. Where a pocket is
+  full of squeezed cells (a narrow dead-end gap), faces above the angle can
+  remain; the report says where.
+
+## Feature lines: follow only the lines worth keeping
+
+By default the wall mesh follows every edge of the surface sharper than
+`advanced.feature_angle` (30 degrees). On a surface with facet noise, narrow
+rings or chamfers that is too many lines, and the build stops. With
+
+```json
+{"advanced": {"feature_lines": true}}
+```
+
+`kofl mesh` first proposes which lines to keep (sharp, long and connected;
+see requirements FE-01 to FE-06) and follows only those, the borders of the
+openings and the borders between patches. Every other line is meshed over.
+The setting is off by default.
+
+To look at the lines first and mark some by hand, prepare the surface
+file with the `edge.*` tools ([feature-lines.md](feature-lines.md)); a
+prepared file is meshed with its own marks and needs no setting.
+
+- The report lists the outcome under `scaffold.build.feature_lines`: the
+  number of candidate and kept lines, every relaxed line with its reason, and
+  the small features (short lines, narrow faces, thin gaps, thin walls) with
+  the action taken.
+- A thin gap narrower than a cell that ends blind (a clearance groove at a
+  valve stem guide, a blind slot) is capped: a flat wall closes its mouth
+  before meshing, so no cells of a fraction of its width are needed
+  (`capped_gaps` in the report: place, width, removed and cap area). A gap
+  open at both ends is never capped. `feature.small` with `relax` keeps a
+  gap open.
+- Other thin gaps get three cells across. A gap thinner than three of the smallest
+  cells stops the run before any meshing and is named with its number, its
+  size and the cell size that would resolve it. Allow that size with
+  `advanced.thickness.min_size`, or close the gap in the geometry.
+- A narrow ring between sharp lines (a chamfer, a valve seat, a step
+  narrower than a cell but at least as wide as the smallest cell allowed in
+  gaps) keeps its lines: the wall there gets cells of the ring's width and
+  the wall layers taper to 5 percent of the width at the ring's lines, so
+  they do not fan into the corner of a small step (`resolved_ring_edges`,
+  `narrowest_resolved_ring` and `layers_limited_at_rings` in the report).
+- Across a relaxed sharp line the wall mesh cuts the corner by up to half a
+  local cell; the wall deviation check allows that much with this setting.
+- An opening up to 0.01 percent of its size out of plane (single-precision
+  STL) is laid flat for every build.
+
+## The run report
+
+Every polyhedral run writes one TOML file a person can read (FE-10,
+FE-11, HEAL-10). A built mesh has it beside the solver mesh as
+`<mesh>.report.toml` (`foehncraft.report.toml`); a run that fails writes
+`OUT.report.toml` beside the output directory `OUT` (which is not
+created), replacing the report an earlier failed run left there. Block
+meshes and the sweeps of `--mesher auto` write no run report yet.
+
+| Key | What it says |
+| --- | --- |
+| `outcome`, `surface_blake3`, `marks` | meshed or failed; the BLAKE3 of the input file; where the lines came from (the surface file, the automatic proposal, or every edge over the feature angle) |
+| `[mesh]` | cells, interior faces, worst non-orthogonality and skewness, faces over 70° and 80° |
+| `[[small_features]]` | by number (the surface file's when the file lists them) and place: kind, size, action and cell size, set by hand or not; `cell_size_reached` (median cube root of the core cell volumes within the feature's size), `wall_layers` there, and `near`: the cells within two cell sizes, their worst non-orthogonality and skewness and faces over 70° and 80° |
+| `[[poor_places]]` | up to 20 places with faces over 70° farther than two cell sizes from every small feature, worst first |
+| `[[lines]]` | per marked line: a kept line `follows` when its points and segment middles lie within twice the chord tolerance of a mesh edge; a relaxed line gets the largest distance of the mesh boundary from it |
+| on failure | `code`, `message`, `after_stage` (the last stage that finished), the place the message names (`at`) and the `nearest_small_feature` and `nearest_line` by number, with all small features of the file |

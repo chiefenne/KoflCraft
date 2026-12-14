@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path};
@@ -69,6 +69,31 @@ impl MeshDirectory {
             return Err(with_cleanup(error, self.0.remove_file(path)));
         }
         Ok(())
+    }
+
+    /// Write `name`, replacing a file of that name: written to a new
+    /// temporary file first and renamed over it, so a reader sees the old
+    /// or the new file, never a part. Only for files a run owns by name,
+    /// such as the report of a failed run beside its output.
+    pub fn write_replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        let path = single_entry(name)?;
+        let mut temporary = OsString::from(".");
+        temporary.push(name);
+        temporary.push(".partial");
+        let temporary = Path::new(&temporary);
+        // a part left by a run that stopped
+        let _ = self.0.remove_file(temporary);
+        self.write_new(temporary.as_os_str(), bytes)?;
+        if self.0.symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+            let _ = self.0.remove_file(temporary);
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "not a regular file",
+            ));
+        }
+        self.0.rename(temporary, &self.0, path).inspect_err(|_| {
+            let _ = self.0.remove_file(temporary);
+        })
     }
 
     /// Create the new file `name` and stream `content` into it. A second
@@ -418,6 +443,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Invariant: `write_replace` replaces a regular file whole, leaves no
+    /// temporary file behind and refuses to replace a directory. Breaks
+    /// when the report of a failed run stays stale or a run report could
+    /// replace a mesh directory of the same name.
+    #[test]
+    fn write_replace_replaces_a_file_but_not_a_directory() {
+        let scratch = Scratch::new("replace");
+        let dir = scratch.dir();
+        dir.write_replace(OsStr::new("r.toml"), b"old").unwrap();
+        dir.write_replace(OsStr::new("r.toml"), b"new").unwrap();
+        assert_eq!(std::fs::read(scratch.0.join("r.toml")).unwrap(), b"new");
+        let names: Vec<_> = std::fs::read_dir(&scratch.0).unwrap().collect();
+        assert_eq!(names.len(), 1);
+        std::fs::create_dir(scratch.0.join("d")).unwrap();
+        assert!(dir.write_replace(OsStr::new("d"), b"x").is_err());
+        assert!(scratch.0.join("d").is_dir());
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 2);
     }
 
     /// Bytes that differ from block to block, over several blocks and a

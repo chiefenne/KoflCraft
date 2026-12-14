@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 mesh-core.workspace = true
-step-io.workspace = true
+mesh-step.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

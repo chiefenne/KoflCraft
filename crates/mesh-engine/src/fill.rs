@@ -925,6 +925,7 @@ fn shell_mesh(
             rate: 0.4,
             rim_size: Some(spacing),
             feature_angle: 30.0,
+            feature_lines: false,
             iterations: 10,
             thickness: None,
             grading: None,

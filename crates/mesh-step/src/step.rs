@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use mesh_core::geometry::Vec3;
+pub use crate::Vec3;
 use step_io::model as m;
 use step_io::scene::{Face, ProductDef, SurfaceKind};
 

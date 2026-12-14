@@ -1,0 +1,1 @@
+- `kofl mesh`: wall layers on a resolved narrow ring now taper to 5 percent of its width at the ring's lines (was half), so they no longer fan into the corner of a small step such as a 0.5 mm step at a cylinder top.

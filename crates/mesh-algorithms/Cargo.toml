@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 mesh-core.workspace = true
 mesh-geometry.workspace = true
+mesh-step.workspace = true

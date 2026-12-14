@@ -68,8 +68,10 @@ pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
     }
 }
 
-/// The closed shell of an STL or a surface file and its digest. A
-/// surface file's facets get their patch names as STL solid names would.
+/// The closed shell of an STL, a surface file or a STEP file and its
+/// digest. A surface file's facets get their patch names as STL solid
+/// names would; a STEP file gives the start mesh of its faces
+/// ([`crate::step_input`]), named by the file's SHA-256 as an STL.
 pub fn import_closed(
     data: &[u8],
     facet_limit: Option<usize>,
@@ -78,6 +80,10 @@ pub fn import_closed(
         let file = read_surface_file(data)?;
         let surface = shell_of(&file, facet_limit)?;
         Ok((surface, file_digest(&file)))
+    } else if crate::step_input::is_step(data) {
+        // a STEP file: its start mesh stands in for the STL (STP-05)
+        let input = crate::step_input::StepInput::read(data)?;
+        Ok((input.surface(facet_limit)?, sha256(data)))
     } else {
         let surface = import_closed_stl(
             data,

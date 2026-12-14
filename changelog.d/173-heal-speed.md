@@ -1,0 +1,1 @@
+- **Faster heal calls on 1 M triangles** (HEAL-11): checks 1.10 → 0.9 s, weld 0.62 → 0.37 s (near points looked for only across the cell walls they are near), smooth hole fill 0.51 → 0.21 s (thin-plate energy solved by preconditioned conjugate gradients), gap width 2.26 → 2.05 s (nearer box first).

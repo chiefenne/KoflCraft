@@ -501,14 +501,35 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
     for f in &mesh.boundary {
         groups.entry((f.owner, f.patch)).or_default().push(&f.nodes);
     }
+    // the merged loop of each group, where there is one
+    let merged: Vec<Option<Vec<usize>>> = groups
+        .values()
+        .map(|rings| {
+            (rings.len() > 1)
+                .then(|| single_loop(rings))
+                .flatten()
+                .filter(|ring| planar(&mesh.points, ring, rings))
+        })
+        .collect();
+    // A merged loop drops the inner points of its pieces. On a
+    // zero-thickness shell whose inner points are doubled but whose free
+    // edge is not, the loops of the two sides can then be one ring: keep
+    // the pieces of every group whose loop would meet another face.
+    let mut count: HashMap<Vec<usize>, usize> = HashMap::new();
+    for (rings, m) in groups.values().zip(&merged) {
+        match m {
+            Some(ring) => *count.entry(sorted(ring)).or_default() += 1,
+            None => {
+                for r in rings {
+                    *count.entry(sorted(r)).or_default() += 1;
+                }
+            }
+        }
+    }
     let mut out = Vec::with_capacity(mesh.boundary.len());
-    for ((owner, patch), rings) in groups {
+    for (((owner, patch), rings), m) in groups.into_iter().zip(merged) {
         let tag = patch.saturating_sub(1);
-        let merged = (rings.len() > 1)
-            .then(|| single_loop(&rings))
-            .flatten()
-            .filter(|ring| planar(&mesh.points, ring, &rings));
-        let Some(ring) = merged else {
+        let Some(ring) = m.filter(|ring| count[&sorted(ring)] == 1) else {
             out.extend(rings.into_iter().map(|r| (r.clone(), tag)));
             continue;
         };

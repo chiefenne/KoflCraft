@@ -1,10 +1,10 @@
 //! Import and validation of triangulated volume boundaries.
 
-pub mod cad;
 pub mod patches;
-pub mod step;
+pub mod step_exact;
 mod stl;
-pub mod trimmed;
+
+pub use mesh_step::{cad, step, trimmed};
 
 pub use patches::FacetGeometry;
 pub use stl::{

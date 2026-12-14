@@ -12,6 +12,7 @@ mod block;
 mod build;
 pub mod context;
 pub mod diag;
+mod edge;
 mod estimate;
 mod grading;
 pub mod journal;
@@ -93,6 +94,16 @@ impl Tool {
             && let Some(output) = input["output"].as_str()
         {
             files.push(motion::work_dir(output, None));
+        }
+        // a polyhedral run that fails leaves its run report beside the
+        // output directory (HEAL-10)
+        if self.id == "mesh.build"
+            && input["geometry"]
+                .as_str()
+                .is_some_and(|g| !g.to_ascii_lowercase().ends_with(".json"))
+            && let Some(output) = input["output"].as_str()
+        {
+            files.push(format!("{}.report.toml", output.trim_end_matches('/')));
         }
         files
     }
@@ -259,6 +270,98 @@ pub static TOOLS: &[Tool] = &[
         run: patch::detect_ports,
     },
     Tool {
+        id: "edge.detect",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Prepare for meshing, step 1: find the feature lines of an STL (with its patch map) or a surface file and write a surface file (.vtkhdf, format 1.1) that holds the surface, the patches and the lines, unmarked. Lines are chains of sharp edges, open or closed; marks set by hand stay (FE-01).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "strong_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+                       "weak_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180}}),
+                &["patches", "strong_deg", "weak_deg"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::detect,
+    },
+    Tool {
+        id: "edge.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Prepare for meshing, step 2: propose keep or relax for every feature line (kept: sharp, long and connected; borders always) and list the small features (short lines, narrow faces, thin gaps and walls) for the cell size of the mesh, and write the surface file. Detects the lines first when the input has none. `kofl mesh` follows the kept lines of the file and goes over the rest (FE-04 to FE-06).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "min_size": {"type": "number", "exclusiveMinimum": 0}}),
+                &["patches", "cell_size", "min_size"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::propose,
+    },
+    Tool {
+        id: "edge.set",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Mark feature lines of a surface file by hand: `class` keep, relax or auto (back to the proposal), for `lines` (numbers from edge.list), all lines `inside` a box, or all with a `reason` code. A mark by hand is never changed by the proposal; the lines that depend on it are proposed again (FE-08).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "class": {"enum": ["keep", "relax", "auto"]},
+                       "lines": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "inside": {"type": "array", "items": schemas::point(), "minItems": 2, "maxItems": 2},
+                       "reason": {"type": "integer"}}),
+                &["lines", "inside", "reason"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::set,
+    },
+    Tool {
+        id: "edge.list",
+        version: 1,
+        action: Action::Read,
+        summary: "List the feature lines of a surface file: class (keep, relax, unmarked), set automatically or by hand, the reason in words, length, mean turn of the surface across the line and where it is; with a summary and the settings used.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "class": {"enum": ["keep", "relax", "unmarked"]}}),
+                &["class"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::list,
+    },
+    Tool {
+        id: "feature.small",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "List the small features of a surface file (short lines, sharp lines with a loose end, narrow faces, thin gaps, thin walls) with size, place and what the mesh does: relax, resolve with a cell size, or stop. With `relax` (numbers) the mesh may go over them, so a thin gap no longer stops the run; `resolve` (numbers of thin gaps or walls) with `cell_size` gives their walls that cell size and they no longer stop the run; `auto` hands them back to the rule; each writes a new surface file to `output` (FE-05, FE-06, HEAL-09).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "relax": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "auto": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "resolve": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0}}),
+                &["output", "relax", "auto", "resolve", "cell_size"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: edge::small,
+    },
+    Tool {
         id: "patch.propose",
         version: 1,
         action: Action::WriteFiles,
@@ -380,7 +483,7 @@ pub static TOOLS: &[Tool] = &[
         id: "mesh.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it.",
+        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {

@@ -320,6 +320,7 @@ version = "0.6.0"
 dependencies = [
  "mesh-core",
  "mesh-geometry",
+ "mesh-step",
 ]
 
 [[package]]
@@ -331,6 +332,7 @@ dependencies = [
  "mesh-tools",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -343,6 +345,7 @@ version = "0.6.0"
 dependencies = [
  "mesh-algorithms",
  "mesh-core",
+ "mesh-features",
  "mesh-geometry",
  "mesh-io",
  "mesh-quality",
@@ -353,14 +356,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh-features"
+version = "0.6.0"
+dependencies = [
+ "mesh-step",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mesh-geometry"
 version = "0.6.0"
 dependencies = [
  "mesh-core",
+ "mesh-step",
  "serde",
  "serde_json",
  "sha2",
- "step-io",
 ]
 
 [[package]]
@@ -391,6 +403,16 @@ name = "mesh-quality"
 version = "0.6.0"
 dependencies = [
  "mesh-core",
+]
+
+[[package]]
+name = "mesh-step"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "step-io",
 ]
 
 [[package]]

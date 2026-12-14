@@ -36,8 +36,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mesh_core::block::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
-use mesh_core::geometry::Vec3;
+use crate::Vec3;
+use crate::exact::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
 
 use crate::cad::{CadSurface, NurbsCurve};
 use crate::step::StepBrep;
@@ -298,7 +298,7 @@ impl TrimmedFace {
 
     /// The periods of the surface's parameters; a NURBS that closes on
     /// itself along a direction (a B-spline cylinder) is periodic there.
-    fn periods_of(s: &CadSurface) -> [Option<f64>; 2] {
+    pub(crate) fn periods_of(s: &CadSurface) -> [Option<f64>; 2] {
         let CadSurface::Nurbs(n) = s else {
             return s.periods();
         };
@@ -335,7 +335,11 @@ impl TrimmedFace {
     /// apex) the angle of the previous point is kept.
     /// The parameters of loop points `pts`, unwrapped along the loop, and
     /// the largest distance of a point to its foot.
-    fn unwrap(s: &CadSurface, pts: &[Vec3], periods: [Option<f64>; 2]) -> (Vec<[f64; 2]>, f64) {
+    pub(crate) fn unwrap(
+        s: &CadSurface,
+        pts: &[Vec3],
+        periods: [Option<f64>; 2],
+    ) -> (Vec<[f64; 2]>, f64) {
         let mut out: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
         let mut stray: f64 = 0.0;
         let mut hint = None;
@@ -1181,7 +1185,7 @@ mod tests {
     }
 
     /// The chains of the edges sharper than `deg`.
-    fn sharp_chains(set: &FaceSet, deg: f64) -> Vec<mesh_core::block::ExactChain> {
+    fn sharp_chains(set: &FaceSet, deg: f64) -> Vec<crate::exact::ExactChain> {
         let ids: Vec<usize> = set
             .edges()
             .iter()

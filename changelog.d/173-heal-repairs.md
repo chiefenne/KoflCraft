@@ -1,0 +1,1 @@
+- **Heal repairs** in `mesh-features` (HEAL-03, HEAL-04): `weld`, `remove`, `flip`, `orient_outward`, `opening` and `fill_hole` (flat cap or a smooth patch that continues the walls), `split_non_manifold`, `remove_fin`, `remove_pieces` and `flatten`, each returning the new soup with maps from new to old points and triangles so patches and marks follow.

@@ -293,6 +293,11 @@ pub struct ScaffoldConfig {
     /// Settings of the hex core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hex_core: Option<HexCoreConfig>,
+    /// Merge the two cells of an interior face more non-orthogonal than
+    /// this (degrees) into one where that makes the faces around them
+    /// better; none: no merge. The median dual and hex cores only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_cells_above: Option<f64>,
 }
 
 /// How the wall layers meet the Voronoi core.
@@ -330,6 +335,12 @@ pub struct ScaffoldBuild {
     pub feature_angle: f64,
     #[serde(default = "default_remesh_iterations")]
     pub iterations: usize,
+    /// The wall follows only the feature lines the shared crate
+    /// `mesh-features` proposes to keep (FE-03, FE-04) instead of every
+    /// edge sharper than `feature_angle`, and a gap gets at least 3
+    /// cells across or stops the build (FE-06).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feature_lines: bool,
     /// Wall spacing from the local thickness of gaps and thin walls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<ThicknessBuild>,
@@ -445,6 +456,396 @@ pub struct ThicknessBuild {
 
 fn default_wedge_angle() -> f64 {
     45.0
+}
+
+/// Cells across a gap with `feature_lines` (FE-06).
+const GAP_CELLS: f64 = 3.0;
+
+/// The smallest cell size allowed in thin gaps: the settings'
+/// (`advanced.thickness.min_size`, else the build's `min_size`), the
+/// prepared file's (`feature_settings.min_size`) and the file's zones
+/// (HEAL-07, HEAL-09). The smaller of the two wins: both say how small
+/// a gap's cells may get.
+struct GapMinSize {
+    settings: f64,
+    file: Option<f64>,
+    used: f64,
+    zones: Vec<mesh_features::SizeZone>,
+}
+
+impl GapMinSize {
+    fn new(b: &ScaffoldBuild, stored: Option<&crate::features::StoredMarks>) -> Self {
+        let settings = b.thickness.map_or(b.min_size, |t| t.min_size);
+        let file = stored
+            .and_then(|m| m.min_size)
+            .filter(|m| m.is_finite() && *m > 0.0);
+        let zones = stored.map_or(Vec::new(), |m| {
+            m.min_size_zones
+                .iter()
+                .copied()
+                .filter(|z| z.min_size.is_finite() && z.min_size > 0.0)
+                .collect()
+        });
+        Self {
+            settings,
+            file,
+            used: file.map_or(settings, |f| f.min(settings)),
+            zones,
+        }
+    }
+
+    /// The smallest size anywhere: the remesh may go down to it, since a
+    /// gap outside a zone that would need it stops the run first.
+    fn smallest(&self) -> f64 {
+        self.zones
+            .iter()
+            .map(|z| z.min_size)
+            .fold(self.used, f64::min)
+    }
+
+    fn at(&self, p: [f64; 3]) -> f64 {
+        self.zones
+            .iter()
+            .filter(|z| z.shape.contains(p))
+            .map(|z| z.min_size)
+            .fold(self.used, f64::min)
+    }
+
+    fn report(&self) -> Value {
+        let mut r = json!({"settings": self.settings, "used": self.used});
+        if let Some(f) = self.file {
+            r["surface_file"] = json!(f);
+            if (f - self.settings).abs() > 1e-12 * f.max(self.settings) {
+                r["warning"] = json!(format!(
+                    "the surface file allows cells of {f} in gaps, the settings {}: the smaller, {}, is used",
+                    self.settings, self.used
+                ));
+            }
+        }
+        if !self.zones.is_empty() {
+            r["zones"] = json!(self.zones.len());
+            r["smallest_in_a_zone"] = json!(self.smallest());
+        }
+        r
+    }
+}
+
+/// The source edges the wall follows and what was decided about the
+/// lines and small features of the surface (FE-10).
+struct KeptLines {
+    edges: Vec<(usize, usize)>,
+    /// The kept lines of the narrow rings to resolve, with the ring's
+    /// width: the wall there gets edges of the width and the layers are
+    /// limited by it (FE-06).
+    rings: Vec<([mesh_core::geometry::Vec3; 2], f64)>,
+    report: Value,
+    /// Every line kept or relaxed, by number (the file's, else the
+    /// proposal's), for the run report's line check (FE-10).
+    lines: Vec<crate::run_report::LinePoints>,
+}
+
+/// Share of a narrow ring's width that the wall layers may fill at the
+/// ring's lines: the layers taper to it at a small step (card "Taper the
+/// layers at the step"); at half the width they fanned into the step's
+/// corner and the flow run diverged there.
+const RING_SHARE: f64 = 0.05;
+/// Growth of that limit per unit length away from the ring's lines.
+const RING_GROWTH: f64 = 0.3;
+
+/// Runs the shared crate's three steps on the surface the wall is
+/// remeshed from: the lines to keep, with the wall's own curvature
+/// spacing as the local cell size, and the small features. A gap too
+/// thin for `GAP_CELLS` cells of `gap_min_size` stops the build and is
+/// named (FE-06, FE-11).
+fn feature_lines(
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    keep: &[bool],
+    group: &[usize],
+    options: &remesh::RemeshOptions,
+    gap_sizes: &GapMinSize,
+    stored: Option<&crate::features::StoredMarks>,
+) -> Result<KeptLines, String> {
+    let gap_min_size = gap_sizes.used;
+    use mesh_features::{Action, CellSize, Class, Kind};
+    let points: Vec<[f64; 3]> = vertices.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let corners: Vec<[u32; 3]> = triangles.iter().map(|t| t.map(|v| v as u32)).collect();
+    let surface = mesh_features::Surface::new(points, corners).map_err(|e| e.to_string())?;
+    // the cell size at a point: the smallest curvature spacing of the
+    // wall facets around it, the rim spacing on a port rim
+    let facet_size = remesh::curvature_sizes(vertices, triangles, options);
+    let mut size = vec![f64::INFINITY; vertices.len()];
+    let mut on_cap = vec![false; vertices.len()];
+    for (f, t) in triangles.iter().enumerate() {
+        for &v in t {
+            if keep[f] {
+                on_cap[v] = true;
+            } else {
+                size[v] = size[v].min(facet_size[f]);
+            }
+        }
+    }
+    for (v, h) in size.iter_mut().enumerate() {
+        if on_cap[v] {
+            *h = h.min(options.rim_size.unwrap_or(options.max_size));
+        }
+        *h = h.clamp(options.min_size, options.max_size);
+    }
+    let patch: Vec<i32> = group.iter().map(|&g| g as i32).collect();
+    let detection = mesh_features::detect(
+        &surface,
+        &mesh_features::DetectOptions::default(),
+        Some(&patch),
+    );
+    let cells = CellSize::AtPoints(&size);
+    let proposal = mesh_features::propose(
+        &surface,
+        &detection,
+        cells,
+        None,
+        &mesh_features::ProposeOptions {
+            resolve_rings: Some(gap_min_size),
+            ..Default::default()
+        },
+    );
+    let at = |p: u32| vertices[p as usize];
+    let mut rings: Vec<([mesh_core::geometry::Vec3; 2], f64)> = Vec::new();
+    for face in &proposal.narrow_faces {
+        let Some(width) = face.resolve else { continue };
+        for &l in &face.lines {
+            rings.extend(
+                proposal.lines[l as usize]
+                    .points
+                    .windows(2)
+                    .map(|w| ([at(w[0]), at(w[1])], width)),
+            );
+        }
+    }
+    let small = mesh_features::small_features(
+        &surface,
+        &proposal,
+        cells,
+        &mesh_features::SmallOptions {
+            gap_cells: GAP_CELLS,
+            min_size: gap_min_size,
+            min_size_zones: gap_sizes.zones.clone(),
+            ..Default::default()
+        },
+    );
+    let mut edges = Vec::new();
+    let mut kept = 0;
+    let mut reasons: std::collections::BTreeMap<&str, (usize, f64)> = Default::default();
+    for (line, mark) in proposal.lines.iter().zip(&proposal.marks) {
+        if mark.class == Class::Keep {
+            kept += 1;
+            edges.extend(
+                line.points
+                    .windows(2)
+                    .map(|w| (w[0] as usize, w[1] as usize)),
+            );
+        } else {
+            let entry = reasons.entry(mark.reason.text()).or_default();
+            entry.0 += 1;
+            entry.1 += line.length;
+        }
+    }
+    let name = |k: Kind| match k {
+        Kind::ShortLine => "short line",
+        Kind::LooseSharpLine => "sharp line with a loose end",
+        Kind::NarrowFace => "narrow face",
+        Kind::ThinGap => "thin gap",
+        Kind::ThinWall => "thin wall",
+    };
+    // the marks of a prepared surface file replace the proposal made
+    // here: its kept lines, found again by their points (the caps may
+    // have been meshed anew, so numbers do not carry over)
+    if let Some(marks) = stored {
+        // the surface here may be a remesh of the file's (caps meshed
+        // anew, the wall shortened at opening slabs), so the kept lines
+        // are found again in space: a candidate edge is kept when its
+        // ends and its middle lie on a kept line of the file
+        let reach = 2.0 * options.tolerance;
+        let longest = marks
+            .kept
+            .iter()
+            .map(|[a, b]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+            .fold(reach, f64::max);
+        let cell = (longest + reach).max(1e-300);
+        let index = |p: [f64; 3]| p.map(|x| (x / cell).floor() as i64);
+        let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+        for (n, [a, b]) in marks.kept.iter().enumerate() {
+            let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+            grid.entry(index(mid)).or_default().push(n);
+        }
+        let on_kept = |p: [f64; 3]| {
+            let c = index(p);
+            (-1..=1).any(|i| {
+                (-1..=1).any(|j| {
+                    (-1..=1).any(|k| {
+                        grid.get(&[c[0] + i, c[1] + j, c[2] + k])
+                            .is_some_and(|list| {
+                                list.iter().any(|&n| {
+                                    let [a, b] = marks.kept[n];
+                                    let ab = [0, 1, 2].map(|k| b[k] - a[k]);
+                                    let ap = [0, 1, 2].map(|k| p[k] - a[k]);
+                                    let l2: f64 = ab.iter().map(|x| x * x).sum();
+                                    let t = if l2 > 0.0 {
+                                        ((0..3).map(|k| ab[k] * ap[k]).sum::<f64>() / l2)
+                                            .clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let d2: f64 = (0..3).map(|k| (ap[k] - t * ab[k]).powi(2)).sum();
+                                    d2 <= reach * reach
+                                })
+                            })
+                    })
+                })
+            })
+        };
+        edges.clear();
+        for line in &detection.lines {
+            for w in line.points.windows(2) {
+                let (a, b) = (surface.points[w[0] as usize], surface.points[w[1] as usize]);
+                let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+                if on_kept(a) && on_kept(b) && on_kept(mid) {
+                    edges.push((w[0] as usize, w[1] as usize));
+                }
+            }
+        }
+        kept = marks.kept_lines;
+        reasons.clear();
+        let v = |p: [f64; 3]| mesh_core::geometry::Vec3::new(p[0], p[1], p[2]);
+        rings = marks
+            .rings
+            .iter()
+            .map(|&([a, b], width)| ([v(a), v(b)], width))
+            .collect();
+    }
+    let near = |p: &[f64; 3], f: &mesh_features::SmallFeature| {
+        let d: f64 = (0..3).map(|k| (p[k] - f.location[k]).powi(2)).sum();
+        d.sqrt() <= f.size.max(f.cell)
+    };
+    // a gap a person set to resolve with their own cell size (HEAL-09)
+    let by_hand = |f: &mesh_features::SmallFeature| {
+        stored.and_then(|m| {
+            // the finder here may name another place of the same gap: a
+            // place within the box of the gap's walls counts too
+            m.resolved.iter().find(|r| {
+                let pad = f.size.max(f.cell);
+                near(&r.location, f)
+                    || (0..3)
+                        .all(|k| f.location[k] >= r.lo[k] - pad && f.location[k] <= r.hi[k] + pad)
+            })
+        })
+    };
+    let let_go = |f: &mesh_features::SmallFeature| {
+        stored.is_some_and(|m| m.relaxed_small.iter().any(|p| near(p, f))) || by_hand(f).is_some()
+    };
+    let stops: Vec<(usize, &mesh_features::SmallFeature)> = small
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.kind == Kind::ThinGap && f.action == Action::Stop && !let_go(f))
+        .collect();
+    if let Some((number, first)) = stops.first() {
+        let place = |f: &mesh_features::SmallFeature| {
+            format!(
+                "({:.4}, {:.4}, {:.4})",
+                f.location[0], f.location[1], f.location[2]
+            )
+        };
+        let thinnest = stops
+            .iter()
+            .map(|(_, f)| f.size)
+            .fold(f64::INFINITY, f64::min);
+        let others: Vec<String> = stops
+            .iter()
+            .skip(1)
+            .take(5)
+            .map(|(i, f)| format!("{i}: {:.4} at {}", f.size, place(f)))
+            .collect();
+        return Err(format!(
+            "small feature {number}: the gap of {:.4} at {} is too thin for {GAP_CELLS} cells of the smallest size allowed in gaps ({}){}. Allow cells of {:.3} there (advanced.thickness.min_size, or min_size in the surface file's feature settings), let the mesh go over it (feature.small with relax) or close the gap in the geometry",
+            first.size,
+            place(first),
+            gap_sizes.at(first.location),
+            if others.is_empty() {
+                String::new()
+            } else {
+                format!("; {} gaps in all, also {}", stops.len(), others.join(", "))
+            },
+            0.999 * thinnest / GAP_CELLS,
+        ));
+    }
+    let report = json!({
+        "marks": if stored.is_some() { "the surface file" } else { "automatic proposal" },
+        "gap_min_size": gap_sizes.report(),
+        "candidate_lines": stored.map_or(detection.lines.len(), |m| m.lines),
+        "kept_lines": kept,
+        "kept_edges": edges.len(),
+        "resolved_ring_edges": rings.len(),
+        "narrowest_resolved_ring": rings
+            .iter()
+            .map(|r| r.1)
+            .fold(None, |m: Option<f64>, w| Some(m.map_or(w, |m| m.min(w)))),
+        "relaxed_lines": reasons
+            .iter()
+            .map(|(reason, (count, length))| json!({"reason": reason, "lines": count, "length": length}))
+            .collect::<Vec<_>>(),
+        "small_features": small
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let mut entry = json!({
+                    "number": i,
+                    "kind": name(f.kind),
+                    "size": f.size,
+                    "cell": f.cell,
+                    "location": f.location,
+                });
+                entry["action"] = match (f.action, by_hand(f)) {
+                    (_, Some(r)) => json!({"resolve": r.cell_size, "set": "by hand"}),
+                    (Action::Relax, _) => json!("relax"),
+                    (Action::Resolve { size }, _) => json!({"resolve": size}),
+                    (Action::Stop, _) => json!("stop"),
+                    (Action::Cap, _) => json!("cap"),
+                };
+                entry
+            })
+            .collect::<Vec<_>>(),
+    });
+    let lines = match stored {
+        Some(m) => m
+            .marked
+            .iter()
+            .map(|l| crate::run_report::LinePoints {
+                number: l.number,
+                keep: l.keep,
+                points: l.points.clone(),
+            })
+            .collect(),
+        None => proposal
+            .lines
+            .iter()
+            .zip(&proposal.marks)
+            .enumerate()
+            .map(|(number, (line, mark))| crate::run_report::LinePoints {
+                number,
+                keep: mark.class == Class::Keep,
+                points: line
+                    .points
+                    .iter()
+                    .map(|&p| surface.points[p as usize])
+                    .collect(),
+            })
+            .collect(),
+    };
+    Ok(KeptLines {
+        edges,
+        rings,
+        report,
+        lines,
+    })
 }
 
 fn default_feature_angle() -> f64 {
@@ -618,7 +1019,11 @@ pub fn generate(
 }
 
 /// [`generate`] with only the `extra` viewer files beside the solver mesh,
-/// `report.json` and `mesh-evidence.json`.
+/// `report.json` and `mesh-evidence.json`. Every run also writes its run
+/// report (FE-10, FE-11, HEAL-10): beside the solver mesh as
+/// `<mesh>.report.toml` when it is built, beside the output directory as
+/// `<name>.report.toml` when it fails (replacing one an earlier failed run
+/// left there).
 #[allow(clippy::too_many_arguments)]
 pub fn generate_with(
     data: &[u8],
@@ -629,11 +1034,77 @@ pub fn generate_with(
     handoff_format: HandoffFormat,
     extra: ExtraFiles,
 ) -> Result<Value, EngineError> {
+    let stage = std::cell::Cell::new("start");
+    let result = generate_run(
+        data,
+        patch_map,
+        plan,
+        dir,
+        name,
+        handoff_format,
+        extra,
+        &stage,
+    );
+    let Err(error) = result else {
+        return result;
+    };
+    // the failure's own report; the run's error stays the answer, also
+    // when the report cannot be written
+    let marks = crate::features::stored_marks(data).ok().flatten();
+    let places = marks.as_ref().map_or(Vec::new(), |m| {
+        m.small
+            .iter()
+            .map(crate::run_report::Place::of_stored)
+            .collect()
+    });
+    let lines: Vec<crate::run_report::LinePoints> = marks.as_ref().map_or(Vec::new(), |m| {
+        m.marked
+            .iter()
+            .map(|l| crate::run_report::LinePoints {
+                number: l.number,
+                keep: l.keep,
+                points: l.points.clone(),
+            })
+            .collect()
+    });
+    let code = serde_json::to_value(error.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    if let Ok(text) = crate::run_report::failure(
+        &mesh_io::file_digest(data),
+        &code,
+        &error.message,
+        stage.get(),
+        places,
+        &lines,
+    ) {
+        let mut file = name.to_os_string();
+        file.push(".report.toml");
+        let _ = dir.write_replace(&file, text.as_bytes());
+    }
+    Err(error)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_run(
+    data: &[u8],
+    patch_map: &PatchMap,
+    plan: &Partition,
+    dir: &MeshDirectory,
+    name: &OsStr,
+    handoff_format: HandoffFormat,
+    extra: ExtraFiles,
+    stage_done: &std::cell::Cell<&'static str>,
+) -> Result<Value, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
+    // a prepared surface file is meshed with its own marks (FE-03)
+    let stored_marks = crate::features::stored_marks(data)?;
     let start = Instant::now();
     // KOFL_TRACE=1: the wall-clock seconds of each stage on standard error
     let mut stage = Instant::now();
-    let mut lap = |name: &str| {
+    let mut lap = |name: &'static str| {
+        stage_done.set(name);
         if mesh_algorithms::trace_enabled() {
             eprintln!(
                 "kofl trace: stage {name}: {:.1} s",
@@ -642,7 +1113,21 @@ pub fn generate_with(
         }
         stage = Instant::now();
     };
-    let (surface, patches, mut names) = prepare(data, patch_map, plan)?;
+    let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
+    // STP-05: a STEP file's wall is remeshed onto its exact faces
+    let step = crate::step_input::read(data)?;
+    // FE-06: dead-end gaps the file marks for capping are closed first, so
+    // every later step (scaffold, checks, areas) sees the capped wall
+    let mut capped_gaps = Vec::new();
+    if let Some(caps) = stored_marks
+        .as_ref()
+        .map(|m| &m.caps)
+        .filter(|c| !c.is_empty())
+    {
+        let (s, p, report) = crate::features::cap_gaps(&surface, &patches, caps)?;
+        (surface, patches, capped_gaps) = (s, p, report);
+        lap("cap dead-end gaps");
+    }
     // the STL's own patches; shells built into the scaffold follow them
     let stl_patches = names.len();
     let median_dual = plan
@@ -847,9 +1332,14 @@ pub fn generate_with(
             steps.iter().sum(),
             shell_configs,
             zone_input,
+            stored_marks.as_ref(),
+            step.as_ref(),
         )?;
         lap("scaffold");
-        let deviation = wall_deviation(&surface, &patches, &input);
+        let deviation = match &step {
+            Some(x) => exact_wall_deviation(x, &input),
+            None => wall_deviation(&surface, &patches, &input),
+        };
         lap("wall deviation");
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
@@ -888,6 +1378,14 @@ pub fn generate_with(
             if !max.is_finite() || max <= 0.0 {
                 return Err(invalid("invalid wall deviation limit"));
             }
+            // FE-03: the wall goes over relaxed lines and cuts their
+            // corners by up to half an edge, so with feature_lines the
+            // limit is half the largest wall spacing
+            let max = if spec.build.feature_lines || stored_marks.is_some() {
+                max.max(0.5 * spec.build.max_size)
+            } else {
+                max
+            };
             if deviation[0].max(deviation[1]) > max {
                 return Err(validated(format!(
                     "scaffold wall deviates from the STL by {:.4} (limit {max})",
@@ -904,8 +1402,16 @@ pub fn generate_with(
         scaffold_report = Some(json!({
             "source": "rust_remesh_delaunay_v1",
             "build": built,
-            "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1]},
+            "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1], "measured_against": if step.is_some() { "the exact STEP faces" } else { "the STL facets" }},
         }));
+        if let Some(above) = spec.merge_cells_above {
+            if spec.core == CoreKind::Voronoi {
+                return Err(invalid(
+                    "advanced.merge_cells_above works with the median dual and hex cores, not with mesher.core voronoi",
+                ));
+            }
+            input.merge_above = Some(above);
+        }
         let retry_input = input.clone();
         let (mesh, shell) = match spec.core {
             CoreKind::MedianDual => duct::build_volume_dual(input, &steps).map_err(validated)?,
@@ -982,16 +1488,28 @@ pub fn generate_with(
             )));
         }
         for tag in 1..duct::WALL {
-            let Some((f, _)) = surface
+            // the opening's mean plane: the plane it was laid flat on
+            // when the STL has it a hair out of plane (`flatten_caps`)
+            let mut normal = mesh_core::geometry::Vec3::ZERO;
+            let mut origin = mesh_core::geometry::Vec3::ZERO;
+            let mut area = 0.0;
+            for (f, _) in surface
                 .facets()
                 .iter()
                 .zip(&patches)
-                .find(|(_, p)| **p == tag)
-            else {
+                .filter(|(_, p)| **p == tag)
+            {
+                let [a, b, c] = f.triangle.vertices.map(|v| surface.vertices()[v]);
+                let n = (b - a).cross(c - a);
+                normal = normal + n;
+                origin = origin + (a + b + c) * (n.length() / 3.0);
+                area += n.length();
+            }
+            if area <= 0.0 || normal.length() <= 0.0 {
                 continue; // no cap: the opening is flush and layered
-            };
-            let origin = surface.vertices()[f.triangle.vertices[0]];
-            let normal = f.plane.normal();
+            }
+            let normal = normal / normal.length();
+            let origin = origin / area;
             let id = tag.to_string();
             for face in shell
                 .facets()
@@ -1138,10 +1656,22 @@ pub fn generate_with(
         "stl_patch_areas": {"inlet":source_areas[0],"outlet":source_areas[1],"walls":walls_of(&source_areas)},
         "patches": patch_list,
         "source_facets": full_source.facets().len(),
+        "capped_gaps": capped_gaps,
         "tetrahedra": tetrahedra,
         "polyhedra": polyhedra,
         "layer_polyhedra": layer_polyhedra,
         "core_sphericity": m.core_sphericity.map(|[min,p05,median]| json!({"minimum":min,"p05":p05,"median":median})),
+        "merged_cells": m.merge.as_ref().map(|s| json!({
+            "above_deg": s.above,
+            "merges": s.merged,
+            "cells_removed": s.removed,
+            "faces_above": {"before": s.faces_above[0], "after": s.faces_above[1]},
+            "worst_deg": {"before": s.worst[0], "after": s.worst[1]},
+            "refused": s.refused,
+            "between_layer_cells": s.between_layer_cells,
+            "most_cells_per_merge": duct::MAX_MERGED_PARTS,
+            "worst_left": s.left.iter().map(|(at, deg)| json!({"at": at, "deg": deg})).collect::<Vec<_>>(),
+        })),
         "polyhedron_face_range": (polyhedra > 0).then_some(face_range),
         "prism_core_faces":m.prism_core_faces,
         "prisms": prisms,
@@ -1160,6 +1690,17 @@ pub fn generate_with(
         "opening_slabs": slab_setup.as_ref().map(|s| s.report(&names)),
         "generation_seconds": start.elapsed().as_secs_f64()
     });
+    let mut report = report;
+    let line_points = report["scaffold"]["build"]["feature_lines"]
+        .as_object_mut()
+        .and_then(|o| o.remove("line_points"));
+    let line_points = line_points.map_or(Vec::new(), |v| crate::run_report::lines_from_json(&v));
+    let line_follow = report["scaffold"]["build"]["feature_lines"]["line_follow"].as_f64();
+    let line_reach = report["scaffold"]["build"]["feature_lines"]["line_reach"].as_f64();
+    if let Some(o) = report["scaffold"]["build"]["feature_lines"].as_object_mut() {
+        o.remove("line_follow");
+        o.remove("line_reach");
+    }
     let report_json = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
     lap("report");
@@ -1229,6 +1770,55 @@ pub fn generate_with(
         })
         .map_err(fail)?;
     lap("hand-off file");
+    // FE-10: the run report beside the solver mesh
+    let places: Vec<crate::run_report::Place> = match &stored_marks {
+        Some(m) => m
+            .small
+            .iter()
+            .map(crate::run_report::Place::of_stored)
+            .collect(),
+        None => report["scaffold"]["build"]["feature_lines"]["small_features"]
+            .as_array()
+            .map_or(Vec::new(), |a| {
+                a.iter()
+                    .filter_map(crate::run_report::Place::of_report)
+                    .collect()
+            }),
+    };
+    // the hand-off keeps the cells' order unless zones renumber them
+    let layers: Vec<usize> = if split.is_none() {
+        mesh.cells.iter().map(|c| c.layer).collect()
+    } else {
+        Vec::new()
+    };
+    let run_report = crate::run_report::success(
+        &mesh_io::file_digest(data),
+        if stored_marks.is_some() {
+            "the surface file"
+        } else if report["scaffold"]["build"]["feature_lines"].is_object() {
+            "automatic proposal"
+        } else {
+            "every edge over the feature angle"
+        },
+        &handoff,
+        &layers,
+        places,
+        &line_points,
+        line_follow.unwrap_or(0.0),
+        line_reach.unwrap_or(0.0),
+    )
+    .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
+    let report_name = format!(
+        "{}.report.toml",
+        handoff_format
+            .file_name()
+            .rsplit_once('.')
+            .map_or(handoff_format.file_name(), |(stem, _)| stem)
+    );
+    bundle
+        .stream(&report_name, |w| w.write_all(run_report.as_bytes()))
+        .map_err(fail)?;
+    lap("run report");
     let evidence = crate::handoff::evidence(&handoff, &generator, bundle.files())?;
     lap("evidence");
     bundle
@@ -1361,7 +1951,16 @@ fn opening_slabs(
             ));
         }
     }
-    let (scaffold, _, _, _) = load_scaffold(surface, patches, spec, steps.iter().sum(), &[], None)?;
+    let (scaffold, _, _, _) = load_scaffold(
+        surface,
+        patches,
+        spec,
+        steps.iter().sum(),
+        &[],
+        None,
+        None,
+        None,
+    )?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
         &scaffold.points,
@@ -1438,9 +2037,18 @@ pub(crate) fn mesh_surface(
         lloyd_iterations: None,
         wall_join: WallJoinKind::default(),
         hex_core: None,
+        merge_cells_above: None,
     };
-    let (mut input, built, _, _) =
-        load_scaffold(surface, patches, &spec, steps.iter().sum(), &[], None)?;
+    let (mut input, built, _, _) = load_scaffold(
+        surface,
+        patches,
+        &spec,
+        steps.iter().sum(),
+        &[],
+        None,
+        None,
+        None,
+    )?;
     // a cut's layer rows were placed by its sweep: the rims keep them
     input.fixed_rims = spec.build.fixed_caps;
     let (mesh, shell) = duct::build_volume_dual(input, steps).map_err(validated)?;
@@ -1680,6 +2288,11 @@ fn surface_tags(
         PatchMap::Ports(p) => (port_tags(p, facet_count)?, duct::classic_patches()),
         PatchMap::Map(m) => map_tags(m, no_layers)?,
     };
+    // STEP: every CAD face goes whole to the patch most of its facets
+    // carry, so a port is exactly its face (card 2026-12-11)
+    if let Some(step) = crate::step_input::read(data)? {
+        step.snap(&mut patches);
+    }
     let geometry = SurfaceGeometry::new(&surface);
     let limit = default_feature_angle().to_radians();
     for cap in 1..duct::WALL {
@@ -1811,7 +2424,12 @@ pub fn setup(
     }
     // The wall cannot follow the STL more closely than the STL's own facets
     // follow the shape they were made from.
-    let facet_error = stl_facet_error(&surface, &patches);
+    // A STEP file's wall is remeshed onto the exact faces: no facets.
+    let facet_error = if crate::step_input::is_step(data) {
+        0.0
+    } else {
+        stl_facet_error(&surface, &patches)
+    };
     let tolerance = (h / 500.0).max(1.25 * facet_error);
     let round = |v: f64| {
         let digits = 10f64.powi(3 - v.abs().log10().ceil() as i32);
@@ -1830,6 +2448,7 @@ pub fn setup(
                 rate: 0.4,
                 rim_size: Some(round(h / 29.4)),
                 feature_angle: default_feature_angle(),
+                feature_lines: false,
                 iterations: default_remesh_iterations(),
                 thickness: Some(ThicknessBuild {
                     across: 1.0,
@@ -1845,6 +2464,7 @@ pub fn setup(
             lloyd_iterations: None,
             wall_join: WallJoinKind::default(),
             hex_core: None,
+            merge_cells_above: None,
         }),
         first_thickness: round(first_thickness),
         growth,
@@ -2143,7 +2763,8 @@ pub fn cell_count(
     } else {
         plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
     };
-    let (scaffold, _, hex, _) = load_scaffold(&surface, &patches, config, height, &[], None)?;
+    let (scaffold, _, hex, _) =
+        load_scaffold(&surface, &patches, config, height, &[], None, None, None)?;
     let walls = scaffold
         .boundary
         .iter()
@@ -2197,6 +2818,7 @@ pub fn cell_count(
 /// scaffold, the build's statistics, the hex core (when asked) and the
 /// surface of each shell built into it.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn load_scaffold(
     surface: &mesh_geometry::ClosedSurface,
     patches: &[usize],
@@ -2207,6 +2829,8 @@ fn load_scaffold(
         &crate::zones::ZonesConfig,
         &[mesh_algorithms::revolved_surface::RevolvedRegion],
     )>,
+    stored: Option<&crate::features::StoredMarks>,
+    step: Option<&crate::step_input::StepInput>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -2239,7 +2863,7 @@ fn load_scaffold(
     {
         return Err(invalid("invalid scaffold build settings"));
     }
-    let field = build_field(b, surface, shells)?;
+    let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
     let triangles: Vec<[usize; 3]> = surface
         .facets()
@@ -2247,6 +2871,10 @@ fn load_scaffold(
         .map(|f| f.triangle.vertices)
         .collect();
     let keep: Vec<bool> = patches.iter().map(|&p| duct::is_cap(p)).collect();
+    // an opening a hair out of its plane (single-precision STL export) is
+    // laid flat, so the layers can treat it as the plane it stands for
+    let flat = flatten_caps(surface.vertices(), &triangles, patches);
+    let stl_v = flat.as_deref().unwrap_or(surface.vertices());
     // planar port caps meshed in their own plane at the rim size, so
     // a cap of a few large STL triangles does not force wall slivers
     let capped = match b.rim_size {
@@ -2257,7 +2885,7 @@ fn load_scaffold(
                     .map_or(b.max_size, |f| f.size(x).min(b.max_size))
             };
             let m = mesh_algorithms::cap_mesh::mesh_caps(
-                surface.vertices(),
+                stl_v,
                 &triangles,
                 &keep,
                 patches,
@@ -2290,12 +2918,7 @@ fn load_scaffold(
             m.keep.as_slice(),
             m.group.as_slice(),
         ),
-        None => (
-            surface.vertices(),
-            triangles.as_slice(),
-            keep.as_slice(),
-            patches,
-        ),
+        None => (stl_v, triangles.as_slice(), keep.as_slice(), patches),
     };
     // the line where each shell meets the wall, cut into the STL so
     // the remeshed wall has edges along it (SHL-01)
@@ -2331,29 +2954,96 @@ fn load_scaffold(
     // tolerance; the volume mesh's own check stays the judge
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
-    let wall = loop {
-        let wall = remesh::remesh_lines(
-            source_v,
-            source_t,
-            source_keep,
-            source_group,
-            remesh::RemeshOptions {
-                tolerance,
-                min_size: b.min_size,
-                max_size: b.max_size,
-                rate: b.rate,
-                feature_angle: b.feature_angle.to_radians(),
-                iterations: b.iterations,
-                rim_size: b.rim_size,
-                thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-                    across: t.across,
-                    min_size: t.min_size,
-                    wedge_angle: t.wedge_angle.to_radians(),
-                }),
+    // HEAL-09: the smallest cell size in gaps is the smaller of the
+    // settings' and the prepared file's; zones of the file lower it there
+    let gap_sizes = GapMinSize::new(b, stored);
+    let options = |tolerance: f64| remesh::RemeshOptions {
+        tolerance,
+        min_size: b.min_size,
+        max_size: b.max_size,
+        rate: b.rate,
+        feature_angle: b.feature_angle.to_radians(),
+        iterations: b.iterations,
+        rim_size: b.rim_size,
+        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
+            // FE-06: a gap is resolved with at least 3 cells across
+            across: if b.feature_lines || stored.is_some() {
+                t.across.max(GAP_CELLS)
+            } else {
+                t.across
             },
-            field.as_ref(),
-            lines,
+            min_size: gap_sizes.smallest().min(t.min_size),
+            wedge_angle: t.wedge_angle.to_radians(),
+        }),
+    };
+    // FE-03: only the lines proposed to keep are feature lines
+    let kept_lines = if b.feature_lines || stored.is_some() {
+        Some(
+            feature_lines(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                &options(tolerance),
+                &gap_sizes,
+                stored,
+            )
+            .map_err(validated)?,
         )
+    } else {
+        None
+    };
+    // STP-05: on a STEP file the wall follows the CAD edges between
+    // patches and the kept sharp ones (matched in space on the source,
+    // whose caps may be meshed in their plane), and every vertex is
+    // projected onto the exact faces and those edges' curves
+    let exact = match step {
+        Some(x) => {
+            let by_face = x.face_patches(patches);
+            let wall = x.wall_for(&by_face, b.min_size)?;
+            let tol = 1e-7 * x.diagonal();
+            let followed =
+                mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
+            let relaxed = mesh_algorithms::exact_source::edges_along(
+                &wall.relaxed_curves,
+                source_v,
+                source_t,
+                tol,
+            );
+            Some((wall, followed, relaxed))
+        }
+        None => None,
+    };
+    let wall = loop {
+        let wall = match &exact {
+            Some((w, followed, relaxed)) => remesh::remesh_exact(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                Some(followed.as_slice()),
+                &[],
+                Some(remesh::ExactSource {
+                    surface: &w.faces,
+                    lines: &w.curves,
+                    relaxed,
+                }),
+            ),
+            None => remesh::remesh_features(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                kept_lines.as_ref().map(|k| k.edges.as_slice()),
+                kept_lines.as_ref().map_or(&[], |k| k.rings.as_slice()),
+            ),
+        }
         .map_err(validated)?;
         let miss = wall_miss(
             (source_v, source_t, source_group),
@@ -2539,7 +3229,7 @@ fn load_scaffold(
             shell_triangles.extend(m.triangles.into_iter().map(|t| (t, shells.len() + k)));
         }
     }
-    let (scaffold, st) = scaffold_build::build_with_shells(
+    let (mut scaffold, st) = scaffold_build::build_with_shells(
         &vertices,
         &triangles,
         &tags,
@@ -2555,6 +3245,25 @@ fn load_scaffold(
             .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
     )
     .map_err(validated)?;
+    // FE-06: the layers on a narrow ring fill at most `RING_SHARE` of its
+    // width, and grow back to their height along the wall
+    let mut ring_limited = 0usize;
+    if let Some(k) = kept_lines.as_ref().filter(|k| !k.rings.is_empty())
+        && layer_height > 0.0
+    {
+        scaffold.layer_limit = ring_layer_limit(&k.rings, &scaffold.points, layer_height);
+        let mut on_wall = vec![false; scaffold.points.len()];
+        for (t, tag) in &scaffold.boundary {
+            if duct::is_wall(*tag) {
+                for &n in t {
+                    on_wall[n] = true;
+                }
+            }
+        }
+        ring_limited = (0..scaffold.points.len())
+            .filter(|&n| on_wall[n] && scaffold.layer_limit[n] < 1.0)
+            .count();
+    }
     let w = wall.stats;
     let hex_report = core.as_ref().map(|c| {
                 json!({
@@ -2590,6 +3299,16 @@ fn load_scaffold(
             "remesh_seconds": remesh_seconds,
             "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
     });
+    if let Some(k) = &kept_lines {
+        report["feature_lines"] = k.report.clone();
+        report["feature_lines"]["layers_limited_at_rings"] = json!(ring_limited);
+        // FE-10: the lines travel with the report to the run report, which
+        // checks them against the mesh's boundary (taken out again before
+        // report.json is written)
+        report["feature_lines"]["line_points"] = crate::run_report::lines_to_json(&k.lines);
+        report["feature_lines"]["line_follow"] = json!(2.0 * tolerance);
+        report["feature_lines"]["line_reach"] = json!(b.max_size);
+    }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({
             "set": b.tolerance,
@@ -2681,6 +3400,65 @@ fn split_wall_edges(
     Ok(())
 }
 
+/// Largest distance from its plane, relative to its size, up to which an
+/// opening is laid flat instead of refused.
+const CAP_FLATTEN: f64 = 1e-4;
+
+/// The vertices with every opening that is a hair out of plane (more than
+/// the layers accept, less than [`CAP_FLATTEN`] of its size) projected onto
+/// its mean plane; `None` when no opening needs it.
+fn flatten_caps(
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    patches: &[usize],
+) -> Option<Vec<mesh_core::geometry::Vec3>> {
+    use mesh_core::geometry::Vec3;
+    let mut caps: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for (t, &p) in patches.iter().enumerate() {
+        if duct::is_cap(p) {
+            caps.entry(p).or_default().push(t);
+        }
+    }
+    let mut out: Option<Vec<Vec3>> = None;
+    for facets in caps.values() {
+        let mut normal = Vec3::ZERO;
+        let mut centre = Vec3::ZERO;
+        let mut area = 0.0;
+        for &t in facets {
+            let [a, b, c] = triangles[t].map(|v| vertices[v]);
+            let n = (b - a).cross(c - a);
+            normal = normal + n;
+            centre = centre + (a + b + c) * (n.length() / 3.0);
+            area += n.length();
+        }
+        if area <= 0.0 || normal.length() <= 0.0 {
+            continue;
+        }
+        let normal = normal / normal.length();
+        let centre = centre / area;
+        let mut off: f64 = 0.0;
+        let mut size: f64 = 0.0;
+        for &t in facets {
+            for v in triangles[t] {
+                let r = vertices[v] - centre;
+                off = off.max(r.dot(normal).abs());
+                size = size.max(r.length());
+            }
+        }
+        if off == 0.0 || off > CAP_FLATTEN * size {
+            continue;
+        }
+        let moved = out.get_or_insert_with(|| vertices.to_vec());
+        for &t in facets {
+            for v in triangles[t] {
+                let r = vertices[v] - centre;
+                moved[v] = vertices[v] - normal * r.dot(normal);
+            }
+        }
+    }
+    out
+}
+
 /// The size field of a built scaffold: the grading's datum objects and
 /// regions and each shell's own sizes (its polygon and free edges, see
 /// [`ShellConfig::sizes`]); `None` when neither asks for anything.
@@ -2688,12 +3466,14 @@ fn build_field(
     b: &ScaffoldBuild,
     surface: &mesh_geometry::ClosedSurface,
     shells: &[ShellConfig],
+    stored: Option<&crate::features::StoredMarks>,
 ) -> Result<Option<mesh_algorithms::sizing::SizeField>, EngineError> {
     use mesh_algorithms::sizing::{
         Frame, Shape, SizeField, SizeSource, SourceKind, surface::WeightedSet,
     };
     let grading = b.grading.as_ref().map(|g| g.field(b)).transpose()?;
-    if shells.is_empty() {
+    let resolved = stored.map_or(&[][..], |m| m.resolved.as_slice());
+    if shells.is_empty() && resolved.is_empty() {
         return Ok(grading);
     }
     let invalid = |m: String| EngineError::new(ErrorCode::InvalidArguments, m);
@@ -2733,6 +3513,24 @@ fn build_field(
             frame: Frame::GLOBAL,
             size,
             distance: 0.0,
+            growth: None,
+        });
+    }
+    // HEAL-09: a thin gap or wall a person set to resolve with their own
+    // cell size gets it over the box of its walls
+    for (k, r) in resolved.iter().enumerate() {
+        let size = r.cell_size.min(b.max_size);
+        min_size = min_size.min(size);
+        sources.push(SizeSource {
+            name: format!("small feature by hand {}", k + 1),
+            kind: SourceKind::Datum,
+            shape: Shape::Box {
+                min: vector(r.lo),
+                max: vector(r.hi),
+            },
+            frame: Frame::GLOBAL,
+            size,
+            distance: size,
             growth: None,
         });
     }
@@ -2809,6 +3607,34 @@ fn wall_deviation(
             .fold(0.0, f64::max)
     };
     [one_way(&wall, &stl), one_way(&stl, &wall)]
+}
+
+/// [`wall_deviation`] of a STEP file's wall: from the scaffold wall to
+/// the exact faces, and from points sampled on the exact faces to the
+/// scaffold wall (caps included: they are CAD faces too).
+fn exact_wall_deviation(
+    step: &crate::step_input::StepInput,
+    scaffold: &duct::Scaffold,
+) -> [f64; 2] {
+    use mesh_algorithms::remesh::Closest;
+    use mesh_algorithms::sizing::surface::Primitive;
+    let wall: Vec<[mesh_core::geometry::Vec3; 3]> = scaffold
+        .boundary
+        .iter()
+        .filter(|(_, p)| !duct::is_hex(*p))
+        .map(|(t, _)| t.map(|v| scaffold.points[v]))
+        .collect();
+    let to_faces = wall
+        .iter()
+        .flat_map(|&t| remesh::samples(t))
+        .map(|x| step.wall.faces.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max);
+    let set = remesh::ClosestSet::new(wall.iter().map(|&t| Primitive::Triangle(t)).collect());
+    let to_wall = crate::step_input::face_samples(step)
+        .into_iter()
+        .map(|x| set.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max);
+    [to_faces, to_wall]
 }
 
 fn voronoi_json(v: &duct::VoronoiStats) -> Value {
@@ -2968,5 +3794,92 @@ impl Partition {
             None => vec![None; self.shells.len()],
         };
         Ok(list_shells(&self.shells, sizes))
+    }
+}
+
+/// The share of the layer height that each point may take beside narrow
+/// rings (FE-06): `RING_SHARE` of the ring's width at its lines, growing back
+/// at `RING_GROWTH` per length up to the full height (1).
+fn ring_layer_limit(
+    rings: &[([mesh_core::geometry::Vec3; 2], f64)],
+    points: &[mesh_core::geometry::Vec3],
+    layer_height: f64,
+) -> Vec<f64> {
+    use mesh_algorithms::sizing::surface::{Primitive, Weighted, WeightedSet};
+    let set = WeightedSet::new(
+        rings
+            .iter()
+            .map(|&(segment, width)| Weighted {
+                primitive: Primitive::Segment(segment),
+                size: RING_SHARE * width,
+                reach: 0.0,
+            })
+            .collect(),
+    );
+    points
+        .iter()
+        .map(|&p| set.envelope(p, RING_GROWTH, 0.0, layer_height) / layer_height)
+        .collect()
+}
+
+#[cfg(test)]
+mod ring_taper_tests {
+    use super::*;
+    use mesh_core::geometry::Vec3;
+
+    #[test]
+    fn layers_taper_to_a_few_percent_of_the_ring_width_at_its_lines() {
+        let ring = ([Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)], 0.5);
+        let points = [
+            Vec3::new(5.0, 0.0, 0.0),
+            Vec3::new(5.0, 1.0, 0.0),
+            Vec3::new(5.0, 20.0, 0.0),
+        ];
+        let limit = ring_layer_limit(&[ring], &points, 1.0);
+        assert!((limit[0] - 0.025).abs() < 1e-9, "{limit:?}");
+        assert!(limit[1] > limit[0] && limit[1] < 1.0, "{limit:?}");
+        assert!((limit[2] - 1.0).abs() < 1e-9, "{limit:?}");
+    }
+}
+
+#[cfg(test)]
+mod gap_min_size_tests {
+    use super::*;
+
+    /// HEAL-07, HEAL-09: the smaller of the settings' and the file's
+    /// smallest gap cell wins, a zone lowers it where it lies, and a
+    /// difference is named in the report.
+    #[test]
+    fn the_smaller_smallest_size_wins_and_zones_lower_it_locally() {
+        let b: ScaffoldBuild = serde_json::from_value(json!({
+            "tolerance": 0.01, "min_size": 0.01, "max_size": 1.0, "rate": 0.3,
+            "thickness": {"across": 3.0, "min_size": 0.09}
+        }))
+        .unwrap();
+        let none = GapMinSize::new(&b, None);
+        assert_eq!(none.used, 0.09);
+        assert!(none.report().get("warning").is_none());
+        let marks = crate::features::StoredMarks {
+            min_size: Some(0.05),
+            min_size_zones: vec![mesh_features::SizeZone {
+                shape: mesh_features::ZoneShape::Ball {
+                    centre: [0.0; 3],
+                    radius: 1.0,
+                },
+                min_size: 0.02,
+            }],
+            ..Default::default()
+        };
+        let g = GapMinSize::new(&b, Some(&marks));
+        assert_eq!(g.used, 0.05);
+        assert_eq!(g.smallest(), 0.02);
+        assert_eq!(g.at([0.5, 0.0, 0.0]), 0.02);
+        assert_eq!(g.at([5.0, 0.0, 0.0]), 0.05);
+        assert!(g.report()["warning"].as_str().unwrap().contains("0.05"));
+        let larger = crate::features::StoredMarks {
+            min_size: Some(0.2),
+            ..Default::default()
+        };
+        assert_eq!(GapMinSize::new(&b, Some(&larger)).used, 0.09);
     }
 }

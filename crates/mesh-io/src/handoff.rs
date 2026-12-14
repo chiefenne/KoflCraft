@@ -374,8 +374,26 @@ impl HandoffMesh {
             if *patch >= patches.len() {
                 return fail(format!("boundary face of the unknown patch {patch}"));
             }
-            if boundary_patch.insert(FaceKey::new(ring), *patch).is_some() {
-                return fail("a boundary face is listed twice");
+            if let Some(first) = boundary_patch.insert(FaceKey::new(ring), *patch) {
+                // name the face so a failure on another machine says where
+                let n = ring.len().max(1) as f64;
+                let mut at = [0.0; 3];
+                for &v in ring {
+                    if let Some(p) = points.get(v) {
+                        at[0] += p.x / n;
+                        at[1] += p.y / n;
+                        at[2] += p.z / n;
+                    }
+                }
+                return fail(format!(
+                    "a boundary face is listed twice ({} points at ({:.4}, {:.4}, {:.4}), patches {} and {})",
+                    ring.len(),
+                    at[0],
+                    at[1],
+                    at[2],
+                    patches[first].name,
+                    patches[*patch].name
+                ));
             }
         }
         let faces: usize = cells.iter().map(|c| c.faces.len()).sum();

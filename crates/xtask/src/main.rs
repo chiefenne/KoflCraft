@@ -18,6 +18,10 @@ use std::process::ExitCode;
 /// The layer of each workspace crate, lowest first.
 const LAYERS: &[(&str, u8)] = &[
     ("mesh-core", 0),
+    // shared with MurmelCraft (FE-13): no workspace dependency but the
+    // optional mesh-step (feature `step`, see ALLOWED)
+    ("mesh-features", 0),
+    ("mesh-step", 0),
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),
@@ -33,6 +37,11 @@ const LAYERS: &[(&str, u8)] = &[
 
 /// Same-layer dependencies that are allowed, with the reason.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "mesh-features",
+        "mesh-step",
+        "optional feature `step`: STEP problems as heal items in the one heal report (maintainer card 2026-12-11)",
+    ),
     (
         "mesh-quality",
         "mesh-geometry",

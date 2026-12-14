@@ -26,7 +26,7 @@
 // offsets, as the book writes them.
 #![allow(clippy::needless_range_loop)]
 
-use mesh_core::geometry::Vec3;
+use crate::Vec3;
 
 fn unit(v: Vec3) -> Option<Vec3> {
     let l = v.length();

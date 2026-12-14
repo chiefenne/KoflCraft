@@ -40,10 +40,11 @@ route yet. **helper**: prepares input or checks.
 
 | Tool family | What it makes | Input | How you call it | Kind |
 |---|---|---|---|---|
-| Polyhedral mesher | polyhedral core + prism wall layers, conformal | closed STL, MurmelCraft `.vtkhdf` | `kofl mesh model.stl out` | default |
+| Polyhedral mesher | polyhedral core + prism wall layers, conformal | closed STL, MurmelCraft `.vtkhdf`, STEP (`.step`, `.stp`) | `kofl mesh model.stl out` | default |
 | &nbsp;&nbsp;core `median_dual` | dual of the tet scaffold; the most robust | | `mesher.core` | default |
 | &nbsp;&nbsp;core `voronoi` | clipped Voronoi cells relaxed by Lloyd; rounder cells | | `mesher.core` | opt-in |
 | &nbsp;&nbsp;core `hex_core` | octree cubes in the bulk | | `mesher.core` | experimental |
+| &nbsp;&nbsp;merge across poor faces | two or more cells become one where a face is more non-orthogonal than an angle | | `advanced.merge_cells_above` | opt-in |
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
@@ -51,6 +52,7 @@ route yet. **helper**: prepares input or checks.
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` | helper |
+| Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
 | Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
 | Moving meshes | motion bundle: one mesh per epoch, node weights, exact hand-overs | mesh files, or STL + settings | `kofl motion build/check/transfer` | experimental |
 | Checks | estimate before a build, replay of recorded calls | any build input | `kofl --check …`, `journal.replay` | helper |
@@ -72,8 +74,10 @@ written out: edit it and run again with `--settings`). `--paraview` and
 |---|---|---|
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
+| surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
+| CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
 | stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
@@ -85,7 +89,21 @@ written out: edit it and run again with `--settings`). `--paraview` and
 ### Polyhedral mesher ([reference](nonconvex-duct.md))
 
 1. **Wall remesh**: the STL wall is remeshed to a chord tolerance; sharp
-   edges stay as feature lines.
+   edges stay as feature lines. With `advanced.feature_lines` only the
+   lines proposed to keep stay (sharp, long and connected), the rest is
+   meshed over, narrow rings between sharp lines (chamfers, seats) get
+   wall cells of their width and layers that taper to 5 percent of it, and thin
+   gaps get three cells across, are capped when they end blind and are
+   narrower than a cell, or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   Use it when a surface with facet noise, narrow rings or chamfers stops
+   in the wall recovery.
+   A surface file prepared with the `edge.*` tools (or in MurmelCraft) is
+   meshed with exactly its marks: [feature-lines.md](feature-lines.md).
+   A STEP file is tessellated into a start mesh (the patch tools work on
+   it as on an STL); the wall is then remeshed onto the exact CAD faces,
+   follows the sharp CAD edges and the edges between patches on their
+   exact curves, and the report measures the wall against the exact faces
+   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)).
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
    recovered, refined toward the interior at the grading rate.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
@@ -175,6 +193,20 @@ The topology keys `revolutions` (rotationally symmetric blocks) and
 with one boundary section per patch; `regions.propose` shows where sweeps
 and blocks fit.
 
+### Feature line tools ([reference](feature-lines.md))
+
+`edge.detect` finds the lines, `edge.propose` marks each keep or relax
+for the cell size of the mesh and lists the small features, `edge.list`
+and `feature.small` show them, `edge.set` and `feature.small` with
+`relax` change them by hand; `feature.small` with `resolve` and
+`cell_size` gives a thin gap or wall a cell size of your choice. All of
+it is stored in the surface file (format 1.1), which MurmelCraft opens
+and `kofl mesh` follows without a setting, including the file's smallest
+gap cell, its zones with smaller cells and the cell sizes set by hand. Each run leaves a run report
+(`foehncraft.report.toml` beside the mesh, `OUT.report.toml` when it
+fails) that names every small feature and line by number with what the
+mesh did there ([mesh.md](mesh.md#the-run-report)).
+
 ### Moving meshes ([reference](motion-bundle.md))
 
 `kofl motion build CONFIG.json BUNDLE` with `case: stl` (an STL, its
@@ -204,7 +236,9 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
 | bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface` |
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface |
-| STEP geometry | no | no | no | no | yes | polyhedral and auto: export an STL first |
+| prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
+| `advanced.merge_cells_above` | yes | no | ? | ? | – | Voronoi refuses it; auto: in the polyhedral part, untested |
+| STEP geometry | yes | ? | ? | ? | yes | polyhedral: wall on the exact faces, patches snapped to whole CAD faces; Voronoi, hex core and auto share that wall but are untested; sweeps of auto follow the start mesh |
 | ParaView / Gmsh output | yes | yes | yes | yes | yes | Gmsh writes polyhedra as pyramids and tetrahedra |
 | meshes of a motion bundle | yes | ? | ? | ? | yes | `case: mesh` takes any cells; `case: stl` uses your `kofl mesh` settings |
 
@@ -229,9 +263,11 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Goal | Chain |
 |---|---|
 | bare STL to a FoehnCraft case | `patch.detect_ports` (or `patch.propose` + `patch.set_role`) → `kofl mesh --patches` → `bc.skeleton` → FoehnCraft |
+| difficult surface to a mesh | `edge.propose` → `edge.list` / `feature.small` → `edge.set` → `kofl mesh prepared.vtkhdf` |
 | refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
 | hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
 | block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
+| polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
@@ -243,11 +279,13 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
+| `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
 | layers on a shell; two touching shells; a shell over an opening | not built | separate, non-touching shells |
 | more than one rotor; zones with Voronoi or hex core | refused | one rotor, median dual |
 | elliptic grid with T-junctions or revolutions | refused | TFI or variational |
-| STEP straight into the polyhedral mesher | not built | export an STL, or block-mesh on the STEP faces |
+| marks by hand with `advanced.feature_lines` on a plain STL; `kofl mesh` writing the prepared file itself | not built | `edge.propose` writes the file, `kofl mesh` reads it |
+| STEP faces the tessellator refuses; open STEP shells; keep/relax lists for STEP edges in `kofl mesh` | refused with the face number / not built | heal the CAD; the sharp-edge rules choose by themselves |
 | curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
 
