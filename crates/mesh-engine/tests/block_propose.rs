@@ -1601,17 +1601,18 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
 // axis over a stretch with steps, a stepped chamber between two bends, is
 // blocked complete: the stretch is cut off at the rings where the bends
 // begin and blocked round its axis as one region, each bend beyond by its
-// pipe; the faces on a cut are an interface patch off the wall surface,
-// with as many cells round the cut on both sides, so the two sides cover
-// the same disc. Where the stretch reaches an opening square to the axis
-// at the end of the part, that opening is its end. Breaking change: the
-// stretch route taken out (main blocks 17 to 25 % of these parts: the
-// chamber is a box and a remainder of the flow potential), the cap faces
-// left on the wall surface, the block corners on a rim left on the flat
-// cap (off the curved wall by more than block.check allows), the count
-// round the axis left to the cell size (8 cells round the cut against 16
-// on the pipe: an 8 % gap), the pieces beyond not blocked, or the
-// picture without the words for the stretch. No other test has a part
+// pipe; the bend's region at a cut takes the layout of the stretch's faces
+// there, so the two sides are welded into one grid: no patch is left on a
+// cut, and every block face in a cut plane is the face of two blocks.
+// Where the stretch reaches an opening square to the axis at the end of
+// the part, that opening is its end. Breaking change: the stretch route
+// taken out (main blocks 17 to 25 % of these parts: the chamber is a box
+// and a remainder of the flow potential), the block corners on a rim left
+// on the flat cap (off the curved wall by more than block.check allows),
+// the pieces beyond not blocked, the bend's own layout kept at a cut (two
+// interface patches, 60 cells against 48), the weld left out or the counts
+// of a sheet through a cut left apart (block.check refuses the faces), or
+// the picture without the words for the stretch. No other test has a part
 // with openings and a revolved stretch.
 #[test]
 fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
@@ -1645,24 +1646,74 @@ fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
         );
         assert_eq!(stretch["gate"]["verdict"], "good", "{name}: {stretch}");
         assert!(num(&stretch["gate"]["min_scaled_jacobian"]) > 0.7, "{name}");
+        // each cut joined: the bend beyond took the layout of the
+        // stretch's faces there, and the two ends name each other
+        let cuts: Vec<(usize, f64)> = if low_bend {
+            vec![(0, 0.0), (1, 7.0)]
+        } else {
+            vec![(1, 7.0)]
+        };
+        // the part's own end is no cut and has no join
+        if !low_bend {
+            assert!(s["ends"][0].get("join").is_none(), "{name}: {s}");
+        }
+        for &(end, _) in &cuts {
+            assert_eq!(s["ends"][end]["join"], "conformal", "{name}: {s}");
+            let other = num(&stretch["ends"][end]["region"]) as usize;
+            assert_eq!(stretch["ends"][end]["kind"], "joined", "{name}: {stretch}");
+            assert!(stretch["ends"][end].get("patch").is_none(), "{name}");
+            let bend = &regions[other];
+            assert_eq!(bend["layout"], "joined", "{name}: {bend}");
+            let back = bend["ends"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["kind"] == "joined" && e["region"] == 0)
+                .count();
+            assert_eq!(back, 1, "{name}: {bend}");
+        }
         for bend in &regions[1..] {
             assert_eq!(bend["route"], "sweep_blocks", "{name}: {bend}");
             assert_eq!(bend["gate"]["verdict"], "good", "{name}: {bend}");
         }
-        // the cut faces are interfaces, not on the wall surface
+        // one grid: no patch on a cut, and each block face in a cut plane
+        // is the face of two blocks (twelve faces: the kites and the ring)
         let topology = &r["topology"];
-        let faces = |patch: &str| {
-            topology["patches"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|p| p["name"] == patch)
-                .map(|p| (p["role"].clone(), p["block_faces"].as_u64().unwrap()))
-        };
-        assert_eq!(faces("cut_0_end").unwrap().0, "interface", "{name}");
-        // the inlet keeps its patch, at the end of the stretch or of the
-        // bend before it
-        assert_eq!(faces("inlet").unwrap().0, "inlet", "{name}: {topology}");
+        let names: Vec<&str> = topology["patches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 3, "{name}: {names:?}");
+        for want in ["walls", "inlet", "outlet"] {
+            assert!(names.contains(&want), "{name}: {names:?}");
+        }
+        let file = p.topology.as_ref().unwrap();
+        for &(_, x) in &cuts {
+            let mut faces: BTreeMap<[usize; 4], usize> = BTreeMap::new();
+            for b in &file.blocks {
+                for f in [
+                    [0, 1, 2, 3],
+                    [4, 5, 6, 7],
+                    [0, 1, 5, 4],
+                    [1, 2, 6, 5],
+                    [2, 3, 7, 6],
+                    [3, 0, 4, 7],
+                ] {
+                    let mut face = f.map(|i| b.vertices[i]);
+                    if face.iter().all(|&v| (file.vertices[v][0] - x).abs() < 1e-6) {
+                        face.sort_unstable();
+                        *faces.entry(face).or_default() += 1;
+                    }
+                }
+            }
+            assert_eq!(faces.len(), 12, "{name}: x = {x}");
+            assert!(faces.values().all(|&c| c == 2), "{name}: {faces:?}");
+        }
+        // the joined grid passed the gate as one
+        assert_eq!(s["joined_gate"]["verdict"], "good", "{name}: {s}");
+        assert!(quality(file).0 > 0.7, "{name}");
         // the regions share out the whole part, and the pieces beyond were
         // scaffolded at the size of the whole part
         let shares: f64 = regions.iter().map(|g| num(&g["volume_share"])).sum();
@@ -1673,37 +1724,87 @@ fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
             "{name}: {}",
             r["settings"]
         );
+        let walls = topology["patches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "walls")
+            .map(|p| p["block_faces"].as_u64());
         assert_eq!(
             topology["wall_surface"]["block_faces"].as_u64(),
-            faces("walls").map(|f| f.1),
+            walls.flatten(),
             "{name}: {topology}"
         );
-        // both sides of each cut cover the disc of the pipe's radius 0.5,
-        // with as many cells round it: the stretch's cut faces and those of
-        // the bends at the cuts
-        let areas = patch_areas(p.topology.as_ref().unwrap());
-        let disc = std::f64::consts::PI * 0.25;
-        let mut sides: Vec<String> = vec!["cut_0_end".into()];
-        if low_bend {
-            sides.push("cut_0_start".into());
-        }
-        for g in &regions[1..] {
-            for e in g["ends"].as_array().unwrap() {
-                if e["kind"] == "cut" {
-                    sides.push(e["patch"].as_str().unwrap().into());
-                }
-            }
-        }
-        assert_eq!(sides.len(), if low_bend { 4 } else { 2 }, "{name}");
-        let cut: Vec<f64> = sides.iter().map(|k| areas[k]).collect();
-        for a in &cut {
-            assert!((a / disc - 1.0).abs() < 0.03, "{name}: {areas:?}");
-        }
-        let (lo, hi) = cut
-            .iter()
-            .fold((f64::INFINITY, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
-        assert!(hi / lo < 1.02, "{name}: {areas:?}");
     }
+}
+
+// Invariant (BS-24): a cut whose pipe beyond does not take the layout of
+// the stretch's faces (the engineer chose another one for its region)
+// stays an interface: two patches of the role `interface`, off the wall
+// surface, both covering the disc of the pipe with as many cells round,
+// and the report says why the cut was not joined. Breaking change: the
+// join forced over the engineer's choice, the cut faces left on the wall
+// surface or without a patch (a hole in the grid's boundary), the count
+// round the axis left to the cell size (8 cells round the cut against 16
+// on the pipe: an 8 % gap), or no reason given. The test above has every
+// cut joined.
+#[test]
+fn a_cut_stays_an_interface_where_the_pipe_beyond_takes_another_layout() {
+    let name = "stepped-chamber-one-bend-ogrid";
+    let (stl, map) = ducts::files(&ducts::stepped_chamber(false, 36));
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let choice: BTreeMap<usize, String> = [(1, "ogrid".to_string())].into();
+    let p = propose(&stl, &map, &ProposeOptions::default(), &choice).unwrap();
+    dump(name, &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["regions"]);
+    let s = &r["revolved_stretch"];
+    assert_eq!(s["ends"][1]["join"], "interface", "{s}");
+    let why = s["ends"][1]["join_reason"].as_str().unwrap();
+    assert!(why.contains("ogrid was chosen"), "{why}");
+    let bend = &r["regions"][1];
+    assert_eq!(bend["layout"], "ogrid", "{bend}");
+    assert_eq!(bend["alternatives"][0], "joined", "{bend}");
+    let cut = bend["ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "cut")
+        .unwrap();
+    let sides = [
+        "cut_0_end".to_string(),
+        cut["patch"].as_str().unwrap().to_string(),
+    ];
+    let topology = &r["topology"];
+    for side in &sides {
+        let patch = topology["patches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == side.as_str())
+            .unwrap();
+        assert_eq!(patch["role"], "interface", "{topology}");
+    }
+    // off the wall surface: its faces are those of the walls alone
+    let walls = topology["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "walls")
+        .map(|p| p["block_faces"].as_u64());
+    assert_eq!(
+        topology["wall_surface"]["block_faces"].as_u64(),
+        walls.flatten(),
+        "{topology}"
+    );
+    // both sides cover the disc of the pipe's radius 0.5
+    let areas = patch_areas(p.topology.as_ref().unwrap());
+    let disc = std::f64::consts::PI * 0.25;
+    let cut: Vec<f64> = sides.iter().map(|k| areas[k]).collect();
+    for a in &cut {
+        assert!((a / disc - 1.0).abs() < 0.03, "{areas:?}");
+    }
+    assert!(cut[0].max(cut[1]) / cut[0].min(cut[1]) < 1.02, "{areas:?}");
 }
 
 // Invariant (BS-24): the axis of a whole part can be named by hand

@@ -83,7 +83,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
 | one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction, or a chamber off the pipe's axis, is only partly blocked: use auto |
-| a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept; each cut is a pair of `interface` patches, not conformal |
+| a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept with the stretch's layout on the cut and welded to it: one grid, no patch at the cuts |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
@@ -314,14 +314,24 @@ pipe that steps out into a chamber and back, with a bend at one end or
 both, or a port on the axis) is cut where its straight pipes end, at a
 ring of facet corners square to the axis, before the first facet that
 does not turn about the axis. The stretch between is blocked round its
-axis like a whole part; the pieces beyond take the route of a pipe. Each
-cut is two patches of the role `interface`, `cut_0_start` or `cut_0_end`
-on the stretch's side and `cut_N_start` or `cut_N_end` on the side of
-the piece's region N, with the same number of cells round but not the
-same points: a solver couples them as a non-conformal interface. `plan/proposal.json` says under
-`revolved_stretch` where the stretch was cut, about which axis, and why
-it was not when it was not
-([recipe 211](recipes/block.md#propose-revolved-stretch)). The ends need
+axis like a whole part; the pieces beyond take the route of a pipe. The
+pipe region at a cut takes the stretch's block faces there as its
+section layout, and the two sides are welded into one grid: no patch is
+left at the cut, and a line of block edges through it takes the larger
+of the two sides' cell counts. A cut whose pipe beyond takes another
+layout (one the engineer chose for that region, or the joined one did
+not pass the gate) stays two patches of the role `interface`,
+`cut_0_start` or `cut_0_end` on the stretch's side and `cut_N_start` or
+`cut_N_end` on the side of the piece's region N, with the same number of
+cells round but not the same points: a solver couples them as a
+non-conformal interface. `plan/proposal.json` says under
+`revolved_stretch` where the stretch was cut, about which axis, whether
+each cut was joined (`join`: `conformal` or `interface`, with
+`join_reason`), the joined grid's gate (`joined_gate`), and why the
+stretch was not blocked when it was not
+([recipe 211](recipes/block.md#propose-revolved-stretch)). The cells
+along the axis beside a cut are longer on the stretch's side than on
+the pipe's (up to ten times on the twins). The ends need
 rings of facet corners square to the axis (a tessellation with no ring
 there is not cut), and a piece beyond holds the inlet or the outlet, not
 both.
@@ -385,11 +395,15 @@ benchmark](../research/automatic-rough-blocking.md#step-1b-part-13-a-whole-part-
 how the revolved stretch of a part with openings is found and cut off,
 and how it compares with the route of pipes and the axis of inertia:
 [method and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-15-the-revolved-stretch-of-a-part-with-openings).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-15-the-revolved-stretch-of-a-part-with-openings);
+how the cuts are joined into one grid, and how the count of a line of
+block edges through a cut compares with the count solve's: [method and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-16-the-conformal-join-at-the-cuts).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, a conformal join at the cuts of a revolved stretch, a revolved
+sweeps, cells along the axis of a revolved stretch graded to the pipe's
+at each cut, a revolved
 region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 

@@ -52,3 +52,4 @@ its gallery entry.
 | 206 | [Name the axis of a half model whose walls do not say it](recipes/block.md#propose-half-model-axis) | [Block-structured meshes](recipes/block.md) |
 | 209 | [Block a whole part of revolution: no opening, no cut face](recipes/block.md#propose-whole-part) | [Block-structured meshes](recipes/block.md) |
 | 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](recipes/block.md#propose-revolved-stretch) | [Block-structured meshes](recipes/block.md) |
+| 212 | [See that the cuts of a revolved stretch are joined, or keep one as an interface](recipes/block.md#propose-joined-cuts) | [Block-structured meshes](recipes/block.md) |
