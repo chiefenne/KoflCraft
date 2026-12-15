@@ -1499,13 +1499,11 @@ still failed. With either removed every test and every section above
 gives the same result, so neither is in the code.
 
 **Limits.** *The default level.* Without a wall spacing the re-entrant
-bowl is not blocked: its trial grid has 64 cells (120 with the ring), a
-cell is 0.76 long where the lip has a radius of 0.2, and both layouts
-stay under 0.2 (0.03 and 0.01). A wall spacing puts enough cells on the
-block edges; `--level medium` or `fine` alone runs the gate's smoother
-for more than two minutes and is no way round. Cell counts that follow
-the turn of a block edge, and a smoother that gives up sooner, are the
-next step. *Growth.* The ring is thin where two corners of the layout
+bowl was not blocked when this part was merged: both layouts stayed
+under 0.2 (0.03 and 0.01), and `--level medium` or `fine` alone ran the
+gate's smoother for more than two minutes. The cause was not the layout
+and not the cell counts but the smoother's wall attachment; part 6
+below has it, and the bowl is blocked at every level since. *Growth.* The ring is thin where two corners of the layout
 lie close (the rim and its rounding are 0.3 apart): beside it the cells
 grow by up to 15 from one to the next (12 with the spacing of 0.01,
 where the most skewed face is at 0.94 and the picture says so); the
@@ -1524,6 +1522,63 @@ Singularities](https://graphics.rwth-aachen.de/publication/03336)
 (Computer Graphics Forum 40(5), SGP 2021). **Not opened:** the full text
 of the latter and their Quad Layouts via Constrained T-Mesh Quantization
 (2021), on which it builds. No code of either group was read.
+
+### Step 1b, part 6: a rounding beside a sharp edge on a coarse grid
+
+**Finding.** The re-entrant bowl of part 5 was not blocked without a
+wall spacing. Measured per block with the gate off, its trial grid is
+fine before the smoother: 0.63 for the plain layout (64 cells), 0.59 for
+the ring (120 cells), no fold. The variational smoother (the grid the
+gate measures) takes them to 0.03 and 0.01 in 3,200 and 7,900 steps.
+With wall sliding off it leaves them at 0.63 and 0.51 in 40 and 130
+steps; the wall terms make no difference. So the sliding of wall nodes
+is what fails, and it fails before the first step: the projection alone
+moves the three inner nodes of the block edge on the rim's rounding by
+0.31, onto the rim.
+
+**Cause.** A wall node at which the grid's wall quads meet at more than
+30° is on a crease, and slides along the feature curve of the wall there
+(B2, part 3): the nearest curve within two of its quad edges that runs
+along the grid's crease. At the default level a cell is 0.76 long, so
+the grid turns by more than 30° at the rounding too, where the wall has
+no crease, and the nearest feature curve within 1.5 is the rim, 0.3
+away. Two rows of nodes then hold the same curve, the blocks between
+them are closed, and the smoother spends its steps on unfolding them.
+
+**Fix.** A node takes a feature curve only when no wall neighbour across
+the grid's crease is nearer to that curve (`attach::crease_curve`). A
+curve nearer to the next row is that row's, or lies between the two;
+pulled onto it, the node would close the cells between them. Such a node
+stays where it is, as every crease node without a curve does. Rows that
+lie on their crease are not touched: their neighbours across are a cell
+away from it.
+
+**Numbers (ALG-16), before | after,** scaled Jacobian of the trial grid
+and time of the proposal, both layouts tried:
+
+| Case | Before | After |
+|---|---|---|
+| Re-entrant bowl, default level | not blocked (0.03, ring 0.01), 9 s | **0.63** (ring 0.53), 1 s |
+| Re-entrant bowl, `--level medium` | no result after 130 s | 0.50 (ring 0.52), 1 s |
+| Re-entrant bowl, `--level fine` | no result after 130 s | ring 0.50 (plain 0.44), 1.5 s |
+| Re-entrant bowl, wall spacing 0.05, growth 1.3 | ring 0.47, 16 s | the same |
+| Re-entrant bowl, wall spacing 0.01, growth 1.2 | ring 0.42, 75 s | the same, 79 s |
+| Sharp bowl, bowl with bumps, fillet 0.5, fillet 0.2 (default and 0.01) | 0.61, 0.59, 0.57, 0.59 | the same to the third digit |
+| Thin disc with a half-round rim | 0.71 | the same |
+
+The grid of the default level, read back by FoehnCraft (by hand): 64
+hexahedra, no inverted face, largest non-orthogonality 42.2°, largest
+skewness 0.231, largest volume ratio 2.0. The thirteen cases of the
+smoother benchmark (`block_smoother_benchmark`, 65 rows) keep every
+number.
+
+**Limits.** With a wall spacing the gate still takes 16 to 80 s on this
+bowl, and the cells beside the thin ring between the rim and its
+rounding still grow by 12 to 15: the grid is fine enough there that the
+rounding is no crease of the grid, so this fix does not reach it. A row
+that is a crease of the grid alone stays where it is; it does not slide
+on the rounding. Literature: none needed, the rule is one of nearest
+neighbours.
 
 ## 8. Sources also checked
 

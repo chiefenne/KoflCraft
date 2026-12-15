@@ -258,9 +258,8 @@ round the axis. A section with a rounding also gets the layout
 `cross_field_ring`, a ring of thin blocks along the wall, which keeps the
 wall spacing on the roundings; with `layers.first_height` set it is the
 one recommended ([recipe 190](recipes/block.md#propose-rounded-sector)).
-A bowl with several tight roundings needs that wall spacing today:
-without it the default level has too few cells round the roundings and
-no layout passes the gate
+A bowl with several tight roundings is blocked the same way, with or
+without a wall spacing
 ([recipe 199](recipes/block.md#propose-reentrant-bowl)). A section with a
 knife edge (a corner that turns by nearly half a turn at one point) is
 listed as not blocked, with the reason.
@@ -294,8 +293,8 @@ which roundings are corners of a section, and how they are found:
 [method and
 numbers](../research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section).
 
-Next steps: cell counts that follow the roundings of a section at the
-default level, the wall ring in sweeps, a revolved region
+Next steps: a faster gate where a wall spacing is set on a section with
+several roundings, the wall ring in sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
