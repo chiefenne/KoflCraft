@@ -291,10 +291,14 @@ and what skewness measures: [causes and
 numbers](../research/automatic-rough-blocking.md#step-1b-part-3-cell-sizes-where-the-ring-meets-the-axis-and-at-its-corners);
 which roundings are corners of a section, and how they are found:
 [method and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section);
+how many cells a thin ring takes and how the cells beside it follow on:
+[rules and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-7-cell-sizes-across-and-beside-a-thin-wall-ring).
 
-Next steps: a faster gate where a wall spacing is set on a section with
-several roundings, the wall ring in sweeps, a revolved region
+Next steps: a faster gate where a wall spacing far below the ring's
+thickness is set on a section with several roundings, the wall ring in
+sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 

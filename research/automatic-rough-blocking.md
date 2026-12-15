@@ -1574,11 +1574,125 @@ number.
 
 **Limits.** With a wall spacing the gate still takes 16 to 80 s on this
 bowl, and the cells beside the thin ring between the rim and its
-rounding still grow by 12 to 15: the grid is fine enough there that the
-rounding is no crease of the grid, so this fix does not reach it. A row
+rounding still grow by 12 to 15 (part 7 takes that on): the grid is fine
+enough there that the rounding is no crease of the grid, so this fix
+does not reach it. A row
 that is a crease of the grid alone stays where it is; it does not slide
 on the rounding. Literature: none needed, the rule is one of nearest
 neighbours.
+
+### Step 1b, part 7: cell sizes across and beside a thin wall ring
+
+**Finding.** With a wall spacing the ring of the re-entrant bowl (part
+5) passed the gate slowly and with a jump in cell size: 16 s and a cell
+15 times its neighbour with a spacing of 0.05, 79 s and 12 with 0.01.
+Measured on the block edges and block by block, with the spacing 0.05
+and the growth 1.3:
+
+- The ring is 0.092 thick (0.3 of the distance to the nearest node of
+  the layout). The edge across it at the rim stands on a mitre and is
+  0.151 long. Counted on its own length it takes three cells, and every
+  edge across the ring has that count. The grid lines between two such
+  edges are normal to the wall, 0.092 long, and take the first cell of
+  the edges as it is (the line sliding of the transfinite interpolation
+  copies the end cells of a block's sides to the lines between them):
+  0.05, 0.028, 0.014. The cells shrink away from the wall, and the
+  core's cell beside the last one is up to 0.25.
+- The lines that leave the ring into the section had even cells, of the
+  plain size, where the wall has no corner.
+- The wall between the rim and its rounding is 0.3 long and has the
+  twelve cells of the line across the bowl, its opposite side in the
+  blocks. With the wall spacing asked at both its ends its cells were
+  0.05 at the ends and 0.02 between them: the wall spacing turned round.
+  The start grid of the smoother was folded in the block under the head
+  (scaled Jacobian -0.05), and the smoother took 5,040 steps to unfold
+  it.
+
+**Rules** (`propose::carry`), each with a unit test that fails without
+it:
+
+1. *Cells across the ring.* An edge across the ring on a mitre (at a
+   sharp corner of the wall) takes no more cells than fill the ring's
+   thickness without shrinking: the larger of the count grown from the
+   wall spacing over the thickness and the thickness divided by the
+   spacing, rounded down. Where the ring has room for the mitre's own
+   count (the fillet bowls) the count stays.
+2. *Lines that leave the ring.* A line from the copy of a wall vertex
+   into the section starts with the ring's last cell where the wall has
+   no corner there (at the copy of a corner that turns away from the
+   section it starts with the wall spacing, part 3). The cells grow on
+   from the ring into the core, with Vinokur's two-sided law where the
+   line ends at a wall or at another copy.
+3. *No end cell longer than the even cell.* The cell length asked at
+   the end of an edge is at most the edge's length divided by its cell
+   count, at the station where the edge is shortest. The edge keeps its
+   law (now even): an edge without a law switches the line sliding off
+   for the lines beside it.
+
+**Tried and dropped (ALG-16).** (a) The first cell on a mitre scaled by
+the mitre's slant, so that its height normal to the wall is the spacing:
+the lines between take that longer cell as it is, and the wall cells in
+the middle of a wall come out 40 % too tall (rim disc 0.0102 to 0.0134,
+fillet bowl 0.0096 to 0.0112 in the median). (b) Every mitre counted on
+the ring's thickness: the fillet bowls lose a cell across the ring and
+their largest growth goes from 2.9 to 4.6. (c) A law turned even where
+its end cell is longer than the even cell: the wall cells between two
+such sides bulge. (d) Each rule taken out in turn, the re-entrant bowl
+with the spacing 0.05 and the growth 1.3 (smoothed trial grid of the
+ring; the time is the proposal's, both layouts tried):
+
+| Rules | Scaled Jacobian | Largest growth | Largest skewness | Cells | Median wall cell | Time |
+|---|---|---|---|---|---|---|
+| none (before) | 0.47 | 15.3 | 0.56 | 2,168 | 0.049 | 16 s |
+| **all three** | **0.51** | 9.1 | **0.42** | 2,304 | 0.045 | 4 s |
+| without 1 | 0.49 | 4.8 | 0.50 | 2,708 | 0.031 | 3.5 s |
+| without 2 | 0.52 | 5.6 | 0.36 | 1,888 | 0.046 | 3 s |
+| without 3 | 0.53 | 3.5 | 1.03 | 2,304 | 0.049 | 20 s |
+
+Without rule 1 the wall cells are 0.031 where 0.05 is asked, with 18 %
+more cells. Without rule 3 a solver warns about the skewness, and the
+proposal takes 20 s. Rule 2 costs at this coarse spacing (more
+cells, a larger step in size at one place) and pays at a fine one: with
+the spacing 0.01 and the growth 1.2 the grid without it has 0.42 and a
+cell 12 times its neighbour, as before, and with it 0.46 and 5.8. All
+three are kept.
+
+**Numbers (ALG-16), before | after,** the ring's smoothed trial grid:
+
+| Case | Before | After |
+|---|---|---|
+| Re-entrant bowl, spacing 0.05, growth 1.3 | 0.47, growth 15.3, skewness 0.56, 2,168 cells, 16 s | **0.51**, 9.1, 0.42, 2,304 cells, **4 s** |
+| Re-entrant bowl, spacing 0.01, growth 1.2 | 0.42, growth 12.0, skewness 0.94, 11,020 cells, 79 s | **0.46**, 5.8, 1.09, 13,216 cells, 90 s |
+| Bowl with a fillet of 0.5, spacing 0.01, growth 1.2 | 0.458, growth 3.2, skewness 0.33, 11,984 cells | 0.460, 2.8, 0.33, 11,984 cells |
+| Bowl with a fillet of 0.2, same spacing | 0.458, growth 3.0 | 0.461, 2.9 |
+| Thin disc with a half-round rim, same spacing | 0.707, tallest wall cell 0.0102 | 0.707, 0.0100 |
+| Sharp bowl, bowl with bumps, same spacing (no ring) | 0.61, 0.60 | the same |
+| Every case without a wall spacing (default, medium, fine) | | the same to the third digit |
+
+The grid of the first row, read back by FoehnCraft (by hand): 2,304
+hexahedra, no inverted face, largest non-orthogonality 44.4°, largest
+skewness 0.420, largest volume ratio 8.0 (15.5 before). The grid of the
+third row: 11,984 hexahedra, 52.4°, 0.326, 2.8, as before.
+
+**Limits.** The largest step in size left on the re-entrant bowl (9
+with the spacing 0.05) is where the block under the head ends in a tip
+between the rim and its rounding: the tip is 0.15 wide and has the
+twelve cells of the line across the bowl, 0.012 each, beside the last
+cell of the ring on the rim's mitre, 0.10. It is a property of the three
+blocks of this section; a layout with a triangle block or a T-junction
+there is not built. With the spacing 0.01 the start grid is still folded
+in that block (24 cells on its tip), the gate takes 90 s, and the
+smoothed grid keeps a skewness of 1.09, which the picture names. Rule 2
+looks at the ring's last cell only, not at the plain cell size it meets:
+at a coarse spacing it adds cells that a looser rule would save.
+
+**Literature.** No new source: the rules are the practice of multi-block
+structured grids that the cell size is continuous across a block
+interface, written for a ring whose blocks are thinner than the layer
+stack asked for, with the two-sided law of Vinokur (1983) that the edge
+laws already use (`block::distribution`). The graphics literature on
+quad layouts (parts 3 and 5) stops at the layout; it sets no cell
+sizes.
 
 ## 8. Sources also checked
 

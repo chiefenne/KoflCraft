@@ -1189,8 +1189,16 @@ fn a_disc_with_a_half_round_rim_is_blocked() {
 // layout failed the gate (`h_block` not right-handed, `cross_field` and
 // its ring folded under the smoother). The unit test of the stations
 // checks the corners and the blocks, not the smoothed grid. The ring is
-// chosen in the call: the gate's smoother takes its time on this part, and
-// the plain layout is measured by the bowls above.
+// chosen in the call: the plain layout is measured by the bowls above.
+// The ring is 0.09 thick here, under two cells of the wall spacing 0.05
+// grown as allowed, and its cells keep the spacing all the same: half the
+// wall cells are within a fifth of it (0.045), no cell is more than
+// eleven times its neighbour (9) and no face is skewed above 0.6 (0.42),
+// with a grid of 0.51. With the cells across the ring counted on the
+// longer mitre at the rim the wall cells were 0.031; with end cells
+// longer than an edge's even cell the skewness was 1.0; before both rules
+// the grid had 0.47 and a cell 15 times its neighbour. The unit tests of
+// those rules read the laws of the edges, not the grid the gate measures.
 #[test]
 fn a_re_entrant_bowl_with_three_kinds_of_rounding_is_blocked_inside_a_ring() {
     let d = ducts::reentrant_bowl_sector();
@@ -1223,8 +1231,11 @@ fn a_re_entrant_bowl_with_three_kinds_of_rounding_is_blocked_inside_a_ring() {
         num(&gate["wall_spacing"]["largest"]) < 2.0 * first,
         "{gate}"
     );
+    assert!(num(&gate["wall_spacing"]["median"]) > 0.8 * first, "{gate}");
+    assert!(num(&gate["max_growth"]) < 11.0, "{gate}");
+    assert!(num(&gate["max_skewness"]) < 0.6, "{gate}");
     let (q, _) = quality(p.topology.as_ref().unwrap());
-    assert!(q > 0.4, "{q}");
+    assert!(q > 0.49, "{q}");
 }
 
 // Invariant: the gate's smoother leaves a good coarse grid good where a
