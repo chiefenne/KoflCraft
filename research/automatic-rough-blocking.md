@@ -1694,6 +1694,225 @@ laws already use (`block::distribution`). The graphics literature on
 quad layouts (parts 3 and 5) stops at the layout; it sets no cell
 sizes.
 
+### Step 1b, part 8: a half model and its axis
+
+**Task.** A part of revolution is often cut by one plane through its
+axis, not by two: half a bowl, half a tank. It is the sector of half a
+turn, and the blocking of a sector takes any angle. What it lacks is the
+axis: the two cut faces of a sector meet in it, the cut face of a half
+model is one plane face that holds it somewhere. The axis has to be read
+from the walls.
+
+**Method** (`sector::axis_in_plane`). Every normal of a surface of
+revolution meets its axis. Two lines with the directions d and n through
+the points q and c meet, or are parallel, when d . ((c - q) x n) = 0,
+which is linear in the Plücker coordinates (d, q x d) of the first line.
+The line that the normals of a surface meet best is therefore an
+eigenvector, the fit Pottmann and Randrup (1998) use to tell cylinders,
+surfaces of revolution and helical surfaces in scanned points. Here the
+line lies in a known plane, which leaves three numbers instead of six: a
+direction in the plane (a, b) and the distance k of the line from a
+point of the plane. The residual of a facet with the normal n at the
+point c is a u.g + b v.g + k N.n with g = (c - p) x n, where u, v span
+the plane, N is its normal and p a point of it; k drops out, and the
+direction is the eigenvector of the smallest eigenvalue of a 2 x 2
+matrix. Three details carry the result:
+
+- *The integral over the facet.* The residual is linear in the point, so
+  its square is integrated over a triangle exactly by its three edge
+  midpoints. With the facet's centroid alone the axis of a lofted wall
+  was off by 7e-5 of the size (the two triangles of a quad lie either
+  side of its middle and differ in area on a cone); with the integral it
+  is exact to rounding.
+- *Which facets are round.* A flat facet of a surface of revolution is a
+  chord: its normal lies in the plane through the axis and the middle of
+  the facet, and at its corners it points round the axis by half the
+  facet's span, one way at one side and the other way at the other. A
+  facet counts as part of a surface of revolution about a line when the
+  sines of those angles at its corners lie evenly about zero, within 5°
+  (`REVOLVED_DEG`), and are spread over no more than 30°
+  (`REVOLVED_SPAN_DEG`). A first rule, every corner within 5°, refused a
+  cylinder of 36 facets round the circle (6 % of its wall "round"). A
+  face square to the line (within 5°) is round about every line along
+  it: it counts as round, and not among the walls that can tell where
+  the axis is.
+- *Bumps, pockets and flat faces.* The fit is repeated without the
+  facets that are off the last line by more than 10°, at most 8 times,
+  and the line about which the largest share of the wall is round is
+  kept. Both halves of that are measured (the half bowl, radius 4;
+  angle to the true axis and distance from it at mid height; in
+  brackets the share of the walls that can tell):
+
+  | Wall | First fit alone | Repeated, last line | Repeated, best line (built) |
+  |---|---|---|---|
+  | bowl and a flat plate 2 x 2 | 0.13°, 0.05 (87 %) | exact (88 %) | exact |
+  | bowl and a plate 4 x 4 | 1.1°, 0.11 (52 %) | exact (64 %) | exact |
+  | bowl and a plate 6 x 6 | 5.2°, 0.08 (20 %) | exact (44 %) | exact |
+  | bowl with 8 bumps of 0.15 | 0.008°, 4e-4 (52 %) | 0.03°, 0.063 (49 %) | 0.009°, 0.002 (52 %) |
+  | bowl with 7 bumps of 0.15 | 0.007°, 4e-4 (50 %) | 0.004°, 9e-4 (50 %) | 0.007°, 4e-4 |
+  | bowl with 8 bumps of 0.3 | 0.02°, 0.0014 (35 %) | 0.004°, 0.0016 (35 %) | the same |
+
+  A flat face that is no part of the surface of revolution pulls the
+  first fit off by up to 5° and 3 % of the radius, and the repeats set
+  it right to rounding. On a wall that is bumps for half, the repeats
+  drift: each drops facets, the rest lean the line a little more, and
+  after eight rounds it is 0.06 beside the axis with a share under
+  half. Keeping the best line costs one more pass over the facets a
+  round. A version that weighs the facets softly first (Cauchy weights)
+  gave the same lines as the plain repeats on the plates (five sizes,
+  three tilts) and was dropped.
+
+**The rule** (`sector::half_model`, one function for the blocking and
+for `patch.propose`). A part with one cut plane is a half model when
+
+1. its walls turn about a line in the plane (the fit finds one: not
+   every direction fits alike, as for a ball, and the normals leave the
+   plane's direction),
+2. at least half of the walls that can tell are a surface of revolution
+   about it (`HALF_TURNED`; the share is `AxisFit::turned`), and
+3. the cut face lies on both sides of the line: on its shorter side it
+   reaches at least half as far out as on the longer (`HALF_REACH`). A
+   sector with one of its two cut faces marked fails here.
+
+The sector is then `Sector::half`: the axis, half a turn, starting in
+the half of the cut face from which the turn runs through the part. The
+blocking of parts 1 to 7 does the rest. `patch.propose` asks the same of
+every plane face the whole part lies behind, openings among them (the
+cut face of half a tank is bounded by one wall, as a capped opening is),
+and proposes the face as `symmetry` when exactly one passes.
+
+**Sections of a wall with no vertex on the axis.** The walls of a
+sector have vertices on the axis, since its two cut faces meet there. A
+half model from a CAD system has none: the axis is no edge of the part,
+and the flat ends are triangulated across it. The slice of parts 1 to 7
+needs no change for it: the axis lies in the cut plane, so it crosses
+the rim of the cut face inside an edge of the wall, and every station's
+path ends there, on the axis to rounding (checked through the command
+line with such an STL). A cut of the crossings at the axis, written for
+this, changed no result and was taken out again; a full body of
+revolution, where the axis runs through the inside of facets, will need
+it.
+
+**Benchmark (ALG-16).** The classical way to the axis of a half model
+uses the cut face alone: it is the meridional section and its mirror
+image, so the axis is its mirror line, one of the two principal axes of
+its area moments through its centroid. Both methods on the wall of a
+chamber with a bowl (radius 4, 48 facet lines over the half turn, 4,320
+facets) and on a can (radius 1); the error is the angle to the true axis
+and the distance from it at mid height:
+
+| Half of | Fit to the walls' normals | Principal axes of the cut face |
+|---|---|---|
+| bowl, sharp or with a fillet of 0.5 | 1e-14°, 1e-15 | 1e-16°, 1e-16 |
+| can, height 1.1 diameters | 1e-13°, 1e-15 | 1e-14°, 1e-16 |
+| can, height = diameter (the cut face is a square) | 1e-14°, 1e-16 | no direction: the two moments are equal, rounding decides (1.3° here) |
+| bowl with 8 bumps of 0.06 (the cut face stays mirrored) | 0.0015°, 6e-6 | 1e-15°, 1e-16 |
+| bowl with 7 bumps of 0.06 (a bump in one half of the cut face) | 0.0007°, 4e-5 | 0.13°, 0.018 |
+| the same, bumps of 0.15 | 0.007°, 4e-4 | 0.31°, 0.042 |
+| the same, bumps of 0.3 (refused: 43 % of the walls) | 0.01°, 2e-4 | 0.51°, 0.067 |
+
+On a cut face that is its own mirror image both are exact. The moments
+have no answer on a square cut face, do not say which of their two axes
+is the axis, and move with everything that is in one half of the cut
+face only: the axis of the bowl with a bump at one side is off by 0.5 to
+1.7 % of the radius, 100 to 500 times the error of the fit. They also
+say nothing about whether the part is a body of revolution at all (every
+mirror-symmetric face has such axes), so the walls must be read in any
+case. Outcome: the fit is kept; the moments are not built in. Neither
+takes more than a few milliseconds on these walls.
+
+**Each rule taken out in turn** on the final code, and the tests that
+then fail (unit: `sector.rs`; engine: `tests/block_propose.rs`;
+proposal: `tests/proposals.rs`):
+
+| Change | Fails |
+|---|---|
+| the residual at the facet's centroid, not its integral | unit (the axis of the lofted bowl and of the coarse disc); proposal (the axis is (-7e-5, 0, 1)) |
+| a round facet spans at most 10°, not 30° | unit (half a disc of eight facets is refused) |
+| no limit on the span | unit (a flat box becomes a half model) |
+| the largest lean at a corner, not the middle of the corners | unit (the disc of eight facets); engine (the half bowl is not blocked) |
+| the share 0.3 instead of 0.5; 0.8 | unit (the bowl with bumps of 0.3 becomes a half model; the one with 0.06 none) |
+| no share | engine (the bowl with deep bumps is blocked; the head of the half bowl passes as a second cut face); proposal (no `symmetry`) |
+| flat faces square to the line counted in the share | unit (a box); engine; proposal |
+| no reach of the cut face | unit (the sector of 100° is a half model); engine (a third of the bowl with one cut face marked is taken for a half) |
+| the half turn started in the other half of the cut face | unit; engine (no stations) |
+| a corner on the axis given a direction round it | unit (the lofted bowl is not round to the last facet) |
+| one fit only | unit (the plate); engine (a share in a refusal) |
+| the last line, not the best | unit (the bumps of 0.15) |
+| `patch.propose`: the part need not lie behind the plane | proposal (the flat of a round shaft becomes a symmetry plane) |
+| `patch.propose`: the first face that passes, not exactly one | proposal (the dome with two faces) |
+| `patch.propose`: openings are no candidates | proposal (half a tank keeps `opening_1`) |
+
+In `patch.propose` the reach of the cut face decides no case alone (each
+end of half a ring fails it, and "exactly one" as well); it is the same
+function as the blocking's, where the unit and the engine test read it.
+
+**Numbers** (release build, container; the gate's trial grid unless a
+grid is named):
+
+| Half of | Result |
+|---|---|
+| chamber with a bowl, sharp corners (`bowl_half`, 8 wide, 3,822 facets) | axis to rounding; 16 blocks, 0.78, good, volume -0.5 %, proposed in 0.3 s; confirmed grid of 224 hexahedra read back by FoehnCraft (by hand): no inverted face, largest non-orthogonality 16.6°, largest skewness 0.17, largest volume ratio 2.5 |
+| the same, wall spacing 0.01, growth 1.2 | 0.66, 26,880 hexahedra, median wall cell 0.0098, tallest 0.0120, proposal 14 s; FoehnCraft: no inverted face, 47.3°, 0.20, 1.8 |
+| the same, turned by 0.7 about (1, 2, 3) and shifted | the same blocks, the axis where it was put |
+| the same with eight bumps of 0.06 on the bowl's wall | 74 % of the walls that can tell (89 % of all), 16 blocks, good |
+| the same with bumps of 0.1, of 0.25 | refused: 48 %, 23 % |
+| the same with a fillet of 0.5 | plain layout 0.70, ring 0.49, 6 s |
+| tank with domed ends | 22 blocks, 0.75 (default level, trial volume -11.9 %), 0.79 (medium, -3.2 %), 0.79 (fine, -1.4 %) |
+| disc, STL with and without a vertex on the axis (command line) | blocked, the axis that `patch.propose` named |
+| disc with 16, 12, 8 flat facets round the full circle | blocked (0.81); read as round for 89 % and not blocked; refused |
+
+**Limits.**
+
+- Half a ring, a half model that does not reach its axis, is not
+  blocked. `patch.propose` gives it no cut face (each of its two end
+  faces lies on one side of the axis, as the ends of a pipe bent by half
+  a turn do). With the role set by hand the axis is found, and then a
+  square section fails where a station falls on a facet line ("does not
+  have the corners of the first one in their order": a closed loop
+  starts at a point that depends on rounding), and a round one has no
+  layout (no corners). The first is a fault of step 1b part 1 that
+  shows on any ring sector and gets a fix of its own.
+- One number, 50 %, decides. A bowl whose bumps cover half its wall is
+  refused (48 % with bumps of 0.1, 23 % with 0.25) although the sector
+  code blocks it well once it has the axis (0.78 and 0.77 with the gate
+  taken out). An axis given by hand in the settings is
+  the way out and is not built.
+- A sector of 45° with only one of its two cut faces marked is refused
+  with a share (7 %), not with "the symmetry face lies on one side":
+  its second cut face is larger than its piece of wall, and the fit
+  does not find the axis among them. Sectors of 100° and of 120° get
+  the message that names the side. Every such refusal ends with the
+  sentence on the two cut faces of a sector.
+- A dome under a flat head is recognised, and its proposal misses
+  `block.check` by a hair (a block vertex 5.5e-4 off the wall where
+  4.9e-4 is allowed).
+- A wall of flat facets is read as round up to a span of 30° a facet;
+  at 12 facets round the circle the spread sits on the limit.
+- A bowl that sits off centre by a little passes as a surface of
+  revolution where its wall leans within 5° (pushed 0.15 to one side:
+  97 %), and the axis found lies between the two centres, 0.085 from
+  the chamber's. The tolerance of 5° is the one the sector's share has
+  had since part 4.
+- A half model of a duct, with a symmetry plane along the flow, is a
+  sweep and not this.
+
+**Literature.** H. Pottmann and T. Randrup, *Rotational and helical
+surface approximation for reverse engineering*, Computing 60, 1998 (DOI
+10.1007/BF02684378): the fit of a line complex to the normals of a
+surface, from which the axis of the best surface of revolution follows.
+Read: the abstract and the record of the journal; the three-number form
+for a line in a known plane and the integral over a facet are worked out
+here from the condition that two lines meet. N. Gelfand and L. Guibas,
+*Shape segmentation using local slippage analysis*, SGP 2004 (DOI
+10.2312/SGP/SGP04/219-228), the same idea in geometry processing: the
+motions that slide a surface along itself are the small eigenvectors of
+a matrix of its points and normals, and a surface of revolution has
+one, the turn about its axis. Read: the abstract. The search for the
+symmetries of a whole part that BS-26 names (Mitra, Guibas, Pauly 2006)
+is not needed here for the reason of part 4: the cut face is a face of
+the part. No source code was opened.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

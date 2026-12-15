@@ -77,6 +77,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
 | sector of a bowl or a chamber round its axis, as a bare STL | `patch.propose`, `patch.set_role` for its flat ends, then `kofl mesh part.stl plan --mesher block --plan` | the two cut faces are found and proposed as symmetry planes, one patch each; the sector is blocked round its axis |
+| half of a part of revolution (a tank, a chamber with a bowl, cut through its axis), as a bare STL | the same three commands | the one cut face is found and proposed as `symmetry`; the axis is found from the walls and the half is blocked round it through 180° |
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
@@ -264,10 +265,28 @@ without a wall spacing
 knife edge (a corner that turns by nearly half a turn at one point) is
 listed as not blocked, with the reason.
 
+A half model of a part of revolution (half a tank, half a chamber with a
+bowl, cut by one plane through its axis) is blocked the same way through
+half a turn. Its one cut face has the role `symmetry` (`patch.propose`
+finds it on a bare STL and writes it as `symmetry`). No second plane says
+where the axis is, so KoflCraft finds it from the walls: the line in the
+cut plane that the walls turn about. The part counts as a half model when
+at least half of its walls are a surface of revolution about that line
+(flat faces square to it are left out of the count; bumps and pockets on
+the rest are carried along as on a sector) and the cut face lies on both
+sides of the line. The report
+names the axis and the share (`sector.half_model`, `sector.revolved`). A
+part with one symmetry plane that is not like that is refused, and the
+refusal says which of the three it lacks
+([recipe 203](recipes/block.md#propose-half-model)).
+
 Not blocked yet, and said so in the picture, the report and the result:
-junctions, chambers, bodies in the flow, half models with one symmetry
-plane, a sector whose section has a knife edge, a sector with several
-tight roundings when no wall spacing is set, STEP input. A proposal that blocks
+junctions, chambers, bodies in the flow, half models of a duct (flow
+through a part with one symmetry plane), a half model whose walls are a
+surface of revolution for less than half, half a ring (a half model that
+does not reach its axis), a sector whose section has a knife edge, a
+sector with several tight roundings when no wall spacing is set, STEP
+input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
 for such a part. A pipe whose section changes its sharp corners along
 the way other than a square that rounds off is not blocked either.
@@ -294,9 +313,13 @@ which roundings are corners of a section, and how they are found:
 numbers](../research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section);
 how many cells a thin ring takes and how the cells beside it follow on:
 [rules and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-7-cell-sizes-across-and-beside-a-thin-wall-ring).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-7-cell-sizes-across-and-beside-a-thin-wall-ring);
+how the axis of a half model is found and when a part counts as one:
+[method and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis).
 
-Next steps: a faster gate where a wall spacing far below the ring's
+Next steps: half a ring, an axis given by hand for a half model whose
+walls do not say it, a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or
@@ -308,7 +331,7 @@ written with a periodic pair) and a solid sector.
 `patch.select_plane/box/normal`, `patch.grow`, `patch.split/merge/rename`,
 `patch.set_role`, `patch.list`; `bc.skeleton` writes a FoehnCraft case
 with one boundary section per patch. `patch.propose` gives a role to
-walls and to the two cut faces of a sector (symmetry); openings and
+walls and to the cut faces of a sector or a half model (symmetry); openings and
 planes on the bounding box wait for yours; `regions.propose` shows where sweeps
 and blocks fit.
 
@@ -386,7 +409,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | refine where it matters | `kofl mesh` → `grading.add` → `shell.add` → `kofl mesh --settings` |
 | hexahedra in the pipes | (`regions.propose`) → `kofl mesh --plan` → edit `mesher.regions` → `kofl mesh --settings` |
 | block mesh from a template | `block.template` → `block.set_count` / `set_distribution` → `block.optimize_layout` or splits → `kofl mesh topo.json` |
-| block mesh of a sector of a bowl from its bare STL | `patch.propose` → `patch.set_role` (flat ends) → `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` → `kofl mesh plan/blocks.json out --confirm` |
+| block mesh of a sector or a half of a part of revolution from its bare STL | `patch.propose` → `patch.set_role` (flat ends) → `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` → `kofl mesh plan/blocks.json out --confirm` |
 | block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
@@ -398,7 +421,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, half models with a symmetry plane, revolved and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
+| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |

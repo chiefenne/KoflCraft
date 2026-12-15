@@ -919,27 +919,50 @@ fn kofl_mesh_proposes_blocks_and_grids_them_after_the_confirm() {
 /// the plane y = 0, as ASCII STL: bottom, top, the round wall in 12 steps
 /// and the two cut faces.
 fn pie_sector_stl() -> String {
-    let steps = 12;
+    pie_stl(std::f64::consts::FRAC_PI_4, 12, true)
+}
+
+/// A sector of `angle` of a disc of radius 2 and height 1 about the z
+/// axis, from the plane y = 0, as ASCII STL: bottom, top, the round wall
+/// in `steps` steps and the two cut faces, which are one face in the
+/// plane y = 0 when the angle is half a turn. With `hub` every flat face
+/// is a fan of triangles about its point on the axis; without (half a
+/// turn alone) no vertex lies on the axis, as in the STL of a CAD system,
+/// for which the axis is no edge of the half: the two ends are fans about
+/// a point of the rim and the cut face is two triangles.
+fn pie_stl(angle: f64, steps: usize, hub: bool) -> String {
     let at = |j: usize, z: f64| {
-        let a = std::f64::consts::FRAC_PI_4 * j as f64 / steps as f64;
+        let a = angle * j as f64 / steps as f64;
         [2.0 * a.cos(), 2.0 * a.sin(), z]
     };
     let (low, high) = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
-    for j in 0..steps {
-        facets.push([low, at(j + 1, 0.0), at(j, 0.0)]);
-    }
-    for j in 0..steps {
-        facets.push([high, at(j, 1.0), at(j + 1, 1.0)]);
+    if hub {
+        for j in 0..steps {
+            facets.push([low, at(j + 1, 0.0), at(j, 0.0)]);
+        }
+        for j in 0..steps {
+            facets.push([high, at(j, 1.0), at(j + 1, 1.0)]);
+        }
+    } else {
+        for j in 1..steps {
+            facets.push([at(0, 0.0), at(j + 1, 0.0), at(j, 0.0)]);
+            facets.push([at(0, 1.0), at(j, 1.0), at(j + 1, 1.0)]);
+        }
     }
     for j in 0..steps {
         facets.push([at(j, 0.0), at(j + 1, 0.0), at(j + 1, 1.0)]);
         facets.push([at(j, 0.0), at(j + 1, 1.0), at(j, 1.0)]);
     }
-    facets.push([low, at(0, 0.0), at(0, 1.0)]);
-    facets.push([low, at(0, 1.0), high]);
-    facets.push([low, at(steps, 1.0), at(steps, 0.0)]);
-    facets.push([low, high, at(steps, 1.0)]);
+    if hub {
+        facets.push([low, at(0, 0.0), at(0, 1.0)]);
+        facets.push([low, at(0, 1.0), high]);
+        facets.push([low, at(steps, 1.0), at(steps, 0.0)]);
+        facets.push([low, high, at(steps, 1.0)]);
+    } else {
+        facets.push([at(steps, 0.0), at(0, 0.0), at(0, 1.0)]);
+        facets.push([at(steps, 0.0), at(0, 1.0), at(steps, 1.0)]);
+    }
     let mut text = String::from("solid pie\n");
     for [a, b, c] in facets {
         let (u, v) = (
@@ -1041,6 +1064,105 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
     assert_eq!(ends, ["symmetry_1", "symmetry_2"]);
     let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
     assert!(svg.contains("sector blocked round its axis"));
+}
+
+/// Keep rule (SW-18). Invariant (BC-03, BS-24, BS-26; UX): a bare STL of
+/// a half model, half a disc cut through its axis, is blocked with the
+/// same three kinds of command as a sector and no axis typed in:
+/// `patch.propose` finds the cut face, says in `sector` and in `next`
+/// that the part is half of a body of revolution and about which line,
+/// and writes the face as `symmetry` with the role symmetry;
+/// `patch.set_role` makes the two flat ends walls; `kofl mesh PART DIR
+/// --mesher block --plan` proposes the half model blocked round the same
+/// axis.
+/// The same holds for the STL a CAD system writes of such a half, in
+/// which no vertex lies on the axis (the axis is no edge of the part):
+/// every section then ends where the axis crosses an edge of the cut
+/// face's rim.
+/// Breaks if: the tool reads a half model's one cut face as the two of a
+/// sector (its text, its schema), the blocking does not find the axis
+/// the patch proposal named, or the sections of the wall need a vertex
+/// on the axis to end at. The engine tests do not go through the tool
+/// and the command line, and their fixtures have a vertex on the axis.
+#[test]
+fn a_bare_half_model_is_proposed_patched_and_blocked() {
+    for hub in [true, false] {
+        half_model_chain(hub);
+    }
+}
+
+fn half_model_chain(hub: bool) {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("half.stl"),
+        pie_stl(std::f64::consts::PI, 48, hub),
+    )
+    .unwrap();
+    let call = |tool: &str, input: Value| {
+        fs::write(work.path().join("in.json"), input.to_string()).unwrap();
+        let envelope = work.envelope(&["call", tool, "--input", "in.json"]);
+        assert_eq!(envelope["status"], "finished", "{envelope}");
+        envelope["result"].clone()
+    };
+    let proposed = call(
+        "patch.propose",
+        serde_json::json!({"surface": "half.stl", "output": "p0.json"}),
+    );
+    let proposal = &proposed["proposal"];
+    let sector = &proposal["sector"];
+    assert_eq!(sector["count"], 2);
+    assert!((sector["angle_deg"].as_f64().unwrap() - 180.0).abs() < 1e-9);
+    assert_eq!(sector["axis_point"], serde_json::json!([0.0, 0.0, 0.5]));
+    assert_eq!(sector["axis"], serde_json::json!([0.0, 0.0, 1.0]));
+    assert_eq!(sector["revolved"], 1.0);
+    assert_eq!(sector["patches"], serde_json::json!(["symmetry"]));
+    assert_eq!(proposal["needs_role"], serde_json::json!(["zmin", "zmax"]));
+    let next = proposal["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("The part looks like half of a body of revolution about the line through (0, 0, 0.5) along (0, 0, 1): its cut face symmetry is proposed as a symmetry plane. If it is a wall after all, change it with patch.set_role."),
+        "{next}"
+    );
+    assert!(next.contains("Give zmin, zmax a role"), "{next}");
+    let cuts = proposal["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["suggestion"] == "sector_cut")
+        .count();
+    assert_eq!(cuts, 1);
+    call(
+        "patch.set_role",
+        serde_json::json!({"surface": "half.stl", "patches": "p0.json", "output": "p1.json",
+            "name": "zmin", "role": "wall"}),
+    );
+    call(
+        "patch.set_role",
+        serde_json::json!({"surface": "half.stl", "patches": "p1.json",
+            "output": "half.patches.json", "name": "zmax", "role": "wall"}),
+    );
+    let plan = work.run(&["mesh", "half.stl", "plan", "--mesher", "block", "--plan"]);
+    assert_eq!(plan["patches"], "half.patches.json");
+    assert_eq!(plan["plan"]["complete"], true, "{}", plan["plan"]);
+    let report = read_json(&work.path().join("plan/proposal.json"));
+    assert_eq!(report["regions"][0]["route"], "sector_blocks");
+    assert_eq!(report["sector"]["half_model"], true);
+    assert_eq!(
+        report["sector"]["axis_direction"],
+        serde_json::json!([0.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        report["sector"]["axis_point"],
+        serde_json::json!([0.0, 0.0, 0.5])
+    );
+    let ends: Vec<&str> = report["regions"][0]["ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["patch"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["symmetry", "symmetry"]);
+    let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
+    assert!(svg.contains("half model blocked round its axis"));
 }
 
 /// Keep rule (SW-18). Invariant (AG-08, BS-30): a proposal that blocks

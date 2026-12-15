@@ -786,15 +786,28 @@ fn finish_topology(
     }))
 }
 
+/// What a part without openings is by its symmetry faces ([`sector_of`]).
+enum Cut {
+    /// A sector to block round its axis; with the axis found from the
+    /// walls when it is a half model.
+    Sector(Sector, Option<sector::AxisFit>),
+    /// One symmetry plane, and no half model, for this reason.
+    NoHalf(sector::NoHalf),
+    /// Neither.
+    Other,
+}
+
 /// The sector a part is, when it is one: a part without openings whose
 /// symmetry facets lie in two planes that meet in a line, a sector cut out
-/// of a body that repeats round that line (BS-24, BS-26). `None` otherwise.
-fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Option<Sector> {
+/// of a body that repeats round that line (BS-24, BS-26), or in one plane
+/// that holds the axis its walls turn about, a half model
+/// ([`sector::half_model`]).
+fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Cut {
     if roles
         .iter()
         .any(|r| matches!(r, Role::Inlet | Role::Outlet))
     {
-        return None;
+        return Cut::Other;
     }
     let vertices = surface.vertices();
     let (lo, hi) = vertices.iter().fold(
@@ -837,14 +850,30 @@ fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Option<S
             None => planes.push((n, centre, n * area, centre * area, area)),
         }
     }
-    let [a, b] = planes.as_slice() else {
-        return None;
-    };
     let face = |p: &(Vec3, Vec3, Vec3, Vec3, f64)| PlaneFace {
         normal: p.2 / p.2.length(),
         centroid: p.3 / p.4,
     };
-    Sector::between(face(a), face(b))
+    match planes.as_slice() {
+        [a, b] => Sector::between(face(a), face(b)).map_or(Cut::Other, |s| Cut::Sector(s, None)),
+        // one plane: a half model, when its walls turn about a line in it
+        [a] => {
+            let of = |cut: bool| -> Vec<[usize; 3]> {
+                surface
+                    .facets()
+                    .iter()
+                    .zip(roles)
+                    .filter(|(_, role)| (**role == Role::Symmetry) == cut)
+                    .map(|(facet, _)| facet.triangle.vertices)
+                    .collect()
+            };
+            match sector::half_model(vertices, &of(false), &of(true), face(a)) {
+                Ok((half, fit)) => Cut::Sector(half, Some(fit)),
+                Err(why) => Cut::NoHalf(why),
+            }
+        }
+        _ => Cut::Other,
+    }
 }
 
 /// The proposal of a part that is one sector ([`sector_of`]): one region,
@@ -857,6 +886,7 @@ fn propose_sector(
     sha: &str,
     roles: &[Role],
     sec: Sector,
+    half: Option<sector::AxisFit>,
     map: &Value,
     opts: &ProposeOptions,
     choice: &BTreeMap<usize, String>,
@@ -892,6 +922,9 @@ fn propose_sector(
         },
         "angle_deg": r6(degrees),
     });
+    if half.is_some() {
+        entry["half_model"] = json!(true);
+    }
     // blocks at the axis turn at most 90° over a pair of segments; the
     // stations: eight to a segment, the arcs of the block edges through
     // them
@@ -1071,6 +1104,19 @@ fn propose_sector(
         &patches,
         opts,
     )?;
+    // a half model: its axis is the line in the cut plane that the walls
+    // turn about, and this share of them is a surface of revolution about
+    // it; a component that is rounding noise reads as 0, not -0
+    let r6z = |x: f64| r6(x) + 0.0;
+    let mut sector_entry = json!({
+        "axis_point": [r6z(sec.origin.x), r6z(sec.origin.y), r6z(sec.origin.z)],
+        "axis_direction": [r6z(sec.axis.x), r6z(sec.axis.y), r6z(sec.axis.z)],
+        "angle_deg": r6(degrees),
+        "half_model": half.is_some(),
+    });
+    if let Some(fit) = half {
+        sector_entry["revolved"] = json!(r6(fit.revolved));
+    }
     let report = json!({
         "format": PROPOSAL_FORMAT,
         "format_version": PROPOSAL_FORMAT_VERSION,
@@ -1079,11 +1125,7 @@ fn propose_sector(
         "facets": facets,
         "volume": r6(volume),
         "closed_loop": Value::Null,
-        "sector": {
-            "axis_point": [r6(sec.origin.x), r6(sec.origin.y), r6(sec.origin.z)],
-            "axis_direction": [r6(sec.axis.x), r6(sec.axis.y), r6(sec.axis.z)],
-            "angle_deg": r6(degrees),
-        },
+        "sector": sector_entry,
         "settings": {
             "cells_around": opts.cells_around,
             "first_height": opts.first_height,
@@ -1145,16 +1187,44 @@ pub fn propose(
         ));
     }
     // a sector of a part that repeats round an axis, cut out between two
-    // symmetry planes, is a sweep round the axis: no scaffold needed
+    // symmetry planes (or by one, a half model), is a sweep round the
+    // axis: no scaffold needed
+    let mut half_note = None;
     {
         let start = Instant::now();
         let (surface, sha) = crate::surface::import_closed(stl, None)?;
         let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
-        if let Some(sector) = sector_of(&surface, &roles) {
-            return propose_sector(&surface, &sha, &roles, sector, map, opts, choice, start);
+        match sector_of(&surface, &roles) {
+            Cut::Sector(sector, half) => {
+                return propose_sector(
+                    &surface, &sha, &roles, sector, half, map, opts, choice, start,
+                );
+            }
+            Cut::NoHalf(why) => {
+                let here = match why {
+                    sector::NoHalf::NoAxis => "here they turn about no such line".to_string(),
+                    sector::NoHalf::Turned(share) => format!(
+                        "here {:.0} % of them are a surface of revolution about the best such line, and {:.0} % are needed",
+                        100.0 * share,
+                        100.0 * sector::HALF_TURNED
+                    ),
+                    sector::NoHalf::OneSided => {
+                        "here the symmetry face lies on one side of that line only".to_string()
+                    }
+                };
+                half_note = Some(format!(
+                    "A part with one symmetry plane is blocked round its axis as a half model when its walls turn about a line in that plane: {here}. A sector cut out between two planes needs the role symmetry on both of its cut faces"
+                ));
+            }
+            Cut::Other => {}
         }
     }
-    let a: Analysis = analyse(stl, map, opts.region)?;
+    let a: Analysis = analyse(stl, map, opts.region).map_err(|e| match &half_note {
+        Some(note) if e.code == ErrorCode::InvalidPatchMap => {
+            bad(e.code, format!("{}. {note}", e.message))
+        }
+        _ => e,
+    })?;
     let patch_map = patch_map(map, a.facets, &a.sha)?;
     let t1 = Instant::now();
     let c = regions::classify(
@@ -1604,6 +1674,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sweep" => "pipe",
             "obstacle" => "body in the flow",
             "box" => "chamber",
+            "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
             other => other,
         };

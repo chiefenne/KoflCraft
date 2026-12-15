@@ -50,13 +50,26 @@
 //!    (Mitra, Guibas and Pauly 2006, "Partial and approximate symmetry
 //!    detection for 3D geometry") is not needed for this: the cut planes
 //!    are faces of the part, so the candidates are few and exact.
+//! 5. A half model: a part of revolution cut by one plane through its
+//!    axis, as half a tank or half a chamber with a bowl. When step 4
+//!    found no sector, its cut face is a plane face the whole part lies
+//!    behind, the other faces turn about a line in that plane (the axis,
+//!    fitted to their normals; at least half of those that can tell must,
+//!    [`mesh_algorithms::block::sector::half_model`]) and the face lies on
+//!    both sides of that line. A face that looks like a pipe end may be
+//!    the cut face (that of half a tank does, its whole rim turning into
+//!    one wall); the part is taken as a half model when exactly one of
+//!    its faces is like that. Half a ring, which does not reach its axis,
+//!    has two faces in the plane, each on one side of the axis: it is not
+//!    told from a pipe bent by half a turn and gets no proposal. The face
+//!    is proposed as `symmetry` with the role symmetry.
 //!
 //! Every result is deterministic: regions are ordered by their lowest facet,
 //! names by kind and then area.
 
 use std::collections::BTreeSet;
 
-use mesh_algorithms::block::sector::{PlaneFace, Sector};
+use mesh_algorithms::block::sector::{PlaneFace, Sector, half_model};
 use mesh_core::geometry::Vec3;
 use mesh_geometry::patches::FacetGeometry;
 use serde::Serialize;
@@ -126,8 +139,8 @@ pub enum Suggestion {
     /// A plane on a side of the bounding box: a symmetry plane, a far
     /// field, an opening of a channel, or a wall.
     BoxSide,
-    /// One of the two cut faces of a sector ([`SectorCuts`]): a symmetry
-    /// plane.
+    /// One of the two cut faces of a sector, or the cut face of a half
+    /// model ([`SectorCuts`]): a symmetry plane.
     SectorCut,
     /// Everything else.
     Wall,
@@ -180,11 +193,14 @@ pub struct Region {
 }
 
 /// The sector a part is, when it is one: cut out of a body that repeats
-/// round an axis, between two plane faces through that axis.
+/// round an axis, between two plane faces through that axis, or cut in
+/// half by one plane through it (a half model: 180°, two to the whole
+/// part, one patch).
 #[derive(Clone, Debug, Serialize)]
 pub struct SectorCuts {
-    /// A point on the axis, the line the planes of the two cut faces meet
-    /// in.
+    /// A point on the axis: the line the planes of the two cut faces meet
+    /// in, or the line in the cut plane of a half model that its walls
+    /// turn about.
     pub axis_point: [f64; 3],
     /// Unit vector along the axis; the angle runs counter-clockwise about
     /// it from the first cut face to the second, through the part.
@@ -192,8 +208,8 @@ pub struct SectorCuts {
     pub angle_deg: f64,
     /// How many sectors make the whole part: 360° / angle.
     pub count: usize,
-    /// The patches of the two cut faces.
-    pub patches: [String; 2],
+    /// The patches of the cut faces: two of a sector, one of a half model.
+    pub patches: Vec<String>,
     /// The share of the other faces' area that is a surface of revolution
     /// about the axis: 1 for a body of revolution.
     pub revolved: f64,
@@ -508,6 +524,50 @@ fn sector_cuts(
     found
 }
 
+/// The cut face of a half model (step 5 of the module's method): the
+/// sector of half a turn about the axis the other faces turn about, the
+/// region of the face and the share of the other faces that is a surface
+/// of revolution about the axis, as the blocking reports it
+/// ([`mesh_algorithms::block::sector::AxisFit::revolved`]). `None` when no
+/// plane face is like the cut face of a half model, or more than one is.
+fn half_cut(g: &FacetGeometry, regions: &[Region], tol: f64) -> Option<(Sector, usize, f64)> {
+    // the corners of every facet in turn, as the vertices of its triangle
+    let vertices: Vec<Vec3> = (0..g.len()).flat_map(|f| g.corners(f)).collect();
+    let triangle = |f: usize| [3 * f, 3 * f + 1, 3 * f + 2];
+    let mut found = None;
+    for (r, region) in regions.iter().enumerate() {
+        let Some(normal) = region.normal else {
+            continue;
+        };
+        let (n, c) = (vec3(normal), vec3(region.centre));
+        // the whole part behind it
+        if !(0..g.len()).all(|f| g.corners(f).iter().all(|&v| (v - c).dot(n) <= tol)) {
+            continue;
+        }
+        let mut cut = vec![false; g.len()];
+        for &f in &region.members {
+            cut[f] = true;
+        }
+        let of = |face: bool| -> Vec<[usize; 3]> {
+            (0..g.len())
+                .filter(|&f| cut[f] == face)
+                .map(triangle)
+                .collect()
+        };
+        let face = PlaneFace {
+            normal: n,
+            centroid: c,
+        };
+        if let Ok((sector, fit)) = half_model(&vertices, &of(false), &of(true), face) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((sector, r, fit.revolved));
+        }
+    }
+    found
+}
+
 impl PatchSurface {
     /// Split the surface into named, classified regions and build a map.
     pub fn propose_patches(&self, options: ProposalOptions) -> Result<Proposal, EngineError> {
@@ -700,8 +760,18 @@ impl PatchSurface {
         // vertex of a tilted plane is off it by the rounding of its
         // coordinates, so the plane is ten times as thick as a box side
         let sector = sector_cuts(g, &regions, 10.0 * tol, fit_tolerance);
+        // or the one cut face of a half model
+        let half = match sector {
+            Some(_) => None,
+            None => half_cut(g, &regions, 10.0 * tol),
+        };
+        let cuts: Option<(Sector, Vec<Vec<usize>>)> = match (sector, half) {
+            (Some((s, faces)), _) => Some((s, faces.to_vec())),
+            (None, Some((s, face, _))) => Some((s, vec![vec![face]])),
+            (None, None) => None,
+        };
         let mut cut_of: Vec<Option<usize>> = vec![None; regions.len()];
-        if let Some((_, faces)) = &sector {
+        if let Some((_, faces)) = &cuts {
             for (k, face) in faces.iter().enumerate() {
                 for &r in face {
                     regions[r].suggestion = Suggestion::SectorCut;
@@ -709,6 +779,11 @@ impl PatchSurface {
                 }
             }
         }
+        // a half model has one cut face, `symmetry`; a sector two
+        let cut_name = |k: usize| match half {
+            Some(_) => "symmetry".to_string(),
+            None => format!("symmetry_{}", k + 1),
+        };
         for r in &mut regions {
             if r.suggestion == Suggestion::Wall && r.box_side.is_some() {
                 r.suggestion = Suggestion::BoxSide;
@@ -719,13 +794,16 @@ impl PatchSurface {
             let zero = |x: f64| if x.abs() <= 1e-12 * scale { 0.0 } else { x };
             [zero(v.x), zero(v.y), zero(v.z)]
         };
-        let sector = sector.map(|(s, _)| SectorCuts {
+        let sector = cuts.map(|(s, faces)| SectorCuts {
             axis_point: tidy(s.origin, extent),
             axis: tidy(s.axis, 1.0),
             angle_deg: s.angle.to_degrees(),
             count: (std::f64::consts::TAU / s.angle).round() as usize,
-            patches: ["symmetry_1".to_string(), "symmetry_2".to_string()],
-            revolved: revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
+            patches: (0..faces.len()).map(cut_name).collect(),
+            revolved: match half {
+                Some((.., share)) => share,
+                None => revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
+            },
         });
 
         // names: openings by area, box sides by side, the cut faces of a
@@ -774,10 +852,7 @@ impl PatchSurface {
                     };
                     (name, PatchRole::Unspecified)
                 }
-                Suggestion::SectorCut => (
-                    format!("symmetry_{}", cut_of[r].map_or(1, |k| k + 1)),
-                    PatchRole::Symmetry,
-                ),
+                Suggestion::SectorCut => (cut_name(cut_of[r].unwrap_or(0)), PatchRole::Symmetry),
                 Suggestion::Wall if merge_walls => ("walls".to_string(), PatchRole::Wall),
                 Suggestion::Wall => {
                     let k = region.kind as usize;

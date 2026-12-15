@@ -408,6 +408,199 @@ fn faces_that_only_look_like_cut_faces_are_left_alone() {
     assert!(got.contains(&"xmin") && got.contains(&"ymax"), "{got:?}");
 }
 
+/// Keep rule (SW-18). Invariant (BC-03, BS-26): the cut face of a half
+/// model, a part of revolution cut by one plane through its axis, is
+/// found as what it is and proposed as the patch `symmetry` with the role
+/// symmetry; the report gives the axis its walls turn about (no second
+/// face says where it is), half a turn and two to the whole part. So is
+/// the cut face of the bowl with bumps of 0.06 (its walls are round for
+/// the most part) and of half a tank, whose wall has no edge: its cut face has
+/// its whole rim on one wall and would be an opening otherwise. A
+/// proposal that knows sectors only leaves the face a box side without a
+/// role (the state before this test) or, for the tank, calls it an
+/// opening; an axis fitted to the facets' centroids alone is 7e-5 off
+/// the z axis. The sector test has parts with two cut faces.
+#[test]
+fn the_cut_face_of_a_half_model_is_proposed_as_a_symmetry_plane() {
+    let p = proposal_of(&ducts::bowl_half(0.0, 0.0));
+    assert_eq!(
+        names(&p),
+        [
+            ("zmax", PatchRole::Unspecified),
+            ("symmetry", PatchRole::Symmetry),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["zmax"]);
+    let sector = p.sector.as_ref().expect("a half model");
+    assert!((sector.angle_deg - 180.0).abs() < 1e-9 && sector.count == 2);
+    assert_eq!(sector.axis, [0.0, 0.0, 1.0]);
+    assert_eq!(sector.axis_point[..2], [0.0, 0.0]);
+    assert_eq!(sector.patches, ["symmetry"]);
+    assert_eq!(sector.revolved, 1.0);
+    let cuts: Vec<_> = p.regions.iter().filter(|r| r.patch == "symmetry").collect();
+    assert_eq!(cuts.len(), 1);
+    assert_eq!(cuts[0].suggestion, Suggestion::SectorCut);
+    let n = cuts[0].normal.unwrap();
+    assert!(
+        n[0].abs() < 1e-9 && (n[1] + 1.0).abs() < 1e-9 && n[2].abs() < 1e-9,
+        "{n:?}"
+    );
+    // bumps of 0.06 on the bowl's wall: still a half model, and the
+    // report says how much of its wall is round
+    let p = proposal_of(&ducts::bowl_half(0.06, 0.0));
+    let sector = p.sector.as_ref().expect("a half model");
+    assert_eq!(sector.patches, ["symmetry"]);
+    assert!(
+        sector.revolved > 0.8 && sector.revolved < 0.95,
+        "{}",
+        sector.revolved
+    );
+    // half a tank: one smooth wall and the cut face
+    let p = proposal_of(&ducts::revolved_half(&ducts::tank_section()));
+    assert_eq!(
+        names(&p),
+        [
+            ("symmetry", PatchRole::Symmetry),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert!(p.needs_role.is_empty());
+    let sector = p.sector.as_ref().expect("a half model");
+    assert_eq!(sector.axis, [0.0, 0.0, 1.0]);
+    assert!(
+        p.regions
+            .iter()
+            .all(|r| r.opening_score.is_none() || r.patch == "symmetry")
+    );
+}
+
+/// Half of a ring with a square section of side 1 about the z axis, its
+/// middle line of radius 2: the two ends lie in the plane y = 0, one on
+/// either side of the axis.
+fn half_ring() -> ducts::Duct {
+    let rings: Vec<(Vec3, Vec3, Vec3)> = (0..=48)
+        .map(|j| {
+            let a = std::f64::consts::PI * j as f64 / 48.0;
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            (out * 2.0, Vec3::new(0.0, 0.0, 1.0), out)
+        })
+        .collect();
+    ducts::swept(
+        &rings,
+        &[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)],
+    )
+}
+
+/// A round shaft of radius 1 along z with a flat: a whole cylinder from
+/// z = 0 to 1 and its half y >= 0 from 1 to 2, 48 facets round the
+/// circle. The flat lies in the plane y = 0 through the axis, on both
+/// sides of it, and the lower part of the shaft is in front of it.
+fn shaft_with_a_flat() -> ducts::Duct {
+    let n = 48;
+    let point = |j: usize, z: f64| {
+        let a = std::f64::consts::TAU * j as f64 / n as f64;
+        Vec3::new(a.cos(), a.sin(), z)
+    };
+    let mut d = ducts::Duct::default();
+    // the circles at z = 0 and 1, the half circle at 2, the three centres
+    d.vertices.extend((0..n).map(|j| point(j, 0.0)));
+    d.vertices.extend((0..n).map(|j| point(j, 1.0)));
+    d.vertices.extend((0..=n / 2).map(|j| point(j, 2.0)));
+    d.vertices
+        .extend((0..3).map(|k| Vec3::new(0.0, 0.0, k as f64)));
+    let ring = |k: usize, j: usize| k * n + if k == 2 { j } else { j % n };
+    let centre = |k: usize| 2 * n + n / 2 + 1 + k;
+    for j in 0..n {
+        // the bottom and the wall of the whole cylinder
+        d.triangles.push([centre(0), ring(0, j + 1), ring(0, j)]);
+        d.triangles
+            .push([ring(0, j), ring(0, j + 1), ring(1, j + 1)]);
+        d.triangles.push([ring(0, j), ring(1, j + 1), ring(1, j)]);
+        if j < n / 2 {
+            // the wall and the top of the half
+            d.triangles
+                .push([ring(1, j), ring(1, j + 1), ring(2, j + 1)]);
+            d.triangles.push([ring(1, j), ring(2, j + 1), ring(2, j)]);
+            d.triangles.push([centre(2), ring(2, j), ring(2, j + 1)]);
+        } else {
+            // the step beside the flat
+            d.triangles.push([centre(1), ring(1, j), ring(1, j + 1)]);
+        }
+    }
+    // the flat, in two squares that meet on the axis
+    for [a, b, c, e] in [
+        [ring(1, n / 2), centre(1), centre(2), ring(2, n / 2)],
+        [centre(1), ring(1, 0), ring(2, 0), centre(2)],
+    ] {
+        d.triangles.extend([[a, b, c], [a, c, e]]);
+    }
+    d.roles = vec![0; d.triangles.len()];
+    d
+}
+
+/// Keep rule (SW-18). Invariant (BC-03): a plane face is the cut face of
+/// a half model only when every sign of one is there. Each part here
+/// lacks one and keeps the patches it had: the bowl with bumps of 0.25
+/// (a quarter of its walls turn about the line, half are needed), a dome
+/// of depth 1.94 over a flat head of radius 2 (the cut face and the head
+/// are both like a cut face, each for its own axis: two, none the one),
+/// half a ring (two faces in the plane, each on one side of the axis: not
+/// told from a pipe bent by half a turn), a round shaft with a flat
+/// through its axis (the walls turn about the line in the flat and the
+/// flat lies on both sides of it, but the shaft below is in front of it:
+/// nothing is cut away there). The same dome of depth 2 is a quarter of
+/// a ball and a sector of 90°, which step 4 finds. Without the share the
+/// head of every half bowl is a second cut face and none is proposed
+/// (the test above); without "exactly one" the dome gets the first of
+/// its two faces as a symmetry plane and an axis that is one of two;
+/// without "the whole part behind it" the flat of the shaft is a
+/// symmetry plane. Each end of the half ring fails the reach of the cut
+/// face, and "exactly one" as well: the reach alone is read by the
+/// engine's tests. The test above has half models only, the sector's
+/// look-alikes fail for other reasons.
+#[test]
+fn faces_that_only_look_like_the_cut_face_of_a_half_model_are_left_alone() {
+    let p = proposal_of(&ducts::revolved_half(&ducts::dome_section(2.0)));
+    assert_eq!(p.sector.as_ref().map(|s| s.count), Some(4));
+    let p = proposal_of(&shaft_with_a_flat());
+    assert!(p.sector.is_none(), "{:?}", p.sector);
+    assert!(
+        p.regions
+            .iter()
+            .all(|r| r.suggestion != Suggestion::SectorCut)
+    );
+    // the flat is found as a plane, and stays a wall
+    assert!(p.regions.iter().any(|r| {
+        r.normal
+            .is_some_and(|n| (n[1] + 1.0).abs() < 1e-9 && r.suggestion == Suggestion::Wall)
+    }));
+    for (name, d) in [
+        ("a quarter", ducts::bowl_half(0.25, 0.0)),
+        (
+            "two faces",
+            ducts::revolved_half(&ducts::dome_section(1.94)),
+        ),
+        ("half ring", half_ring()),
+    ] {
+        let p = proposal_of(&d);
+        assert!(p.sector.is_none(), "{name}: {:?}", p.sector);
+        assert!(
+            p.regions
+                .iter()
+                .all(|r| r.suggestion != Suggestion::SectorCut),
+            "{name}"
+        );
+        assert!(
+            p.map.patches.iter().all(|d| d.role != PatchRole::Symmetry),
+            "{name}"
+        );
+        // the face in the plane y = 0 is the box side it was
+        let got: Vec<&str> = p.map.patches.iter().map(|d| d.name.as_str()).collect();
+        assert!(got.contains(&"ymin"), "{name}: {got:?}");
+    }
+}
+
 /// Out-of-range options are refused.
 #[test]
 fn bad_options_are_refused() {

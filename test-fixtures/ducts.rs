@@ -878,7 +878,74 @@ pub fn bowl_sector(wave: f64, round: f64) -> Duct {
     sector_of(&sections, angle)
 }
 
-/// One 45° sector of a thin disc whose rim is a half round: the section
+/// A third of the round chamber with a piston bowl of [`bowl_sector`]: the
+/// same section carried round the z axis from the plane y = 0 through 120°
+/// in 32 steps, both planes of the cut symmetry faces (role 3).
+pub fn bowl_third() -> Duct {
+    let angle = 2.0 * std::f64::consts::FRAC_PI_3;
+    sector_of(&vec![bowl_section(0.0, 0.0); 33], angle)
+}
+
+/// Half of the round chamber with a piston bowl of [`bowl_sector`], cut by
+/// the plane y = 0 through its axis: the section of [`bowl_section`]
+/// carried round the z axis through 180° in 48 steps. The cut is one plane
+/// face on either side of the axis (role 3), every other facet is wall.
+/// With `wave` the bowl's wall comes in by `wave (1 + cos 8a) / 2` at the
+/// angle a, as for the sector.
+pub fn bowl_half(wave: f64, round: f64) -> Duct {
+    let steps = 48;
+    let angle = std::f64::consts::PI;
+    let sections: Vec<Vec<(f64, f64)>> = (0..=steps)
+        .map(|j| {
+            let a = angle * j as f64 / steps as f64;
+            bowl_section(wave * (1.0 + (8.0 * a).cos()) / 2.0, round)
+        })
+        .collect();
+    sector_of(&sections, angle)
+}
+
+/// Half of the body of revolution with the meridional section `section`
+/// ((radius, height), from the axis round the wall to the axis), cut by
+/// the plane y = 0 through its axis, the z axis: the section carried
+/// through 180° in 48 steps. The cut is one plane face on either side of
+/// the axis (role 3), every other facet is wall.
+pub fn revolved_half(section: &[(f64, f64)]) -> Duct {
+    sector_of(&vec![section.to_vec(); 49], std::f64::consts::PI)
+}
+
+/// The meridional section of a tank: a cylinder of radius 1 from z = -1 to
+/// z = -1.8 between two half balls, from the axis at the top (0, 0) round
+/// to the axis at (0, -2.8). Its wall has no edge, so the cut face of half
+/// the tank is a face whose whole rim turns into one wall, as a pipe end.
+pub fn tank_section() -> Vec<(f64, f64)> {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let mut s: Vec<(f64, f64)> = (0..12)
+        .map(|i| {
+            let a = quarter * i as f64 / 12.0;
+            (a.sin(), -1.0 + a.cos())
+        })
+        .collect();
+    s.extend((0..4).map(|i| (1.0, -1.0 - 0.2 * i as f64)));
+    s.extend((0..=12).map(|i| {
+        let a = quarter * i as f64 / 12.0;
+        (a.cos(), -1.8 - a.sin())
+    }));
+    s
+}
+
+/// The meridional section of a dome under a flat head: from the axis at
+/// (0, 0) out along the head to (2, 0) and down a quarter of an ellipse to
+/// the axis at (0, -`depth`). With a depth of 2 the dome is half a ball,
+/// which turns about every line through its centre.
+pub fn dome_section(depth: f64) -> Vec<(f64, f64)> {
+    let mut s: Vec<(f64, f64)> = (0..12).map(|i| (2.0 * i as f64 / 12.0, 0.0)).collect();
+    s.extend((0..=24).map(|i| {
+        let a = std::f64::consts::FRAC_PI_2 * i as f64 / 24.0;
+        (2.0 * a.cos(), -depth * a.sin())
+    }));
+    s
+}
+
 /// runs from the axis at the top (0, 0) out to (3, 0), round a half circle
 /// of radius 0.1 about (3, -0.1) and back in to the axis at (0, -0.2). The
 /// half round is one rounded corner that turns by half a turn, which no

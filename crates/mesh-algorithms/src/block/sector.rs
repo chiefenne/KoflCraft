@@ -100,6 +100,22 @@ impl Sector {
         })
     }
 
+    /// The half of a part of revolution behind the plane `face`, which
+    /// holds the axis through `origin`: angle 0 and the angle π both lie in
+    /// that plane, either side of the axis, and the sector runs from one
+    /// to the other through the part.
+    pub fn half(face: PlaneFace, origin: Vec3, axis: Vec3) -> Sector {
+        let axis = unit(axis);
+        // the direction of rising angle at angle 0 is axis x start: into
+        // the part, against the face's normal
+        Sector {
+            origin,
+            axis,
+            start: unit(axis.cross(face.normal)),
+            angle: std::f64::consts::PI,
+        }
+    }
+
     /// The unit vector out from the axis at angle `a`.
     pub fn out(&self, a: f64) -> Vec3 {
         self.start * a.cos() + self.axis.cross(self.start) * a.sin()
@@ -138,6 +154,304 @@ fn solve3(rows: [Vec3; 3], rhs: [f64; 3]) -> Option<Vec3> {
         + rows[0].cross(rows[1]) * rhs[2])
         / det;
     x.is_finite().then_some(x)
+}
+
+/// A facet of a wall is part of a surface of revolution about an axis
+/// when its normal points round the axis by at most this (degrees), seen
+/// from the middle of the facet ([`axis_in_plane`]); a face within this
+/// of square to the axis turns about every line along it.
+pub const REVOLVED_DEG: f64 = 5.0;
+
+/// A facet of a surface of revolution spans at most this much round the
+/// axis (degrees): a circle of twelve flat facets still counts as round,
+/// the side of a box does not.
+pub const REVOLVED_SPAN_DEG: f64 = 30.0;
+
+/// The axis of a wall of revolution that lies in a given plane
+/// ([`axis_in_plane`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisFit {
+    /// The point of the axis nearest the plane face's centroid.
+    pub origin: Vec3,
+    /// Unit vector.
+    pub axis: Vec3,
+    /// The share of the wall's area that is a surface of revolution about
+    /// the axis, within [`REVOLVED_DEG`].
+    pub revolved: f64,
+    /// The same share of the wall that does not face along the axis. A
+    /// flat face square to the axis is a surface of revolution about every
+    /// line along it, so it tells the axis's direction and not its place:
+    /// a flat box has a large share of such faces and no axis.
+    pub turned: f64,
+}
+
+/// The axis of a part cut by one plane through its axis (a half model):
+/// the line in the plane of `face` that the wall's normals meet.
+/// `vertices` and `triangles` are the wall facets alone.
+///
+/// Every normal of a surface of revolution meets its axis. Two lines with
+/// the directions d, n through the points q, c meet (or are parallel) when
+/// d . ((c - q) x n) = 0, which is linear in the line's Plücker
+/// coordinates (d, q x d): the fit of an axis to the normals of a surface
+/// is an eigenvalue problem (Pottmann and Randrup, "Rotational and helical
+/// surface approximation for reverse engineering", Computing 60, 1998).
+/// A line in the plane with the unit normal N through p has the
+/// coordinates d = a u + b v (u, v span the plane) and
+/// q x d = p x d + k N, three numbers, and the residual of a facet is
+/// a u . g + b v . g + k N . n with g = (c - p) x n. The sum of its
+/// squares, weighted by area, is least for the eigenvector of the
+/// smallest eigenvalue of a 2 x 2 matrix once k is eliminated.
+///
+/// A flat facet of a surface of revolution is a chord of it: its normal
+/// lies in the plane through the axis and the middle of the facet, and
+/// points round the axis by half the facet's span at its corners, one way
+/// at one side and the other way at the other. So a facet is part of a
+/// surface of revolution about a line when the sines of those angles at
+/// its corners (the normal's part square to the line against the
+/// direction round the line at the corner) lie evenly about zero, within
+/// [`REVOLVED_DEG`], and are spread by no more than
+/// [`REVOLVED_SPAN_DEG`]: a cylinder of 12 or of 200 facets is round, a
+/// bump on it and the flat side of a box are not, however their triangles
+/// lie. Facets whose middle is off by more than twice [`REVOLVED_DEG`]
+/// (pockets, bumps, flat sides) are left out and the fit repeated, and of
+/// the lines so found the one about which the largest share of the wall
+/// is round is the axis. `None` when the wall has no such axis: every
+/// direction in the plane fits alike (a ball), or the normals never leave
+/// the plane's direction (a part extruded square to it).
+pub fn axis_in_plane(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    face: PlaneFace,
+) -> Option<AxisFit> {
+    let n = unit(face.normal);
+    let p = face.centroid;
+    // two unit vectors that span the plane
+    let least = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if n.y.abs() <= n.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let u = unit(least - n * least.dot(n));
+    let v = n.cross(u);
+    // the facets: corners, centroid, unit normal, area
+    let wall: Vec<([Vec3; 3], Vec3, Vec3, f64)> = triangles
+        .iter()
+        .filter_map(|t| {
+            let x = t.map(|i| vertices[i]);
+            let twice = (x[1] - x[0]).cross(x[2] - x[0]);
+            let l = twice.length();
+            (l > 0.0 && l.is_finite()).then(|| (x, (x[0] + x[1] + x[2]) / 3.0, twice / l, 0.5 * l))
+        })
+        .collect();
+    let total: f64 = wall.iter().map(|f| f.3).sum();
+    let scale: f64 = wall.iter().map(|f| f.3 * (f.1 - p).dot(f.1 - p)).sum();
+    if !(total > 0.0 && scale > 0.0) {
+        return None;
+    }
+    // how a facet lies to the surface of revolution about the line through
+    // q along d: how far the middle of its corners' sines is off zero, and
+    // half their spread; `None` for a face square to the line
+    let on_axis = 1e-9 * (scale / total).sqrt();
+    let square = REVOLVED_DEG.to_radians().cos();
+    let lie = |f: &([Vec3; 3], Vec3, Vec3, f64), q: Vec3, d: Vec3| -> Option<(f64, f64)> {
+        let along = f.2.dot(d);
+        if along.abs() >= square {
+            return None;
+        }
+        let across = (1.0 - along * along).sqrt();
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &x in &f.0 {
+            let around = d.cross(x - q);
+            let l = around.length();
+            // a corner on the axis has no direction round it
+            if l > on_axis {
+                let sine = f.2.dot(around) / (l * across);
+                lo = lo.min(sine);
+                hi = hi.max(sine);
+            }
+        }
+        Some(if lo > hi {
+            (0.0, 0.0)
+        } else {
+            (0.5 * (hi + lo).abs(), 0.5 * (hi - lo))
+        })
+    };
+    let spread = (0.5 * REVOLVED_SPAN_DEG).to_radians().sin();
+    let round = |lie: Option<(f64, f64)>, off: f64| {
+        lie.is_none_or(|(middle, half)| middle <= off && half <= spread)
+    };
+    // the shares of the wall that are a surface of revolution about a
+    // line: of all of it, and of the facets off the line's direction
+    let limit = REVOLVED_DEG.to_radians().sin();
+    let shares = |q: Vec3, d: Vec3| -> (f64, f64) {
+        // area: all, of revolution; off the direction: all, of revolution
+        let mut area = [0.0f64; 4];
+        for f in &wall {
+            let lie = lie(f, q, d);
+            let (round, cap) = (round(lie, limit), lie.is_none());
+            area[0] += f.3;
+            if round {
+                area[1] += f.3;
+            }
+            if !cap {
+                area[2] += f.3;
+                if round {
+                    area[3] += f.3;
+                }
+            }
+        }
+        (
+            area[1] / area[0],
+            if area[2] > 0.0 {
+                area[3] / area[2]
+            } else {
+                0.0
+            },
+        )
+    };
+    // Fitted again without the facets that do not lie to the last line
+    // (pockets, bumps, flat sides), until the line stands, and the line
+    // about which the most of the wall is round is kept: a large flat
+    // face pulls the first fit off by degrees and the next ones set it
+    // right, while on a wall that is bumps for half the fits drift away
+    // from a good first one.
+    const ROUNDS: usize = 8;
+    let off = (2.0 * REVOLVED_DEG).to_radians().sin();
+    let mut keep = vec![true; wall.len()];
+    let mut fit: Option<(Vec3, Vec3)> = None;
+    let mut best: Option<(f64, f64, Vec3, Vec3)> = None;
+    for turn in 0..ROUNDS {
+        let mut s = [[0.0f64; 3]; 3];
+        for (f, _) in wall.iter().zip(&keep).filter(|(_, k)| **k) {
+            // the square of the residual over the facet: it is linear in
+            // the point, so the three edge midpoints give its integral
+            for e in 0..3 {
+                let c = (f.0[e] + f.0[(e + 1) % 3]) * 0.5;
+                let g = (c - p).cross(f.2);
+                let row = [u.dot(g), v.dot(g), n.dot(f.2)];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        s[i][j] += f.3 / 3.0 * row[i] * row[j];
+                    }
+                }
+            }
+        }
+        // without k: the 2 x 2 matrix of (a, b)
+        let (m11, m12, m22) = if s[2][2] > 1e-12 * total {
+            (
+                s[0][0] - s[0][2] * s[0][2] / s[2][2],
+                s[0][1] - s[0][2] * s[1][2] / s[2][2],
+                s[1][1] - s[1][2] * s[1][2] / s[2][2],
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let (mean, half) = (0.5 * (m11 + m22), 0.5 * (m11 - m22));
+        let (small, large) = (mean - half.hypot(m12), mean + half.hypot(m12));
+        // the normals never leave the plane's direction; every direction
+        // fits (a ball), or none is better than the rest
+        if s[2][2] <= 1e-12 * total || large <= 1e-9 * scale || small > 0.5 * large {
+            if turn == 0 {
+                return None;
+            }
+            // too few facets left to say: the last line stands
+            break;
+        }
+        // the eigenvector of the smallest eigenvalue is square to that of
+        // the largest
+        let angle = 0.5 * (2.0 * m12).atan2(m11 - m22);
+        let (a, b) = (-angle.sin(), angle.cos());
+        let k = -(a * s[0][2] + b * s[1][2]) / s[2][2];
+        let d = u * a + v * b;
+        let q = p + d.cross(n) * k;
+        let still = fit.is_some_and(|(q0, d0): (Vec3, Vec3)| {
+            (q - q0).length() <= 1e-12 * (scale / total).sqrt() && d.cross(d0).length() <= 1e-12
+        });
+        fit = Some((q, d));
+        if still {
+            break;
+        }
+        let (revolved, turned) = shares(q, d);
+        if best.is_none_or(|b| turned >= b.1) {
+            best = Some((revolved, turned, q, d));
+        }
+        keep = wall.iter().map(|f| round(lie(f, q, d), off)).collect();
+    }
+    let (revolved, turned, q, mut d) = best?;
+    // one of the two directions, the same for the same part
+    let lead = [d.x, d.y, d.z]
+        .into_iter()
+        .fold(0.0f64, |m, c| if c.abs() > m.abs() { c } else { m });
+    if lead < 0.0 {
+        d = d * -1.0;
+    }
+    Some(AxisFit {
+        origin: q,
+        axis: d,
+        revolved,
+        turned,
+    })
+}
+
+/// A part with one cut plane is a half model when at least this share of
+/// its walls that turn about a line in that plane are a surface of
+/// revolution about it ([`AxisFit::turned`]): half, so that no second line
+/// can hold as much.
+pub const HALF_TURNED: f64 = 0.5;
+
+/// The cut face of a half model lies on both sides of the axis: it reaches
+/// at least this far out on its shorter side, as a share of the longer one
+/// (1 for a part of revolution, 0 for a sector with one of its two cut
+/// faces).
+pub const HALF_REACH: f64 = 0.5;
+
+/// Why a part with one cut plane is no half model ([`half_model`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoHalf {
+    /// The walls turn about no line in the plane.
+    NoAxis,
+    /// This share of the walls that turn about the best line in the plane
+    /// is a surface of revolution about it, under [`HALF_TURNED`].
+    Turned(f64),
+    /// The cut face lies on one side of that line: a sector with one cut
+    /// face, not a half.
+    OneSided,
+}
+
+/// The half model a part with one cut plane is: a part of revolution cut
+/// by the plane of `face` through its axis, as the sector of half a turn
+/// about that axis and the fit that found it. `walls` are the facets of
+/// the wall, `cut` those of the cut face.
+///
+/// Three things make a half model: its walls turn about a line in the
+/// plane ([`axis_in_plane`]), at least [`HALF_TURNED`] of those that can
+/// tell are a surface of revolution about it, and the cut face lies on
+/// both sides of the line ([`HALF_REACH`]).
+pub fn half_model(
+    vertices: &[Vec3],
+    walls: &[[usize; 3]],
+    cut: &[[usize; 3]],
+    face: PlaneFace,
+) -> Result<(Sector, AxisFit), NoHalf> {
+    let fit = axis_in_plane(vertices, walls, face).ok_or(NoHalf::NoAxis)?;
+    if fit.turned < HALF_TURNED {
+        return Err(NoHalf::Turned(fit.turned));
+    }
+    let sector = Sector::half(face, fit.origin, fit.axis);
+    // how far the cut face reaches out from the axis at the angle 0 and at
+    // the angle π
+    let mut reach = [0.0f64; 2];
+    for &i in cut.iter().flatten() {
+        let out = (vertices[i] - sector.origin).dot(sector.start);
+        reach[usize::from(out < 0.0)] = reach[usize::from(out < 0.0)].max(out.abs());
+    }
+    let (near, far) = (reach[0].min(reach[1]), reach[0].max(reach[1]));
+    if near < HALF_REACH * far {
+        return Err(NoHalf::OneSided);
+    }
+    Ok((sector, fit))
 }
 
 /// The stations of a sector and what [`super::propose::Stations`] needs of
@@ -1056,6 +1370,20 @@ mod tests {
     /// facet line at equal angles from 0 to `angle` about +z, and the
     /// sector between its planes.
     fn lofted(sections: &[Vec<(f64, f64)>], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
+        let (v, t) = wall_through(sections, angle);
+        let a = PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(2.0, 0.0, -0.5),
+        };
+        let b = PlaneFace {
+            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
+            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), -0.5),
+        };
+        (v, t, Sector::between(a, b).unwrap())
+    }
+
+    /// The wall of [`lofted`] alone: vertices and triangles.
+    fn wall_through(sections: &[Vec<(f64, f64)>], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>) {
         let (n, steps) = (sections[0].len(), sections.len() - 1);
         let mut v = vec![
             Vec3::new(0.0, 0.0, sections[0][0].1),
@@ -1085,15 +1413,7 @@ mod tests {
                 }
             }
         }
-        let a = PlaneFace {
-            normal: Vec3::new(0.0, -1.0, 0.0),
-            centroid: Vec3::new(2.0, 0.0, -0.5),
-        };
-        let b = PlaneFace {
-            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
-            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), -0.5),
-        };
-        (v, t, Sector::between(a, b).unwrap())
+        (v, t)
     }
 
     /// Radius and height of a point.
@@ -1900,5 +2220,236 @@ mod tests {
             }
         }
         assert!(with_a_law > 40, "{with_a_law}");
+    }
+
+    /// The wall of a half model: `sections` carried through half a turn
+    /// about +z from the plane y = 0, and its cut face in that plane as
+    /// triangles through the points of the first and the last section.
+    #[allow(clippy::type_complexity)]
+    fn half_wall(sections: &[Vec<(f64, f64)>]) -> (Vec<Vec3>, Vec<[usize; 3]>, Vec<[usize; 3]>) {
+        let (v, t) = wall_through(sections, std::f64::consts::PI);
+        let (n, steps) = (sections[0].len(), sections.len() - 1);
+        // a fan about the top end of the axis (vertex 0) down to its
+        // bottom end (vertex 1)
+        let at = |j: usize, i: usize| {
+            if i == n - 1 {
+                1
+            } else {
+                2 + j * (n - 2) + i - 1
+            }
+        };
+        let cut = [0, steps]
+            .iter()
+            .flat_map(|&j| (1..n - 1).map(move |i| [0, at(j, i), at(j, i + 1)]))
+            .collect();
+        (v, t, cut)
+    }
+
+    /// The plane y = 0 as a cut face, its centroid off the axis.
+    fn cut_face() -> PlaneFace {
+        PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(0.37, 0.0, -0.81),
+        }
+    }
+
+    /// A bowl ([`bowl`]) whose wall comes in by `wave (1 + cos 8a) / 2` at
+    /// the angle a: eight bumps round the whole bowl.
+    fn bumpy(wave: f64) -> Vec<Vec<(f64, f64)>> {
+        (0..=48)
+            .map(|j| {
+                let a = std::f64::consts::PI * j as f64 / 48.0;
+                let mut s = bowl(0.5);
+                for p in s.iter_mut().filter(|p| p.1 < -0.6 && p.0 > 1.0) {
+                    p.0 -= wave * (1.0 + (8.0 * a).cos()) / 2.0;
+                }
+                s
+            })
+            .collect()
+    }
+
+    // Invariant (BS-24): the axis of a half model is found from its wall
+    // alone, as the line in the cut plane that the wall's normals meet, to
+    // rounding and wherever the part lies: here two bowls turned and
+    // moved so that neither the axis nor the plane follows the frame, the
+    // face's centroid off the axis. The sector of half a turn about it
+    // starts and ends in the cut plane on either side of the axis, runs
+    // through the part, and the stations of a sector between two planes
+    // are cut from it as they are. A fit that reads each facet at its
+    // centroid alone finds the axis 7e-5 off (the two triangles of a quad
+    // lie on either side of its middle and are not alike on a cone); a
+    // start on the other side of the axis turns the sector out of the
+    // part, where no station meets the wall; a corner on the axis read as
+    // leaning takes the facets at the axis out of the share. The other
+    // sector tests give the axis as the line of two planes.
+    #[test]
+    fn the_axis_of_a_half_model_is_the_line_its_wall_s_normals_meet() {
+        // a turn by 0.7 about (1, 2, 3) and a shift
+        let k = unit(Vec3::new(1.0, 2.0, 3.0));
+        let turn = |x: Vec3| {
+            let (sin, cos) = 0.7f64.sin_cos();
+            x * cos + k.cross(x) * sin + k * (k.dot(x) * (1.0 - cos))
+        };
+        let shift = Vec3::new(3.0, -2.0, 5.0);
+        for round in [0.0, 0.5] {
+            let (v, t, cut) = half_wall(&vec![bowl(round); 49]);
+            let v: Vec<Vec3> = v.iter().map(|&x| turn(x) + shift).collect();
+            let face = PlaneFace {
+                normal: turn(cut_face().normal),
+                centroid: turn(cut_face().centroid) + shift,
+            };
+            let (sector, fit) = half_model(&v, &t, &cut, face).expect("a half model");
+            let z = turn(Vec3::new(0.0, 0.0, 1.0));
+            assert!(fit.axis.cross(z).length() < 1e-9, "{:?}", fit.axis);
+            assert!(
+                (fit.origin - shift).cross(z).length() < 1e-9,
+                "{:?}",
+                fit.origin
+            );
+            // the point of the axis nearest the face's centroid
+            assert!((fit.origin - face.centroid).dot(z).abs() < 1e-9);
+            assert!(
+                fit.revolved > 1.0 - 1e-12 && fit.turned > 1.0 - 1e-12,
+                "{fit:?}"
+            );
+            assert_eq!(sector.angle, std::f64::consts::PI);
+            for a in [0.0, std::f64::consts::PI] {
+                assert!(sector.out(a).dot(face.normal).abs() < 1e-9);
+            }
+            assert!(sector.out(std::f64::consts::FRAC_PI_2).dot(face.normal) < -1.0 + 1e-9);
+            let ss = stations(&v, &t, &sector, 32, 2).expect("stations");
+            assert_eq!(ss.rings.len(), 33);
+            let side = |r: &Ring| (r.centroid - sector.origin).dot(sector.start);
+            assert!(side(&ss.rings[0]) > 1.0 && side(&ss.rings[32]) < -1.0);
+            assert!(ss.axis.is_some());
+        }
+    }
+
+    // Invariant (BS-24): a part with one cut plane is a half model only
+    // when its walls turn about a line in that plane, at least half of
+    // those that can tell, and the cut face lies on both sides of the
+    // line. Boxes behind the plane (two triangles a face) have no such
+    // line. Half a cylinder of eight flat facets (22.5° each) is a half
+    // model: its facets are chords of the cylinder. A bowl with eight
+    // bumps of 0.06 on its wall is still one (73 % of the walls that
+    // turn), with bumps of 0.3 it is none (35 %). A sector of 100° with
+    // its second cut face among the walls turns about its axis for more
+    // than half, and its one cut face lies on one side of it. A facet
+    // counted round only when its normal stays within 5° at every corner
+    // turns the coarse cylinder away (so did the first version, from
+    // facets of 10° on); a facet of any span counted round makes the
+    // wide side of a box one; a gate of 0.3 or 0.8 moves one of the two
+    // bowls across; without the reach of the cut face the sector is taken
+    // for a half and its stations miss the wall beyond 100°. The test
+    // above has finely faceted parts of revolution only.
+    #[test]
+    fn a_part_that_does_not_turn_about_a_line_in_its_cut_plane_is_no_half_model() {
+        // boxes behind the plane y = 0: every face but the one in it
+        for (hx, hy, hz) in [(2.0, 1.0, 1.0), (5.0, 5.0, 0.5), (0.5, 0.5, 5.0)] {
+            let v: Vec<Vec3> = (0..8)
+                .map(|i| {
+                    Vec3::new(
+                        if i & 1 == 0 { -hx } else { hx },
+                        if i & 2 == 0 { 0.0 } else { hy },
+                        if i & 4 == 0 { -hz } else { hz },
+                    )
+                })
+                .collect();
+            let quads = [
+                [2, 3, 7, 6],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+                [0, 1, 3, 2],
+                [4, 5, 7, 6],
+            ];
+            let t: Vec<[usize; 3]> = quads
+                .iter()
+                .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+                .collect();
+            let cut = [[0, 1, 5], [0, 5, 4]];
+            match half_model(&v, &t, &cut, cut_face()) {
+                Err(NoHalf::NoAxis) => {}
+                Err(NoHalf::Turned(share)) => assert!(share < 0.05, "{hx} {hy} {hz}: {share}"),
+                other => panic!("{hx} {hy} {hz}: {other:?}"),
+            }
+        }
+        // half a disc of radius 2 with eight flat facets round its rim
+        let disc = vec![(0.0, 0.0), (2.0, 0.0), (2.0, -1.0), (0.0, -1.0)];
+        let (v, t, cut) = half_wall(&vec![disc; 9]);
+        let (_, fit) = half_model(&v, &t, &cut, cut_face()).expect("a coarse half disc");
+        assert!(fit.turned > 1.0 - 1e-12, "{fit:?}");
+        assert!(fit.axis.cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-9);
+        let (v, t, cut) = half_wall(&bumpy(0.06));
+        let (_, fit) = half_model(&v, &t, &cut, cut_face()).expect("a half model");
+        assert!(fit.turned > 0.65 && fit.turned < 0.8, "{fit:?}");
+        // the bumps that stay in the fit lean a little: the axis to 1e-3
+        let off = fit.axis.cross(Vec3::new(0.0, 0.0, 1.0)).length();
+        assert!(off < 1e-3 && fit.origin.x.abs() < 1e-3, "{fit:?}");
+        let (v, t, cut) = half_wall(&bumpy(0.3));
+        match half_model(&v, &t, &cut, cut_face()) {
+            Err(NoHalf::Turned(share)) => assert!(share > 0.3 && share < 0.4, "{share}"),
+            other => panic!("{other:?}"),
+        }
+        // a sector of 100°: its wall and its second cut face are the
+        // walls, its first cut face the cut
+        let angle = 100.0f64.to_radians();
+        let section = bowl(0.0);
+        let n = section.len();
+        let (v, mut t) = wall_through(&vec![section; 13], angle);
+        let at = |j: usize, i: usize| {
+            if i == n - 1 {
+                1
+            } else {
+                2 + j * (n - 2) + i - 1
+            }
+        };
+        let face = |j: usize| (1..n - 1).map(move |i| [0, at(j, i), at(j, i + 1)]);
+        t.extend(face(12));
+        let cut: Vec<[usize; 3]> = face(0).collect();
+        assert_eq!(half_model(&v, &t, &cut, cut_face()), Err(NoHalf::OneSided));
+    }
+
+    // Invariant (BS-24): the axis of a half model is the line about which
+    // the most of its wall is round, not the first least-squares line. A
+    // flat face on the wall that is no part of the surface of revolution
+    // (a plate 4 wide beside the half bowl, 36 % of the walls that can
+    // tell) pulls the fit of all facets off by 1° and by 0.11; fitted
+    // again without the facets that do not lie to the line, the axis is
+    // exact. On a wall that is bumps for half (eight bumps of 0.15) the
+    // repeated fits drift away from the first one, to 0.06 beside the axis
+    // and a share under half; the line with the largest share is kept,
+    // and the bowl is a half model with its axis within 0.005. One fit
+    // alone fails the plate; the last fit instead of the best fails the
+    // bumps. The walls of the other tests give every fit the same line to
+    // 1e-3.
+    #[test]
+    fn the_axis_is_the_line_about_which_most_of_the_wall_is_round() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let (mut v, mut t, cut) = half_wall(&vec![bowl(0.0); 49]);
+        let k = v.len();
+        let centre = Vec3::new(1.0, 2.0, -1.0);
+        let normal = unit(Vec3::new(0.5, 0.8, 0.3));
+        let e1 = unit(normal.cross(z)) * 2.0;
+        let e2 = normal.cross(e1);
+        v.extend([
+            centre - e1 - e2,
+            centre + e1 - e2,
+            centre + e1 + e2,
+            centre - e1 + e2,
+        ]);
+        t.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
+        let (_, fit) = half_model(&v, &t, &cut, cut_face()).expect("the bowl with a plate");
+        assert!(fit.turned > 0.6 && fit.turned < 0.7, "{fit:?}");
+        assert!(
+            fit.axis.cross(z).length() < 1e-9 && fit.origin.x.abs() < 1e-9,
+            "{fit:?}"
+        );
+        let (v, t, cut) = half_wall(&bumpy(0.15));
+        let (_, fit) = half_model(&v, &t, &cut, cut_face()).expect("the bowl with bumps of 0.15");
+        assert!(fit.turned > 0.5 && fit.turned < 0.55, "{fit:?}");
+        assert!(
+            fit.axis.cross(z).length() < 1e-3 && fit.origin.x.abs() < 5e-3,
+            "{fit:?}"
+        );
     }
 }
