@@ -506,6 +506,12 @@ pub fn mean_value(polygon: &[P2], x: P2) -> Option<Vec<f64>> {
 /// their mean value coordinates in the loop, so that they keep their place
 /// in every section of the sweep.
 ///
+/// An anchor on a rounding (told by the turn of the loop beside its point,
+/// or given in [`Stations::rounded`]) is a corner of the field on the wall
+/// as it is, with its quarter turn: the field of the section without it
+/// leaves a singular point beside the rounding, and the lines from there
+/// run past the corners in slivers.
+///
 /// Refused when the sections change between sharp corners and none (a
 /// square that rounds off): the field of one end is not that of the other.
 pub fn cross_field(st: &Stations, o: &field::Options) -> Result<SectionLayout, String> {
@@ -524,7 +530,8 @@ pub fn cross_field_ring(st: &Stations, o: &field::Options) -> Result<SectionLayo
 }
 
 /// Whether the first section of these stations has a rounded corner among
-/// its anchors: one that is laid out sharp ([`cross_field`]).
+/// its anchors: one where the wall goes on smoothly through the layout's
+/// corner ([`cross_field`]).
 pub fn rounded(st: &Stations) -> bool {
     let Some(ring) = st.rings.first() else {
         return false;
@@ -536,7 +543,8 @@ pub fn rounded(st: &Stations) -> bool {
 }
 
 /// Which anchors of the stations are rounded corners of the first section
-/// (laid out sharp, [`cross_field`]); all false where that cannot be told.
+/// (by its turn or given, [`cross_field`]); all false where that cannot be
+/// told.
 fn rounded_anchors(st: &Stations) -> Vec<bool> {
     let count = st.anchors.first().map_or(0, Vec::len);
     let none = vec![false; count];
@@ -761,7 +769,7 @@ fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<Sect
     let outline = Outline::with_rounded(&real, &sharp_corners, &round_corners, o.wall_points)?;
     let perimeter = outline.perimeter();
     // the anchors as arc lengths of the outline, increasing from anchor 0:
-    // a sharp anchor where it is, a rounded one at its sharpened corner
+    // each at the corner of the outline it stands for, sharp or rounded
     let s3 = arc(&ring.points);
     let sharp_arcs: Vec<(P2, f64)> = (0..outline.points.len())
         .filter(|&i| outline.sharp[i])
@@ -2021,7 +2029,7 @@ pub fn carry(
         }
     }
     // a wall vertex where two walls meet at a sharp corner in every section
-    // (a rounded corner, laid out sharp, has no wall across it)
+    // (a rounded corner has no wall across it)
     let whole = |u: f64| (u - u.round()).abs() < 1e-12;
     let all_sharp = st.sharp_at.iter().all(|&s| s);
     let rounded = rounded_anchors(st);
@@ -3621,8 +3629,7 @@ mod tests {
 
     // Invariant: with a wall spacing asked, a block edge along the wall
     // gets it at a sharp corner (the other wall is across the edge there)
-    // and not at a rounded corner laid out sharp, where the wall goes on
-    // smoothly: there the layout's block corner sits on the rounding and
+    // and not at a rounded corner, where the wall goes on smoothly: there the layout's block corner sits on the rounding and
     // the cells along the wall would only shrink towards it (the rounded
     // bowl's trial grid reached a scaled Jacobian of 0.03 so, 0.31 without).
     // Inside a ring along the wall the inner side of every ring block takes

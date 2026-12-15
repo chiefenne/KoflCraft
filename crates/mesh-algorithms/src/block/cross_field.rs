@@ -936,13 +936,13 @@ impl Field {
         let (l, mass) = mesh.laplacian();
         let mut singular = start(&mesh, &l, &mass, &wall, o.start_steps);
         // The start does not see a rounded corner: it leaves the singular
-        // point of the smooth wall beside the rounding. That point is the
-        // corner. Each rounded corner takes the nearest singular point of
-        // its sign within reach, the closest pairs first; a rounding the
-        // start left no point beside takes none. Where the indices then
-        // do not sum as the corners call for, the corners that took none
-        // take the nearest one that brings the sum closer, however far (a
-        // singular point of five blocks may sit far from its rounding).
+        // point of the smooth wall beside the rounding (within a fiftieth
+        // of the loop of its middle, for roundings from a hundredth to a
+        // seventh of the loop in radius). That point is the corner. Each
+        // rounded corner takes the nearest singular point of its sign
+        // within reach, the closest pairs first; a rounding the start left
+        // no point beside (a small one next to a sharp corner) takes none,
+        // and never the point of another rounding further along.
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for i in 0..mesh.wall {
             let Some(quarters) = mesh.outline.rounded[i] else {
@@ -963,21 +963,6 @@ impl Field {
                 gone.push(k);
             }
         }
-        let mut over: i32 = singular
-            .iter()
-            .enumerate()
-            .filter(|(k, _)| !gone.contains(k))
-            .map(|(_, s)| s.index)
-            .sum::<i32>()
-            - wall.total;
-        for &(_, i, k) in &pairs {
-            let index = singular[k].index;
-            if over.signum() == index.signum() && !served.contains(&i) && !gone.contains(&k) {
-                served.push(i);
-                gone.push(k);
-                over -= index;
-            }
-        }
         gone.sort_unstable();
         for &k in gone.iter().rev() {
             singular.swap_remove(k);
@@ -985,7 +970,7 @@ impl Field {
         let sum: i32 = singular.iter().map(|s| s.index).sum();
         if sum != wall.total {
             return Err(format!(
-                "the cross field has singular points of total index {sum} where the section's corners call for {}",
+                "the corners of the section do not add up to a block layout: one of them turns by far more or less than a quarter turn (a knife edge, a very flat corner), which no block corner stands for (singular points of total index {sum} where the corners call for {})",
                 wall.total
             ));
         }

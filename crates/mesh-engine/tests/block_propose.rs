@@ -1030,8 +1030,8 @@ fn the_picture_says_when_a_solver_would_warn_about_skewed_cells() {
 }
 
 // Invariant: a sector whose meridional section rounds off at a fillet is
-// blocked: the rounded corner is one anchor, laid out sharp and carried
-// onto the fillet, and with no wall spacing asked the plain layout of the
+// blocked: the rounded corner is one anchor, a corner of the layout on the
+// fillet itself, and with no wall spacing asked the plain layout of the
 // cross field is recommended, the wall ring named as the alternative. With
 // a wall spacing asked, the plain layout's block corner on the fillet has
 // wall cells there as tall as the cells along the wall (22 times the
@@ -1099,15 +1099,17 @@ fn a_sector_with_a_rounded_section_is_blocked_inside_a_ring_when_the_wall_spacin
 }
 
 // Invariant: a sector whose meridional section has no layout is not
-// blocked and says why in the words of the section: here a rim that is a
-// half round, one rounded corner turning half a turn, which no sharp
-// corner stands for, so the catalogue has no layout for its three corners
-// and the cross field gives none. A report that said "no layout passed the
-// gate" with no layout tried breaks it, and so does one that blocked the
-// section with a layout that does not fit it; the bowls above have one.
+// blocked and says why in the words of the section: here a disc whose rim
+// is a knife edge, one corner that turns by nearly half a turn at one
+// point, where a block corner stands for a quarter turn, so the catalogue
+// has no layout for its three corners and the cross field gives none. A
+// report that said "no layout passed the gate" with no layout tried
+// breaks it, and so does one that blocked the section with a layout that
+// does not fit it; the bowls above have one, and so has the rim below,
+// which is a half round.
 #[test]
 fn a_sector_whose_section_has_no_layout_says_why_it_is_not_blocked() {
-    let p = run("half-round-rim", &ducts::half_round_rim_sector());
+    let p = run("knife-rim", &ducts::knife_rim_sector());
     let r = &p.report;
     assert_eq!(r["complete"], false);
     // nothing to grid, and the picture still shows the part
@@ -1117,7 +1119,110 @@ fn a_sector_whose_section_has_no_layout_says_why_it_is_not_blocked() {
     assert_eq!(region["route"], "not_blocked");
     let reason = region["reason"].as_str().unwrap();
     assert!(
-        reason.contains("meridional section") && reason.contains("cross field gives none"),
+        reason.contains("meridional section")
+            && reason.contains("cross field gives none")
+            && reason.contains("a knife edge"),
         "{reason}"
     );
+}
+
+// Invariant: a rounding of a section that turns by more than one corner
+// does is blocked with the corners its cross field asks for. The rim of a
+// thin disc is a half round: two corners on it, one on either side of its
+// tip, make the section the four-cornered one it is (one block, split at
+// the axis), and the disc is blocked with a good grid; with a wall spacing
+// asked, the ring along the wall keeps the spacing round the rim (the
+// tallest wall cell within 1.5 times the spacing; the one block alone has
+// wall cells 39 times as tall where its corners sit on the half round) and
+// is recommended. Before, the half round was one corner and the disc was
+// not blocked ("a rounded corner of the section turns too little or too
+// far to be laid out sharp"). The unit test of the stations sees the two
+// corners, not the gate; the bowls above have roundings of a quarter turn.
+#[test]
+fn a_disc_with_a_half_round_rim_is_blocked() {
+    let d = ducts::half_round_rim_sector();
+    let p = run("half-round-rim", &d);
+    let region = &p.report["regions"][0];
+    assert_eq!(p.report["complete"], true, "{region}");
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    assert_eq!(region["section"]["corners"], 4);
+    assert_eq!(region["layout"], "h_block");
+    assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+    // the disc is 0.2 thick: one cell across it at this level
+    assert!(num(&region["gate"]["relative_volume_difference"]).abs() < 0.06);
+    let (q, _) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.6, "{q}");
+    let first = 0.01;
+    let opts = ProposeOptions {
+        first_height: Some(first),
+        ..ProposeOptions::default()
+    };
+    let p = run_with("half-round-rim-layers", &d, &opts);
+    let region = &p.report["regions"][0];
+    assert_eq!(region["layout"], "cross_field_ring", "{region}");
+    assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+    assert!(num(&region["gate"]["relative_volume_difference"]).abs() < 0.01);
+    let tried = region["tried"].as_array().unwrap();
+    let of = |name: &str| tried.iter().find(|t| t["layout"] == name).unwrap();
+    let (plain, ring) = (of("h_block"), of("cross_field_ring"));
+    assert!(
+        num(&plain["wall_spacing"]["largest"]) > 10.0 * first,
+        "{plain}"
+    );
+    assert!(
+        num(&ring["wall_spacing"]["largest"]) < 1.5 * first,
+        "{ring}"
+    );
+    let (q, _) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.6, "{q}");
+}
+
+// Invariant: a section whose roundings are not corners by a quarter turn
+// within a short stretch is blocked all the same. The re-entrant bowl has
+// a sharp rim with a small rounding right beside it, a rounded re-entrant
+// lip and a wide torus: six corners (the rim and its rounding one each,
+// the torus by the section's cross field), three blocks in the section,
+// and inside the ring along the wall the trial grid passes the gate with
+// a good grid, no fold, and the wall spacing kept round every rounding
+// (tallest wall cell within twice the spacing). Before, the rim stood for
+// its rounding and the torus was no corner: four corners, and every
+// layout failed the gate (`h_block` not right-handed, `cross_field` and
+// its ring folded under the smoother). The unit test of the stations
+// checks the corners and the blocks, not the smoothed grid. The ring is
+// chosen in the call: the gate's smoother takes its time on this part, and
+// the plain layout is measured by the bowls above.
+#[test]
+fn a_re_entrant_bowl_with_three_kinds_of_rounding_is_blocked_inside_a_ring() {
+    let d = ducts::reentrant_bowl_sector();
+    let first = 0.05;
+    let opts = ProposeOptions {
+        first_height: Some(first),
+        max_growth: 1.3,
+        ..ProposeOptions::default()
+    };
+    let (stl, map) = ducts::files(&d);
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let choice = BTreeMap::from([(0, "cross_field_ring".to_string())]);
+    let p = propose(&stl, &map, &opts, &choice).unwrap();
+    dump("reentrant-bowl-ring", &stl, &p);
+    let region = &p.report["regions"][0];
+    assert_eq!(p.report["complete"], true, "{region}");
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    assert_eq!(region["section"]["corners"], 6);
+    assert_eq!(
+        region["alternatives"],
+        serde_json::json!(["cross_field", "cross_field_ring"])
+    );
+    assert_eq!(region["layout"], "cross_field_ring");
+    assert_eq!(region["blocks"]["count"], 22);
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert_eq!(gate["folded_corners"], 0, "{gate}");
+    assert!(num(&gate["relative_volume_difference"]).abs() < 0.02);
+    assert!(
+        num(&gate["wall_spacing"]["largest"]) < 2.0 * first,
+        "{gate}"
+    );
+    let (q, _) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.4, "{q}");
 }

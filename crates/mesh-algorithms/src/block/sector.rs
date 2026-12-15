@@ -13,6 +13,15 @@
 //! of them. Where the part reaches the axis, the side of every section on
 //! the axis is the same line, and the blocks on it are split so that none
 //! collapses ([`super::propose::Stations::axis`]).
+//!
+//! The corners of the layout are found once, on the first section: the
+//! corners its loop shows by its turn (sharp ones, and roundings that turn
+//! by about a quarter turn within a tenth of the loop), and the corners
+//! its cross field asks for where a rounding is too wide or turns too far
+//! to be told by its turn ([`super::propose::field_corners`]). Every other
+//! section takes them over where it has them, so a rounding that is just a
+//! corner in one section and just none in the next does not change the
+//! count.
 
 use mesh_core::geometry::Vec3;
 
@@ -163,9 +172,10 @@ pub const CORNER_DEG: f64 = 30.0;
 /// pairs of segments.
 ///
 /// `vertices` and `triangles` are the wall facets alone (the two plane
-/// faces of the cut left out). Refused when a section is not one piece,
-/// does not reach the axis at both ends or not at all, or has another
-/// number of corners than the first.
+/// faces of the cut left out). The corners are those of the first section
+/// (see the module), followed through the others. Refused when a section
+/// is not one piece, does not reach the axis at both ends or not at all,
+/// or has no room for the corners of the first one in their order.
 pub fn stations(
     vertices: &[Vec3],
     triangles: &[[usize; 3]],
@@ -559,11 +569,15 @@ fn arc(points: &[Vec3]) -> Vec<f64> {
     s
 }
 
-/// The corners of a station and their arc lengths from its first point
-/// (its anchors): the ends of the side on the axis (the first
-/// and the last point when it has one) and every point where the loop
-/// turns by more than [`CORNER_DEG`] across a short stretch, the sharpest
-/// of a run.
+/// The corners a station shows by its turn and their arc lengths from its
+/// first point (its anchors): the ends of the side on the axis (the first
+/// and the last point when it has one), every point where the loop turns
+/// by more than [`CORNER_DEG`] across a short stretch, the sharpest of a
+/// run, and one point in the middle of every rounding that turns by more
+/// than [`SOFT_DEG`] within [`SOFT_REACH`] of the loop either side. A
+/// sharp corner that turns by [`STRONG_DEG`] or more at its point stays a
+/// corner beside a rounding; a rounding that turns by [`MOST_SOFT_DEG`] or
+/// more is more than one corner and gets none here.
 fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
     let p = &ring.points;
     let n = p.len();
@@ -602,9 +616,8 @@ fn corners_at(ring: &Ring, on_axis: bool) -> (Vec<usize>, Vec<f64>) {
         .collect();
     // Rounded corners: where the wall turns by more than SOFT_DEG within a
     // tenth of the loop, more than a sharp corner there explains, one
-    // corner at the middle of the turn. The layout of the section is made
-    // with the rounding sharpened (`propose::cross_field`) and carried onto
-    // the rounded section like any change of section.
+    // corner at the middle of the turn. The layout of the section has its
+    // corner there, on the rounding itself (`propose::cross_field`).
     let soft_reach = SOFT_REACH * perimeter;
     let window = |i: usize| -> (f64, f64) {
         // a window that would run past an end on the axis is cut there
@@ -746,6 +759,10 @@ pub const SOFT_REACH: f64 = 0.05;
 /// A corner whose turn over that stretch exceeds its own turn by more than
 /// this (degrees) lies in a rounding.
 pub const ROUNDED_DEG: f64 = 20.0;
+
+#[cfg(test)]
+#[path = "../../../../test-fixtures/sections.rs"]
+mod sections;
 
 #[cfg(test)]
 mod tests {
@@ -1033,17 +1050,25 @@ mod tests {
     /// The wall of `section` (from the axis round to the axis) carried
     /// through `angle` about +z in 12 facets, the sector between its planes.
     fn revolved(section: &[(f64, f64)], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
-        let (n, steps) = (section.len(), 12);
+        lofted(&vec![section.to_vec(); 13], angle)
+    }
+
+    /// The wall through `sections` (each from the axis round to the axis,
+    /// all of as many points and with the same ends on the axis), one per
+    /// facet line at equal angles from 0 to `angle` about +z, and the
+    /// sector between its planes.
+    fn lofted(sections: &[Vec<(f64, f64)>], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
+        let (n, steps) = (sections[0].len(), sections.len() - 1);
         let mut v = vec![
-            Vec3::new(0.0, 0.0, section[0].1),
-            Vec3::new(0.0, 0.0, section[n - 1].1),
+            Vec3::new(0.0, 0.0, sections[0][0].1),
+            Vec3::new(0.0, 0.0, sections[0][n - 1].1),
         ];
         let at = |j: usize, i: usize| match i {
             0 => 0,
             i if i == n - 1 => 1,
             i => 2 + j * (n - 2) + i - 1,
         };
-        for j in 0..=steps {
+        for (j, section) in sections.iter().enumerate() {
             let a = angle * j as f64 / steps as f64;
             for &(r, z) in &section[1..n - 1] {
                 v.push(Vec3::new(r * a.cos(), r * a.sin(), z));
@@ -1442,5 +1467,240 @@ mod tests {
         let (q, _) = quality3d::measure(&g);
         assert_eq!(leaving, [Some(first); 4]);
         assert!(q.folded_corners == 0 && q.max_growth < 3.5, "{q:?}");
+    }
+
+    /// The section of a chamber with a flat-floored bowl (radius, height):
+    /// a flat top, a step in at the height -0.5, the bowl's side at the
+    /// radius 2.5 down to a fillet of radius `round` that runs into the
+    /// flat floor at the height -2, and the floor in to the axis. The
+    /// fillet meets both its walls without a crease.
+    fn tub(round: f64) -> Vec<(f64, f64)> {
+        let mut p = Vec::new();
+        let line = |a: (f64, f64), b: (f64, f64), n: usize, p: &mut Vec<(f64, f64)>| {
+            for i in 0..n {
+                let t = i as f64 / n as f64;
+                p.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        };
+        line((0.0, 0.0), (4.0, 0.0), 16, &mut p);
+        line((4.0, 0.0), (4.0, -0.5), 2, &mut p);
+        line((4.0, -0.5), (2.5, -0.5), 6, &mut p);
+        line((2.5, -0.5), (2.5, -2.0 + round), 4, &mut p);
+        for i in 0..18 {
+            let a = std::f64::consts::FRAC_PI_2 * i as f64 / 18.0;
+            p.push((
+                2.5 - round + round * a.cos(),
+                -2.0 + round - round * a.sin(),
+            ));
+        }
+        line((2.5 - round, -2.0), (0.0, -2.0), 10, &mut p);
+        p.push((0.0, -2.0));
+        p
+    }
+
+    /// The stations of a sector as the layouts read them.
+    fn read(ss: &SectorStations) -> crate::block::propose::Stations<'_> {
+        crate::block::propose::Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+            rounded: &ss.rounded,
+        }
+    }
+
+    // Invariant: the corners of a sector's section are found once, on its
+    // first section, and followed round the axis; a section further round
+    // that would not show one of them by its own turn keeps it all the
+    // same. Here the fillet of a bowl widens from the radius 0.5 at the two
+    // planes of the cut to 1.4 half way between them: by the turn within a
+    // tenth of its loop the first section has a corner there (90°) and the
+    // middle one has none (45°). Every section has the six anchors of the
+    // first, the fifth on its own fillet, and the blocks carried through
+    // them pass the check. With the corners found section by section the
+    // sector was refused ("the section at 11.25° has 5 corners and the
+    // first one 6"), and a threshold moved to catch the wide fillet finds
+    // the next part with a rounding on its other side. The engine's tests
+    // run parts whose sections all have their corners by their own turn.
+    #[test]
+    fn the_corners_of_the_first_section_are_followed_round_the_axis() {
+        use crate::block::propose::{CarryOptions, carry, cross_field};
+        use crate::block::{check, grid};
+        let angle = std::f64::consts::FRAC_PI_4;
+        let round = |j: usize| 0.5 + 0.9 * (std::f64::consts::PI * j as f64 / 12.0).sin();
+        let sections: Vec<Vec<(f64, f64)>> = (0..=12).map(|j| tub(round(j))).collect();
+        let (v, t, s) = lofted(&sections, angle);
+        // the middle section alone has no corner at its fillet
+        let (mv, mt, ms) = revolved(&tub(1.4), angle);
+        let alone = stations(&mv, &mt, &ms, 16, 1).unwrap();
+        assert!(alone.anchors.iter().all(|a| a.len() == 5));
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        assert!(ss.rounded.is_empty(), "{:?}", ss.rounded);
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 0.01;
+        for (k, ring) in ss.rings.iter().enumerate() {
+            let at: Vec<(f64, f64)> = ring.corners.iter().map(|&c| rz(ring.points[c])).collect();
+            assert_eq!(at.len(), 6, "station {k}: {at:?}");
+            for (i, corner) in [
+                (0, (0.0, 0.0)),
+                (1, (4.0, 0.0)),
+                (2, (4.0, -0.5)),
+                (3, (2.5, -0.5)),
+                (5, (0.0, -2.0)),
+            ] {
+                assert!(near(at[i], corner), "station {k}: {at:?}");
+            }
+            // on the fillet: off the bowl's side and off its floor, and
+            // near the middle of its turn
+            let (r, z) = at[4];
+            assert!(r < 2.48 && z > -1.98, "station {k}: {at:?}");
+            assert!((2.5 - r - (z + 2.0)).abs() < 0.1, "station {k}: {at:?}");
+        }
+        let st = read(&ss);
+        let layout = cross_field(&st, &cross_field_options()).unwrap();
+        assert_eq!(layout.quads.len(), 3);
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        let g = grid::build(&b.topology).unwrap();
+        assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
+    }
+
+    fn cross_field_options() -> crate::block::cross_field::Options {
+        crate::block::cross_field::Options::default()
+    }
+
+    // Invariant: a rounding of a section is a corner of its layout whether
+    // or not a sharp corner lies beside it and however wide it is. The
+    // re-entrant bowl has a sharp rim with a small rounding right after it
+    // (50°), a re-entrant rounded lip (95°) and a wide torus (130° over a
+    // sixth of the loop): the rim stays a corner beside its rounding, the
+    // rounding and the lip are corners by their turn, and the torus, too
+    // wide for the turn within a tenth of the loop, is the corner the
+    // cross field asks for (its singular point lies at the wall there).
+    // Six anchors at the same places of every section and three blocks in
+    // the section; carried round the axis they grid without a fold, and
+    // inside a ring along the wall they pass the check (the ring's grid is
+    // free of folds after the engine's smoother, which its test runs).
+    // Before, the rim stood for its rounding too and the torus was no
+    // corner (four anchors), and the layout through the singular points
+    // the cross field left beside the wall had slivers that folded: not
+    // blocked. The engine's test runs the part whole, through its gate and
+    // smoother.
+    #[test]
+    fn a_rounding_is_a_corner_beside_a_crease_and_when_it_is_wide() {
+        use crate::block::propose::{CarryOptions, carry, cross_field, cross_field_ring};
+        use crate::block::{check, grid};
+        let section = super::sections::reentrant_bowl_section();
+        let (v, t, s) = revolved(&section, std::f64::consts::FRAC_PI_4);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        // the torus alone is a corner by the field, a convex one
+        assert_eq!(ss.rounded, [(4, 1)]);
+        let first: Vec<(f64, f64)> = ss.rings[0]
+            .corners
+            .iter()
+            .map(|&c| rz(ss.rings[0].points[c]))
+            .collect();
+        assert_eq!(first.len(), 6, "{first:?}");
+        let near = |a: (f64, f64), b: (f64, f64), tol: f64| (a.0 - b.0).hypot(a.1 - b.1) < tol;
+        // the ends on the axis and the rim itself
+        assert!(near(first[0], (0.0, 0.0), 1e-3), "{first:?}");
+        assert!(near(first[1], (4.0, 0.0), 1e-3), "{first:?}");
+        assert!(first[5].0 < 1e-3, "{first:?}");
+        // the rounding 0.3 below the rim, the lip 1.3 further in, the
+        // torus below the lip where the bowl is widest
+        assert!(near(first[2], (3.9, -0.3), 0.1), "{first:?}");
+        assert!(near(first[3], (2.5, -1.05), 0.1), "{first:?}");
+        assert!(
+            first[4].0 > first[3].0 && first[4].1 < first[3].1 - 1.0,
+            "{first:?}"
+        );
+        for (k, ring) in ss.rings.iter().enumerate() {
+            let at: Vec<(f64, f64)> = ring.corners.iter().map(|&c| rz(ring.points[c])).collect();
+            assert_eq!(at.len(), 6, "station {k}: {at:?}");
+            // at the same place, to a facet of the smallest rounding (0.022)
+            for i in 0..6 {
+                assert!(near(at[i], first[i], 0.03), "station {k}: {at:?} {first:?}");
+            }
+        }
+        let st = read(&ss);
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let plain = cross_field(&st, &cross_field_options()).unwrap();
+        assert_eq!(plain.quads.len(), 3);
+        let b = carry(&st, &plain, &o).unwrap();
+        assert_eq!(b.topology.blocks.len(), 8);
+        check(&b.topology).unwrap();
+        let g = grid::build(&b.topology).unwrap();
+        assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
+        // inside a ring along the wall: three more blocks per wall side
+        // off the axis and two at it
+        let ring = cross_field_ring(&st, &cross_field_options()).unwrap();
+        assert_eq!(ring.quads.len(), 9);
+        let o = CarryOptions {
+            first_height: Some(0.03),
+            max_growth: 1.3,
+            ..o
+        };
+        let b = carry(&st, &ring, &o).unwrap();
+        assert_eq!(b.topology.blocks.len(), 22);
+        check(&b.topology).unwrap();
+    }
+
+    // Invariant: a rounding that turns by more than a corner does (the
+    // half-round rim of a thin disc: half a turn) gets as many corners as
+    // the cross field asks for, where its singular points lie at the wall:
+    // two on the half round, one on either side of its tip, and the section
+    // between them and the axis is one block. Before, the half round was
+    // one corner, a quarter turn where the section turns by two (three
+    // anchors), and the section had no layout: the disc was not blocked.
+    // The engine sees the disc whole, by its verdict.
+    #[test]
+    fn a_half_round_rim_gets_the_two_corners_its_cross_field_asks_for() {
+        use crate::block::propose::{CarryOptions, carry, cross_field};
+        use crate::block::{check, grid};
+        let section = super::sections::half_round_rim_section();
+        let (v, t, s) = revolved(&section, std::f64::consts::FRAC_PI_4);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        assert_eq!(ss.rounded, [(1, 1), (2, 1)]);
+        for (k, ring) in ss.rings.iter().enumerate() {
+            let at: Vec<(f64, f64)> = ring.corners.iter().map(|&c| rz(ring.points[c])).collect();
+            assert_eq!(at.len(), 4, "station {k}: {at:?}");
+            // both on the half round (radius 0.1 about (3, -0.1)), above
+            // and below its tip
+            for (i, above) in [(1, true), (2, false)] {
+                let (r, z) = at[i];
+                let d = (r - 3.0).hypot(z + 0.1);
+                assert!((d - 0.1).abs() < 2e-3 && r > 3.0, "station {k}: {at:?}");
+                assert_eq!(z > -0.1, above, "station {k}: {at:?}");
+            }
+        }
+        let st = read(&ss);
+        let layout = cross_field(&st, &cross_field_options()).unwrap();
+        assert_eq!(layout.quads.len(), 1);
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        let g = grid::build(&b.topology).unwrap();
+        assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
     }
 }
