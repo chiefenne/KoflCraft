@@ -1441,6 +1441,30 @@ fn a_half_dome_under_a_flat_head_is_blocked_round_its_axis() {
     }
 }
 
+// Invariant (BS-07, BS-22): a block corner on a sharp rim of the wall
+// lies on the wall on either side of the rim, wherever the stations fall
+// between its facet lines. Half the chamber with a bowl, with 45, 47, 49
+// and 63 facets round: the stations every 45° fall between facet lines,
+// where the flat head and the crown end on chords of the rim and the
+// liner bulges past them. The proposal puts a corner on the one or the
+// other, and block.check measured it from the side of the nearest flat
+// triangle, a tie at the rim: corners 2.2e-3 and 1.7e-3 off where 9.2e-4
+// is allowed, and no layout passed. With 31, 48 and 50 facets the ties
+// fell the right way; the other half-model tests have 48.
+#[test]
+fn a_half_bowl_is_blocked_whatever_number_of_facets_its_rims_have() {
+    for steps in [45, 47, 49, 63] {
+        let name = format!("bowl-half-{steps}");
+        let p = run(&name, &ducts::bowl_half_facets(steps));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        let gate = &r["regions"][0]["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > 0.75, "{name}: {gate}");
+        assert_eq!(p.topology.as_ref().unwrap().blocks.len(), 16, "{name}");
+    }
+}
+
 // Invariant (BC-03, BS-26): the patches KoflCraft proposes for a bare
 // half model are the ones its blocking needs. With the head made a wall,
 // the half bowl is blocked exactly as with the map written by hand, and

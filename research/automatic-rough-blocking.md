@@ -2201,18 +2201,19 @@ walls, with the same spacing: quality 0.64, skewness 0.76, 8 s.
 
 - The named axis is trusted. A line in the plane but off the part's own
   axis by more than 0.2 % to 0.5 % of its size gives blocks with corners
-  off the curved wall (where the axis meets a cone, and where the
-  stations no longer fall on the facet lines of a sharp rim):
-  `block.check` refuses them, and the region's reason says that the
-  axis came from the settings and gives the best line from the walls for
-  comparison.
+  off the curved wall (where the axis meets a cone; part 12 checked that
+  this still holds once a corner on a sharp rim is measured from either
+  side) or turned inside out (a tilt of 2°): `block.check` refuses them,
+  and the region's reason says that the axis came from the settings and
+  gives the best line from the walls for comparison.
 - Found while measuring, and not caused by this part: a block corner on
   a sharp rim of the wall between two facet lines can lie on the flat
   facet and still miss `block.check`, which measures against the curved
   (Phong) surface of one of the two triangles at the edge. The half
-  bowl with 47 facets round fails so (48, 50 and 31 pass). The dome
-  under a flat head of part 8 fails for another reason, a corner of the
-  kite at the axis on a chord of the dome, fixed in part 11.
+  bowl with 47 facets round fails so (48, 50 and 31 pass); fixed in
+  part 12. The dome under a flat head of part 8 fails for another
+  reason, a corner of the kite at the axis on a chord of the dome, fixed
+  in part 11.
 - Deep bumps under thin wall cells: the bowl with bumps of 0.25 and a
   wall spacing of 0.01 passes the gate (0.53) with cells skewed up to
   5.9 and takes 92 s, against 0.76 and 8 s for bumps of 0.06. The block
@@ -2284,6 +2285,69 @@ gate; without the rule both are refused by `block.check`.
 
 **Literature.** No new method: a corner of a block face on the wall is
 put on the wall, as part 1 does for the others.
+
+
+### Step 1b, part 12: a block corner on a sharp rim, from either side
+
+**Task.** The second cause of part 11's refusals: half the chamber with
+a bowl is blocked with 48 facets round and refused with 47.
+
+**Cause.** `block.check` measures how far a block corner lies from an
+STL wall from the curved surface the grid slides on: the facets curved
+by Phong tessellation, with one normal per side at a corner on a sharp
+edge (B2). It took the Phong point of the flat triangle nearest the
+corner. At a sharp edge each side curves on its own: the flat head and
+the flat crown end on the chords of their rims, and the liner between
+them, round, bulges past those chords by up to the sag of a facet
+(2.2e-3 at 47 facets round a radius of 4). A corner on the rim lies on
+the flat triangles of both sides, a tie that rounding decides, and the
+side that won was not always the side the corner was put on. With 47
+facets the stations every 45° fall between facet lines: one corner on
+the crown's rim, put on the liner's bulge by the wall closure, was
+measured from the crown's chord, 2.2e-3 off; one on the head's rim, on
+the chord, was measured from the liner's bulge, 1.7e-3 off; 9.2e-4 is
+allowed. Where the stations fall on facet lines (48, 50 facets) the
+two sides meet and the tie does no harm; at 31 it fell the right way.
+
+**Rule.** A corner is as far from the wall as from the nearest of the
+Phong points of the triangles near it, each taken at its own closest
+flat point (`TriSurface::distance`): a point on either side of a sharp
+edge lies on the surface. The search starts from the closest point's
+distance and looks at the triangles whose flat point is no further than
+that plus the largest bulge of any triangle off its plane, a bound that
+holds because the Phong offset at a point is a mean of the corners'
+offsets. Only the measure of `block.check` changes; the closest point
+the grid slides to is the one it was, so no grid that passed changes.
+Away from sharp edges the distance is the closest point's (the sides
+meet), and it is never larger than before, so no topology that passed
+`block.check` is refused now.
+
+**Numbers** (default level):
+
+| part | facets round | before | after |
+| --- | --- | --- | --- |
+| half a chamber with a bowl | 45, 47, 49, 63 | refused (`block.check`) | 16 blocks, 0.778 |
+| the same | 31, 48, 50 | 16 blocks, 0.778 | the same |
+
+The axis named by hand (part 10) is as tolerant as before: a shift of
+0.02 in the plane and a tilt of 1° pass, a shift of 0.05 fails at the
+axis's end on the cone (the corner on the axis lies on a facet beside the
+cone's tip, 1.9e-3 off its curved surface) and a tilt of 2° turns a
+block inside out.
+
+**Tests.** The unit test `a_point_on_either_side_of_a_sharp_rim_is_on_the_surface`
+takes a round post of 16 facets with a flat top and asks that the
+side's point on the rim and the top's point on the chord, 1.9e-2 apart
+half way along a facet, both lie on the surface; with the old measure
+the top's point is 1.9e-2 off. The engine test
+`a_half_bowl_is_blocked_whatever_number_of_facets_its_rims_have`
+blocks the half bowl with 45, 47, 49 and 63 facets round; with the old
+measure each is refused.
+
+**Literature.** No new method. Phong tessellation (Boubekeur and Alexa
+2008) curves each triangle from its own corner normals, so a surface
+with one normal per side at a sharp edge has a crack there by
+construction; the measure takes either side of it.
 
 
 ## 8. Sources also checked

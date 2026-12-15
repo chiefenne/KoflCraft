@@ -904,6 +904,16 @@ pub fn bowl_half(wave: f64, round: f64) -> Duct {
     sector_of(&sections, angle)
 }
 
+/// Half of the round chamber with a piston bowl of [`bowl_half`], without
+/// bumps, `steps` facets round instead of 48: with an odd number a station
+/// in the middle of the half turn falls between two facet lines.
+pub fn bowl_half_facets(steps: usize) -> Duct {
+    sector_of(
+        &vec![bowl_section(0.0, 0.0); steps + 1],
+        std::f64::consts::PI,
+    )
+}
+
 /// Half of the body of revolution with the meridional section `section`
 /// ((radius, height), from the axis round the wall to the axis), cut by
 /// the plane y = 0 through its axis, the z axis: the section carried
