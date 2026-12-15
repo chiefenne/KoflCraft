@@ -6,7 +6,7 @@ mod ducts;
 
 use std::collections::BTreeMap;
 
-use mesh_algorithms::block::quality3d;
+use mesh_algorithms::block::{grade, quality3d};
 use mesh_core::geometry::Vec3;
 use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TemplateConfig, TopologyFile};
@@ -1603,7 +1603,8 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
 // begin and blocked round its axis as one region, each bend beyond by its
 // pipe; the bend's region at a cut takes the layout of the stretch's faces
 // there, so the two sides are welded into one grid: no patch is left on a
-// cut, and every block face in a cut plane is the face of two blocks.
+// cut, and every block face in a cut plane is the face of two blocks; the
+// stretch's cells along the axis grow from the pipe's at each cut.
 // Where the stretch reaches an opening square to the axis at the end of
 // the part, that opening is its end. Breaking change: the stretch route
 // taken out (main blocks 17 to 25 % of these parts: the chamber is a box
@@ -1611,9 +1612,11 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
 // on the flat cap (off the curved wall by more than block.check allows),
 // the pieces beyond not blocked, the bend's own layout kept at a cut (two
 // interface patches, 60 cells against 48), the weld left out or the counts
-// of a sheet through a cut left apart (block.check refuses the faces), or
-// the picture without the words for the stretch. No other test has a part
-// with openings and a revolved stretch.
+// of a sheet through a cut left apart (block.check refuses the faces),
+// the grading along the axis left out or fed the wrong cells beside a cut
+// (the stretch's first cells 9 to 10 times the pipe's), or the picture
+// without the words for the stretch. No other test has a part with
+// openings and a revolved stretch.
 #[test]
 fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
     // facets round that put block corners between facet corners, where a
@@ -1714,6 +1717,40 @@ fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
         // the joined grid passed the gate as one
         assert_eq!(s["joined_gate"]["verdict"], "good", "{name}: {s}");
         assert!(quality(file).0 > 0.7, "{name}");
+        // the stretch's cells along the axis were graded to the pipe's at
+        // each cut: the first cells on its side of a cut are about as long
+        // as the pipe's (they were 9 to 10 times as long), and the jump of
+        // the gate is the radial one in the chamber (11.5 at the cuts
+        // before, 8.1 in the chamber)
+        let along = &s["along_axis"];
+        assert_eq!(
+            along["beside_cuts"].as_array().map(Vec::len),
+            Some(cuts.len()),
+            "{name}: {along}"
+        );
+        assert!(num(&along["raised"]) >= 1.0, "{name}: {along}");
+        assert!(num(&s["joined_gate"]["max_growth"]) < 9.0, "{name}: {s}");
+        let t = file.topology().unwrap();
+        let range = |g: &Value| {
+            let first = num(&g["blocks"]["first"]) as usize;
+            first..first + num(&g["blocks"]["count"]) as usize
+        };
+        for &(end, x) in &cuts {
+            let at: Vec<usize> = (0..file.vertices.len())
+                .filter(|&v| (file.vertices[v][0] - x).abs() < 1e-6)
+                .collect();
+            let bend = &regions[num(&stretch["ends"][end]["region"]) as usize];
+            let mean = |range| {
+                let c = grade::cells_beside(&t, range, &at, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0))
+                    .unwrap();
+                c.iter().sum::<f64>() / c.len() as f64
+            };
+            let (own, pipe) = (mean(range(stretch)), mean(range(bend)));
+            assert!(
+                own / pipe < 1.6 && pipe / own < 1.6,
+                "{name} x = {x}: {own} {pipe}"
+            );
+        }
         // the regions share out the whole part, and the pieces beyond were
         // scaffolded at the size of the whole part
         let shares: f64 = regions.iter().map(|g| num(&g["volume_share"])).sum();

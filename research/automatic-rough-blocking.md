@@ -2926,10 +2926,12 @@ the cut is welded: two regions of a piece beyond still meet at an
 interface of the route of pipes (part 1). The stretch's cells along the
 axis are those of its meridional section, which is coarser than the
 pipe's: at a cut the cells beside it are 1.5 long on the stretch's side
-and 0.16 on the pipe's, and the trial grid's largest growth is 8 to 14
-there (FoehnCraft's volume ratio 15; part 15 had 8.6 inside the stretch).
-Grading the stretch's cells along the axis towards each cut is a next
-step.
+and 0.13 to 0.17 on the pipe's, and the trial grid's largest growth,
+up to 13.9, is there. FoehnCraft's largest volume ratio, 15, is not:
+it lies in the chamber, where the thin cells of the kites at the axis
+meet the ring (an earlier version of this note put it at the cut; part
+17 measured where it is). Grading the stretch's cells along the axis
+towards each cut is part 17.
 
 **Rules taken out** (each alone, 30 tries; the test that fails):
 
@@ -2979,6 +2981,174 @@ faces in a cut plane the face of two blocks, the whole through the gate)
 and `a_cut_stays_an_interface_where_the_pipe_beyond_takes_another_layout`
 (the engineer's choice of the O-grid for the bend: two interface patches
 within 2 % in area, and the reason).
+
+### Step 1b, part 17: the stretch's cells along the axis graded to the pipes'
+
+**Task.** After part 16 the stretch's cells along the axis are those of
+its meridional section: next to a cut they are 1.5 long where the pipe's
+first cells are 0.13 to 0.17, a step of more than ten from one cell to
+the next, and the largest growth of the joined trial grid (up to 13.9
+on the twins). The maintainer chose on a card (2026-12-15) to grade the
+stretch's cells at the cuts: they now grow from the pipe's at each cut.
+
+**Method.**
+
+1. *A size along the axis* (`grade::along_line`). The stretch's edges
+   along the axis take one size,
+   `h(x) = min over the sources i of h_i + (g - 1) dist(x, S_i)`, with
+   `g` the proposal's largest growth (1.25, or `layers.growth` with a
+   wall spacing), over
+   two kinds of source: at each joined cut, the mean length along the
+   axis of the pipe's first cells there (`grade::cells_beside`: the
+   edges of the pipe's blocks that leave the cut's vertices within 60°
+   of the axis, each edge once, their first cell as their count and law
+   make it); and every stretch edge along the axis, with its own cells
+   (its length along the axis over its count) over the stretch of the
+   axis it spans, so that no cell is longer than it was. This is
+   gradient limiting in closed form (P.-O. Persson, *Mesh size functions
+   for implicit geometries and PDE-based gradient limiting*, Engineering
+   with Computers 22, 2006, 95 to 109): along a line the lower envelope
+   of the cones is the largest size below every source that grows by at
+   most `g - 1` per unit of length. The size field of GRD-05 has the
+   same form.
+2. *Which sheets.* The sheets of block edges whose edges run along the
+   axis (within 60° on average over each block's four edges) and whose
+   blocks all lie in the stretch. A sheet that runs into a pipe (round
+   the axis, and from the wall to the core) keeps the count and laws the
+   join gave it.
+3. *The count.* Each such sheet takes the cells the size asks on its
+   edges, `N = ∫ dx / h` (the largest of its edges), rounded to the
+   nearest whole count and never fewer than it had.
+4. *The laws.* Each edge's end cells are `h` at its ends, scaled by the
+   one factor (`N / n`, and the edge's length over its length along the
+   axis) that makes it hold its `n` cells: a two-sided law with exact
+   end cells (part 6 of step 1a) on three cells and more, a one-sided
+   geometric law from the finer end on two, or when the two end cells
+   would fill nine tenths of the edge. An edge that keeps one cell keeps
+   its law. A law the edge already has (a wall spacing) keeps its end
+   cells where they are the shorter. A graded law that an edge cannot
+   hold refuses the grading: the engine then keeps the joined grid of
+   part 16 and says why.
+5. *The gate* measures the graded whole, as part 16's did. The report
+   gives `revolved_stretch.along_axis`: the growth, the cells beside
+   each cut (`at`, `cell_length`), the sheets graded and how many of
+   them took more cells, or the reason.
+
+**Numbers** (the twins of part 15, default level):
+
+| twin | part 16 | now |
+| --- | --- | --- |
+| two bends, 20 to 64 facets round (7 counts) | 4,152 to 4,236 cells; the whole 0.791 to 0.793; largest growth 11.5 to 13.9, at the cuts | 4,980 to 5,064 cells; the whole 0.791 to 0.794; largest growth 8.1 to 8.3, in the chamber; 4.6 to 7 s |
+| one bend, 16 to 64 facets round (8 counts) | 2,136 to 2,472 cells; 0.792 to 0.794; 8.2 to 13.9 | 2,304 to 2,940 cells; 0.792 to 0.794; 8.1; 2.7 to 3.9 s |
+| two bends, 16 facets round | not blocked as a stretch | the same |
+
+All 15 stretches graded all four of their sheets along the axis and gave
+more cells to one to four of them. Gridded at 48 facets round, FoehnCraft
+reads both twins back as valid: 5,064 and 2,856 hexahedra (part 16: 4,152
+and 2,388), a largest non-orthogonality of 8.8° and skewness of 0.21, as
+before. Measured as the ratio of two cells' thicknesses across the face
+they share, the largest step along the axis fell from 11.5 (at the cut:
+0.13 against 1.48) to 1.62 and 1.45; the first cells of the stretch at a
+cut are 0.94 to 1.01 times the pipe's (engine test).
+
+The largest volume ratio stays 15, and the largest step across the axis
+stays 5.7: both lie in the chamber, where the kites at the axis, 0.12
+thick across the axis, meet the ring, whose cells there are 0.69 thick.
+Part 16 put that volume ratio at the cut; it never was there. It comes
+from the section's layout (how large the kites at the axis are, part 3),
+not from the counts along the axis.
+
+**Benchmark** (ALG-16):
+
+- *Against no grading* (part 16): above; 20 to 22 % more cells on the
+  twins with two bends, 8 to 20 % on those with one.
+- *Rounding the count up against to the nearest*: rounded up, an edge
+  that asks for a little more than one cell takes two of about half the
+  size asked (the factor of step 4 near 1/2), so its cells step down by
+  up to two against its neighbours'; rounded to the nearest, the factor
+  stays within about 2/3 and 3/2 from two cells up. On the twins the
+  largest step along the axis is the same (1.62 and 1.43 rounded up, 1.62
+  and 1.45 to the nearest at 48 facets round), and to the nearest gives
+  0 to 3 % fewer cells on the twins with two bends and 6 to 15 % on those
+  with one (5,064 to 5,232 and 2,712 to 3,216 cells rounded up). Outcome
+  recorded: to the nearest.
+- *Grading every sheet of the whole grid* (a prototype with the same
+  size in three dimensions, sources at every block edge): at a growth of
+  1.25, 22,912 and 17,152 cells on the twins at 48 facets round (4.5 and
+  6.0 times the grading along the axis) for a volume ratio of 2.0 and a
+  non-orthogonality of 18°; at 1.5, 16,832 cells and 3.2 (two bends); at
+  2, 12,992 cells and the volume ratio still 15. Rejected: the cells
+  grow many times over, and the volume ratio is the layout's, not the
+  counts'.
+- *The literature*: gradient limiting (Persson 2006, above) and mesh
+  gradation control (H. Borouchaki, F. Hecht and P. J. Frey, *Mesh
+  gradation control*, International Journal for Numerical Methods in
+  Engineering 43(6), 1998, 1143 to 1165) bound the growth of a size
+  field; on a line the bound has the closed form of step 1. The counts
+  are those of interval assignment (part 16): the sheet is the set of
+  curves that must agree, and the size the target of each. Read: the
+  bibliographic records of the two papers; the closed form on a line
+  follows from the bound itself. No source code was opened.
+
+**Limits.** The radial step in the chamber (above) remains; it needs the
+kites at the axis to grow towards the ring, a change of the section's
+layout. Two neighbouring sheets that round different ways can differ in
+their cells at their common station by up to about 1.6 (the twin with
+two bends, at the step of the chamber). Only the sheets wholly in the
+stretch are graded: the pipes keep their cells. When the graded whole
+fails the gate, the cuts fall back to interfaces as in part 16, not to
+the ungraded join; no twin does.
+
+**Rules taken out** (each alone, 24 tries; the test that fails):
+
+| rule | fails |
+| --- | --- |
+| no count raised, or counts rounded up | unit, the row (the first edge, which asks for 1.3 cells, keeps one) and the range |
+| the end cells not scaled to the count | unit, the row |
+| the edges' own cells left out of the size, or the size grown by `g` in place of `g - 1` | unit, the row; the range |
+| a sheet that runs into the blocks beyond graded, or a sheet across the line | unit, the range; the row |
+| a two-sided law on two cells, or between end cells that fill most of the edge | unit, the laws (added after the first run) |
+| a wall spacing replaced by a longer end cell, or the law of a one-cell edge written over | unit, the range |
+| a law written where nothing changes | unit, the even row |
+| a law an edge cannot hold written | unit, the refusal (added after the first run) |
+| a growth of 1 or less taken | unit, the refusals |
+| the cell beside a cut taken at the wrong end, edges across the line counted, an edge of two blocks counted twice | unit, the cells beside |
+| the graded grid not kept, the cells beside read on the stretch's side, the cut's points not found | engine, the stepped chamber |
+| the counts or the new edges not written | engine, the stepped chamber and the two cubes |
+| the pipes graded too, or the law not written onto an edge the file lists | engine, the two cubes (added after the first run) |
+
+Five rules failed no test on the first run: the one-sided law on two
+cells and the margin of nine tenths (the twins' laws do not tell them
+apart), the refusal of a law an edge cannot hold (no twin reaches one),
+the range the engine hands to the grading (the twins' pipes have the
+finer cells, so grading them changes nothing) and the law written onto
+an edge the file lists (the twins list none of their edges along the
+axis). Each has a test now and fails it when taken out.
+
+**Tests.** `grade.rs`:
+`the_cells_along_a_line_grow_from_the_cells_beside_it` (a row of four
+blocks with finer cells beside its end: counts raised, the first edge,
+which asks for 1.3 cells, keeps one, the end cell no longer than the
+cells beside, steps below 1.25 × 4/3; the own cells alone blend; a row
+of one size with nothing beside left as it was),
+`only_the_sheets_along_the_line_inside_the_range_are_graded` (a block
+beyond the range shares the last block's sheet: kept; a wall spacing
+kept on a graded edge, and the law of a one-cell edge left alone),
+`the_cells_beside_a_cut_are_the_first_cells_of_the_edges_that_leave_it`
+(at either end of a graded edge, each edge of two blocks once, none
+across the line),
+`two_cells_or_long_end_cells_take_a_one_sided_law_from_the_finer_end`,
+`a_law_an_edge_cannot_hold_refuses_the_grading` (a wall spacing of
+1e-300: refused, the edge named) and
+`a_grading_without_a_line_or_a_growth_is_refused`. Engine:
+`only_the_stretch_takes_the_cells_graded_along_its_axis` (two cubes, the
+stretch and the pipe: the coarse stretch raised and graded towards the
+cut, the law on an edge the file lists written onto it, the others
+added once; a fine stretch beside a coarse pipe left as it was) and
+`a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis`
+(now also: the cells beside each cut reported, sheets raised, the
+gate's largest growth below 9, the stretch's first cells at each cut
+within 1.6 of the pipe's).
 
 ## 8. Sources also checked
 
