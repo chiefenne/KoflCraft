@@ -70,7 +70,7 @@
 use std::collections::BTreeSet;
 
 use mesh_algorithms::block::sector::{PlaneFace, Sector, half_model};
-use mesh_core::geometry::Vec3;
+use mesh_core::geometry::{Vec3, symmetric_eigen};
 use mesh_geometry::patches::FacetGeometry;
 use serde::Serialize;
 
@@ -232,51 +232,6 @@ pub struct Proposal {
 
 fn invalid(m: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidArguments, m)
-}
-
-/// Eigenvalues (ascending) and unit eigenvectors of a symmetric 3×3
-/// matrix by cyclic Jacobi rotations.
-#[allow(clippy::needless_range_loop)] // rows and columns p, q of one matrix
-pub(crate) fn symmetric_eigen(m: [[f64; 3]; 3]) -> ([f64; 3], [Vec3; 3]) {
-    let mut a = m;
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..64 {
-        let off = a[0][1].powi(2) + a[0][2].powi(2) + a[1][2].powi(2);
-        let scale = a[0][0].powi(2) + a[1][1].powi(2) + a[2][2].powi(2);
-        if off <= 1e-30 * scale.max(f64::MIN_POSITIVE) {
-            break;
-        }
-        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
-            if a[p][q] == 0.0 {
-                continue;
-            }
-            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
-            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
-            let t = if theta == 0.0 { 1.0 } else { t };
-            let c = 1.0 / (t * t + 1.0).sqrt();
-            let s = t * c;
-            for k in 0..3 {
-                let (akp, akq) = (a[k][p], a[k][q]);
-                a[k][p] = c * akp - s * akq;
-                a[k][q] = s * akp + c * akq;
-            }
-            for k in 0..3 {
-                let (apk, aqk) = (a[p][k], a[q][k]);
-                a[p][k] = c * apk - s * aqk;
-                a[q][k] = s * apk + c * aqk;
-            }
-            for row in &mut v {
-                let (vp, vq) = (row[p], row[q]);
-                row[p] = c * vp - s * vq;
-                row[q] = s * vp + c * vq;
-            }
-        }
-    }
-    let mut order = [0, 1, 2];
-    order.sort_by(|&i, &j| a[i][i].total_cmp(&a[j][j]));
-    let values = order.map(|i| a[i][i]);
-    let vectors = order.map(|i| Vec3::new(v[0][i], v[1][i], v[2][i]));
-    (values, vectors)
 }
 
 fn outer(u: Vec3, w: f64, m: &mut [[f64; 3]; 3]) {
@@ -893,23 +848,5 @@ impl PatchSurface {
             needs_role,
             map,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn eigen_of_a_diagonal_and_a_rotated_matrix() {
-        let (v, _) = symmetric_eigen([[3.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]]);
-        assert_eq!(v, [1.0, 2.0, 3.0]);
-        // [[2,1,0],[1,2,0],[0,0,5]]: 1, 3, 5
-        let (v, e) = symmetric_eigen([[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 5.0]]);
-        for (a, b) in v.iter().zip([1.0, 3.0, 5.0]) {
-            assert!((a - b).abs() < 1e-12);
-        }
-        let s = std::f64::consts::FRAC_1_SQRT_2;
-        assert!((e[0].dot(Vec3::new(s, -s, 0.0)).abs() - 1.0).abs() < 1e-12);
     }
 }

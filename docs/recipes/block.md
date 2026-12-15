@@ -22,6 +22,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 203 | [Block a half model: a part of revolution cut by one plane through its axis](#propose-half-model) |
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](#propose-ring-sector) |
 | 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
+| 209 | [Block a whole part of revolution: no opening, no cut face](#propose-whole-part) |
 
 ---
 
@@ -609,7 +610,88 @@ puts block corners off the wall; the best line the walls give is
 {"point": [0, 0, -0.68981], "direction": [0, 0, 1]} (100 % of the walls
 that can tell turn about it)`.
 
-`mesher.axis` is for a half model only. On a part with an inlet or an
-outlet, without a symmetry face, or with two symmetry planes (a sector:
-its axis is the line the planes meet in) it is refused with the reason,
-and the polyhedral and auto meshers refuse it too.
+`mesher.axis` names the axis of a half model or of a whole part of
+revolution (recipe 209). On a part with an inlet or an outlet, with two
+symmetry planes (a sector: its axis is the line the planes meet in), or
+with a hole through it (a ring, a coil: a closed tube) it is refused with
+the reason, and the polyhedral and auto meshers refuse it too.
+
+<a id="propose-whole-part"></a>
+## 209. Block a whole part of revolution: no opening, no cut face
+
+A whole bowl, a tank, a dome under a flat head: a body of revolution
+that is not cut at all and has no opening. Every facet is wall, and the
+part needs no inlet, no outlet and no symmetry face. No axis is typed
+in: KoflCraft finds the line its walls turn about, wherever it lies. The
+commands are those of a half model (recipe 203):
+
+```
+kofl call patch.propose --input propose.json   # {"surface": "whole.stl", "output": "proposed.patches.json"}
+kofl call patch.set_role --input head.json     # {"surface": "whole.stl", "patches": "proposed.patches.json", "name": "opening_1", "role": "wall", "output": "whole.patches.json"}
+kofl mesh whole.stl plan --mesher block --plan
+```
+
+`patch.propose` writes the walls as `walls` and the flat head, a round
+plane face like the end of a pipe, as `opening_1` without a role
+(`Give opening_1 a role with patch.set_role ...`): make it a wall. A part
+without a flat round face (a tank with domed ends) has `walls` alone.
+With a map written by hand, give every patch the role `wall`.
+
+`plan/blocks.svg` then has one line: `0: 32 blocks, layout cross_field
+(part of revolution blocked round its axis, 100 % of the volume),
+quality 0.78 (good)`: the blocks of a sector carried through a whole
+turn, the last ones ending on the first, with the kite at the axis.
+`plan/proposal.json` has the axis under `sector` (`axis_point`,
+`axis_direction`, `whole_part` true, `angle_deg` 360, `axis_from`
+`walls`, and `revolved`, the share of the walls that is a surface of
+revolution about the axis); the region is `closed` and has no `ends`.
+Confirm and grid as in recipe 176:
+
+```
+kofl mesh plan/blocks.json whole-mesh --confirm
+```
+
+The whole bowl 8 wide takes 0.5 s to propose and 0.3 s to grid: 448
+hexahedra, read back by FoehnCraft with no inverted face, a largest
+non-orthogonality of 16.6° and a largest skewness of 0.17, as its half.
+With a wall spacing (`{"layers": {"first_height": 0.01, "growth": 1.2}}`
+in `settings.json`, then `--settings`) it has 53,760 hexahedra and
+quality 0.66, and takes 24 s to propose and 23 s to grid; FoehnCraft
+reads it back with 47.3° and 0.20.
+
+A part that is no whole part of revolution is refused as a part without
+openings, and the message says why: `A part without openings and without
+symmetry faces is blocked round its axis as a whole part of revolution
+when its walls turn about a line: here 23 % of them are a surface of
+revolution about the best line, and 50 % are needed. When the part is
+one all the same (bumps, pockets, a ball), name its axis in the
+settings: mesher.axis {"point": [0, 0, -0.5857], "direction": [0, 0, 1]}
+(...)`. A ball turns about every line through its centre, and the
+message says that there is no single line. Name the axis as in recipe
+206, in a settings file:
+
+```json
+{"mesher": {"default": "block", "axis": {"point": [0, 0, 0], "direction": [0, 0, 1]}}}
+```
+
+The point is any point of the axis and the direction either way along
+it; the part is blocked round that line whatever its walls say
+(`sector.axis_from` `settings`, and `walls_axis` beside it when the
+walls give one). Take the line from the CAD when you can: a line off the
+part's own axis by 0.2 % of its size puts a block corner off the wall,
+and the region is not blocked (the reason says the axis came from the
+settings and gives the walls' line).
+
+A pocket or a bump on one side of the part pulls the line the walls
+give off the part's own axis (a pocket of 0.3 in the bowl's wall: 0.02),
+and the region is then not blocked although the part counts as one of
+revolution: its reason ends `The axis is the line the walls turn about,
+{"point": [-0.0213, 0, -0.5953], "direction": [0.000462, 0, 1]} (85 %
+of the walls that can tell turn about it): pockets or bumps on one side
+pull it off the part's own axis (...). Name the axis in the settings
+when it is known: mesher.axis`. Named, the bowl with that pocket is
+blocked (0.76).
+
+A ring or a coil has a hole through it and stays a closed tube (recipe
+180); it refuses `mesher.axis`. Half a part is recipe 203, a sector
+recipe 187.

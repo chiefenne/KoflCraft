@@ -977,12 +977,18 @@ pub fn reentrant_bowl_sector() -> Duct {
 /// back in to the axis at (0, -0.3). The edge turns by nearly half a turn
 /// at one point, two quarter turns where a corner stands for one.
 pub fn knife_rim_sector() -> Duct {
+    sector_of(&vec![knife_rim_section(); 13], std::f64::consts::FRAC_PI_4)
+}
+
+/// The meridional section of a disc whose rim is a knife edge
+/// ([`knife_rim_sector`]).
+pub fn knife_rim_section() -> Vec<(f64, f64)> {
     let mut s: Vec<(f64, f64)> = (0..12).map(|i| (3.0 * i as f64 / 12.0, 0.0)).collect();
     s.extend((0..=12).map(|i| {
         let t = i as f64 / 12.0;
         (3.0 - 3.0 * t, -0.3 * t)
     }));
-    sector_of(&vec![s; 13], std::f64::consts::FRAC_PI_4)
+    s
 }
 
 /// A sector of a ring about the z axis, a part of revolution that does not
@@ -1035,6 +1041,123 @@ pub fn round_ring_section() -> Vec<(f64, f64)> {
             (2.0 + 0.5 * a.cos(), 0.5 * a.sin())
         })
         .collect()
+}
+
+/// A whole body of revolution about the z axis: the meridional `section`
+/// (radius, height; from the axis round to the axis) carried round a whole
+/// turn in `steps` facets, every facet wall (role 0). It has no cut face
+/// and no opening.
+pub fn revolved_whole(section: &[(f64, f64)], steps: usize) -> Duct {
+    whole_of(&vec![section.to_vec(); steps])
+}
+
+/// The whole round chamber with a piston bowl of [`bowl_half`], 96 facets
+/// round, every facet wall: with `wave` the bowl's wall comes in by
+/// `wave (1 + cos 8a) / 2` at the angle a, eight bumps round the bowl.
+pub fn bowl_whole(wave: f64, round: f64) -> Duct {
+    let steps = 96;
+    let sections: Vec<Vec<(f64, f64)>> = (0..steps)
+        .map(|j| {
+            let a = std::f64::consts::TAU * j as f64 / steps as f64;
+            bowl_section(wave * (1.0 + (8.0 * a).cos()) / 2.0, round)
+        })
+        .collect();
+    whole_of(&sections)
+}
+
+/// The whole round chamber with a piston bowl of [`bowl_whole`] with one
+/// pocket in the bowl's wall, on one side: the wall comes in by
+/// `depth cos^8 a` at the angles a within a quarter turn of 0.
+pub fn bowl_whole_pocket(depth: f64) -> Duct {
+    let steps = 96;
+    let sections: Vec<Vec<(f64, f64)>> = (0..steps)
+        .map(|j| {
+            let a = std::f64::consts::TAU * j as f64 / steps as f64;
+            bowl_section(depth * a.cos().max(0.0).powi(8), 0.0)
+        })
+        .collect();
+    whole_of(&sections)
+}
+
+/// The whole round chamber with a piston bowl of [`bowl_whole`], without
+/// bumps and 95 facets round, its flat head tessellated as a CAD program
+/// does a flat round face: the innermost ring of the head (radius 0.25)
+/// closed by a fan from one of its points, no vertex where the axis meets
+/// the head. With an odd number of points round, no edge of the fan is a
+/// diameter: the axis passes through the middle of a facet.
+pub fn bowl_whole_fan_head() -> Duct {
+    let section = bowl_section(0.0, 0.0);
+    let steps = 95;
+    let mut d = revolved_whole(&section, steps);
+    let n = section.len();
+    let ring = |j: usize| 2 + (j % steps) * (n - 2);
+    // vertex 0 is the head's middle: its facets go, a fan takes their place
+    let kept: Vec<[usize; 3]> = d
+        .triangles
+        .iter()
+        .copied()
+        .filter(|t| !t.contains(&0))
+        .collect();
+    d.triangles = kept;
+    for j in 1..steps - 1 {
+        d.triangles.push([ring(0), ring(j), ring(j + 1)]);
+    }
+    d.roles = vec![0; d.triangles.len()];
+    d
+}
+
+/// The meridional section of a ball of radius 2 about the origin, from the
+/// axis at the top round to the axis at the bottom in 24 pieces: a part
+/// that turns about every line through its centre.
+pub fn ball_section() -> Vec<(f64, f64)> {
+    (0..=24)
+        .map(|i| {
+            let a = std::f64::consts::PI * i as f64 / 24.0;
+            (2.0 * a.sin(), 2.0 * a.cos())
+        })
+        .collect()
+}
+
+/// The wall of a whole turn about the z axis through the sections of
+/// `sections` (radius, height; from the axis round to the axis), one per
+/// step at even angles, the last one joined to the first; every facet wall
+/// (role 0).
+fn whole_of(sections: &[Vec<(f64, f64)>]) -> Duct {
+    let steps = sections.len();
+    let n = sections[0].len();
+    let mut d = Duct::default();
+    // the two points on the axis once, the others once per step
+    d.vertices.push(Vec3::new(0.0, 0.0, sections[0][0].1));
+    d.vertices.push(Vec3::new(0.0, 0.0, sections[0][n - 1].1));
+    let at = |j: usize, i: usize| -> usize {
+        if i == 0 {
+            0
+        } else if i == n - 1 {
+            1
+        } else {
+            2 + (j % steps) * (n - 2) + i - 1
+        }
+    };
+    for (j, s) in sections.iter().enumerate() {
+        let a = std::f64::consts::TAU * j as f64 / steps as f64;
+        for &(r, z) in &s[1..n - 1] {
+            d.vertices.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+        }
+    }
+    for j in 0..steps {
+        for i in 0..n - 1 {
+            let (a, b, c, e) = (at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j + 1, i));
+            if i == 0 {
+                d.triangles.push([a, b, c]);
+            } else if i == n - 2 {
+                d.triangles.push([a, b, e]);
+            } else {
+                d.triangles.extend([[a, b, c], [a, c, e]]);
+            }
+        }
+    }
+    d.roles = vec![0; d.triangles.len()];
+    d
 }
 
 /// The wall of a sector of `angle` about the z axis through the sections

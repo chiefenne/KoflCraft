@@ -231,7 +231,7 @@ reader warns. More cells along the sweep or the turn (a finer
 |---|---|---|
 | propose | `kofl mesh part.stl plan --mesher block --plan` (`block.propose`) | `plan/blocks.svg` to look at, `blocks.json` (a topology marked "proposal, not confirmed"), `proposal.json`, `settings.json` |
 | another layout | `mesher.layouts` in `plan/settings.json`, then propose again with `--settings` (or `layouts` of `block.propose`) | the region with its other layout |
-| axis of a half model (optional) | `mesher.axis` in the settings, a point and a direction in the cut plane (or `axis` of `block.propose`) | a half model with bumps or pockets over most of its wall blocked round that line |
+| axis of a part of revolution (optional) | `mesher.axis` in the settings, a point and a direction: in the cut plane of a half model, or the axis of a whole part (or `axis` of `block.propose`) | a half model or a whole part with bumps or pockets over most of its wall (or a ball) blocked round that line |
 | edit (optional) | any `block.*` tool on `plan/blocks.json` | counts, spacings, vertices; the proposal state stays |
 | confirm and grid | `kofl mesh plan/blocks.json out --confirm` | the mesh; without `--confirm` the proposal is refused (BLOCK002) |
 | confirm only | `block.confirm` | a confirmed copy of the topology, which `kofl mesh` grids without the flag |
@@ -288,6 +288,20 @@ cut plane; the refusal gives the best line it found): the part is then
 blocked round that line whatever its walls say
 ([recipe 206](recipes/block.md#propose-half-model-axis)).
 
+A whole part of revolution (a bowl, a tank, a dome under a flat head:
+no opening, no symmetry face, no hole through it) is blocked the same way
+through a whole turn whose last blocks end on its first. Its walls are
+all walls; KoflCraft finds the axis from them, anywhere in space, under
+the same rule of half the walls, and the report says so
+(`sector.whole_part`). A part that is not like that is refused as a part
+without openings, and the refusal gives the share and the best line it
+found; name the axis in the settings (`mesher.axis`) when it is one all
+the same (deep bumps, a ball). A pocket on one side can pull the line
+the walls give off the part's own axis, and the part is then not
+blocked: the reason gives that line, and naming the axis blocks it. A
+ring or a coil, which has a hole through it, stays a closed tube
+([recipe 209](recipes/block.md#propose-whole-part)).
+
 A sector or a half of a ring, a part of revolution that does not reach
 its axis, is blocked round its axis like the others. Its sections are
 closed loops: one with corners gets the layouts of a sector, one without
@@ -299,8 +313,9 @@ role `symmetry`
 
 Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, half models of a duct (flow
-through a part with one symmetry plane), a half model whose walls are a
-surface of revolution for less than half when its axis is not named, a
+through a part with one symmetry plane), a half model or a whole part
+whose walls are a surface of revolution for less than half when its axis
+is not named, a
 sector whose section has a knife edge, a
 sector with several tight roundings when no wall spacing is set, STEP
 input. A proposal that blocks
@@ -338,10 +353,13 @@ how a ring is blocked round its axis and how that compares with blocking
 it as a bent pipe: [method and
 benchmarks](../research/automatic-rough-blocking.md#step-1b-part-9-sectors-of-a-ring);
 how an axis named by hand is checked and how exact it must be: [rules and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-10-the-axis-of-a-half-model-named-by-hand).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-10-the-axis-of-a-half-model-named-by-hand);
+how the axis of a whole part is found in space, how it compares with the
+principal axes of inertia, and what a pocket on one side does: [method
+and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-13-a-whole-part-of-revolution).
 
-Next steps: block corners on a sharp rim between two facet lines that
-miss `block.check` today, a faster gate where a wall spacing far below the ring's
+Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or

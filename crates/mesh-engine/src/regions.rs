@@ -209,6 +209,21 @@ pub(crate) struct Analysis {
     pub loop_cut: Option<(usize, usize, f64)>,
 }
 
+/// Whether a closed surface has no handle (a ball, a pipe with its ends
+/// capped, a body of revolution that reaches its axis), so no loop to cut
+/// open: its vertices less half its facets are 2 for every such shell, and
+/// 2 less with every handle (a ring, a coil).
+pub(crate) fn without_handle(surface: &mesh_geometry::ClosedSurface) -> bool {
+    let mut used: Vec<usize> = surface
+        .facets()
+        .iter()
+        .flat_map(|f| f.triangle.vertices)
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    2 * used.len() >= surface.facets().len() + 4
+}
+
 /// Scaffold, wall distance and potential of an STL and the role of each of
 /// its facets.
 pub(crate) fn analyse(
@@ -230,21 +245,12 @@ pub(crate) fn analyse(
         ));
     }
     if closed {
-        // A closed surface without a handle (a ball, a pipe with its ends
-        // capped) has no loop to cut open; say so before the scaffold is
-        // built. Its vertices less half its facets are 2 for every such
-        // shell, and 2 less with every handle.
-        let mut used: Vec<usize> = surface
-            .facets()
-            .iter()
-            .flat_map(|f| f.triangle.vertices)
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        if 2 * used.len() >= facets + 4 {
+        // a part without a loop to cut open: say so before the scaffold is
+        // built
+        if without_handle(&surface) {
             return Err(bad(
                 ErrorCode::InvalidPatchMap,
-                "the map has no inlet and no outlet patch, and the part has no loop that could be cut open instead: a part without openings is blocked only when it is one closed tube (a ring, a coil). Set an inlet and an outlet with patch.set_role",
+                "the map has no inlet and no outlet patch, and the part has no loop that could be cut open instead: a part without openings is blocked when it is one closed tube (a ring, a coil), and round its axis when it is a part of revolution or a sector of one. Set an inlet and an outlet with patch.set_role",
             ));
         }
     }

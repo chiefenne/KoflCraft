@@ -2350,6 +2350,186 @@ with one normal per side at a sharp edge has a crack there by
 construction; the measure takes either side of it.
 
 
+### Step 1b, part 13: a whole part of revolution
+
+**Task.** A part of revolution that is not cut at all: a whole bowl, a
+tank, a dome under a flat head, without openings and without symmetry
+faces. It was refused as a part without openings and without a loop to
+cut open. The maintainer chose on a card (2026-12-15) how it finds its
+axis: from the walls, as a half model does, or named by hand with the
+same key (`mesher.axis`).
+
+**What a whole part is.** A part without an inlet, an outlet and a
+symmetry face, and without a handle: its vertices less half its facets
+are 2 (the count the closed tube of BS-34 already used to refuse a part
+without a loop). A ring or a coil has a handle and keeps the route of a
+closed tube, as before: its results do not change, and a ring's axis
+does not meet the part. A whole part is a sector of a whole turn
+(`Sector::whole`): its stations go round from an angle 0 taken from the
+coordinate direction the axis is furthest from (no plane says where to
+start), the last station is the first one again, and the sweep is
+carried as one that closes on itself, with no end patches.
+
+**The axis in space** (`sector::axis_of_revolution`). No plane holds
+the axis now, so the line has its six numbers back. Taken about the
+walls' centroid p, a line through p + r along the unit vector d has the
+moment m = r x d, and the residual of a facet is d.g + m.n with
+g = (c - p) x n, linear in (d, m): the normals of a helical surface
+belong to a linear complex, those of a surface of revolution to one
+whose pitch is nil (Pottmann and Randrup 1998, as in part 8). The sum of
+the squared residuals over the facets (again integrated exactly by the
+edge midpoints) is a 6 x 6 form with the 3 x 3 blocks A, B, C; m is
+eliminated (m = -C^-1 B^T d), the direction is the eigenvector of the
+smallest eigenvalue of A - B C^-1 B^T, and the line's point nearest p is
+p + d x m (a part of m along d, a pitch, does not move it). The repeats of
+part 8 keep the line about which most of the wall is round, and the
+rule is the half model's: at least half of the walls that can tell
+(`HALF_TURNED`). `None` comes back when two directions fit alike (the
+two smallest eigenvalues within a factor of 2: a ball turns about every
+line through its centre). Where the normals keep to a plane (an open
+tube) C is singular along the axis, and m along it is a pitch no
+residual sees: C is inverted on the rest. On walls of revolution turned
+by 0.7 rad and moved off the origin the line is exact to 1e-15, the open
+tube's too. Three quarters of a turn, whose
+centroid lies 0.82 off the axis, give it to 5e-6 (3e-7 with three times
+the facets): the normal through a flat facet misses the axis by a
+little, which a whole turn evens out.
+
+**The section at the axis.** A station's section is the slice of the
+wall by a half-plane through the axis; where it crosses the axis it
+must end there. The half model and the sector end their sections on a
+vertex of the axis or on the rim of the cut face. A whole part need not
+have a vertex there: CAD programs tessellate a flat round face as a fan
+from one point of its rim, and an axis named by hand misses the vertex
+anyway. The slice now keeps a facet's piece when it reaches the near
+side of the axis (it kept it when its middle did) and cuts an end piece
+across the axis at the axis; a piece that only touches the axis from the
+far side is left out, as before. Every section that ended on a vertex of
+the axis ends there as it did, so no other proposal changes.
+
+**Named by hand** (`sector::whole_about`). The settings key of part 10
+also names the axis of a whole part: the point of the line nearest the
+walls' centroid and the direction the fit would give (so the line the
+walls give, named, is the same sector), the shares measured and
+reported, no 50 % rule. A part with a handle refuses the key (it is
+blocked as a closed tube), and the key's text names both kinds of part.
+
+**Refusals and reasons.** A part that is no whole part of revolution is
+still refused as a part without openings and without a loop, and the
+message says why it is no part of revolution: the share of its walls
+that turns about the best line, with that line in the form of the key,
+or no single line (a ball), with the key to name one. When a whole part
+or a half model is not blocked about the line its walls give, and some
+of its walls do not turn about that line, the region's reason now gives
+the line and the key: a pocket on one side pulls the line off the part's
+own axis (below). A part all of whose walls turn about the line (a disc
+with a knife edge, not blocked for its section) gets no such sentence.
+
+**Numbers** (default level; time of the proposal with its trial grid):
+
+| part (96 facets round) | blocks | gate | time |
+| --- | --- | --- | --- |
+| whole bowl | 32 | 0.78 good | 0.5 s |
+| whole tank (balls at both ends) | 44 | 0.73 good | 0.7 s |
+| whole dome under a flat head | 32 | 0.81 good | 1.8 s |
+| whole ball under a flat head | 32 | 0.80 good | 0.7 s |
+| whole bowl, flat head as a fan (no vertex on the axis) | 32 | 0.78 good | 0.5 s |
+| whole bowl with a rounded floor corner | 32 | 0.74 good | 14 s |
+| bowl, 8 bumps of 0.06 (89 % of the wall round) | 32 | 0.78 good | 0.7 s |
+| bowl, 8 bumps of 0.1 / 0.25 | refused: 48 % / 23 % | named: 0.77 for 0.25 | |
+| ball (48 facets round) | refused: no single line | named: 44 blocks, 0.78 | 0.5 s |
+| bowl, one pocket of 0.1 / 0.3 / 1.0 | 32 / not blocked / not blocked | named: 0.76 for 0.3, 0.03 for 1.0 | |
+| torus, coil (a handle) | closed tube as before (torus 60 blocks, 0.81) | key refused | |
+
+The trial grid of the tank has 144 cells and 12 % less volume than the
+part (its half lost the same since part 8): coarse cells on its two
+balls. A whole bowl is a closed tube's worth of blocks in a second where
+the route of a closed tube would not take it at all.
+
+**Benchmark** (ALG-16): the fit against the classical axis of a solid,
+the principal axis of inertia that stands out from the other two,
+through the centroid. Parts turned by 0.7 rad about (1, 2, 3) and moved
+by (3, -2, 5), 96 facets round, radius 4 for the bowls; direction off
+(the sine of the angle) and place off (the distance of the true axis
+from the line's point):
+
+| part | fit: direction / place | inertia: direction / place | inertia: spread of eigenvalues |
+| --- | --- | --- | --- |
+| bowl, round bowl, dome, tank | 1e-15 / 1e-14 | 3e-13 / 1e-14 | 0.49 to 0.93 |
+| cylinder, height sqrt 3 times the radius | 7e-16 / 9e-17 | 3e-10 / 1e-14 | 7e-4 |
+| cylinder, height 1.7 | 3e-15 / 2e-16 | 4e-12 / 6e-15 | 0.036 |
+| bowl, one pocket of 0.1 | 3e-4 / 0.011 | 1.5e-3 / 0.009 | 0.90 |
+| bowl, one pocket of 0.3 | 8e-4 / 0.023 | 4.5e-3 / 0.026 | 0.89 |
+| bowl, one pocket of 1.0 | 2e-4 / 0.014 | 1.4e-2 / 0.075 | 0.86 |
+| bowl, 8 bumps of 0.06 | 6e-16 / 5e-15 | 9e-15 / 1e-14 | 0.91 |
+
+Both are exact on parts of revolution, also where the inertia is
+nearly the same about every axis (the cylinder of height sqrt 3: the
+faceted section keeps a spread of 7e-4, and symmetry keeps the
+eigenvectors). With a pocket on one side the inertia's direction is 5
+to 70 times further off than the fit's and its place up to 5 times; at
+a pocket of 0.1 the two places are alike. The inertia cannot tell a part
+that is no part of revolution (a box has principal axes too) and has no
+share to refuse it by; the fit says how much of the wall turns about
+its line. Outcome recorded: the fit is kept. Neither is exact with a
+pocket: the pocket's own facets that lean by less than 10° stay in the
+fit, and tighter repeats (5°, or halving the threshold each round)
+changed nothing at 0.3 and halved the error at 1.0, at the risk of
+dropping the facets of a CAD tessellation, whose irregular triangles
+lean by up to half their span. A pocket of 0.3 pulls the line 0.023 off,
+and the corner at the cone's apex lies 1.3e-3 off the wall where 1.1e-3
+is allowed: the bowl is not blocked, the reason gives the line and the
+key, and named, the bowl is blocked (0.76).
+
+**A named axis off the part's own** (whole bowl, diagonal 11.5): a shift
+of 0.001, 0.005 and 0.01 and a tilt of 0.5° and 1° are blocked (0.78);
+a shift of 0.02 and 0.05 put the corner at the cone's apex 1.2e-3 and
+2.7e-3 off the wall (1.1e-3 allowed). The half model took a shift of
+0.02 in its plane (part 12); here the shift also moves the axis out of
+the plane of every station.
+
+**Rules taken out** (each alone, 21 tries; the test that fails):
+
+| rule | fails |
+| --- | --- |
+| a piece of the slice kept when its middle is on the near side | engine, fan head (95 facets round: no edge of the fan is a diameter; with 96 the axis met a fan edge and nothing failed) |
+| no cut of an end piece at the axis | engine, fan head |
+| the line through the walls' centroid (no moment) | unit, three quarters |
+| the direction from A alone (no Schur complement) | unit |
+| no ball rule (two directions alike) | unit, ball |
+| C inverted on every direction | unit, open tube along z (0/0) |
+| no 50 % rule on a whole part | unit, bumps of 0.3 |
+| a named point kept as given / a named direction as given | engine, the bowl named from (0, 0, 5) along -z |
+| no handle rule | engine, coil with the key |
+| the last station sliced once more | unit, `the_stations_of_a_whole_turn_end_on_the_first` |
+| the sweep not closed / end patches on a whole turn / `whole_part` not reported | all three engine tests |
+| no line in the reason for a fitted axis / the line also for walls all round / no note on a refusal / a named axis ignored | engine, named |
+
+Two lines went out as dead: the pitch dropped from m (a part of m along
+d does not move d x m), and a whole turn's own nudge of 0 (it is now
+nudged like a sector: its first station is sliced a thousandth of a step
+on and turned back, which a part of revolution does not see). One
+change failed nothing and is no rule: a piece that only touches the axis
+from the far side kept or not (kept, the cut at the axis and the merge
+of points that fall together take it back to the axis).
+
+**Tests.** The unit test `the_axis_of_a_whole_part_is_the_line_its_walls_turn_about`
+fits the turned and moved walls (four of revolution exact, three
+quarters to 1e-5, a ball none, small bumps a whole part, large bumps
+refused with the line). The engine tests block the four whole parts of
+the table (`a_whole_part_of_revolution_is_blocked_round_the_axis_its_walls_turn_about`),
+refuse the ball and the deep bumps with the way out and block them with
+the axis named, give the bowl named as found, refuse the pocket with the
+walls' line and block it named, and refuse the key on a coil
+(`a_whole_part_is_blocked_round_the_axis_the_settings_name`), and run
+the chain from a bare whole bowl (`the_patches_proposed_for_a_bare_whole_part_block_it`:
+its flat head comes out as an opening without a role, made a wall).
+
+**Literature.** No new source: the line geometry of part 8 (Pottmann
+and Randrup 1998) in its six-number form, the linear complex of the
+normals with its pitch dropped. The principal axes of inertia are the
+textbook method the benchmark compares against.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
