@@ -771,9 +771,8 @@ The regions on the two sides name each other (`"kind": "joined",
 cut takes the larger of the two sides' cell counts, so the pipes have
 the stretch's 24 cells round where they would have 16 on their own.
 `joined_gate` is the trial grid of the whole: 0.79 on the stepped
-chamber, its largest growth 8.1 to 8.3 in the chamber, where the thin
-cells of the kites at the axis meet the ring (recipe 213 has the cells
-along the axis).
+chamber, its largest growth 1.7 (recipes 213 and 214 have how the
+stretch's cells were graded along the axis and across it).
 
 To keep a cut as an interface, choose another layout for the pipe's
 region in `plan/settings.json` (the bend beyond the upper cut is region
@@ -818,12 +817,46 @@ cells. On the stepped chamber between two bends at 48 facets round the
 stretch's first cells at a cut are now about the pipe's (they were 1.5
 long against 0.13 to 0.17), the largest step from one cell to the next
 along the axis is 1.6 (it was 11.5), and the grid has 5,064 hexahedra in
-place of 4,152. FoehnCraft reads it back as before: 8.8° and 0.21 at
-most, and a largest volume ratio of 15, which lies in the chamber where
-the thin cells of the kites at the axis meet the ring, not at the cuts.
+place of 4,152 (5,688 with the grading across the axis of recipe 214).
+FoehnCraft reads it back as before: 8.8° and 0.21 at most. The largest
+volume ratio, 15 before the grading across the axis, lay in the chamber,
+where the thin cells at the pipe's radius meet the ring outside them, one
+cell across, not at the cuts (recipe 214).
 
 The growth follows the wall layers: with `layers.first_height` and
 `layers.growth` set in the settings, the cells along the axis grow by
 `layers.growth`, and a larger growth gives fewer of them. A cut that stays an interface (recipe 212) gives no cells beside, and when
 an edge cannot hold its graded law, `along_axis` has a `reason` and the
 joined grid keeps its cells.
+
+<a id="propose-graded-across"></a>
+## 214. See how the cells of a revolved stretch were graded across its axis
+
+The stretch of recipe 211 is blocked with a ring of thin cells at the
+pipe's radius and, in the chamber and the collector, rings outside it
+whose blocks were one cell across. The proposal grades the stretch's
+cells across the axis the way recipe 213 grades them along it: by their
+distance from the axis, they grow from the thinner cells nearer the axis
+by at most the proposal's largest growth per cell (1.25, or
+`layers.growth`), and no cell is thicker than it was.
+`plan/proposal.json` says it under `revolved_stretch`:
+
+```json
+"across_axis": {"growth": 1.25, "sheets": 2, "raised": 2}
+```
+
+`sheets` gives the lines of block edges across the axis that were
+graded (those that lie in the stretch alone: the ring at the pipe's
+radius runs on into the pipes and keeps its cells), `raised` how many of
+them took more cells. On the stepped chamber between two bends at 48
+facets round the chamber's outer ring has five cells across in place of
+one and the collector's two, the joined grid's largest growth is 1.7 (it
+was 8.0), and the grid has 5,688 hexahedra in place of 5,064. FoehnCraft
+reads it back with a largest volume ratio of 1.9 (it was 15), and 8.8°
+and 0.21 at most as before.
+
+The growth is the one of recipe 213: with `layers.first_height` and
+`layers.growth` set, the cells across the axis grow by `layers.growth`.
+A stretch whose cuts all stay interfaces (recipe 212) is not graded, and
+when an edge cannot hold its graded law, `across_axis` has a `reason`
+and the joined grid keeps its cells.

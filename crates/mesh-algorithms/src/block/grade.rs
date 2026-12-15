@@ -26,7 +26,16 @@
 //! the edge hold that count. Rounding to the nearest count keeps that
 //! factor within about 2/3 and 3/2 from two cells up; rounding up would
 //! halve the cells of an edge that asks for a little more than one. An
-//! edge that keeps one cell keeps its law. No code was read.
+//! edge that keeps one cell keeps its law.
+//!
+//! [`from_line`] grades the same way across the line, with the distance
+//! from it in place of the place along it (design note, step 1b, part 18):
+//! the stretch's section is blocked with thin cells round the pipe's
+//! radius and a ring outside it one cell across, about six times as thick.
+//! There the sources are the own cells of every edge of the blocks that
+//! runs away from the line, the edges of sheets that leave the blocks
+//! included (they are not graded, but they size the sheets beside them),
+//! and the size grows outwards from the thinnest. No code was read.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +70,10 @@ pub struct Graded {
     pub sheets: usize,
     pub raised: usize,
 }
+
+/// The most cells the size may ask for along one edge: a sheet that asks
+/// for more refuses the grading.
+const MOST_CELLS: f64 = 1e5;
 
 /// A block edge as the grid builds it: its vertices in the order of its
 /// law, its law, its length and where its ends lie along the line.
@@ -153,18 +166,63 @@ pub fn along_line(
     beside: &[Beside],
     growth: f64,
 ) -> Result<Graded, String> {
-    let l = direction.length();
-    if !(l.is_finite() && l > 0.0) {
-        return Err("the line needs a direction".into());
-    }
-    if !(growth.is_finite() && growth > 1.0) {
-        return Err("the growth must be finite and greater than 1".into());
-    }
+    let d = unit(direction)?;
     if beside
         .iter()
         .any(|b| !(b.at.is_finite() && b.length.is_finite() && b.length > 0.0))
     {
         return Err("the cells beside the line need a place and a positive length".into());
+    }
+    grade(t, blocks, &|p| (p - origin).dot(d), beside, growth)
+}
+
+/// Grade the cells across the line `origin + s direction`, by their
+/// distance from it, as [`along_line`] grades them along it: the sheets of
+/// block edges whose edges run away from the line (within 60° of its
+/// radius on average) and whose blocks all lie in `blocks` take the size
+/// that grows from the own cells of every such edge of `blocks` by at most
+/// `growth` per cell. In a part of revolution about the line, a ring of
+/// blocks one cell across beside finer cells nearer the axis takes cells
+/// that grow from those (design note, step 1b, part 18).
+pub fn from_line(
+    t: &BlockTopology,
+    blocks: Range<usize>,
+    origin: Vec3,
+    direction: Vec3,
+    growth: f64,
+) -> Result<Graded, String> {
+    let d = unit(direction)?;
+    grade(
+        t,
+        blocks,
+        &|p| {
+            let q = p - origin;
+            (q - d * q.dot(d)).length()
+        },
+        &[],
+        growth,
+    )
+}
+
+fn unit(direction: Vec3) -> Result<Vec3, String> {
+    let l = direction.length();
+    if !(l.is_finite() && l > 0.0) {
+        return Err("the line needs a direction".into());
+    }
+    Ok(direction / l)
+}
+
+/// The grading of [`along_line`] and [`from_line`] by the place `place`
+/// gives a point (its coordinate along the line, or its distance from it).
+fn grade(
+    t: &BlockTopology,
+    blocks: Range<usize>,
+    place: &dyn Fn(Vec3) -> f64,
+    beside: &[Beside],
+    growth: f64,
+) -> Result<Graded, String> {
+    if !(growth.is_finite() && growth > 1.0) {
+        return Err("the growth must be finite and greater than 1".into());
     }
     let nb = t.blocks.len();
     if blocks.end > nb {
@@ -173,8 +231,7 @@ pub fn along_line(
             blocks.start, blocks.end
         ));
     }
-    let d = direction / l;
-    let along = |v: usize| (t.vertices[v] - origin).dot(d);
+    let along = |v: usize| place(t.vertices[v]);
     let specs = edges_by_key(t);
     let sheet = sheets(t);
     let mut members: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
@@ -222,15 +279,32 @@ pub fn along_line(
             .unwrap_or(1);
         along_sheets.push((mem.clone(), keys, count));
     }
-    // the sources: the cells beside the line, and each edge's own
+    // the sources: the cells beside the line, and the own cells of every
+    // edge of `blocks` within 60° of the line (or of its radius), those of
+    // the graded sheets and of sheets that run out of `blocks` alike: the
+    // cells of a sheet that runs out still size the sheets beside it (an
+    // edge has one count in all its blocks, so each counts once)
     let mut sources: Vec<(f64, f64, f64)> = beside.iter().map(|b| (b.at, b.at, b.length)).collect();
-    for (_, keys, count) in &along_sheets {
-        for key in keys {
-            let x = edges[key].x;
-            let (lo, hi) = (x[0].min(x[1]), x[0].max(x[1]));
-            if hi > lo {
-                sources.push((lo, hi, (hi - lo) / *count as f64));
+    let mut own: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for b in blocks.clone() {
+        let block = &t.blocks[b];
+        for (axis, s, e) in edge_slots() {
+            let (p, q) = (block.vertices[s], block.vertices[e]);
+            let key = edge_key(p, q);
+            if let Entry::Vacant(slot) = edges.entry(key) {
+                slot.insert(edge(t, &specs, p, q, &along)?);
             }
+            let x = edges[&key].x;
+            if (x[1] - x[0]).abs() >= 0.5 * edges[&key].length {
+                own.insert(key, block.cells[axis]);
+            }
+        }
+    }
+    for (key, count) in &own {
+        let x = edges[key].x;
+        let (lo, hi) = (x[0].min(x[1]), x[0].max(x[1]));
+        if hi > lo {
+            sources.push((lo, hi, (hi - lo) / *count as f64));
         }
     }
     let rate = growth - 1.0;
@@ -262,6 +336,13 @@ pub fn along_line(
             .map(|k| cells_between(edges[k].x[0], edges[k].x[1]))
             .collect();
         let most = asked.iter().copied().fold(0.0, f64::max);
+        // a source far finer than the steps of the sum can ask for more
+        // cells than any grid holds: refused, not allocated
+        if most.is_nan() || most > MOST_CELLS {
+            return Err(format!(
+                "the size along the line asks for more than {MOST_CELLS:.0} cells on one edge"
+            ));
+        }
         let n = (*count).max(most.round().max(1.0) as usize);
         if n > *count {
             raised += 1;
@@ -740,6 +821,33 @@ mod tests {
         assert!(err.contains("the edge 4–8 cannot hold 3 cells"), "{err}");
     }
 
+    // Invariant: a size that asks for more cells along one edge than any
+    // grid holds refuses the grading, with the reason, before anything is
+    // allocated: here cells beside of 1e-300, which the sum of the cells
+    // meets at the end of the row. Breaking change: the count taken as it
+    // comes (it saturates at the largest count there is, and the law of
+    // that many cells does not end: the test ran 10 minutes before it was
+    // stopped; an engine test without the 60° rule for sources aborted on
+    // memory). No other test asks for that many.
+    #[test]
+    fn a_size_that_asks_for_more_cells_than_a_grid_holds_is_refused() {
+        let t = row(&[0.0, 1.5, 4.5, 5.5, 7.0], &[1, 3, 1, 1]);
+        let beside = [Beside {
+            at: 7.0,
+            length: 1e-300,
+        }];
+        let err = along_line(
+            &t,
+            0..4,
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            &beside,
+            1.25,
+        )
+        .unwrap_err();
+        assert!(err.contains("more than 100000 cells"), "{err}");
+    }
+
     // Invariant: a line without a direction, a growth of 1 or less and
     // cells beside without a positive length are refused. Breaking change:
     // one of the refusals left out (a division by zero or a size that
@@ -761,5 +869,116 @@ mod tests {
         assert!(along_line(&t, 0..1, Vec3::ZERO, x, &bad, 1.25).is_err());
         assert!(along_line(&t, 0..2, Vec3::ZERO, x, &ok, 1.25).is_err());
         assert!(along_line(&t, 0..1, Vec3::ZERO, x, &ok, 1.25).is_ok());
+    }
+
+    /// The row of [`row`] moved out to x = 10 and beyond: about its
+    /// distance from the z axis through (0, 0.5, 0), its edges along x run
+    /// away from that line, and its edges along y and z keep their
+    /// distance (those along y within 0.0125).
+    fn ring(x: &[f64], counts: &[usize]) -> BlockTopology {
+        let mut t = row(x, counts);
+        for v in &mut t.vertices {
+            v.x += 10.0;
+        }
+        t
+    }
+
+    /// The cell lengths along x of the row's lower edges, as in
+    /// [`along_x`].
+    fn widths(t: &BlockTopology, g: &Graded) -> Vec<f64> {
+        along_x(&graded(t, g))
+    }
+
+    const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+    const ON_Z: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+
+    // Invariant (BS-24): across a line, a ring of blocks one cell across
+    // beside finer cells nearer the line takes cells that grow from those
+    // by at most about the growth per cell, measured by the distance from
+    // the line, its first cell about as thick as the cells beside it; the
+    // edges along the line and round it keep their counts and laws.
+    // Breaking change: the place measured along the line in place of the
+    // distance from it (nothing runs away from the line: nothing graded),
+    // or the inner blocks' cells left out of the size (the ring stays one
+    // cell across). The engine test sees the graded chamber as a whole.
+    #[test]
+    fn the_cells_across_a_line_grow_from_the_finer_cells_nearer_it() {
+        // two blocks 0.5 thick with 4 cells each (0.125), then a ring 2
+        // thick with one cell
+        let t = ring(&[0.0, 0.5, 1.0, 3.0], &[4, 4, 1]);
+        let g = from_line(&t, 0..3, ON_Z, Z, 1.25).unwrap();
+        assert_eq!(g.sheets, 3, "{g:?}");
+        assert_eq!(g.raised, 1, "{g:?}");
+        assert_eq!(g.cells[0], [4, 1, 1]);
+        assert_eq!(g.cells[1], [4, 1, 1]);
+        // 4 ln 5 = 6.4 cells from 0.125 growing by a quarter
+        assert_eq!(g.cells[2], [6, 1, 1], "{g:?}");
+        let cells = widths(&t, &g);
+        assert_eq!(cells.len(), 14);
+        let first = cells[8];
+        assert!(first > 0.125 / 1.5 && first < 0.125 * 1.5, "{cells:?}");
+        let worst = cells
+            .windows(2)
+            .map(|w| w[0].max(w[1]) / w[0].min(w[1]))
+            .fold(0.0, f64::max);
+        assert!(worst < 1.25 * 4.0 / 3.0, "{worst}: {cells:?}");
+        // no law written on an edge along z or along y
+        let x_edge = |v: [usize; 2]| (t.vertices[v[0]].x - t.vertices[v[1]].x).abs() > 0.4;
+        assert!(g.laws.iter().all(|&(v, _)| x_edge(v)), "{g:?}");
+    }
+
+    // Invariant: across the line, a sheet whose blocks leave the range is
+    // not graded, but its own cells still size the sheets beside it.
+    // Breaking change: only the graded sheets' own cells taken as sources
+    // (the ring beside a sheet that runs into the pipe beyond a cut keeps
+    // its one cell), or a sheet graded into the blocks beyond.
+    #[test]
+    fn a_sheet_that_leaves_the_blocks_still_sizes_the_ring_beside_it() {
+        let mut t = ring(&[0.0, 0.5, 2.5], &[4, 1]);
+        // a block beyond the range on the first block's upper edges along
+        // x: its sheet along x now runs out of the range
+        let top: Vec<usize> = [
+            (10.0, 2.0, 0.0),
+            (10.5, 2.0, 0.0),
+            (10.0, 2.0, 1.0),
+            (10.5, 2.0, 1.0),
+        ]
+        .iter()
+        .map(|&(x, y, z)| {
+            t.vertices.push(Vec3::new(x, y, z));
+            t.vertices.len() - 1
+        })
+        .collect();
+        // the first block's corners at y = 1: (10, 1, 0) = 2, (10.5, 1, 0)
+        // = 6, (10, 1, 1) = 3, (10.5, 1, 1) = 7
+        t.blocks.push(BlockSpec {
+            vertices: [2, 6, top[1], top[0], 3, 7, top[3], top[2]],
+            cells: [4, 1, 1],
+            domain: "fluid".into(),
+        });
+        let g = from_line(&t, 0..2, ON_Z, Z, 1.25).unwrap();
+        assert_eq!((g.sheets, g.raised), (1, 1), "{g:?}");
+        assert_eq!(g.cells[0], [4, 1, 1]);
+        assert_eq!(g.cells[2], [4, 1, 1]);
+        assert_eq!(g.cells[1], [6, 1, 1], "{g:?}");
+        assert!(
+            g.laws
+                .iter()
+                .all(|(v, _)| v.iter().all(|&v| (4..12).contains(&v))),
+            "{g:?}"
+        );
+    }
+
+    // Invariant: across the line too, a line without a direction and a
+    // growth of 1 or less are refused. Breaking change: either refusal
+    // left out of [`from_line`] (a division by zero or a size that never
+    // grows).
+    #[test]
+    fn a_grading_across_a_line_without_a_direction_or_a_growth_is_refused() {
+        let t = ring(&[0.0, 0.5, 2.5], &[4, 1]);
+        assert!(from_line(&t, 0..2, ON_Z, Vec3::ZERO, 1.25).is_err());
+        assert!(from_line(&t, 0..2, ON_Z, Z, 1.0).is_err());
+        assert!(from_line(&t, 0..3, ON_Z, Z, 1.25).is_err());
+        assert!(from_line(&t, 0..2, ON_Z, Z, 1.25).is_ok());
     }
 }
