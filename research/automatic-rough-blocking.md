@@ -2756,7 +2756,7 @@ route of pipes. The interfaces are not conformal: the stretch and each
 piece are blocked on their own, with the same number of cells round but
 not the same points: the two sides are patches of the role interface
 that a solver has to couple as a non-conformal interface. A conformal
-join is a later step. A piece the
+join is a later step (built in part 16). A piece the
 route of pipes does not block stays unblocked with its reason, and the
 proposal is incomplete as before.
 
@@ -2820,6 +2820,165 @@ surfaces laid over loops of its edges, so that the pieces can be swept
 or mapped; the cut here is the same idea on a facet mesh, a plane laid
 over a loop of facet edges. Read: the abstract and the summary of that
 page. No source code was opened.
+
+### Step 1b, part 16: the conformal join at the cuts
+
+**Task.** Part 15 cut the revolved stretch off a part with openings and
+blocked the stretch and each piece beyond on its own. Each cut was two
+interface patches with as many cells round but not the same points (60
+faces against 48 on the twins), which a solver must couple as a
+non-conformal interface; FoehnCraft couples such patches only inside a
+sliding interface today. The maintainer chose on a card (2026-12-15):
+join the cuts conformally, the pipe beyond taking the stretch's layout
+and points on the cut, so that the grid is one piece with nothing to
+couple.
+
+**Method.**
+
+1. *The cut face as the pipe's layout* (`propose::joined`). The
+   stretch's block faces on a cut (four kites about the axis and a ring
+   of eight blocks on the twins) become the section layout of the pipe
+   region that ends on that cut: the face's vertices on its outer loop
+   are wall vertices at their loop parameters at the region's end
+   station (the nearest point of the station's loop, as a parameter
+   between its anchors), the others inner vertices by their mean value
+   coordinates in that station's loop, as the vertices of a cross-field
+   layout are (part 3 of step 1a). Carried, the layout puts every vertex
+   at its point of the face at that station; further along, the
+   vertices move with the sections. The layout is refused when the face
+   is no disc with one outer loop, when its rim is further from the
+   station's loop than a tenth of its shortest edge, when it lies off the
+   station's plane or a vertex lies outside the loop, and when its
+   quadrilaterals fold; a face that runs clockwise about the sweep is
+   turned round.
+2. *The joined layout first.* The pipe region tries this layout before
+   its own ones. When it passes the gate it is kept whatever the others
+   would reach; when it does not, or the engineer chose another layout
+   for the region, the region takes its own and the report says why
+   (`no_join`, and `join_reason` at the stretch's end).
+3. *The weld* (engine `weld`). Every block corner of the pipe's cut face
+   goes onto the nearest corner of the stretch's, which must lie within a
+   tenth of the shortest edge and be the nearest of no other, and every
+   face onto a face; the pipe's corners on the cut and its edges there
+   go (the stretch's edges are kept), and so do both cut patches: the
+   faces are inside the grid.
+4. *One count per sheet.* A sheet of block edges that runs through a cut
+   (round the axis, and from the wall to the core) now belongs to both
+   sides. It takes the larger of the two sides' counts
+   (`counts::most`), so that no cell is larger than either side asked.
+5. *One gate.* The joined topology is measured on one trial grid. When
+   it passes, it is the proposal; else the cuts stay interfaces, with
+   the reason.
+
+The direction of the join is fixed: the stretch's cut face is a meridional
+edge turned about the axis, with kites at the axis; the route of
+revolution cannot take a pipe's O-grid as its face, while the route of
+pipes can take any face as its layout.
+
+**Numbers** (the twins of part 15, default level):
+
+| twin | part 15 | now |
+| --- | --- | --- |
+| two bends, 20 to 64 facets round (7 counts) | two interface patches at each cut; 2,496 hexahedra at 48 | both cuts joined; one trial grid of the whole, 0.791 to 0.793 (each pipe 0.781 to 0.782 with the joined layout); 4,152 to 4,236 cells; 5 to 7.7 s |
+| one bend, 16 to 64 facets round (8 counts) | two patches at the cut; 1,488 at 48 | the cut joined; the whole 0.792 to 0.794; 2,136 to 2,472 cells; 3 to 4.5 s |
+| two bends, 16 facets round | not blocked as a stretch (part 15) | the same |
+
+Gridded at 48 facets round, FoehnCraft reads both twins back as valid,
+with three boundaries (walls, inlet, outlet) and no interface: 4,152 and
+2,388 hexahedra, a largest non-orthogonality of 8.8° and a largest
+skewness of 0.21 (part 15: 13.4° and 0.16 with four and two interface
+patches). The pipes take the stretch's 24 cells round where they had 16:
+the sheet round the axis takes the finer side's count. The stretch's
+cells from the wall to the ring take the pipe's two in place of one.
+
+**Benchmark** (ALG-16):
+
+- *Against the non-conformal cut of part 15*: the same parts blocked,
+  now as one grid; two interface patches per cut, 60 and 48 faces and
+  1.4 % apart in area, become inner faces. The quality of the whole is
+  that of its parts (0.79 against the stretch's 0.796 and the pipes'
+  0.806 alone; the pipe with the stretch's layout reaches 0.781 against
+  the O-grid's 0.806).
+- *The count of a sheet through a cut*: the larger of the two sides'
+  against the count solve's rounded mean (`counts::fit`, BS-21), on the
+  twin with two bends at 48 facets round: 4,152 cells and 0.793 against
+  2,384 cells and 0.783; with the mean the stretch has 16 cells round
+  its axis in place of its own 24, cells 1.5 times as long as it asked
+  for. On the twin with one bend the two agree. Outcome recorded: the
+  larger count is kept.
+- *The classical way*: interval assignment (S. A. Mitchell, *High
+  fidelity interval assignment*, International Journal of Computational
+  Geometry & Applications 10(4), 2000, 399 to 415) chooses the number of
+  intervals of every curve of a CAD model so that the faces that share a
+  curve agree, as an integer program over all of them; Mitchell's
+  incremental interval assignment (Sandia report SAND2019-11163R, 2019)
+  starts from integer counts and raises sets of them until every
+  constraint holds. The sheets here are those constraints, and with
+  each block's own counts as the start, raising each sheet to its
+  largest is that increment taken once. Read: the summary of the 2019
+  report and the bibliographic record of the 2000 paper. No source code
+  was opened.
+
+**Limits.** The join needs the region beyond to be a pipe that ends on
+the cut and takes the face as its layout; a cut whose piece beyond the
+route of pipes does not block stays an interface, with the reason. Only
+the cut is welded: two regions of a piece beyond still meet at an
+interface of the route of pipes (part 1). The stretch's cells along the
+axis are those of its meridional section, which is coarser than the
+pipe's: at a cut the cells beside it are 1.5 long on the stretch's side
+and 0.16 on the pipe's, and the trial grid's largest growth is 8 to 14
+there (FoehnCraft's volume ratio 15; part 15 had 8.6 inside the stretch).
+Grading the stretch's cells along the axis towards each cut is a next
+step.
+
+**Rules taken out** (each alone, 30 tries; the test that fails):
+
+| rule | fails |
+| --- | --- |
+| a face off the station's plane, or its rim off the loop, taken | unit, the face moved off and the face shrunk |
+| folded quadrilaterals taken, or a clockwise face not turned round | unit, the fold; the clockwise face at the last station |
+| the outer loop taken in the order of its walk | unit, the face numbered the other way round (added after the first run) |
+| a vertex outside the loop taken | unit, the core corner pushed out |
+| a corner with other than two outer edges taken; a walk that misses outer edges | unit, three quadrilaterals on one edge (added after the first run); the ring alone |
+| a quadrilateral that names a vertex twice taken | unit |
+| the loop parameter not snapped to its anchor, or the anchors not raised past the loop's start | unit, the loop parameter |
+| a sheet through a T-junction counted; a sheet given one block's count; blocks not joined into sheets | unit, the counts |
+| no joined layout offered, or not tried first; no reason when the engineer chose another | engine, both tests |
+| a weld with a gap, corners or faces that do not pair, or one face against two | unit, the weld (the last after its message was asked in full: the gap's message also says "on one side") |
+| the second side's edges or corners on the cut kept, or the cut patches kept | unit, the weld |
+| no largest count per sheet | unit, the join of two cubes; engine |
+| a joined grid that fails the gate kept | unit, the join of two cubes, one folded (added after the first run) |
+| a cut not joined marked, the joined layout not counted as a join, no tolerance, the patch key kept | engine |
+
+Three rules failed no test on the first run: the order of the walk (the
+twins' faces were all numbered round the loop's way), the count of faces
+of a weld (the assertion matched the gap's message too) and the fall
+back when the joined grid fails the gate (no twin fails it). Each has a
+test now, and fails it when taken out; the join of the cuts was moved
+into one function (`join_cuts`) so that its gate can be tested on two
+cubes.
+
+**Tests.** `propose.rs`: `a_sweep_takes_the_face_it_joins_as_its_layout`
+(the stretch's cut face on a straight round pipe whose loop starts
+between two anchors, at the first station, turned clockwise at the
+last, and numbered the other way round: every vertex at its point, the
+grid valid; refused off the plane, off the loop, folded, a vertex
+outside, two loops, a bow tie, three quadrilaterals on one edge, a
+missing vertex) and
+`the_loop_parameter_of_an_arc_length_inverts_its_arc_length`.
+`counts.rs`: `joined_sheets_take_their_largest_count`. Engine:
+`a_cut_is_welded_only_where_its_two_sides_meet` (two cubes: welded, and
+refused with a gap, with corners or faces that do not pair, with one
+face against two, nothing changed then),
+`the_cuts_are_joined_only_when_the_whole_passes` (two cubes joined with
+the larger count of each sheet; one of them folded: the weld made, the
+gate failed, nothing joined, the reason),
+`a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis`
+(now: every cut joined, no patch on a cut, each of the twelve block
+faces in a cut plane the face of two blocks, the whole through the gate)
+and `a_cut_stays_an_interface_where_the_pipe_beyond_takes_another_layout`
+(the engineer's choice of the O-grid for the bend: two interface patches
+within 2 % in area, and the reason).
 
 ## 8. Sources also checked
 

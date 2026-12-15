@@ -194,6 +194,42 @@ pub fn fit(
     })
 }
 
+/// The counts of `t` with every sheet at the largest count of its block
+/// axes: where two topologies are joined into one (the blocks beyond the
+/// cut of a revolved stretch and the stretch's own), a sheet that runs
+/// through both takes the finer side's count, so no cell is larger than
+/// either side asked for. Refused with T-junctions, whose sums a largest
+/// count could break ([`fit`] keeps them).
+pub fn most(t: &BlockTopology) -> Result<Vec<[usize; 3]>, String> {
+    if !t.junctions.is_empty() {
+        return Err("a topology with T-junctions takes the count solve".into());
+    }
+    let nb = t.blocks.len();
+    let mut cl = Classes((0..3 * nb).collect());
+    let mut on_edge: HashMap<(usize, usize), usize> = HashMap::new();
+    for (b, block) in t.blocks.iter().enumerate() {
+        for (axis, s, e) in edge_slots() {
+            let key = edge_key(block.vertices[s], block.vertices[e]);
+            let id = 3 * b + axis;
+            match on_edge.get(&key) {
+                Some(&o) => cl.union(id, o),
+                None => {
+                    on_edge.insert(key, id);
+                }
+            }
+        }
+    }
+    let mut largest: HashMap<usize, usize> = HashMap::new();
+    for id in 0..3 * nb {
+        let r = cl.find(id);
+        let c = largest.entry(r).or_insert(1);
+        *c = (*c).max(t.blocks[id / 3].cells[id % 3]);
+    }
+    Ok((0..nb)
+        .map(|b| std::array::from_fn(|axis| largest[&cl.find(3 * b + axis)]))
+        .collect())
+}
+
 /// An integer basis of { x ∈ ℤⁿ : A x = 0 } by column Hermite reduction:
 /// unimodular column operations bring A to echelon form; the columns of
 /// the transform past the pivots span the kernel.
@@ -390,6 +426,55 @@ mod tests {
                 assert_eq!(row.iter().zip(v).map(|(a, b)| a * b).sum::<i128>(), 0);
             }
         }
+    }
+
+    // Invariant: joined topologies keep no cell larger than either side
+    // asked: every sheet takes the largest count of its axes, through
+    // the face two blocks share, and a sheet of one block alone keeps its
+    // own; T-junctions are refused (their sums need the count solve).
+    // Breaking change: the mean of the fit (a sheet of 3 and 1 would get
+    // 2), the sheets not joined through the shared face, or a junction
+    // let through. The engine's joined stretch shows only its grid.
+    #[test]
+    fn joined_sheets_take_their_largest_count() {
+        use mesh_core::block::{BlockSpec, JunctionSpec};
+        use mesh_core::geometry::Vec3;
+        let mut vertices = Vec::new();
+        for x in [0.0, 1.0, 2.0] {
+            for (y, z) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                vertices.push(Vec3::new(x, y, z));
+            }
+        }
+        // the corners (x, y, z) of the cube from x = i, in slot order
+        let cube = |i: usize| {
+            let v = |dx: usize, y: usize, z: usize| 4 * (i + dx) + y + 2 * z;
+            [
+                v(0, 0, 0),
+                v(1, 0, 0),
+                v(1, 1, 0),
+                v(0, 1, 0),
+                v(0, 0, 1),
+                v(1, 0, 1),
+                v(1, 1, 1),
+                v(0, 1, 1),
+            ]
+        };
+        let block = |i: usize, cells: [usize; 3]| BlockSpec {
+            vertices: cube(i),
+            cells,
+            domain: "fluid".into(),
+        };
+        let mut t = BlockTopology {
+            vertices,
+            blocks: vec![block(0, [2, 3, 4]), block(1, [5, 1, 6])],
+            ..Default::default()
+        };
+        assert_eq!(most(&t).unwrap(), vec![[2, 3, 6], [5, 3, 6]]);
+        t.junctions.push(JunctionSpec {
+            edge: [0, 4],
+            through: vec![8],
+        });
+        assert!(most(&t).unwrap_err().contains("T-junctions"));
     }
 
     /// Invariant: the fit meets the sums exactly and lands near the

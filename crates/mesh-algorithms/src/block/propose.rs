@@ -536,6 +536,259 @@ pub fn cross_field_ring(st: &Stations, o: &field::Options) -> Result<SectionLayo
     field_layout(st, o, true)
 }
 
+/// The name of the layout a sweep takes from the face it joins
+/// ([`joined`]).
+pub const JOINED: &str = "joined";
+
+/// The layout of a face that a sweep joins at its first station, or at its
+/// last (`at_end`): the quadrilaterals `quads` of `points`, such as the
+/// faces of a revolved stretch on the cut beyond which the sweep goes on.
+/// The vertices on the face's outer loop become wall vertices at their
+/// loop parameters at that station, the others inner vertices by their
+/// mean value coordinates in its loop: carried, the layout puts every
+/// vertex at its point of the face there, so the blocks on the two sides
+/// of the face share their corners and are one grid once welded (the
+/// conformal join, BS-24; the face's own edges are kept then). Further
+/// along, the vertices move with the sections as those of a cross-field
+/// layout do. Also gives, for every vertex of the layout, the point of the
+/// face it is.
+///
+/// Refused when the face is no disc of quadrilaterals with one outer loop,
+/// when that loop is not the station's loop (a vertex further from it than
+/// `tol`) or does not run round it in order, when a vertex lies off the
+/// station's plane by more than `tol` or outside its loop, and when the
+/// quadrilaterals fold in that plane.
+pub fn joined(
+    st: &Stations,
+    at_end: bool,
+    points: &[Vec3],
+    quads: &[[usize; 4]],
+    tol: f64,
+) -> Result<(SectionLayout, Vec<usize>), String> {
+    let n = st.rings.len();
+    if n < 2 || st.anchors.len() != n {
+        return Err("a sweep needs at least two stations with their corners".into());
+    }
+    let k = if at_end { n - 1 } else { 0 };
+    let ring = &st.rings[k];
+    let count = st.anchors[k].len();
+    if count == 0 || ring.points.len() < 3 {
+        return Err("the station the face is joined at has no loop with anchors".into());
+    }
+    if quads.is_empty() {
+        return Err("the face has no quadrilaterals".into());
+    }
+    let key = |a: usize, b: usize| (a.min(b), a.max(b));
+    let mut used: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for q in quads {
+        if q.iter().any(|&v| v >= points.len()) || (0..4).any(|i| q[i] == q[(i + 1) % 4]) {
+            return Err("a quadrilateral of the face names a missing vertex, or one twice".into());
+        }
+        for i in 0..4 {
+            *used.entry(key(q[i], q[(i + 1) % 4])).or_default() += 1;
+        }
+    }
+    // the outer loop: the edges of one quadrilateral alone, one loop
+    // through all of them
+    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (&(a, b), _) in used.iter().filter(|e| *e.1 == 1) {
+        beside.entry(a).or_default().push(b);
+        beside.entry(b).or_default().push(a);
+    }
+    let not_one_loop = || "the outer edges of the face are not one loop".to_string();
+    if beside.len() < 3 || beside.values().any(|b| b.len() != 2) {
+        return Err(not_one_loop());
+    }
+    let first = *beside.keys().next().ok_or_else(not_one_loop)?;
+    let mut walk = vec![first];
+    let mut came = first;
+    let mut at = beside[&first][0];
+    while at != first {
+        walk.push(at);
+        let b = &beside[&at];
+        let next = if b[0] == came { b[1] } else { b[0] };
+        came = at;
+        at = next;
+        if walk.len() > beside.len() {
+            return Err(not_one_loop());
+        }
+    }
+    if walk.len() != beside.len() {
+        return Err(not_one_loop());
+    }
+    // the station's plane and its loop parameter
+    let param = Param::new(ring, &st.anchors[k]);
+    let (normal, centre) = (ring.normal, ring.centroid);
+    let in_plane = |p: Vec3| {
+        let r = p - centre;
+        r - normal * r.dot(normal)
+    };
+    let e1 = ring
+        .points
+        .iter()
+        .map(|&p| in_plane(p))
+        .find(|r| r.length() > 0.0)
+        .map(unit)
+        .ok_or("the station the face is joined at has no area")?;
+    let e2 = normal.cross(e1);
+    let flat = |p: Vec3| -> P2 {
+        let r = p - centre;
+        [r.dot(e1), r.dot(e2)]
+    };
+    for (i, &p) in points.iter().enumerate() {
+        let off = (p - centre).dot(normal).abs();
+        if off > tol && used.keys().any(|&(a, b)| a == i || b == i) {
+            return Err(format!(
+                "a vertex of the face is {off:.3e} off the plane of the station, more than {tol:.3e}"
+            ));
+        }
+    }
+    // each vertex of the outer loop at its nearest point of the station's
+    // loop, as a loop parameter
+    let m = ring.points.len();
+    let s = &param.s;
+    let mut wall: Vec<(f64, usize)> = Vec::with_capacity(walk.len());
+    for &v in &walk {
+        let x = points[v];
+        let (mut best, mut arc_at) = (f64::INFINITY, 0.0);
+        for i in 0..m {
+            let (a, b) = (ring.points[i], ring.points[(i + 1) % m]);
+            let d = b - a;
+            let l2 = d.dot(d);
+            let t = if l2 > 0.0 {
+                ((x - a).dot(d) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let dist = (a + d * t - x).length();
+            if dist < best {
+                best = dist;
+                arc_at = s[i] + t * (s[i + 1] - s[i]);
+            }
+        }
+        if best > tol {
+            return Err(format!(
+                "the outer loop of the face is {best:.3e} off the loop of the station, more than {tol:.3e}"
+            ));
+        }
+        wall.push((param.parameter(arc_at), v));
+    }
+    // round the loop in its order (counter-clockwise about the normal):
+    // the walk one way or the other from the lowest parameter
+    let lowest = (0..wall.len())
+        .min_by(|&a, &b| wall[a].0.total_cmp(&wall[b].0))
+        .ok_or_else(not_one_loop)?;
+    let len = wall.len();
+    let rising = |step: usize| {
+        (1..len).all(|j| {
+            let a = wall[(lowest + (j - 1) * step) % len].0;
+            let b = wall[(lowest + j * step) % len].0;
+            b > a
+        })
+    };
+    let order: Vec<(f64, usize)> = if rising(1) {
+        (0..len).map(|j| wall[(lowest + j) % len]).collect()
+    } else if rising(len - 1) {
+        (0..len)
+            .map(|j| wall[(lowest + j * (len - 1)) % len])
+            .collect()
+    } else {
+        return Err(
+            "the outer loop of the face does not run round the station's loop in order".into(),
+        );
+    };
+    // the layout's vertices: the wall ones in the order of the loop, then
+    // the inner ones by their point
+    let mut number: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut of: Vec<usize> = Vec::new();
+    for &(_, v) in &order {
+        number.insert(v, of.len());
+        of.push(v);
+    }
+    let inside_points: Vec<usize> = used
+        .keys()
+        .flat_map(|&(a, b)| [a, b])
+        .filter(|v| !number.contains_key(v))
+        .collect::<std::collections::BTreeSet<usize>>()
+        .into_iter()
+        .collect();
+    for &v in &inside_points {
+        number.insert(v, of.len());
+        of.push(v);
+    }
+    // the sample points of the mean value coordinates, as in a cross-field
+    // layout
+    let per_side = (128 / count).max(8);
+    let samples: Vec<f64> = (0..count)
+        .flat_map(|a| (0..per_side).map(move |i| a as f64 + i as f64 / per_side as f64))
+        .collect();
+    let polygon: Vec<P2> = samples.iter().map(|&u| flat(param.point(u))).collect();
+    let place = |p: Vec3| -> Result<Vec<f64>, String> {
+        let x = flat(p);
+        if !inside(&polygon, x) {
+            return Err("a vertex of the face inside lies outside the loop of the station".into());
+        }
+        mean_value(&polygon, x)
+            .ok_or_else(|| "a vertex of the face has no place in the loop".into())
+    };
+    let inner = inside_points
+        .iter()
+        .map(|&v| place(points[v]).map(Inner::Mean))
+        .collect::<Result<Vec<_>, String>>()?;
+    // the quadrilaterals counter-clockwise about the station's normal: all
+    // turn the same way, or the face folds
+    let area = |q: &[usize; 4]| -> f64 {
+        let p = q.map(|v| flat(points[v]));
+        0.5 * (0..4)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % 4]);
+                a[0] * b[1] - a[1] * b[0]
+            })
+            .sum::<f64>()
+    };
+    let areas: Vec<f64> = quads.iter().map(area).collect();
+    let up = areas.iter().all(|&a| a > 0.0);
+    if !(up || areas.iter().all(|&a| a < 0.0)) {
+        return Err("the quadrilaterals of the face fold in the station's plane".into());
+    }
+    let layout_quads: Vec<[usize; 4]> = quads
+        .iter()
+        .map(|q| {
+            let q = q.map(|v| number[&v]);
+            if up { q } else { [q[0], q[3], q[2], q[1]] }
+        })
+        .collect();
+    let layout = SectionLayout {
+        name: JOINED,
+        wall: order.iter().map(|w| w.0).collect(),
+        inner,
+        quads: layout_quads,
+        samples,
+        curves: Vec::new(),
+        copies: Vec::new(),
+    };
+    if let Some(p) = layout.problem(count) {
+        return Err(p);
+    }
+    Ok((layout, of))
+}
+
+/// Whether `x` lies inside the closed polygon (crossings of a ray).
+fn inside(polygon: &[P2], x: P2) -> bool {
+    let n = polygon.len();
+    let mut odd = false;
+    for i in 0..n {
+        let (a, b) = (polygon[i], polygon[(i + 1) % n]);
+        if (a[1] > x[1]) != (b[1] > x[1]) {
+            let t = (x[1] - a[1]) / (b[1] - a[1]);
+            if x[0] < a[0] + t * (b[0] - a[0]) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
 /// Whether the first section of these stations has a rounded corner among
 /// its anchors: one where the wall goes on smoothly through the layout's
 /// corner ([`cross_field`]).
@@ -1363,6 +1616,35 @@ impl<'a> Param<'a> {
 
     fn point(&self, u: f64) -> Vec3 {
         at_arc(self.points, &self.s, self.length(u))
+    }
+
+    /// The loop parameter at arc length `t` from the loop's first point
+    /// (the inverse of [`Param::length`]), whole on an anchor.
+    fn parameter(&self, t: f64) -> f64 {
+        let perimeter = self.s[self.points.len()];
+        let count = self.at.len();
+        // the anchors' arc lengths rising from anchor 0, once round
+        let mut at: Vec<f64> = Vec::with_capacity(count + 1);
+        for &a in self.at {
+            let mut a = a;
+            if let Some(&last) = at.last() {
+                while a <= last {
+                    a += perimeter;
+                }
+            }
+            at.push(a);
+        }
+        at.push(at[0] + perimeter);
+        let t = at[0] + (t - at[0]).rem_euclid(perimeter);
+        let m = at.partition_point(|&a| a <= t).clamp(1, count) - 1;
+        let side = at[m + 1] - at[m];
+        let u = m as f64 + (t - at[m]) / side;
+        let whole = u.round();
+        if (u - whole).abs() * side < 1e-9 * perimeter {
+            if whole >= count as f64 { 0.0 } else { whole }
+        } else {
+            u
+        }
     }
 
     /// The loop's points strictly between the parameters `a` and `b` (b
@@ -2883,6 +3165,193 @@ mod tests {
         assert!(close(p.point(3.5), Vec3::new(0.0, 0.0, 0.5)));
         let between = p.between(3.0, 0.0, 1);
         assert!(close(between[0], Vec3::new(0.0, 0.0, 0.5)));
+    }
+
+    /// The cut face of a stretch blocked round its axis, at x on a pipe of
+    /// radius 0.5 along x: four kites about the axis (centre, the points at
+    /// 0.25 on 0°, 90°, ... and the corners at (±0.25, ±0.25)) and a ring
+    /// of eight blocks out to the wall points at every 45°; the points (y,
+    /// z) and quadrilaterals as the stretch's topology has them, turned
+    /// clockwise about +x when `clockwise`.
+    fn kites_and_ring(x: f64, clockwise: bool) -> (Vec<Vec3>, Vec<[usize; 4]>) {
+        let polar = |r: f64, deg: f64| {
+            let a = deg.to_radians();
+            Vec3::new(x, r * a.cos(), r * a.sin())
+        };
+        // 0 centre, 1..9 the wall from 0°, 9..13 the mid points from 0°,
+        // 13..17 the core corners from 45°
+        let mut points = vec![Vec3::new(x, 0.0, 0.0)];
+        points.extend((0..8).map(|i| polar(0.5, 45.0 * i as f64)));
+        points.extend((0..4).map(|i| polar(0.25, 90.0 * i as f64)));
+        points
+            .extend((0..4).map(|i| polar(0.25 * std::f64::consts::SQRT_2, 45.0 + 90.0 * i as f64)));
+        let mut quads = Vec::new();
+        for i in 0..4 {
+            let (mid, corner, next_mid) = (9 + i, 13 + i, 9 + (i + 1) % 4);
+            let (w0, w1, w2) = (1 + 2 * i, 2 + 2 * i, 1 + (2 * i + 2) % 8);
+            quads.push([0, mid, corner, next_mid]);
+            quads.push([mid, w0, w1, corner]);
+            quads.push([corner, w1, w2, next_mid]);
+        }
+        if clockwise {
+            for q in &mut quads {
+                *q = [q[0], q[3], q[2], q[1]];
+            }
+        }
+        (points, quads)
+    }
+
+    // Invariant (BS-24): a sweep that joins a face at its first or last
+    // station takes the face as its section layout, and the layout carried
+    // puts every vertex at its point of the face there: the blocks of the
+    // two sides share their corners (the conformal join at the cut of a
+    // revolved stretch). A face whose rim is not the station's loop, that
+    // lies off its plane, whose quadrilaterals fold or that has a vertex
+    // outside the loop is refused. Breaking change: a wall vertex put at
+    // the wrong loop parameter (the inverse of the anchors' arc lengths
+    // taken from the wrong anchor), inner vertices placed by anything but
+    // their own mean value coordinates, the quadrilaterals of a face that
+    // runs the other way round left clockwise (left-handed blocks), or one
+    // of the refusals left out, or the outer loop taken in the order of its
+    // walk when that runs against the station's loop. The engine test sees
+    // the joined grid as a whole; this one checks the face's points one by
+    // one, at both ends.
+    #[test]
+    fn a_sweep_takes_the_face_it_joins_as_its_layout() {
+        let (rings, at, sharp, pinned) = stations(
+            41,
+            |_| circle(0.5, 64),
+            straight_frame(0.1),
+            // anchors at 45° + 90° m, the loop starting between two of them
+            |_| [8, 24, 40, 56],
+            false,
+        );
+        let st = Stations {
+            rings: &rings,
+            anchors: &at,
+            sharp_at: &sharp,
+            pinned: &pinned,
+            on_wall: None,
+            closed: false,
+            axis: None,
+            rounded: &[],
+        };
+        // the third face numbers its rim the other way round, so that the
+        // walk round its outer edges runs against the station's loop
+        for (at_end, x, clockwise, against) in [
+            (false, 0.0, false, false),
+            (true, 4.0, true, false),
+            (false, 0.0, false, true),
+        ] {
+            let (mut points, mut quads) = kites_and_ring(x, clockwise);
+            if against {
+                let to = |v: usize| if (2..=8).contains(&v) { 10 - v } else { v };
+                let old = points.clone();
+                for (v, &p) in old.iter().enumerate() {
+                    points[to(v)] = p;
+                }
+                for q in &mut quads {
+                    *q = q.map(to);
+                }
+            }
+            let (layout, of) = joined(&st, at_end, &points, &quads, 1e-6).unwrap();
+            assert_eq!(layout.name, JOINED);
+            assert_eq!(layout.wall.len(), 8);
+            assert_eq!(layout.inner.len(), 9);
+            assert_eq!(layout.quads.len(), 12);
+            let b = carry(&st, &layout, &CarryOptions::default()).unwrap();
+            assert_eq!(b.topology.blocks.len(), 12 * b.segments.len());
+            let nv = layout.wall.len() + layout.inner.len();
+            let base = if at_end { b.segments.len() * nv } else { 0 };
+            for (v, &p) in of.iter().enumerate() {
+                let got = b.topology.vertices[base + v];
+                assert!(
+                    (got - points[p]).length() < 1e-12,
+                    "{v}: {got:?} {:?}",
+                    points[p]
+                );
+            }
+            let c = check(&b.topology).unwrap();
+            assert_eq!(c.boundary_faces[START], 12);
+            let g = grid::build(&b.topology).unwrap();
+            assert!(min_jacobian(&g) > 0.0);
+        }
+        // refused: a face off the station's plane, a rim inside the loop, a
+        // fold
+        let (points, quads) = kites_and_ring(0.0, false);
+        let off: Vec<Vec3> = points
+            .iter()
+            .map(|&p| p + Vec3::new(0.01, 0.0, 0.0))
+            .collect();
+        let e = joined(&st, false, &off, &quads, 1e-6).unwrap_err();
+        assert!(e.contains("off the plane"), "{e}");
+        let small: Vec<Vec3> = points.iter().map(|&p| p * 0.9).collect();
+        let e = joined(&st, false, &small, &quads, 1e-6).unwrap_err();
+        assert!(e.contains("off the loop"), "{e}");
+        let mut folded = points.clone();
+        folded.swap(9, 13);
+        let e = joined(&st, false, &folded, &quads, 1e-6).unwrap_err();
+        assert!(e.contains("fold"), "{e}");
+        // a corner of the core pushed out through the wall, its rim still
+        // on the loop
+        let mut out = points.clone();
+        out[13] = Vec3::new(0.0, 0.45, 0.45);
+        let e = joined(&st, false, &out, &quads, 1e-6).unwrap_err();
+        assert!(e.contains("outside the loop"), "{e}");
+        // the ring alone (two loops), two kites that meet in a corner
+        // alone, three quadrilaterals on one edge (a corner with one outer
+        // edge, where the walk round the outer edges would stop), a
+        // quadrilateral that names a missing vertex or one twice
+        let pick = |q: &[usize]| q.iter().map(|&i| quads[i]).collect::<Vec<_>>();
+        for (faces, why) in [
+            (pick(&[1, 2, 4, 5, 7, 8, 10, 11]), "not one loop"),
+            (pick(&[0, 6]), "not one loop"),
+            (
+                vec![[1, 0, 4, 2], [1, 2, 5, 3], [1, 2, 6, 3]],
+                "not one loop",
+            ),
+            (vec![[0, 9, 13, 99]], "missing vertex"),
+            (vec![[0, 9, 9, 10]], "missing vertex"),
+        ] {
+            let e = joined(&st, false, &points, &faces, 1e-6).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    // Invariant: the loop parameter of an arc length is the inverse of the
+    // arc length of a parameter, wherever the loop's first point lies
+    // between the anchors, and an arc length a rounding short of anchor 0
+    // (once round the loop) is anchor 0, not a parameter equal to the
+    // number of anchors, which no layout takes. Breaking change: the
+    // anchors not raised by the perimeter where the loop starts between
+    // two of them, or the rounding left out. The joined layout's test
+    // has its wall vertices on whole parameters, but none a rounding short.
+    #[test]
+    fn the_loop_parameter_of_an_arc_length_inverts_its_arc_length() {
+        let points = vec![
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 0.0),
+        ];
+        let ring = Ring {
+            level: 0.0,
+            points,
+            normal: Vec3::new(1.0, 0.0, 0.0),
+            centroid: Vec3::new(0.0, 0.5, 0.5),
+            area: 1.0,
+            flatness: 0.0,
+            corners: vec![4, 1, 2, 3],
+            planar: true,
+        };
+        let p = Param::new(&ring, &[3.5, 0.5, 1.5, 2.5]);
+        for u in [0.0, 0.25, 1.0, 1.75, 2.5, 3.0, 3.9] {
+            let back = p.parameter(p.length(u));
+            assert!((back - u).abs() < 1e-12, "{u}: {back}");
+        }
+        assert_eq!(p.parameter(3.5 - 1e-13), 0.0);
+        assert_eq!(p.parameter(0.5), 1.0);
     }
 
     // Invariant: a straight round pipe is the five blocks of the pipe

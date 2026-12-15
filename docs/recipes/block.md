@@ -714,31 +714,29 @@ kofl mesh plan/blocks.json part-mesh --confirm
 `plan/blocks.svg` has a line for the stretch and one for each piece
 beyond it, for a stepped chamber between two bends: `0: 72 blocks,
 layout cross_field (stretch along the axis cut off and blocked round it,
-81 % of the volume), quality 0.80 (good)`, and `1: 20 blocks, layout
-ogrid (pipe, 9 % of the volume), quality 0.81 (good)` for each bend.
+81 % of the volume), quality 0.80 (good)`, and `1: 48 blocks, layout
+joined (pipe, 9 % of the volume), quality 0.78 (good)` for each bend.
 `plan/proposal.json` has under `revolved_stretch` the axis (`point`,
 `direction`), the share of the walls that turns about it (`revolved`,
 `turned`), and its two `ends`, each with the point on the axis and
 `cut` true where the part was cut there (false where the stretch reaches
-a port on the axis). The stretch is region 0, of the kind
+a port on the axis) and, at a cut, `join` (`conformal`, or `interface`
+with `join_reason`). The stretch is region 0, of the kind
 `revolved_stretch`; the pieces beyond are numbered after it.
 
 The part is cut where its straight pipes end: at the last ring of facet
 corners square to the axis before the first facet that does not turn
 about it (a bend's first facets turn about it nearly, so the cut lies
-just before the bend). Each cut becomes two patches of the role
-`interface`: `cut_0_start` or `cut_0_end` on the stretch's side,
-`cut_1_end` or `cut_2_start` on the side of the piece's region. The two
-sides have the same number of cells round but not the same points: a
-solver couples them as a non-conformal interface.
+just before the bend). The bend's region at the cut takes the stretch's
+block faces there as its layout (`joined`), and the two are welded into
+one grid with no patch at the cut (recipe 212).
 
 The stepped chamber between two bends (pipes of diameter 1, chamber 2.4,
-collector 3.6, 48 facets round) takes 5.7 s to propose and 1.1 s to
-grid: 2,496 hexahedra, read back by FoehnCraft with no inverted face, a
-largest non-orthogonality of 13.4° and a largest skewness of 0.16; the
-two sides of a cut have 60 and 48 faces and differ by 1.4 % in area. On
-main the same part was a fourth blocked (the bends): the chamber was a
-box and remainders.
+collector 3.6, 48 facets round) takes 6.1 s to propose and 1.2 s to
+grid: 4,152 hexahedra, read back by FoehnCraft as valid with the
+boundaries walls, inlet and outlet alone, a largest non-orthogonality of
+8.8° and a largest skewness of 0.21. On main the same part was a fourth
+blocked (the bends): the chamber was a box and remainders.
 
 When the part has no revolved stretch, `revolved_stretch` is `null` and
 the part takes the route of pipes as before: no axis that half of the
@@ -751,3 +749,45 @@ and the outlet or neither, a piece has no flow potential, or the
 stretch itself is not blocked round its axis (`tried` then gives what
 each layout reached). A chamber off the pipe's axis, a junction or a
 branch is not a revolved stretch.
+
+<a id="propose-joined-cuts"></a>
+## 212. See that the cuts of a revolved stretch are joined, or keep one as an interface
+
+The stretch of recipe 211 and the pipes beyond it are one grid: the
+pipe at each cut is laid out with the stretch's block faces there (four
+kites about the axis and a ring of eight blocks), and its block corners
+on the cut are welded onto the stretch's. `plan/proposal.json` says it
+under `revolved_stretch`:
+
+```json
+"ends": [{"cut": true, "join": "conformal", "point": [0, 0, 0]},
+         {"cut": true, "join": "conformal", "point": [7, 0, 0]}],
+"joined_gate": {"verdict": "good", "min_scaled_jacobian": 0.793, ...}
+```
+
+The regions on the two sides name each other (`"kind": "joined",
+"region": 0` at the bend's end), the bend's layout is `joined`, and
+`topology.patches` has no `cut_*` patch. A line of block edges through a
+cut takes the larger of the two sides' cell counts, so the pipes have
+the stretch's 24 cells round where they would have 16 on their own.
+`joined_gate` is the trial grid of the whole: 0.79 on the stepped
+chamber, its largest growth 8 to 14 where the stretch's cells along the
+axis (1.5 long) meet the pipe's (0.16).
+
+To keep a cut as an interface, choose another layout for the pipe's
+region in `plan/settings.json` (the bend beyond the upper cut is region
+1 when the stretch is cut at one end) and propose again:
+
+```json
+{"mesher": {"default": "block", "layouts": {"1": "ogrid"}}}
+```
+
+```
+kofl mesh part.stl plan-2 --plan --settings plan/settings.json
+```
+
+The cut is then two patches of the role `interface`, `cut_0_end` on the
+stretch's side and `cut_1_start` on the bend's, with as many cells round
+but not the same points, and `join` is `interface` with `join_reason`
+`the layout ogrid was chosen for the region`. A cut whose piece beyond is
+not blocked stays an interface the same way, with the reason.

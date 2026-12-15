@@ -561,17 +561,28 @@ pub fn verdict(folded_corners: usize, min_scaled_jacobian: f64) -> &'static str 
 /// The gate of one region on a trial grid: the numbers and the verdict
 /// (`good`, `flagged`, `next_route`).
 fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &'static str) {
+    gate_file(&c.file, &c.end_patches, region_volume, first_height)
+}
+
+/// The gate of a topology on a trial grid (see [`gate`]); the faces of the
+/// patches `ends` are no wall for the wall spacing.
+fn gate_file(
+    file: &TopologyFile,
+    ends: &[String],
+    region_volume: f64,
+    first_height: Option<f64>,
+) -> (Value, &'static str) {
     let failed = |step: &str, e: EngineError| {
         (
             json!({"verdict": "next_route", "failed": step, "reason": e.message}),
             "next_route",
         )
     };
-    let checked = match block::check(&c.file) {
+    let checked = match block::check(file) {
         Ok(v) => v,
         Err(e) => return failed("block.check", e),
     };
-    let (grid, smoother) = match block::grid(&c.file, &crate::settings::default_block_algorithm()) {
+    let (grid, smoother) = match block::grid(file, &crate::settings::default_block_algorithm()) {
         Ok(g) => g,
         Err(e) => return failed("variational smoother", e),
     };
@@ -588,10 +599,10 @@ fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &
             "max_skewness": r6(q.max_skewness),
             "relative_volume_difference": if region_volume > 0.0 { r6(volume / region_volume - 1.0) } else { 0.0 },
             "smoother_iterations": smoother["iterations"],
-            "wall": block::surface_deviation(&c.file, &grid),
+            "wall": block::surface_deviation(file, &grid),
     });
     if let Some(asked) = first_height {
-        numbers["wall_spacing"] = wall_spacing(c, &grid, asked);
+        numbers["wall_spacing"] = wall_spacing(file, ends, &grid, asked);
     }
     (numbers, verdict)
 }
@@ -601,7 +612,7 @@ fn gate(c: &Carried, region_volume: f64, first_height: Option<f64>) -> (Value, &
 /// the wall. The spacing is set on the block edges; between them the
 /// first cell follows the thickness of the block, so the largest tells the
 /// engineer what a wall got.
-fn wall_spacing(c: &Carried, grid: &BlockGrid, asked: f64) -> Value {
+fn wall_spacing(file: &TopologyFile, ends: &[String], grid: &BlockGrid, asked: f64) -> Value {
     let centre = |ids: &[usize]| {
         ids.iter().fold(Vec3::ZERO, |s, &i| s + grid.points[i]) / ids.len().max(1) as f64
     };
@@ -609,10 +620,9 @@ fn wall_spacing(c: &Carried, grid: &BlockGrid, asked: f64) -> Value {
         .boundary
         .iter()
         .filter(|(_, patch, _)| {
-            c.file
-                .patches
+            file.patches
                 .get(*patch)
-                .is_some_and(|p| !c.end_patches.contains(&p.name))
+                .is_some_and(|p| !ends.contains(&p.name))
         })
         .filter_map(|(quad, _, cell)| {
             let across: Vec<usize> = grid
@@ -686,6 +696,250 @@ fn append(whole: &mut TopologyFile, part: &TopologyFile) {
     if whole.meshes.is_empty() {
         whole.meshes = part.meshes.clone();
     }
+}
+
+/// The face a sweep region of a piece beyond a cut joins
+/// ([`carry::joined`]): the faces of the revolved stretch on the cut, by
+/// their points, and the patch of the piece's cap at that cut, which the
+/// region ends on.
+struct JoinFace {
+    patch: String,
+    points: Vec<Vec3>,
+    quads: Vec<[usize; 4]>,
+    /// How far the face's rim may lie from the loop of the region's end
+    /// station (the station is where the flow potential meets the wall,
+    /// the rim on the smooth wall).
+    tol: f64,
+}
+
+/// The faces of patch `patch` of `w` as the face a piece's region joins at
+/// its cap `cap`; `None` when `w` has no such patch.
+fn join_face(w: &TopologyFile, patch: &str, cap: &str) -> Option<JoinFace> {
+    let faces = &w.patches.iter().find(|p| p.name == patch)?.faces;
+    let mut local: BTreeMap<usize, usize> = BTreeMap::new();
+    for &v in faces.iter().flatten() {
+        let next = local.len();
+        local.entry(v).or_insert(next);
+    }
+    let point = |v: usize| {
+        let p = w.vertices[v];
+        Vec3::new(p[0], p[1], p[2])
+    };
+    let mut points = vec![Vec3::ZERO; local.len()];
+    for (&v, &i) in &local {
+        points[i] = point(v);
+    }
+    let quads: Vec<[usize; 4]> = faces.iter().map(|f| f.map(|v| local[&v])).collect();
+    // a tenth of the face's shortest edge
+    let shortest = quads
+        .iter()
+        .flat_map(|q| (0..4).map(move |i| (q[i], q[(i + 1) % 4])))
+        .map(|(a, b)| (points[a] - points[b]).length())
+        .fold(f64::INFINITY, f64::min);
+    Some(JoinFace {
+        patch: cap.to_string(),
+        points,
+        quads,
+        tol: 0.1 * shortest,
+    })
+}
+
+/// What the conformal join of the cuts came to: the joined topology when
+/// the whole passed, the welds made (by their place in the list asked),
+/// the reasons of those not made, and the numbers of the gate.
+struct JoinedCuts {
+    file: Option<TopologyFile>,
+    welded: Vec<usize>,
+    refused: Vec<(usize, String)>,
+    gate: Option<Value>,
+}
+
+/// Welds each pair of cut patches of `whole` ([`weld`]), gives every sheet
+/// of block edges through a cut the largest count of its blocks
+/// (`counts::most`) and checks the whole: on a trial grid when `gate`
+/// names the volume it should have and the wall spacing asked
+/// ([`gate_file`]), else with `block.check`. When the whole does not pass,
+/// no cut is joined and each weld made is refused with the reason, so the
+/// cuts stay interfaces.
+fn join_cuts(
+    whole: &TopologyFile,
+    welds: &[(String, String)],
+    gate: Option<(f64, Option<f64>)>,
+) -> JoinedCuts {
+    let mut joined = whole.clone();
+    let (mut welded, mut refused) = (Vec::new(), Vec::new());
+    for (i, (a, b)) in welds.iter().enumerate() {
+        match weld(&mut joined, a, b) {
+            Ok(()) => welded.push(i),
+            Err(err) => refused.push((i, err)),
+        }
+    }
+    if welded.is_empty() {
+        // nothing welded: the cuts keep their patches
+        return JoinedCuts {
+            file: None,
+            welded,
+            refused,
+            gate: None,
+        };
+    }
+    let mut numbers = None;
+    let passed = joined
+        .topology()
+        .map_err(|err| err.message)
+        .and_then(|t| mesh_algorithms::block::counts::most(&t))
+        .map_err(|err| format!("the counts of the joined blocks: {err}"))
+        .and_then(|cells| {
+            for (b, c) in joined.blocks.iter_mut().zip(cells) {
+                b.cells = c;
+            }
+            match gate {
+                Some((volume, first_height)) => {
+                    let not_wall: Vec<String> = joined
+                        .patches
+                        .iter()
+                        .filter(|p| p.role != Some(PatchRole::Wall))
+                        .map(|p| p.name.clone())
+                        .collect();
+                    let (n, verdict) = gate_file(&joined, &not_wall, volume, first_height);
+                    numbers = Some(n.clone());
+                    if verdict == "next_route" {
+                        let mut t = n;
+                        t["layout"] = json!("joined grid");
+                        Err(format!(
+                            "the grid joined at the cuts did not pass the gate: {}",
+                            what_reached(&t)
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                }
+                None => block::check(&joined).map(|_| ()).map_err(|err| err.message),
+            }
+        });
+    match passed {
+        Ok(()) => JoinedCuts {
+            file: Some(joined),
+            welded,
+            refused,
+            gate: numbers,
+        },
+        Err(err) => {
+            refused.extend(welded.drain(..).map(|i| (i, err.clone())));
+            JoinedCuts {
+                file: None,
+                welded,
+                refused,
+                gate: numbers,
+            }
+        }
+    }
+}
+
+/// Weld the block faces of patch `b` of `w` onto those of patch `a`, the
+/// two sides of one cut whose blocks beyond took the layout of the
+/// blocks before it ([`carry::joined`]): every block corner of `b` goes
+/// onto the corner of `a` nearest it, which must lie within a tenth of
+/// `a`'s shortest edge and be the nearest of no other, and every face of
+/// `b` onto a face of `a`. The two patches go, their faces now inside the
+/// grid, and so do the corners of `b`; an edge of the cut keeps the line
+/// of `a`'s side. Nothing changes when the weld is refused.
+fn weld(w: &mut TopologyFile, a: &str, b: &str) -> Result<(), String> {
+    let faces = |name: &str| {
+        w.patches
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.faces.clone())
+            .ok_or_else(|| format!("the topology has no patch {name}"))
+    };
+    let (fa, fb) = (faces(a)?, faces(b)?);
+    if fa.len() != fb.len() {
+        return Err(format!(
+            "the cut has {} block faces on one side and {} on the other",
+            fa.len(),
+            fb.len()
+        ));
+    }
+    let point = |v: usize| {
+        let p = w.vertices[v];
+        Vec3::new(p[0], p[1], p[2])
+    };
+    let va: std::collections::BTreeSet<usize> = fa.iter().flatten().copied().collect();
+    let vb: std::collections::BTreeSet<usize> = fb.iter().flatten().copied().collect();
+    let shortest = fa
+        .iter()
+        .flat_map(|f| (0..4).map(move |i| (f[i], f[(i + 1) % 4])))
+        .map(|(x, y)| (point(x) - point(y)).length())
+        .fold(f64::INFINITY, f64::min);
+    let tol = 0.1 * shortest;
+    let mut onto: BTreeMap<usize, usize> = BTreeMap::new();
+    for &v in &vb {
+        let (d, u) = va
+            .iter()
+            .map(|&u| ((point(u) - point(v)).length(), u))
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .ok_or("the cut has no block corners")?;
+        if d.is_nan() || d > tol {
+            return Err(format!(
+                "a block corner on one side of the cut is {d:.3e} from the nearest on the other, more than {tol:.3e}"
+            ));
+        }
+        onto.insert(v, u);
+    }
+    let paired: std::collections::BTreeSet<usize> = onto.values().copied().collect();
+    if paired != va || va.len() != vb.len() || !va.is_disjoint(&vb) {
+        return Err("the block corners of the two sides of the cut do not pair up".into());
+    }
+    let sorted = |f: [usize; 4]| {
+        let mut f = f;
+        f.sort_unstable();
+        f
+    };
+    let sides: std::collections::BTreeSet<[usize; 4]> = fa.iter().map(|&f| sorted(f)).collect();
+    if fb
+        .iter()
+        .any(|f| !sides.contains(&sorted(f.map(|v| onto[&v]))))
+    {
+        return Err("the block faces of the two sides of the cut do not pair up".into());
+    }
+    // the corners of b go: every other corner keeps its order
+    let mut index = vec![usize::MAX; w.vertices.len()];
+    let mut vertices = Vec::with_capacity(w.vertices.len() - vb.len());
+    for (v, p) in w.vertices.iter().enumerate() {
+        if !vb.contains(&v) {
+            index[v] = vertices.len();
+            vertices.push(*p);
+        }
+    }
+    let to = |v: usize| index[onto.get(&v).copied().unwrap_or(v)];
+    w.vertices = vertices;
+    // the cut's own edges of b's side give way to a's
+    w.edges
+        .retain(|e| !(vb.contains(&e.vertices[0]) && vb.contains(&e.vertices[1])));
+    for e in &mut w.edges {
+        e.vertices = e.vertices.map(to);
+    }
+    for block in &mut w.blocks {
+        block.vertices = block.vertices.map(to);
+    }
+    w.patches.retain(|p| p.name != a && p.name != b);
+    for p in &mut w.patches {
+        for f in &mut p.faces {
+            *f = f.map(to);
+        }
+    }
+    for s in &mut w.surfaces {
+        for f in &mut s.faces {
+            *f = f.map(to);
+        }
+    }
+    for j in &mut w.junctions {
+        j.edge = j.edge.map(to);
+        for v in &mut j.through {
+            *v = to(*v);
+        }
+    }
+    Ok(())
 }
 
 fn why_not(kind: Kind) -> &'static str {
@@ -778,23 +1032,23 @@ fn measure(
     Ok((tried, kept))
 }
 
+/// What one layout tried reached on the gate's trial grid, in words.
+fn what_reached(t: &Value) -> String {
+    let name = t["layout"].as_str().unwrap_or("?");
+    match (t["min_scaled_jacobian"].as_f64(), t["failed"].as_str()) {
+        (Some(q), _) if t["folded_corners"].as_u64().unwrap_or(0) > 0 => {
+            format!("{name} folds ({q:.2})")
+        }
+        (Some(q), _) => format!("{name} reaches {q:.2}"),
+        (None, Some(step)) => format!("{name} fails in {step}"),
+        (None, None) => format!("{name} cannot be carried"),
+    }
+}
+
 /// Why a region whose layouts all failed is not blocked: what each layout
 /// reached.
 fn no_layout_passed(tried: &[Value]) -> String {
-    let reached: Vec<String> = tried
-        .iter()
-        .map(|t| {
-            let name = t["layout"].as_str().unwrap_or("?");
-            match (t["min_scaled_jacobian"].as_f64(), t["failed"].as_str()) {
-                (Some(q), _) if t["folded_corners"].as_u64().unwrap_or(0) > 0 => {
-                    format!("{name} folds ({q:.2})")
-                }
-                (Some(q), _) => format!("{name} reaches {q:.2}"),
-                (None, Some(step)) => format!("{name} fails in {step}"),
-                (None, None) => format!("{name} cannot be carried"),
-            }
-        })
-        .collect();
+    let reached: Vec<String> = tried.iter().map(what_reached).collect();
     format!(
         "no layout passed the gate (block.check, no folds, scaled Jacobian of at least {GATE_MINIMUM}): {}; the next routes (split pieces, polyhedra) are not part of the proposal yet",
         reached.join(", ")
@@ -1753,6 +2007,10 @@ fn propose_stretch(
     let mut reached = vec![true; view.triangles.len()];
     let mut seconds = [0.0f64; 3];
     let mut sizes = Vec::new();
+    // the cuts to weld (stretch end, the piece's region and its end at the
+    // cut, its patch there), and why a cut stays an interface
+    let mut welds: Vec<(usize, usize, usize, String)> = Vec::new();
+    let mut why_not_joined: [Option<String>; 2] = [None, None];
     for (k, &e) in pieces.iter().enumerate() {
         let Some(p) = &cut.beyond[e] else { continue };
         // the piece as a part of its own, its cut face the opening it
@@ -1833,6 +2091,9 @@ fn propose_stretch(
                 );
             }
         };
+        // the stretch's faces on this cut, which the piece's region at its
+        // cap takes as its layout
+        let face = join_face(&whole, &cut_name(0, e), &cap);
         let r = propose_regions(
             &a,
             &piece_map,
@@ -1841,6 +2102,7 @@ fn propose_stretch(
             count,
             k + 1 == pieces.len(),
             Some(total),
+            face.as_ref(),
         )?;
         // the region that ends at the cut face names it after itself
         let first_block = whole.blocks.len();
@@ -1872,6 +2134,18 @@ fn propose_stretch(
             }
             append(&mut whole, &w);
         }
+        match (r.joined.first(), &renamed) {
+            (Some(&(id, end)), Some(name)) => welds.push((e, id, end, name.clone())),
+            _ => {
+                why_not_joined[e] = Some(
+                    piece_regions
+                        .iter()
+                        .find_map(|g| g["no_join"].as_str())
+                        .unwrap_or("the piece beyond is not blocked where it meets the cut")
+                        .to_string(),
+                );
+            }
+        }
         regions.extend(piece_regions);
         reference_regions.extend(r.reference_regions);
         blocked_volume += r.blocked_volume;
@@ -1890,6 +2164,71 @@ fn propose_stretch(
             .extend(r.view.triangles.iter().map(|t| t.map(|v| v + base)));
         view.region.extend(r.view.region);
         reached.extend(r.reached);
+    }
+    // the conformal join: each cut whose region beyond took the layout of
+    // the stretch's faces there is welded shut, the sheets through it take
+    // the finer side's count, and the whole is one grid when its trial grid
+    // passes the gate; else the cuts stay interfaces
+    let mut joined_ends: Vec<(usize, usize, usize)> = Vec::new();
+    if !welds.is_empty() {
+        let pairs: Vec<(String, String)> = welds
+            .iter()
+            .map(|(e, _, _, name)| (cut_name(0, *e), name.clone()))
+            .collect();
+        let j = join_cuts(
+            &whole,
+            &pairs,
+            opts.gate.then_some((blocked_volume, opts.first_height)),
+        );
+        if let Some(numbers) = j.gate {
+            note["joined_gate"] = numbers;
+        }
+        for (i, err) in j.refused {
+            why_not_joined[welds[i].0] = Some(err);
+        }
+        joined_ends = j
+            .welded
+            .iter()
+            .map(|&i| (welds[i].0, welds[i].1, welds[i].2))
+            .collect();
+        if let Some(file) = j.file {
+            whole = file;
+        }
+    }
+    for e in 0..2 {
+        if !st.cut[e] {
+            continue;
+        }
+        let end = &mut note["ends"][e];
+        match joined_ends.iter().find(|j| j.0 == e) {
+            Some(&(_, id, k)) => {
+                end["join"] = json!("conformal");
+                let mark = |g: &mut Value, end: usize, other: usize| {
+                    if let Some(x) = g["ends"].get_mut(end) {
+                        x["kind"] = json!("joined");
+                        x["region"] = json!(other);
+                        if let Some(o) = x.as_object_mut() {
+                            o.remove("patch");
+                        }
+                    }
+                };
+                for g in regions.iter_mut() {
+                    match g["region"].as_u64() {
+                        Some(0) => mark(g, e, id),
+                        Some(r) if r as usize == id => mark(g, k, 0),
+                        _ => {}
+                    }
+                }
+            }
+            None => {
+                end["join"] = json!("interface");
+                end["join_reason"] = json!(
+                    why_not_joined[e]
+                        .clone()
+                        .unwrap_or_else(|| "nothing beyond the cut was blocked".into())
+                );
+            }
+        }
     }
     let propose_seconds = t2.elapsed().as_secs_f64() - seconds.iter().sum::<f64>();
     let complete = blocked_regions == count;
@@ -2078,7 +2417,8 @@ pub fn propose(
         propose_seconds,
         view,
         reached,
-    } = propose_regions(&a, &patch_map, opts, choice, 0, true, None)?;
+        ..
+    } = propose_regions(&a, &patch_map, opts, choice, 0, true, None, None)?;
     let patches = Patches::new(&a, &patch_map);
     let complete = whole.is_some() && blocked_regions == count;
     // the whole proposal: one topology, checked once more as one
@@ -2143,7 +2483,10 @@ pub fn propose(
 /// as a sweep. `offset` is the number of the first region in the report;
 /// `last` says that no region of the part comes after these, so a layout
 /// chosen for a region beyond them is refused. `whole_volume` is the
-/// volume the shares are taken of (`None`: the scaffold's).
+/// volume the shares are taken of (`None`: the scaffold's). A sweep
+/// region that ends on the cap of `join` takes the layout of its face
+/// first ([`carry::joined`]), and says why when it does not.
+#[allow(clippy::too_many_arguments)]
 fn propose_regions(
     a: &Analysis,
     patch_map: &PatchMap,
@@ -2152,6 +2495,7 @@ fn propose_regions(
     offset: usize,
     last: bool,
     whole_volume: Option<f64>,
+    join: Option<&JoinFace>,
 ) -> Result<RegionRoute, EngineError> {
     let t1 = Instant::now();
     let c = regions::classify(
@@ -2210,6 +2554,7 @@ fn propose_regions(
     // per blocked region: the potential levels its blocks lie between
     let mut levels: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
     let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
     let total = whole_volume.unwrap_or(c.volume);
     for (i, r) in c.regions.iter().enumerate() {
         let id = i + offset;
@@ -2298,13 +2643,33 @@ fn propose_regions(
             }
             Err(e) => entry["no_cross_field_layout"] = json!(e),
         }
-        let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();
+        let ends = sweep_ends(id, &sk, &patches);
+        // the face of the blocks before a cut that this region goes on
+        // from, as its layout: the two sides of the cut are then one grid
+        let mut no_join: Option<String> = None;
+        let joined_layout = match join.and_then(|j| {
+            ends.iter()
+                .position(|(name, _)| *name == j.patch)
+                .map(|e| (j, e))
+        }) {
+            Some((j, e)) => match carry::joined(&stations, e == 1, &j.points, &j.quads, j.tol) {
+                Ok((l, _)) => Some(l),
+                Err(err) => {
+                    no_join = Some(format!("the cut face is no layout of the region: {err}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let all: Vec<&SectionLayout> = joined_layout.iter().chain(&layouts).collect();
+        let names: Vec<&str> = all.iter().map(|l| l.name).collect();
         entry["alternatives"] = json!(names);
-        // the layouts to try: the chosen one alone, else the recommended
-        // one, then the others while the gate sends a region on
-        let order: Vec<&SectionLayout> = match choice.get(&id) {
-            Some(name) => match layouts.iter().find(|l| l.name == name) {
-                Some(l) => vec![l],
+        // the layouts to try: the chosen one alone, else the one of the
+        // cut face it joins, else the recommended one, then the others
+        // while the gate sends a region on
+        let chosen: Option<&SectionLayout> = match choice.get(&id) {
+            Some(name) => match all.iter().find(|l| l.name == name) {
+                Some(l) => Some(*l),
                 None => {
                     return Err(bad(
                         ErrorCode::InvalidArguments,
@@ -2315,7 +2680,7 @@ fn propose_regions(
                     ));
                 }
             },
-            None => layouts.iter().collect(),
+            None => None,
         };
         let carry_opts = CarryOptions {
             cells_around: opts.cells_around,
@@ -2324,23 +2689,61 @@ fn propose_regions(
             core_fraction: opts.core_fraction,
             ..CarryOptions::default()
         };
-        let ends = sweep_ends(id, &sk, &patches);
-        let (tried, kept) = measure(
-            &order,
-            &stations,
-            &carry_opts,
-            &ends,
-            &patches,
-            &[],
-            opts,
-            sk.region_volume,
-        )?;
+        let try_them = |order: &[&SectionLayout]| {
+            measure(
+                order,
+                &stations,
+                &carry_opts,
+                &ends,
+                &patches,
+                &[],
+                opts,
+                sk.region_volume,
+            )
+        };
+        let (mut tried, mut kept) = (Vec::new(), None);
+        match (chosen, &joined_layout) {
+            (None, Some(l)) => {
+                (tried, kept) = try_them(&[l])?;
+                if kept.is_none() {
+                    no_join = Some(format!(
+                        "the layout of the cut face did not pass the gate: {}",
+                        tried
+                            .iter()
+                            .map(what_reached)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+            (Some(l), Some(_)) if l.name != carry::JOINED => {
+                no_join = Some(format!("the layout {} was chosen for the region", l.name));
+            }
+            _ => {}
+        }
+        if kept.is_none() {
+            let order: Vec<&SectionLayout> = match chosen {
+                Some(l) => vec![l],
+                None => layouts.iter().collect(),
+            };
+            let (more, k) = try_them(&order)?;
+            tried.extend(more);
+            kept = k;
+        }
+        if let Some(why) = &no_join {
+            entry["no_join"] = json!(why);
+        }
         entry["tried"] = json!(tried);
         let Some((carried, numbers, verdict)) = kept else {
             not_blocked(&mut entry, no_layout_passed(&tried));
             region_json.push(entry);
             continue;
         };
+        if carried.swept.layout.name == carry::JOINED
+            && let Some(e) = join.and_then(|j| ends.iter().position(|(name, _)| *name == j.patch))
+        {
+            joined.push((id, e));
+        }
         *verdicts.entry(verdict).or_default() += 1;
         let first_block = whole.as_ref().map_or(0, |w| w.blocks.len());
         let s = &carried.swept;
@@ -2451,6 +2854,7 @@ fn propose_regions(
         propose_seconds,
         view,
         reached,
+        joined,
     })
 }
 
@@ -2471,6 +2875,9 @@ struct RegionRoute {
     propose_seconds: f64,
     view: PlanView,
     reached: Vec<bool>,
+    /// The regions that took the layout of the face they join
+    /// ([`JoinFace`]), each with the end it joins it at.
+    joined: Vec<(usize, usize)>,
 }
 
 /// The twelve edges of a block as pairs of its vertex slots.
@@ -2759,6 +3166,178 @@ pub fn confirm(file: &TopologyFile, incomplete: bool) -> Result<TopologyFile, En
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two unit cubes side by side along x, 2 by 2 by 2 cells each, the
+    /// second from x = 1 + gap, each with its own corners on the cut and an
+    /// edge law there, and two more corners on each side of the cut beside
+    /// the cubes (16 to 19); the patches `a` and `b` (role interface) hold
+    /// the faces given.
+    fn two_cubes(gap: f64, a: Vec<[usize; 4]>, b: Vec<[usize; 4]>) -> TopologyFile {
+        use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec};
+        // the corners of the unit cube from x, in slot order
+        let cube = |x: f64| -> Vec<Vec3> {
+            [
+                (0, 0, 0),
+                (1, 0, 0),
+                (1, 1, 0),
+                (0, 1, 0),
+                (0, 0, 1),
+                (1, 0, 1),
+                (1, 1, 1),
+                (0, 1, 1),
+            ]
+            .iter()
+            .map(|&(i, j, k)| Vec3::new(x + f64::from(i), f64::from(j), f64::from(k)))
+            .collect()
+        };
+        let edge = |vertices: [usize; 2], spacing: f64| EdgeSpec {
+            vertices,
+            curve: Curve::Line,
+            distribution: Distribution::Geometric {
+                spacing,
+                at: EdgeEnd::Start,
+            },
+        };
+        let mut vertices = cube(0.0);
+        vertices.extend(cube(1.0 + gap));
+        for x in [1.0, 1.0 + gap] {
+            vertices.extend([Vec3::new(x, 2.0, 0.0), Vec3::new(x, 2.0, 1.0)]);
+        }
+        let block = |first: usize| BlockSpec {
+            vertices: std::array::from_fn(|i| first + i),
+            cells: [2, 2, 2],
+            domain: "fluid".into(),
+        };
+        let t = BlockTopology {
+            vertices,
+            blocks: vec![block(0), block(8)],
+            edges: vec![edge([1, 2], 0.1), edge([8, 11], 0.2)],
+            ..Default::default()
+        };
+        let mut f = TopologyFile::from_topology(&t, None);
+        for (name, faces) in [("a", a), ("b", b)] {
+            f.patches.push(PatchFile {
+                name: name.into(),
+                role: Some(PatchRole::Interface),
+                faces,
+            });
+        }
+        f
+    }
+
+    // Invariant (BS-24): the cuts are joined only when the joined whole
+    // passes, its trial grid through the gate: each sheet through a cut
+    // then has the largest count of its blocks. When it does not pass, no
+    // cut is joined and each weld made is refused with the gate's reason,
+    // so the cuts stay interfaces. Breaking change: a joined grid that
+    // fails the gate kept as the proposal (a failure shown as a pass), or a
+    // sheet through a cut left with one side's count. The engine tests'
+    // joined grids all pass the gate, so none of them fails one.
+    #[test]
+    fn the_cuts_are_joined_only_when_the_whole_passes() {
+        let cut = vec![("a".to_string(), "b".to_string())];
+        // the two cubes with their outer faces in a patch of their own
+        let cubes = || {
+            let mut f = two_cubes(0.0, vec![[1, 2, 6, 5]], vec![[8, 11, 15, 12]]);
+            let mut faces = Vec::new();
+            for first in [0, 8] {
+                let far = if first == 0 {
+                    [0, 3, 7, 4]
+                } else {
+                    [1, 2, 6, 5]
+                };
+                for q in [far, [0, 1, 5, 4], [3, 2, 6, 7], [0, 1, 2, 3], [4, 5, 6, 7]] {
+                    faces.push(q.map(|v| v + first));
+                }
+            }
+            f.patches.push(PatchFile {
+                name: "outside".into(),
+                role: None,
+                faces,
+            });
+            f
+        };
+        let mut f = cubes();
+        f.blocks[1].cells = [3, 4, 5];
+        let j = join_cuts(&f, &cut, Some((2.0, None)));
+        assert_eq!(j.welded, [0]);
+        assert!(j.refused.is_empty());
+        assert_eq!(
+            j.gate.as_ref().map(|g| g["verdict"].clone()),
+            Some(json!("good"))
+        );
+        let joined = j.file.unwrap();
+        let names: Vec<&str> = joined.patches.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["outside"]);
+        assert_eq!(joined.blocks[0].cells, [2, 4, 5]);
+        assert_eq!(joined.blocks[1].cells, [3, 4, 5]);
+        // the second cube's far corner pulled back through the cut: the
+        // weld is made, the whole folds, and nothing is joined
+        let mut folded = cubes();
+        folded.vertices[14] = [0.5, 1.0, 1.0];
+        let j = join_cuts(&folded, &cut, Some((2.0, None)));
+        assert!(j.file.is_none());
+        assert!(j.welded.is_empty());
+        assert_eq!(j.refused.len(), 1);
+        assert_eq!(j.refused[0].0, 0);
+        assert!(
+            j.refused[0].1.contains("did not pass the gate"),
+            "{}",
+            j.refused[0].1
+        );
+        assert_eq!(
+            j.gate.map(|g| g["verdict"].clone()),
+            Some(json!("next_route"))
+        );
+    }
+
+    // Invariant (BS-24): the weld of a cut pairs every block corner of the
+    // second side with the nearest of the first, keeps the first side's
+    // corners and its edges on the cut, and takes both patches off, so the
+    // two blocks share the face; corners further apart than a tenth of the
+    // first side's shortest edge, corners or faces that do not pair up,
+    // and sides with different numbers of faces are refused, and nothing
+    // changes then. Breaking change: a weld that keeps the second side's
+    // corners or edges on the cut, leaves a patch on the inner face, or
+    // welds sides that do not meet. The engine tests weld only sides made
+    // to meet.
+    #[test]
+    fn a_cut_is_welded_only_where_its_two_sides_meet() {
+        let two = two_cubes;
+        let (side_a, side_b) = (vec![[1, 2, 6, 5]], vec![[8, 11, 15, 12]]);
+        let mut f = two(0.0, side_a.clone(), side_b.clone());
+        weld(&mut f, "a", "b").unwrap();
+        assert_eq!(f.vertices.len(), 16);
+        assert!(f.patches.is_empty());
+        // the second cube now stands on the first one's face
+        assert_eq!(f.blocks[1].vertices, [1, 8, 9, 2, 5, 10, 11, 6]);
+        assert_eq!(f.edges.len(), 1);
+        assert_eq!(f.edges[0].vertices, [1, 2]);
+        // refused, and nothing changed: a gap, a corner that pairs with
+        // another's, faces that do not pair, one face against two
+        let refused = |mut f: TopologyFile, why: &str| {
+            let before = (f.vertices.clone(), f.blocks.clone(), f.patches.clone());
+            let e = weld(&mut f, "a", "b").unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert_eq!((f.vertices, f.blocks, f.patches), before);
+        };
+        refused(two(0.2, side_a.clone(), side_b.clone()), "more than");
+        let mut near = two(0.0, side_a.clone(), side_b.clone());
+        near.vertices[11] = [1.0, 0.05, 0.0];
+        refused(near, "corners of the two sides");
+        refused(
+            two(
+                0.0,
+                vec![[1, 2, 6, 5], [2, 16, 17, 6]],
+                vec![[8, 11, 15, 12], [8, 18, 19, 12]],
+            ),
+            "faces of the two sides",
+        );
+        refused(
+            two(0.0, side_a, vec![[8, 11, 15, 12], [11, 18, 19, 15]]),
+            "block faces on one side",
+        );
+    }
 
     // Invariant: the two levels of the gate the maintainer decided (card of
     // 2026-12-14): 0.4 and above is good, 0.2 to 0.4 is kept and flagged,
