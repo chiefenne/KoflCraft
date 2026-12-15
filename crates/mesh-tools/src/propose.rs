@@ -16,7 +16,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mesh_engine::block_propose::{self, Proposed};
-use mesh_engine::settings::{self, Level, MeshSettings, MesherKind, ProposalResolved};
+use mesh_engine::settings::{
+    self, AxisSettings, Level, MeshSettings, MesherKind, ProposalResolved,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -52,6 +54,10 @@ pub struct ProposeInput {
     /// a region to another layout).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layouts: BTreeMap<usize, String>,
+    /// Sets `mesher.axis` of the settings: the axis of a half model, named
+    /// by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<AxisSettings>,
 }
 
 /// What a proposal runs on.
@@ -73,6 +79,7 @@ pub(crate) fn prepare(
     settings_path: Option<&str>,
     level: Option<Level>,
     layouts: &BTreeMap<usize, String>,
+    axis: Option<AxisSettings>,
 ) -> Result<Prepared, Diagnostic> {
     if !(build::has_extension(surface, "stl") || build::has_extension(surface, "vtkhdf")) {
         let why = if build::is_surface(surface) {
@@ -120,6 +127,9 @@ pub(crate) fn prepare(
     s.mesher
         .layouts
         .extend(layouts.iter().map(|(r, l)| (*r, l.clone())));
+    if axis.is_some() {
+        s.mesher.axis = axis;
+    }
     let mut resolved = settings::resolve_proposal(&s)?;
     resolved.options.surface_file = surface_file.clone();
     resolved.options.patch_map_file = PATCH_MAP_FILE.into();
@@ -292,6 +302,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         i.settings.as_deref(),
         i.level,
         &i.layouts,
+        i.axis,
     )?;
     let planned = write_plan(ctx, &i.surface, &i.output, p)?;
     let mut result = planned.report;
@@ -344,6 +355,7 @@ pub(crate) fn prepare_build(i: &BuildInput, ctx: &Context) -> Result<Prepared, D
         i.settings.as_deref(),
         i.level,
         &BTreeMap::new(),
+        None,
     )
 }
 

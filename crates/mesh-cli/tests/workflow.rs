@@ -1079,11 +1079,17 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
 /// which no vertex lies on the axis (the axis is no edge of the part):
 /// every section then ends where the axis crosses an edge of the cut
 /// face's rim.
+/// The axis can be named instead (`axis` of `block.propose`, BS-24): the
+/// same blocks, and the plan's `settings.json` holds the line as
+/// `mesher.axis`, so that `kofl mesh --settings` with it proposes them
+/// again; a found axis is not written there. A line across the cut plane
+/// is refused with the key and writes no plan.
 /// Breaks if: the tool reads a half model's one cut face as the two of a
 /// sector (its text, its schema), the blocking does not find the axis
-/// the patch proposal named, or the sections of the wall need a vertex
-/// on the axis to end at. The engine tests do not go through the tool
-/// and the command line, and their fixtures have a vertex on the axis.
+/// the patch proposal named, the sections of the wall need a vertex on
+/// the axis to end at, or the tool input or the written settings drop
+/// the named axis. The engine tests do not go through the tool and the
+/// command line, and their fixtures have a vertex on the axis.
 #[test]
 fn a_bare_half_model_is_proposed_patched_and_blocked() {
     for hub in [true, false] {
@@ -1163,6 +1169,66 @@ fn half_model_chain(hub: bool) {
     assert_eq!(ends, ["symmetry", "symmetry"]);
     let svg = fs::read_to_string(work.path().join("plan/blocks.svg")).unwrap();
     assert!(svg.contains("half model blocked round its axis"));
+    assert_eq!(report["sector"]["axis_from"], "walls");
+    // the found axis is not written into the settings: a later edit of
+    // the part finds its own
+    let written = read_json(&work.path().join("plan/settings.json"));
+    assert!(written["mesher"].get("axis").is_none(), "{written}");
+    if !hub {
+        return;
+    }
+    // the axis named in the call (`axis` of block.propose): the same
+    // blocks, the axis from the settings, written into the plan's
+    // settings, which propose the same blocks again
+    let named = call(
+        "block.propose",
+        serde_json::json!({"surface": "half.stl", "output": "plan-axis",
+            "axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, -1.0]}}),
+    );
+    assert_eq!(named["sector"]["axis_from"], "settings", "{named}");
+    assert_eq!(
+        named["sector"]["axis_point"],
+        serde_json::json!([0.0, 0.0, 0.5])
+    );
+    let blocks =
+        |dir: &str| read_json(&work.path().join(format!("{dir}/blocks.json")))["blocks"].clone();
+    assert_eq!(blocks("plan-axis"), blocks("plan"));
+    let written = read_json(&work.path().join("plan-axis/settings.json"));
+    assert_eq!(
+        written["mesher"]["axis"],
+        serde_json::json!({"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, -1.0]})
+    );
+    let again = work.run(&[
+        "mesh",
+        "half.stl",
+        "plan-again",
+        "--plan",
+        "--settings",
+        "plan-axis/settings.json",
+    ]);
+    assert_eq!(again["plan"]["complete"], true, "{}", again["plan"]);
+    assert_eq!(blocks("plan-again"), blocks("plan"));
+    let svg = fs::read_to_string(work.path().join("plan-again/blocks.svg")).unwrap();
+    assert!(svg.contains("half model blocked round the axis the settings name"));
+    // a line across the cut plane is refused with the key and writes
+    // nothing
+    fs::write(
+        work.path().join("in.json"),
+        serde_json::json!({"surface": "half.stl", "output": "plan-tilted",
+            "axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 1.0, 1.0]}})
+        .to_string(),
+    )
+    .unwrap();
+    let refused = work.envelope(&["call", "block.propose", "--input", "in.json"]);
+    assert_eq!(refused["status"], "error", "{refused}");
+    let message = refused["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("mesher.axis") && message.contains("leaves that plane by 45.0°"),
+        "{refused}"
+    );
+    assert!(!work.path().join("plan-tilted").exists());
 }
 
 /// Keep rule (SW-18). Invariant (AG-08, BS-30): a proposal that blocks

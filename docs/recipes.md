@@ -49,3 +49,4 @@ its gallery entry.
 | 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](recipes/block.md#propose-reentrant-bowl) | [Block-structured meshes](recipes/block.md) |
 | 203 | [Block a half model: a part of revolution cut by one plane through its axis](recipes/block.md#propose-half-model) | [Block-structured meshes](recipes/block.md) |
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](recipes/block.md#propose-ring-sector) | [Block-structured meshes](recipes/block.md) |
+| 205 | [Name the axis of a half model whose walls do not say it](recipes/block.md#propose-half-model-axis) | [Block-structured meshes](recipes/block.md) |

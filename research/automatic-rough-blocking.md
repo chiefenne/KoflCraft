@@ -1876,7 +1876,7 @@ grid is named):
   refused (48 % with bumps of 0.1, 23 % with 0.25) although the sector
   code blocks it well once it has the axis (0.78 and 0.77 with the gate
   taken out). An axis given by hand in the settings is
-  the way out and is not built.
+  the way out, built in part 10.
 - A sector of 45° with only one of its two cut faces marked is refused
   with a share (7 %), not with "the symmetry face lies on one side":
   its second cut face is larger than its piece of wall, and the fit
@@ -2063,6 +2063,165 @@ with a median wall cell of 0.0099 (quality 0.82, 2.8 s; FoehnCraft:
 **Literature.** Nothing new was needed: the O-grid of a round section
 and its four anchors are those of step 1a, and the order of points round
 a closed loop is plain bookkeeping. No source code was opened.
+
+### Step 1b, part 10: the axis of a half model named by hand
+
+**Task.** Part 8 finds the axis of a half model from its walls and asks
+that at least half of the walls that can tell are a surface of
+revolution about it (`HALF_TURNED`). A chamber whose bowl has bumps or
+pockets over most of its wall fails that rule although the sector code
+blocks it well once it has the axis. The maintainer chose on a card
+(2026-12-15): keep the 50 % rule for the automatic case, and let the
+engineer name the axis by hand. The other options on the card were a
+lower gate of about 20 % and taking any axis found and letting the trial
+grid judge.
+
+**The setting.** `mesher.axis` in the settings of a proposal, a point
+and a direction (any length, either way):
+
+```json
+{"mesher": {"default": "block", "axis": {"point": [0, 0, 0], "direction": [0, 0, 1]}}}
+```
+
+The tool `block.propose` takes the same object as its input `axis`. The
+proposal's `settings.json` writes it back when the engineer gave it, so
+a rerun with those settings blocks round the same line; an axis found
+from the walls is not written there (a later edit of the part finds its
+own).
+
+**The rule** (`sector::half_about`). The engineer says where the axis
+is, so the walls are not asked: the 50 % rule does not apply. Two
+things are still asked, because without them the blocking fails later
+with a message that names no cause:
+
+- the line lies in the cut plane, within the rounding of its numbers:
+  its direction within 1° (`AXIS_OFF_DEG`), its point within 1 % of the
+  diagonal of the part's box (`AXIS_OFF`). It is then laid into the
+  plane (the direction's part along the plane's normal taken out, the
+  point moved onto the plane), its origin the point nearest the cut
+  face's centroid and its direction the one of the two that the fit
+  gives (the largest component positive): the line the fit finds, named
+  by hand, is the same sector;
+- the cut face lies on both sides of the line (`HALF_REACH`, as in part
+  8): a line beside the cut face, or outside the part, has no half
+  model about it.
+
+The shares of the wall that turn about the named line are measured as
+for a fitted one and reported (`sector.revolved`); the report says where
+the axis came from (`sector.axis_from`: `walls` or `settings`, and
+`axis.from` in the region), and so does the picture ("half model
+blocked round the axis the settings name").
+
+The key belongs to a half model alone. A part with an inlet or an
+outlet, without a symmetry face, or with two symmetry planes (a sector,
+whose axis is the line its planes meet in) refuses it with the reason
+instead of ignoring it, and so do the polyhedral and auto meshers and a
+block topology. When the walls give no half model and no axis is named,
+the refusal of part 8 now ends with the way out: `When the part is a
+half model all the same (bumps, pockets), name its axis in the settings:
+mesher.axis {"point": [0, 0, -0.66912], "direction": [0, 0, 1]}, a line
+in the symmetry plane (these numbers are the best line found here: check
+them against the part)`. The numbers are written to a hundred-thousandth
+of the part's size.
+
+**Benchmark (ALG-16).** In the established block meshers the axis of a
+revolved part is picked by the engineer from the CAD (a line or two
+points); KoflCraft finds it, and the hand pick is the fallback. The
+three options of the card on the half bowl 8 wide (default level,
+FoehnCraft read-back not repeated here: the blocks are those of part 8):
+
+| case | walls only (50 %, built in part 8) | axis named (built here) | gate of 20 % or any axis (not built) |
+|---|---|---|---|
+| plain half bowl | 16 blocks, 0.78 | the same blocks (corners within 1e-5 of 9), 0.78 | the same |
+| bumps of 0.1 | refused, 48 % | 16 blocks, 0.78 (79 % of all the wall round about it) | blocked (0.78 with the gate out, part 8) |
+| bumps of 0.25 | refused, 23 % | 16 blocks, 0.77 (69 %) | blocked (0.77, part 8) |
+| bumps of 0.4 | refused, 23 % | 16 blocks, 0.76 (69 %) | blocked at 20 % |
+| a sector of 45° with one cut face marked | refused, 7 % | refused: two planes are no half model, when marked | refused at 20 %; any axis: blocked round a wrong line |
+
+All three block the bumpy bowls of this fixture, whose bumps lie
+evenly about the cut plane, so the best line from the walls is the
+axis. The hand axis is the one that also holds when the walls point the
+fit elsewhere, and it keeps the automatic rule as strict as part 8
+made it: a lower gate lets more parts through as half models without
+anyone saying so.
+
+**How exact the named axis must be.** On the bowl with bumps of 0.25
+(0.77 about the exact axis):
+
+| the line named | outcome |
+|---|---|
+| the axis, from another of its points and the other way round | the same blocks |
+| moved in the plane by 0.01, by 0.02 | 0.77, 0.78 |
+| moved in the plane by 0.05 to 0.5 | not blocked by `block.check` (on the plain bowl moved by 0.05: the block corner where the axis meets the cone 2.7e-3, and one on the rim of the head 1.3e-3, off the curved wall, where 9.2e-4 is allowed) |
+| turned in the plane by 0.5°, 1° | 0.77, 0.77 |
+| turned in the plane by 2°, 5° | not blocked (`block.check`); 10°: the section has 7 corners and no layout |
+| turned out of the plane by 0.5°, 0.9° | laid into the plane: 0.77 |
+| turned out of the plane by 1.1°, 5° | refused: "leaves that plane by 1.1°" |
+| its point 0.01, 0.05 off the plane | laid into the plane: 0.77 |
+| its point 0.1 off the plane | refused: 0.1, where 0.092 (1 %) is taken as rounding |
+| along x (square to the axis) | refused: the cut face lies on one side of it |
+
+An axis named from the CAD is exact; one off by 0.5 % of the part's size
+in the plane is not blocked, and the region's reason then names the
+named axis and gives the line the walls give
+([what an engineer reads](#limits-of-part-10)).
+
+**Rules taken out one at a time** (each must fail a test):
+
+| rule taken out | caught by |
+|---|---|
+| the line not checked against the cut plane | unit (a line out of the plane is taken) |
+| the line used as given, not laid into the plane | unit (the sector of a line 0.5° off the plane is not the one the fit gives) |
+| the origin where the line was given, not nearest the centroid | unit (another point of the line gives another origin) |
+| the shares not measured about the named line | unit (the bumpy bowl reads as round all over) |
+| the cut face's reach not asked of a named line | unit (a line beside the cut face is taken) |
+| the named axis ignored (the walls asked) | engine (the bumpy bowls are refused) |
+| the axis taken on a part with two symmetry planes | engine (the third of the bowl is blocked round the named line) |
+| the axis ignored on a part with an inlet and an outlet | engine (the bent pipe is proposed, the key ignored) |
+| the axis not written back into the settings | settings unit test |
+| no reason when the blocking fails about a named axis | engine (the tilted line's reason) |
+| no line of the walls beside a named one | engine (the report and the reason) |
+| the direction not turned to the one the fit gives | unit (the line named the other way round is another sector) |
+
+**Numbers.** A proposal about a named axis takes as long as one about
+a found axis (0.3 to 0.5 s on the half bowl, 0.5 s on half a tank). From
+the command line (recipe 205), the bowl with bumps of 0.25: 0.5 s to
+propose, 0.3 s to grid, 224 hexahedra; FoehnCraft by hand: no inverted
+face, largest non-orthogonality 20.9°, largest skewness 0.15. With a
+wall spacing of 0.01 (growth 1.2): 27,520 hexahedra, quality 0.53,
+median wall cell 0.0097, tallest 0.0126, 92 s to propose and 95 s to
+grid; the trial grid's skewness is 5.88, and FoehnCraft reads the grid
+with no inverted face, 85.3° and 5.88 (320 faces above 70°, 624 above a
+skewness of 0.9). The bowl with bumps of 0.06, its axis found from the
+walls, with the same spacing: quality 0.64, skewness 0.76, 8 s.
+
+<a id="limits-of-part-10"></a>
+**Limits.**
+
+- The named axis is trusted. A line in the plane but off the part's own
+  axis by more than 0.2 % to 0.5 % of its size gives blocks with corners
+  off the curved wall (where the axis meets a cone, and where the
+  stations no longer fall on the facet lines of a sharp rim):
+  `block.check` refuses them, and the region's reason says that the
+  axis came from the settings and gives the best line from the walls for
+  comparison.
+- Found while measuring, and not caused by this part: a block corner on
+  a sharp rim of the wall between two facet lines can lie on the flat
+  facet and still miss `block.check`, which measures against the curved
+  (Phong) surface of one of the two triangles at the edge. The half
+  bowl with 47 facets round fails so (48, 50 and 31 pass), as does the
+  dome under a flat head of part 8. Next small fix.
+- Deep bumps under thin wall cells: the bowl with bumps of 0.25 and a
+  wall spacing of 0.01 passes the gate (0.53) with cells skewed up to
+  5.9 and takes 92 s, against 0.76 and 8 s for bumps of 0.06. The block
+  stations lie every 45° on the crests of the bumps, so each block spans
+  a whole bump round the axis. This holds for the sector blocking
+  whether its axis is named or found, and the picture warns of it.
+- A half model of a duct, with a symmetry plane along the flow, is a
+  sweep, and `mesher.axis` does not apply to it.
+
+**Literature.** No new method: the line is taken as named. The share of
+the wall about it is the measure of part 8 (Pottmann and Randrup 1998).
 
 ## 8. Sources also checked
 
