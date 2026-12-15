@@ -285,7 +285,7 @@ model all the same, with bumps or pockets over most of its wall, name
 its axis in the settings (`mesher.axis`, a point and a direction in the
 cut plane; the refusal gives the best line it found): the part is then
 blocked round that line whatever its walls say
-([recipe 205](recipes/block.md#propose-half-model-axis)).
+([recipe 206](recipes/block.md#propose-half-model-axis)).
 
 A sector or a half of a ring, a part of revolution that does not reach
 its axis, is blocked round its axis like the others. Its sections are

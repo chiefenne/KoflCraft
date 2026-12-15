@@ -2185,7 +2185,7 @@ named axis and gives the line the walls give
 
 **Numbers.** A proposal about a named axis takes as long as one about
 a found axis (0.3 to 0.5 s on the half bowl, 0.5 s on half a tank). From
-the command line (recipe 205), the bowl with bumps of 0.25: 0.5 s to
+the command line (recipe 206), the bowl with bumps of 0.25: 0.5 s to
 propose, 0.3 s to grid, 224 hexahedra; FoehnCraft by hand: no inverted
 face, largest non-orthogonality 20.9°, largest skewness 0.15. With a
 wall spacing of 0.01 (growth 1.2): 27,520 hexahedra, quality 0.53,

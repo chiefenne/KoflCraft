@@ -454,7 +454,7 @@ best line it found; name the axis in the settings instead,
 `"mesher": {"axis": {"point": [0, 0, 0], "direction": [0, 0, 1]}}`, a
 line in the cut plane (within 1° and 1 % of the part's size; it is laid
 into the plane), and the part is blocked round it (`sector.axis_from`:
-`settings`; recipe 205). A sector or a half of a ring, whose section does
+`settings`; recipe 206). A sector or a half of a ring, whose section does
 not reach the axis, is blocked the same way (`section.on_axis` is
 `false`); a section without corners, a round one, gets the O-grid of a
 round pipe. `patch.propose` does not find the cut faces of a ring: give

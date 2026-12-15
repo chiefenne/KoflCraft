@@ -21,7 +21,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](#propose-reentrant-bowl) |
 | 203 | [Block a half model: a part of revolution cut by one plane through its axis](#propose-half-model) |
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](#propose-ring-sector) |
-| 205 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
+| 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
 
 ---
 
@@ -467,7 +467,7 @@ best such line, and 50 % are needed. When the part is a half model all
 the same (bumps, pockets), name its axis in the settings: mesher.axis
 {"point": [0, 0, -0.66912], "direction": [0, 0, 1]}, a line in the
 symmetry plane (...). A sector cut out between two planes needs the role
-symmetry on both of its cut faces`. Naming the axis is recipe 205.
+symmetry on both of its cut faces`. Naming the axis is recipe 206.
 
 Half a ring, a half model that does not reach its axis, is recipe 204.
 Not blocked yet: a mirror-symmetric part that is not
@@ -535,7 +535,7 @@ If the ring has an inlet and an outlet on its two end faces, it is a
 bent pipe and not this: recipe 176.
 
 <a id="propose-half-model-axis"></a>
-## 205. Name the axis of a half model whose walls do not say it
+## 206. Name the axis of a half model whose walls do not say it
 
 A half model whose wall is bumps or pockets for more than half (a
 chamber whose bowl has eight bumps round it, a part with many pockets)
