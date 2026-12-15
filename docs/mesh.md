@@ -124,7 +124,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.sweep.core_fraction`, `mesher.sweep.axial_size` | `auto`: share of the section radius in the core block (0.5); axial cell length (default: the wall spacing around the section) |
 | `mesher.regions` | `auto`: the mesher of each region of the plan by its number, `sweep` or `polyhedral` (`{"1": "polyhedral"}`); only a pipe region can be swept |
 | `mesher.layouts` | `block` on a surface (the proposed blocks): the section layout of a region of the proposal by its number, one of the region's alternatives (`{"0": "ogrid"}`) |
-| `mesher.axis` | `block` on a surface (the proposed blocks): the axis of a half model, named by hand, a point and a direction in its symmetry plane (`{"point": [0, 0, 0], "direction": [0, 0, 1]}`); the part is blocked round it whatever share of its walls turns about it ([below](#proposed-blocks---mesher-block---plan-then---confirm)) |
+| `mesher.axis` | `block` on a surface (the proposed blocks): the axis of a part of revolution, named by hand, a point and a direction (`{"point": [0, 0, 0], "direction": [0, 0, 1]}`): in the symmetry plane of a half model, or the axis of a whole part without openings and symmetry faces; the part is blocked round it whatever share of its walls turns about it ([below](#proposed-blocks---mesher-block---plan-then---confirm)) |
 | `mesher.block` | `block`: the grid algorithm, `{"kind": "variational"}` (default), `{"kind": "elliptic", "wall_sliding": true}` or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
@@ -454,7 +454,14 @@ best line it found; name the axis in the settings instead,
 `"mesher": {"axis": {"point": [0, 0, 0], "direction": [0, 0, 1]}}`, a
 line in the cut plane (within 1° and 1 % of the part's size; it is laid
 into the plane), and the part is blocked round it (`sector.axis_from`:
-`settings`; recipe 206). A sector or a half of a ring, whose section does
+`settings`; recipe 206). A whole part of revolution (no opening, no
+symmetry face, no hole through it: a bowl, a tank) is blocked the same
+way through a whole turn that closes on itself (`sector.whole_part`,
+`closed` and no `ends` in its region): its axis is the line its walls
+turn about, anywhere in space, under the same rule of half the walls, or
+the line `mesher.axis` names (a ball, deep bumps, a pocket on one side
+that pulls the walls' line off; recipe 209). A ring or a coil stays a
+closed tube and refuses the key. A sector or a half of a ring, whose section does
 not reach the axis, is blocked the same way (`section.on_axis` is
 `false`); a section without corners, a round one, gets the O-grid of a
 round pipe. `patch.propose` does not find the cut faces of a ring: give
@@ -485,7 +492,8 @@ The settings keys of a proposal are `size.level` (or `--level`: 16, 24 or
 32 cells around a section), `mesher.sweep.cells_around` and
 `core_fraction`, `layers.first_height` with `layers.growth` (the wall
 spacing of the block edges; uniform edges without), `mesher.layouts` and
-`mesher.axis` (the axis of a half model, named by hand).
+`mesher.axis` (the axis of a half model or a whole part of revolution,
+named by hand).
 In a sector the block at the axis takes cells as long as the cells
 beside it, and `core_fraction` is only its largest share of a side.
 Keys and flags of a mesh (`size.min`, `output`, `--gmsh`, …) are refused

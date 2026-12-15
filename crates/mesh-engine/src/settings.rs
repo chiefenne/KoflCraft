@@ -196,9 +196,11 @@ pub struct MesherSettings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layouts: BTreeMap<usize, String>,
     /// `block` on a surface (the proposed blocking, `--plan`): the axis of
-    /// a half model, named by hand. A part with one symmetry plane is
-    /// blocked round this line in that plane as a half model, whatever
-    /// share of its walls turns about it (found from the walls without).
+    /// a part of revolution, named by hand. A part with one symmetry plane
+    /// is blocked round this line in that plane as a half model, a part
+    /// without symmetry faces and without openings round this line through
+    /// a whole turn, whatever share of its walls turns about it (found from
+    /// the walls without).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<AxisSettings>,
 }
@@ -366,7 +368,7 @@ pub fn resolve(
     }
     if settings.mesher.axis.is_some() {
         return Err(invalid(
-            "mesher.axis names the axis of a half model for a proposed blocking (mesher.default block with --plan); the polyhedral and auto meshers block nothing round an axis",
+            "mesher.axis names the axis of a half model or a whole part of revolution for a proposed blocking (mesher.default block with --plan); the polyhedral and auto meshers block nothing round an axis",
         ));
     }
     resolve_surface(data, patch_map, settings)
@@ -708,7 +710,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
     }
     if s.mesher.axis.is_some() {
         return Err(invalid(
-            "mesher.axis does not apply to a block topology: the axis of a half model is named when the blocking is proposed (kofl mesh PART DIR --mesher block --plan --settings FILE); the topology already has its blocks",
+            "mesher.axis does not apply to a block topology: the axis of a half model or a whole part of revolution is named when the blocking is proposed (kofl mesh PART DIR --mesher block --plan --settings FILE); the topology already has its blocks",
         ));
     }
     if let Some(m) = s.mesher.default
@@ -768,8 +770,8 @@ pub struct ProposalResolved {
 /// `size.level` (cells around a section: 16, 24, 32),
 /// `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height`
 /// and `growth` (the wall spacing of the block edges; uniform edges
-/// without), `mesher.layouts` and `mesher.axis` (the axis of a half model,
-/// named by hand). Every other key belongs to a mesh, which a proposal
+/// without), `mesher.layouts` and `mesher.axis` (the axis of a half model or a
+/// whole part of revolution, named by hand). Every other key belongs to a mesh, which a proposal
 /// does not write, and is refused by name.
 pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, EngineError> {
     check_format(settings)?;
@@ -1179,7 +1181,7 @@ mod tests {
     }
 
     // Invariant (BS-24, BS-30): `mesher.axis`, the axis of a half model
-    // named by hand, reaches the proposal as a line and is written out
+    // or a whole part named by hand, reaches the proposal as a line and is written out
     // with the settings, so that a rerun with them blocks round the same
     // axis; an axis without a direction, or a number that is none, is
     // refused with the form the key takes; a block topology and the

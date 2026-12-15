@@ -103,10 +103,12 @@ pub struct ProposeOptions {
     /// Run the gate on a trial grid (default true). Off, every region is
     /// kept unchecked.
     pub gate: bool,
-    /// The axis of a half model, named by hand (`mesher.axis`): a part
-    /// with one symmetry plane is then blocked round this line in that
-    /// plane, whatever share of its walls turns about it. `None`: the
-    /// axis is found from the walls ([`sector::half_model`]).
+    /// The axis of a half model or a whole part of revolution, named by
+    /// hand (`mesher.axis`): a part with one symmetry plane is then blocked
+    /// round this line in that plane, a part without symmetry faces and
+    /// handles round this line through a whole turn, whatever share of its
+    /// walls turns about it. `None`: the axis is found from the walls
+    /// ([`sector::half_model`], [`sector::whole_part`]).
     pub axis: Option<HandAxis>,
     /// The names the topology gives the surface file and its patch map
     /// (read relative to the topology file's folder).
@@ -800,11 +802,11 @@ fn finish_topology(
     }))
 }
 
-/// The axis of a half model: the line and the shares of the wall that
-/// turn about it, and whether the settings named it (`mesher.axis`) or
-/// the walls did.
+/// The axis of a half model or of a whole part of revolution: the line
+/// and the shares of the wall that turn about it, and whether the settings
+/// named it (`mesher.axis`) or the walls did.
 #[derive(Clone, Copy)]
-struct Half {
+struct Revolution {
     fit: sector::AxisFit,
     given: bool,
     /// When the settings named the axis: the best line the walls give,
@@ -851,11 +853,14 @@ fn axis_text(surface: &mesh_geometry::ClosedSurface, q: Vec3, d: Vec3) -> String
 
 /// What a part without openings is by its symmetry faces ([`sector_of`]).
 enum Cut {
-    /// A sector to block round its axis; with the axis of a half model
-    /// when it is one.
-    Sector(Sector, Option<Half>),
+    /// A sector to block round its axis; with the axis of a half model or
+    /// a whole part of revolution when it is one.
+    Sector(Sector, Option<Revolution>),
     /// One symmetry plane, and no half model, for this reason.
     NoHalf(sector::NoHalf),
+    /// No symmetry face and no handle, and no whole part of revolution,
+    /// for this reason.
+    NoWhole(sector::NoHalf),
     /// Neither.
     Other,
 }
@@ -866,7 +871,7 @@ fn axis_unused(why: &str) -> EngineError {
     bad(
         ErrorCode::InvalidArguments,
         format!(
-            "mesher.axis names the axis of a half model, a part without openings that is cut by one plane through its axis, the cut face with the role symmetry: {why}. Take mesher.axis out of the settings"
+            "mesher.axis names the axis of a part of revolution without openings: a half model, cut by one plane through its axis (the cut face with the role symmetry), or a whole part, without symmetry faces: {why}. Take mesher.axis out of the settings"
         ),
     )
 }
@@ -875,9 +880,13 @@ fn axis_unused(why: &str) -> EngineError {
 /// symmetry facets lie in two planes that meet in a line, a sector cut out
 /// of a body that repeats round that line (BS-24, BS-26), or in one plane
 /// that holds the axis its walls turn about, a half model
-/// ([`sector::half_model`]). With `axis` the line the settings name is the
-/// axis of the half model ([`sector::half_about`]), and a part that is no
-/// half model, or a line that is none of its cut plane, is refused.
+/// ([`sector::half_model`]), or in none, a whole part of revolution when it
+/// has no handle and its walls turn about a line ([`sector::whole_part`];
+/// a ring or a coil keeps the route of a closed tube, BS-34). With `axis`
+/// the line the settings name is the axis of the half model
+/// ([`sector::half_about`]) or of the whole part ([`sector::whole_about`]),
+/// and a part that is neither, or a line that is none of its cut plane, is
+/// refused.
 fn sector_of(
     surface: &mesh_geometry::ClosedSurface,
     roles: &[Role],
@@ -939,14 +948,46 @@ fn sector_of(
         normal: p.2 / p.2.length(),
         centroid: p.3 / p.4,
     };
-    if axis.is_some() && planes.len() != 1 {
+    if axis.is_some() && planes.len() > 1 {
         return Err(axis_unused(&match planes.len() {
-            0 => "this part has no face with the role symmetry".to_string(),
             2 => "this part has two symmetry planes, and the axis of a sector between two planes is the line they meet in".to_string(),
             n => format!("the symmetry faces of this part lie in {n} planes"),
         }));
     }
     Ok(match planes.as_slice() {
+        // no symmetry face: a whole part of revolution, when it has no
+        // handle and its walls turn about a line or the settings name its
+        // axis; a ring keeps the route of a closed tube (BS-34)
+        [] => {
+            let walls: Vec<[usize; 3]> = surface
+                .facets()
+                .iter()
+                .map(|facet| facet.triangle.vertices)
+                .collect();
+            if !crate::regions::without_handle(surface) {
+                if axis.is_some() {
+                    return Err(axis_unused(
+                        "this part has a handle (a ring, a coil) and is blocked as a closed tube, cut open at one section",
+                    ));
+                }
+                return Ok(Cut::Other);
+            }
+            let found = match axis {
+                Some(line) => sector::whole_about(vertices, &walls, line.point, line.direction),
+                None => sector::whole_part(vertices, &walls),
+            };
+            match found {
+                Ok((whole, fit)) => Cut::Sector(
+                    whole,
+                    Some(Revolution {
+                        fit,
+                        given: axis.is_some(),
+                        walls: axis.and_then(|_| sector::axis_of_revolution(vertices, &walls)),
+                    }),
+                ),
+                Err(why) => Cut::NoWhole(why),
+            }
+        }
         [a, b] => Sector::between(face(a), face(b)).map_or(Cut::Other, |s| Cut::Sector(s, None)),
         // one plane: a half model, when its walls turn about a line in it
         // or the settings name its axis
@@ -970,7 +1011,7 @@ fn sector_of(
             match found {
                 Ok((half, fit)) => Cut::Sector(
                     half,
-                    Some(Half {
+                    Some(Revolution {
                         fit,
                         given: axis.is_some(),
                         walls: axis.and_then(|_| sector::axis_in_plane(vertices, &walls, face(a))),
@@ -993,7 +1034,7 @@ fn propose_sector(
     sha: &str,
     roles: &[Role],
     sec: Sector,
-    half: Option<Half>,
+    half: Option<Revolution>,
     map: &Value,
     opts: &ProposeOptions,
     choice: &BTreeMap<usize, String>,
@@ -1030,8 +1071,11 @@ fn propose_sector(
         },
         "angle_deg": r6(degrees),
     });
+    // a whole part of revolution: a sweep round the axis that closes on
+    // itself, no cut face
+    let closed = sec.is_whole();
     if let Some(half) = half {
-        entry["half_model"] = json!(true);
+        entry[if closed { "whole_part" } else { "half_model" }] = json!(true);
         entry["axis"]["from"] = json!(if half.given { "settings" } else { "walls" });
     }
     // blocks at the axis turn at most 90° over a pair of segments; the
@@ -1072,7 +1116,7 @@ fn propose_sector(
                 sharp_at: &ss.sharp_at,
                 pinned: &ss.pinned,
                 on_wall: None,
-                closed: false,
+                closed,
                 axis: ss.axis,
                 rounded: &ss.rounded,
             }
@@ -1143,7 +1187,11 @@ fn propose_sector(
                     ),
                 }
             };
-            let ends = vec![end(0), end(ss.rings.len() - 1)];
+            let ends = if closed {
+                Vec::new()
+            } else {
+                vec![end(0), end(ss.rings.len() - 1)]
+            };
             let (tried, kept) = measure(
                 &order,
                 &stations,
@@ -1174,11 +1222,15 @@ fn propose_sector(
                         "corners": ss.anchors[0].len(),
                         "on_axis": ss.axis.is_some(),
                     });
-                    entry["closed"] = json!(false);
-                    entry["ends"] = json!([
-                        {"kind": "symmetry", "patch": carried.end_patches[0]},
-                        {"kind": "symmetry", "patch": carried.end_patches[1]},
-                    ]);
+                    entry["closed"] = json!(closed);
+                    entry["ends"] = if closed {
+                        json!([])
+                    } else {
+                        json!([
+                            {"kind": "symmetry", "patch": carried.end_patches[0]},
+                            {"kind": "symmetry", "patch": carried.end_patches[1]},
+                        ])
+                    };
                     entry["stations"] = json!(ss.rings.len());
                     entry["cell_size"] = json!(r6(s.cell_size));
                     entry["segments"] = s
@@ -1201,6 +1253,19 @@ fn propose_sector(
                 }
             }
         }
+    }
+    // not blocked about an axis the walls gave, some of which do not turn
+    // about it: pockets or bumps on one side pull the fit off the part's
+    // own axis, and the engineer can name it
+    if let Some(half) = half.filter(|h| !h.given && h.fit.revolved < 0.999)
+        && entry["route"] == "not_blocked"
+    {
+        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
+        entry["reason"] = json!(format!(
+            "{reason}. The axis is the line the walls turn about, {} ({:.0} % of the walls that can tell turn about it): pockets or bumps on one side pull it off the part's own axis, and a line off by a few thousandths of the part's size already puts block corners off the wall. Name the axis in the settings when it is known: mesher.axis",
+            axis_text(surface, half.fit.origin, half.fit.axis),
+            100.0 * half.fit.turned
+        ));
     }
     // not blocked about a named axis: the axis may be off the part's own
     if let Some(half) = half.filter(|h| h.given)
@@ -1230,16 +1295,17 @@ fn propose_sector(
         &patches,
         opts,
     )?;
-    // a half model: its axis is the line in the cut plane that the walls
-    // turn about, or the one the settings name, and this share of them is
-    // a surface of revolution about it; a component that is rounding
-    // noise reads as 0, not -0
+    // a half model or a whole part: its axis is the line (in the cut
+    // plane) that the walls turn about, or the one the settings name, and
+    // this share of them is a surface of revolution about it; a component
+    // that is rounding noise reads as 0, not -0
     let r6z = |x: f64| r6(x) + 0.0;
     let mut sector_entry = json!({
         "axis_point": [r6z(sec.origin.x), r6z(sec.origin.y), r6z(sec.origin.z)],
         "axis_direction": [r6z(sec.axis.x), r6z(sec.axis.y), r6z(sec.axis.z)],
         "angle_deg": r6(degrees),
-        "half_model": half.is_some(),
+        "half_model": half.is_some() && !closed,
+        "whole_part": closed,
     });
     if let Some(half) = half {
         sector_entry["revolved"] = json!(r6(half.fit.revolved));
@@ -1371,6 +1437,32 @@ pub fn propose(
                 };
                 half_note = Some(format!(
                     "A part with one symmetry plane is blocked round its axis as a half model when its walls turn about a line in that plane: {here}. A sector cut out between two planes needs the role symmetry on both of its cut faces"
+                ));
+            }
+            Cut::NoWhole(why) if opts.axis.is_some() => {
+                return Err(bad(
+                    ErrorCode::InvalidArguments,
+                    match why {
+                        sector::NoHalf::NoAxis => "mesher.axis has no direction",
+                        _ => "mesher.axis names no axis of this part",
+                    },
+                ));
+            }
+            Cut::NoWhole(why) => {
+                let by_hand = "When the part is one all the same (bumps, pockets, a ball), name its axis in the settings: mesher.axis";
+                let here = match why {
+                    sector::NoHalf::Turned(fit) => format!(
+                        "here {:.0} % of them are a surface of revolution about the best line, and {:.0} % are needed. {by_hand} {} (these numbers are the best line found here: check them against the part)",
+                        100.0 * fit.turned,
+                        100.0 * sector::HALF_TURNED,
+                        axis_text(&surface, fit.origin, fit.axis)
+                    ),
+                    _ => format!(
+                        "here they turn about no single line. {by_hand} {{\"point\": [x, y, z], \"direction\": [x, y, z]}}"
+                    ),
+                };
+                half_note = Some(format!(
+                    "A part without openings and without symmetry faces is blocked round its axis as a whole part of revolution when its walls turn about a line: {here}"
                 ));
             }
             Cut::Other => {}
@@ -1831,6 +1923,10 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sweep" => "pipe",
             "obstacle" => "body in the flow",
             "box" => "chamber",
+            "sector" if row["whole_part"] == true && row["axis"]["from"] == "settings" => {
+                "part of revolution blocked round the axis the settings name"
+            }
+            "sector" if row["whole_part"] == true => "part of revolution blocked round its axis",
             "sector" if row["axis"]["from"] == "settings" => {
                 "half model blocked round the axis the settings name"
             }

@@ -1465,6 +1465,238 @@ fn a_half_bowl_is_blocked_whatever_number_of_facets_its_rims_have() {
     }
 }
 
+// Invariant (BS-24): a whole part of revolution, without openings and
+// without symmetry faces, is blocked round the axis its walls turn about,
+// through a whole turn that closes on itself: the bowl, a tank whose
+// walls meet the axis curved at both ends, a dome under a flat head, and
+// the bowl whose flat head is tessellated without a vertex where the axis
+// meets it (a fan from one point of its inner ring, as CAD programs do),
+// so that the axis passes through the middle of a facet. Each is one
+// region with no ends, the blocks go once round (the volume of the trial
+// grid within 3 % of the part's; the tank's coarse cells on its two balls
+// lose 12 %, as for its half), and the report says it is a whole part
+// with the axis from the walls. Such a part was refused as a part without
+// openings and without a loop; a section that stopped short of the axis
+// in a facet, or a sweep that did not close, breaks it. The half-model
+// tests have a cut face; the unit tests of the fit block nothing.
+#[test]
+fn a_whole_part_of_revolution_is_blocked_round_the_axis_its_walls_turn_about() {
+    for (name, d, blocks) in [
+        ("bowl-whole", ducts::bowl_whole(0.0, 0.0), 32),
+        (
+            "tank-whole",
+            ducts::revolved_whole(&ducts::tank_section(), 96),
+            44,
+        ),
+        (
+            "dome-whole",
+            ducts::revolved_whole(&ducts::dome_section(1.0), 96),
+            32,
+        ),
+        ("bowl-whole-fan-head", ducts::bowl_whole_fan_head(), 32),
+    ] {
+        let p = run(name, &d);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        let sector = &r["sector"];
+        assert_eq!(sector["whole_part"], true, "{name}");
+        assert_eq!(sector["half_model"], false, "{name}");
+        assert_eq!(sector["angle_deg"], 360.0, "{name}");
+        assert_eq!(sector["axis_from"], "walls", "{name}");
+        assert_eq!(
+            sector["axis_direction"],
+            serde_json::json!([0.0, 0.0, 1.0]),
+            "{name}"
+        );
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{name}: {region}");
+        assert_eq!(region["closed"], true, "{name}");
+        assert_eq!(region["ends"], serde_json::json!([]), "{name}");
+        let gate = &region["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > 0.7, "{name}: {gate}");
+        if name != "tank-whole" {
+            assert!(
+                num(&gate["relative_volume_difference"]).abs() < 0.03,
+                "{name}: {gate}"
+            );
+        }
+        assert_eq!(p.topology.as_ref().unwrap().blocks.len(), blocks, "{name}");
+        let svg = picture(&p, name, &[]);
+        let words: Vec<&str> = svg.split_whitespace().collect();
+        assert!(
+            words
+                .join(" ")
+                .contains("part of revolution blocked round its axis"),
+            "{name}: the picture does not say what the part is"
+        );
+    }
+}
+
+// Invariant (BS-24): the axis of a whole part can be named by hand
+// (mesher.axis), for a part whose walls do not say it: a ball turns about
+// every line through its centre, and eight deep bumps round the bowl leave
+// a quarter of its wall turning about its axis. Both are refused without
+// the setting, with the way out (the setting, and the walls' best line
+// when there is one), and blocked round the line named. The line the
+// walls give, named, blocks the bowl exactly as found; a pocket on one
+// side pulls the line the walls give off the axis, so the bowl is not
+// blocked, and the reason names that line and the setting (not so for a
+// part all of whose walls turn about the line, a disc with a knife edge,
+// which fails for its section); a part with a handle (a coil) keeps its
+// route of a closed tube and refuses the setting. A route that took a ball's arbitrary line, refused a named
+// axis on a whole part, or left the engineer without the setting breaks
+// it. The half-model tests name an axis in a cut plane.
+#[test]
+fn a_whole_part_is_blocked_round_the_axis_the_settings_name() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let hand = |point: Vec3| ProposeOptions {
+        axis: Some(HandAxis {
+            point,
+            direction: z,
+        }),
+        ..ProposeOptions::default()
+    };
+    let ball = ducts::revolved_whole(&ducts::ball_section(), 48);
+    let refused = |d: &ducts::Duct| {
+        let (stl, map) = ducts::files(d);
+        let map: Value = serde_json::from_str(&map).unwrap();
+        match propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()) {
+            Ok(p) => panic!("proposed: {}", p.report["regions"]),
+            Err(e) => e,
+        }
+    };
+    for (name, d, why) in [
+        ("ball", &ball, "here they turn about no single line"),
+        (
+            "deep bumps",
+            &ducts::bowl_whole(0.25, 0.0),
+            "here 23 % of them are a surface of revolution about the best line, and 50 % are needed. When the part is one all the same (bumps, pockets, a ball), name its axis in the settings: mesher.axis {\"point\": [0, 0, -0.5857], \"direction\": [0, 0, 1]}",
+        ),
+    ] {
+        let e = refused(d);
+        assert_eq!(e.code, ErrorCode::InvalidPatchMap, "{name}");
+        assert!(e.message.contains(why), "{name}: {}", e.message);
+        let p = run_with(name, d, &hand(Vec3::ZERO));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        assert_eq!(r["sector"]["whole_part"], true, "{name}");
+        assert_eq!(r["sector"]["axis_from"], "settings", "{name}");
+        assert_eq!(r["regions"][0]["gate"]["verdict"], "good", "{name}");
+        let svg = picture(&p, name, &[]);
+        let words: Vec<&str> = svg.split_whitespace().collect();
+        assert!(
+            words
+                .join(" ")
+                .contains("part of revolution blocked round the axis the settings name"),
+            "{name}: the picture does not say where the axis came from"
+        );
+    }
+    // the bowl's own axis, named from another point on it and the other
+    // way along it: as found
+    let found = run("bowl-whole-found", &ducts::bowl_whole(0.0, 0.0));
+    let named = run_with(
+        "bowl-whole-named",
+        &ducts::bowl_whole(0.0, 0.0),
+        &ProposeOptions {
+            axis: Some(HandAxis {
+                point: Vec3::new(0.0, 0.0, 5.0),
+                direction: z * -3.0,
+            }),
+            ..ProposeOptions::default()
+        },
+    );
+    assert_eq!(
+        named.report["sector"]["axis_direction"],
+        found.report["sector"]["axis_direction"]
+    );
+    assert_eq!(
+        named.report["sector"]["axis_point"],
+        found.report["sector"]["axis_point"]
+    );
+    assert_eq!(
+        named.report["regions"][0]["gate"]["min_scaled_jacobian"],
+        found.report["regions"][0]["gate"]["min_scaled_jacobian"]
+    );
+    // a pocket on one side: the walls' line is 0.02 off, the head's
+    // middle off the wall
+    let p = run("bowl-whole-pocket", &ducts::bowl_whole_pocket(0.3));
+    assert_eq!(p.report["complete"], false);
+    let reason = p.report["regions"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(
+            "The axis is the line the walls turn about, {\"point\": [-0.0213, 0, -0.5953]"
+        ) && reason.contains("Name the axis in the settings when it is known: mesher.axis"),
+        "{reason}"
+    );
+    let p = run_with(
+        "bowl-whole-pocket-named",
+        &ducts::bowl_whole_pocket(0.3),
+        &hand(Vec3::ZERO),
+    );
+    assert_eq!(p.report["complete"], true, "{}", p.report["regions"]);
+    // a disc with a knife edge, round about its axis: not blocked for its
+    // section, and the axis is not to blame
+    let p = run(
+        "knife-disc-whole",
+        &ducts::revolved_whole(&ducts::knife_rim_section(), 96),
+    );
+    assert_eq!(p.report["complete"], false);
+    let reason = p.report["regions"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("knife edge") && !reason.contains("mesher.axis"),
+        "{reason}"
+    );
+    // a coil: a closed tube, no axis to name
+    let (stl, map) = ducts::files(&ducts::coil());
+    let map: Value = serde_json::from_str(&map).unwrap();
+    let e = match propose(&stl, &map, &hand(Vec3::ZERO), &BTreeMap::new()) {
+        Ok(_) => panic!("a coil took an axis"),
+        Err(e) => e,
+    };
+    assert_eq!(e.code, ErrorCode::InvalidArguments);
+    assert!(
+        e.message
+            .contains("this part has a handle (a ring, a coil) and is blocked as a closed tube"),
+        "{}",
+        e.message
+    );
+}
+
+// Invariant (BC-03, BS-24): the patches KoflCraft proposes for a bare
+// whole part of revolution are the ones its blocking needs: no cut face,
+// and the flat head, a round plane face like a pipe's end, an opening
+// without a role for the engineer to give one. Made a wall, the whole bowl
+// is blocked exactly as with the map written by hand. A proposal of
+// patches that took part of the round wall for a cut face, or a blocking
+// that read the head differently, breaks the chain an engineer runs
+// (patch.propose, one role, kofl mesh); the tests above read a map written
+// by hand, the tests of the patch proposal block nothing.
+#[test]
+fn the_patches_proposed_for_a_bare_whole_part_block_it() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::bowl_whole(0.0, 0.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert_eq!(patches.needs_role, ["opening_1"]);
+    assert!(patches.sector.is_none());
+    let (map, _) = set_role(&patches.map, "opening_1", PatchRole::Wall).unwrap();
+    let map = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    assert_eq!(p.report["complete"], true, "{}", p.report["regions"]);
+    assert_eq!(p.report["sector"]["whole_part"], true);
+    let by_hand = run("bowl-whole", &d);
+    assert_eq!(
+        p.topology.as_ref().unwrap().blocks.len(),
+        by_hand.topology.as_ref().unwrap().blocks.len()
+    );
+    assert_eq!(
+        p.report["regions"][0]["gate"]["min_scaled_jacobian"],
+        by_hand.report["regions"][0]["gate"]["min_scaled_jacobian"]
+    );
+}
+
 // Invariant (BC-03, BS-26): the patches KoflCraft proposes for a bare
 // half model are the ones its blocking needs. With the head made a wall,
 // the half bowl is blocked exactly as with the map written by hand, and

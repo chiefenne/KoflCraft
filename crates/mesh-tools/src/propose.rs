@@ -54,8 +54,8 @@ pub struct ProposeInput {
     /// a region to another layout).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layouts: BTreeMap<usize, String>,
-    /// Sets `mesher.axis` of the settings: the axis of a half model, named
-    /// by hand.
+    /// Sets `mesher.axis` of the settings: the axis of a half model or a
+    /// whole part of revolution, named by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<AxisSettings>,
 }
