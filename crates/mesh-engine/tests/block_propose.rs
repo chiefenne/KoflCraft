@@ -1604,7 +1604,9 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
 // pipe; the bend's region at a cut takes the layout of the stretch's faces
 // there, so the two sides are welded into one grid: no patch is left on a
 // cut, and every block face in a cut plane is the face of two blocks; the
-// stretch's cells along the axis grow from the pipe's at each cut.
+// stretch's cells along the axis grow from the pipe's at each cut, and its
+// cells across the axis from the cells nearer the axis (the chamber's outer
+// ring, one cell across, beside the thinner cells of the pipe's radius).
 // Where the stretch reaches an opening square to the axis at the end of
 // the part, that opening is its end. Breaking change: the stretch route
 // taken out (main blocks 17 to 25 % of these parts: the chamber is a box
@@ -1614,9 +1616,10 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
 // interface patches, 60 cells against 48), the weld left out or the counts
 // of a sheet through a cut left apart (block.check refuses the faces),
 // the grading along the axis left out or fed the wrong cells beside a cut
-// (the stretch's first cells 9 to 10 times the pipe's), or the picture
-// without the words for the stretch. No other test has a part with
-// openings and a revolved stretch.
+// (the stretch's first cells 9 to 10 times the pipe's), the grading
+// across the axis left out or its result not kept (a radial jump of 8 in
+// the chamber), or the picture without the words for the stretch. No other
+// test has a part with openings and a revolved stretch.
 #[test]
 fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
     // facets round that put block corners between facet corners, where a
@@ -1719,9 +1722,12 @@ fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
         assert!(quality(file).0 > 0.7, "{name}");
         // the stretch's cells along the axis were graded to the pipe's at
         // each cut: the first cells on its side of a cut are about as long
-        // as the pipe's (they were 9 to 10 times as long), and the jump of
-        // the gate is the radial one in the chamber (11.5 at the cuts
-        // before, 8.1 in the chamber)
+        // as the pipe's (they were 9 to 10 times as long); its cells across
+        // the axis were graded from the cells nearer it: the chamber's
+        // outer ring took more cells, and the gate's largest jump between
+        // two cells is no longer the ring's (11.5 at the cuts before the
+        // grading along the axis, 8.0 to 8.2 across the chamber before the
+        // grading across it, 1.7 now)
         let along = &s["along_axis"];
         assert_eq!(
             along["beside_cuts"].as_array().map(Vec::len),
@@ -1729,7 +1735,10 @@ fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
             "{name}: {along}"
         );
         assert!(num(&along["raised"]) >= 1.0, "{name}: {along}");
-        assert!(num(&s["joined_gate"]["max_growth"]) < 9.0, "{name}: {s}");
+        let across = &s["across_axis"];
+        assert!(num(&across["sheets"]) >= 1.0, "{name}: {across}");
+        assert!(num(&across["raised"]) >= 1.0, "{name}: {across}");
+        assert!(num(&s["joined_gate"]["max_growth"]) < 2.5, "{name}: {s}");
         let t = file.topology().unwrap();
         let range = |g: &Value| {
             let first = num(&g["blocks"]["first"]) as usize;

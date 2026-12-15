@@ -54,3 +54,4 @@ its gallery entry.
 | 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](recipes/block.md#propose-revolved-stretch) | [Block-structured meshes](recipes/block.md) |
 | 212 | [See that the cuts of a revolved stretch are joined, or keep one as an interface](recipes/block.md#propose-joined-cuts) | [Block-structured meshes](recipes/block.md) |
 | 213 | [See how the cells of a revolved stretch were graded along its axis](recipes/block.md#propose-graded-stretch) | [Block-structured meshes](recipes/block.md) |
+| 214 | [See how the cells of a revolved stretch were graded across its axis](recipes/block.md#propose-graded-across) | [Block-structured meshes](recipes/block.md) |

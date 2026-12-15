@@ -328,13 +328,15 @@ non-conformal interface. `plan/proposal.json` says under
 `revolved_stretch` where the stretch was cut, about which axis, whether
 each cut was joined (`join`: `conformal` or `interface`, with
 `join_reason`), the joined grid's gate (`joined_gate`), how the
-stretch's cells along the axis were graded (`along_axis`), and why the
-stretch was not blocked when it was not
+stretch's cells along the axis were graded (`along_axis`) and across it
+(`across_axis`), and why the stretch was not blocked when it was not
 ([recipe 211](recipes/block.md#propose-revolved-stretch)). The stretch's
 cells along the axis grow from the pipe's at each joined cut, by at
 most the proposal's largest growth (1.25, or `layers.growth`) from one
-cell to the next ([recipe 213](recipes/block.md#propose-graded-stretch)). The
-ends need
+cell to the next ([recipe 213](recipes/block.md#propose-graded-stretch)), and
+its cells across the axis grow the same way from the thinner cells
+nearer the axis, by their distance from it
+([recipe 214](recipes/block.md#propose-graded-across)). The ends need
 rings of facet corners square to the axis (a tessellation with no ring
 there is not cut), and a piece beyond holds the inlet or the outlet, not
 both.
@@ -404,13 +406,16 @@ block edges through a cut compares with the count solve's: [method and
 numbers](../research/automatic-rough-blocking.md#step-1b-part-16-the-conformal-join-at-the-cuts);
 how the stretch's cells along the axis are graded to the pipes', and how
 that compares with grading every line of the grid: [method and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-17-the-stretchs-cells-along-the-axis-graded-to-the-pipes).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-17-the-stretchs-cells-along-the-axis-graded-to-the-pipes);
+how its cells across the axis are graded from the inner ones, and how
+that compares with cells as thin as those all the way across: [method
+and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-18-the-stretchs-cells-across-the-axis-graded-from-the-inner-ones).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, the cells at the axis of a revolved stretch grown towards its
-ring (the step across the axis in the chamber), a revolved
-region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
+sweeps, the gate's non-orthogonality measured between volume centroids
+(as a finite-volume solver measures it), a revolved region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))

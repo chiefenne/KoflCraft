@@ -754,6 +754,7 @@ struct JoinedCuts {
     refused: Vec<(usize, String)>,
     gate: Option<Value>,
     graded: Option<Value>,
+    across: Option<Value>,
 }
 
 /// The grading of the stretch's cells along its axis towards the cells of
@@ -812,6 +813,42 @@ fn grade_along_axis(
         &beside,
         along.growth,
     )?;
+    write_graded(joined, &g);
+    Ok(json!({
+        "growth": along.growth,
+        "beside_cuts": beside
+            .iter()
+            .map(|b| json!({"at": r6(b.at), "cell_length": r6(b.length)}))
+            .collect::<Vec<_>>(),
+        "sheets": g.sheets,
+        "raised": g.raised,
+    }))
+}
+
+/// Grade the cells of the stretch across its axis, by their distance from
+/// it ([`grade::from_line`]): a ring of blocks one cell across beside finer
+/// cells nearer the axis (the chamber's outer ring outside the pipe's
+/// radius) takes cells that grow from those. The report says how many
+/// sheets were graded and how many took more cells.
+fn grade_across_axis(joined: &mut TopologyFile, along: &AlongAxis) -> Result<Value, String> {
+    let t = joined.topology().map_err(|err| err.message)?;
+    let g = grade::from_line(
+        &t,
+        0..along.blocks,
+        along.origin,
+        along.direction,
+        along.growth,
+    )?;
+    write_graded(joined, &g);
+    Ok(json!({
+        "growth": along.growth,
+        "sheets": g.sheets,
+        "raised": g.raised,
+    }))
+}
+
+/// Write the counts and laws of a grading into the file.
+fn write_graded(joined: &mut TopologyFile, g: &grade::Graded) {
     for (b, c) in joined.blocks.iter_mut().zip(&g.cells) {
         b.cells = *c;
     }
@@ -827,15 +864,6 @@ fn grade_along_axis(
             }),
         }
     }
-    Ok(json!({
-        "growth": along.growth,
-        "beside_cuts": beside
-            .iter()
-            .map(|b| json!({"at": r6(b.at), "cell_length": r6(b.length)}))
-            .collect::<Vec<_>>(),
-        "sheets": g.sheets,
-        "raised": g.raised,
-    }))
 }
 
 /// Welds each pair of cut patches of `whole` ([`weld`]), gives every sheet
@@ -844,10 +872,11 @@ fn grade_along_axis(
 /// names the volume it should have and the wall spacing asked
 /// ([`gate_file`]), else with `block.check`. With `along`, the cells of
 /// the stretch along its axis are graded towards the pipes' at the cuts
-/// first ([`grade_along_axis`]); a grading that fails leaves them as they
-/// were and the report says why. When the whole does not pass, no cut is
-/// joined and each weld made is refused with the reason, so the cuts stay
-/// interfaces.
+/// first ([`grade_along_axis`]), then its cells across the axis by their
+/// distance from it ([`grade_across_axis`]); a grading that fails leaves
+/// the cells as they were and the report says why. When the whole does
+/// not pass, no cut is joined and each weld made is refused with the
+/// reason, so the cuts stay interfaces.
 fn join_cuts(
     whole: &TopologyFile,
     welds: &[(String, String)],
@@ -887,10 +916,12 @@ fn join_cuts(
             refused,
             gate: None,
             graded: None,
+            across: None,
         };
     }
     let mut numbers = None;
     let mut graded = None;
+    let mut across = None;
     let passed = joined
         .topology()
         .map_err(|err| err.message)
@@ -907,6 +938,14 @@ fn join_cuts(
                 graded = Some(match grade_along_axis(&mut graded_file, &cuts, along) {
                     Ok(report) => {
                         joined = graded_file;
+                        report
+                    }
+                    Err(err) => json!({"reason": err}),
+                });
+                let mut across_file = joined.clone();
+                across = Some(match grade_across_axis(&mut across_file, along) {
+                    Ok(report) => {
+                        joined = across_file;
                         report
                     }
                     Err(err) => json!({"reason": err}),
@@ -943,6 +982,7 @@ fn join_cuts(
             refused,
             gate: numbers,
             graded,
+            across,
         },
         Err(err) => {
             refused.extend(welded.drain(..).map(|i| (i, err.clone())));
@@ -952,6 +992,7 @@ fn join_cuts(
                 refused,
                 gate: numbers,
                 graded,
+                across,
             }
         }
     }
@@ -2315,6 +2356,9 @@ fn propose_stretch(
         }
         if let Some(graded) = j.graded {
             note["along_axis"] = graded;
+        }
+        if let Some(across) = j.across {
+            note["across_axis"] = across;
         }
         for (i, err) in j.refused {
             why_not_joined[welds[i].0] = Some(err);

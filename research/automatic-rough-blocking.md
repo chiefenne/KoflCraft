@@ -2928,10 +2928,11 @@ axis are those of its meridional section, which is coarser than the
 pipe's: at a cut the cells beside it are 1.5 long on the stretch's side
 and 0.13 to 0.17 on the pipe's, and the trial grid's largest growth,
 up to 13.9, is there. FoehnCraft's largest volume ratio, 15, is not:
-it lies in the chamber, where the thin cells of the kites at the axis
-meet the ring (an earlier version of this note put it at the cut; part
-17 measured where it is). Grading the stretch's cells along the axis
-towards each cut is part 17.
+it lies in the chamber, where the thin cells of the ring at the pipe's
+radius meet the chamber's outer ring, one cell across (an earlier
+version of this note put it at the cut, and part 17 at the kites at the
+axis; part 18 measured where it is). Grading the stretch's cells along
+the axis towards each cut is part 17, across it part 18.
 
 **Rules taken out** (each alone, 30 tries; the test that fails):
 
@@ -3038,8 +3039,12 @@ stretch's cells at the cuts: they now grow from the pipe's at each cut.
 
 | twin | part 16 | now |
 | --- | --- | --- |
-| two bends, 20 to 64 facets round (7 counts) | 4,152 to 4,236 cells; the whole 0.791 to 0.793; largest growth 11.5 to 13.9, at the cuts | 4,980 to 5,064 cells; the whole 0.791 to 0.794; largest growth 8.1 to 8.3, in the chamber; 4.6 to 7 s |
-| one bend, 16 to 64 facets round (8 counts) | 2,136 to 2,472 cells; 0.792 to 0.794; 8.2 to 13.9 | 2,304 to 2,940 cells; 0.792 to 0.794; 8.1; 2.7 to 3.9 s |
+| two bends, 20 to 64 facets round (7 counts) | 4,152 to 4,236 cells; the whole 0.791 to 0.793; largest growth 11.5 to 13.9, at the cuts | 4,980 to 5,064 cells; the whole 0.791 to 0.794; largest growth 8.0 to 8.1, across the axis in the chamber; 4.6 to 7 s |
+| one bend, 16 to 64 facets round (8 counts) | 2,136 to 2,472 cells; 0.792 to 0.794; 8.2 to 13.9 | 2,304 to 2,940 cells; 0.792 to 0.794; 8.0 to 8.2; 2.7 to 3.9 s |
+
+(Corrected in part 18: an earlier version of this table gave the
+non-orthogonality of the trial grid, 8.1° to 8.3°, as its largest
+growth.)
 | two bends, 16 facets round | not blocked as a stretch | the same |
 
 All 15 stretches graded all four of their sheets along the axis and gave
@@ -3052,11 +3057,13 @@ they share, the largest step along the axis fell from 11.5 (at the cut:
 cut are 0.94 to 1.01 times the pipe's (engine test).
 
 The largest volume ratio stays 15, and the largest step across the axis
-stays 5.7: both lie in the chamber, where the kites at the axis, 0.12
-thick across the axis, meet the ring, whose cells there are 0.69 thick.
-Part 16 put that volume ratio at the cut; it never was there. It comes
-from the section's layout (how large the kites at the axis are, part 3),
-not from the counts along the axis.
+stays 5.7: both lie in the chamber, where the ring at the pipe's radius,
+two cells across (0.125 thick at its sides, 0.073 on its diagonals),
+meets the chamber's outer ring, one cell 0.69 thick. Part 16 put that
+volume ratio at the cut; it never was there. It comes from the counts
+across the axis, not along it (an earlier version of this paragraph put
+it where the kites at the axis meet the ring and called it the layout's;
+part 18 grades the cells across the axis).
 
 **Benchmark** (ALG-16):
 
@@ -3090,9 +3097,8 @@ not from the counts along the axis.
   bibliographic records of the two papers; the closed form on a line
   follows from the bound itself. No source code was opened.
 
-**Limits.** The radial step in the chamber (above) remains; it needs the
-kites at the axis to grow towards the ring, a change of the section's
-layout. Two neighbouring sheets that round different ways can differ in
+**Limits.** The radial step in the chamber (above) remains; part 18
+grades the cells across the axis. Two neighbouring sheets that round different ways can differ in
 their cells at their common station by up to about 1.6 (the twin with
 two bends, at the step of the chamber). Only the sheets wholly in the
 stretch are graded: the pipes keep their cells. When the graded whole
@@ -3149,6 +3155,136 @@ added once; a fine stretch beside a coarse pipe left as it was) and
 (now also: the cells beside each cut reported, sheets raised, the
 gate's largest growth below 9, the stretch's first cells at each cut
 within 1.6 of the pipe's).
+
+### Step 1b, part 18: the stretch's cells across the axis graded from the inner ones
+
+**Task.** After part 17 the largest jump from one cell to the next in
+the joined twins lies in the chamber, across the axis: the gate's
+largest growth 8.0 to 8.2, FoehnCraft's largest volume ratio 15. The
+stretch's section is blocked with a ring at the pipe's radius, two cells
+across (0.125 thick at its sides and 0.073 on its diagonals, on the twins
+at 48 facets round), and outside it the chamber's outer ring, from 0.5 to
+1.2 from the axis, one cell 0.69 thick; the collector's ring outside that
+(1.2 to 1.8) is one cell across too. The maintainer chose on a card
+(2026-12-15) to grade the cells across the chamber: the outer rings now
+take cells that grow from the inner ones by their distance from the
+axis.
+
+**Method.**
+
+1. *The distance from the axis in place of the place along it*
+   (`grade::from_line`). The same size as part 17,
+   `h(r) = min over the sources i of h_i + (g - 1) dist(r, S_i)`, with
+   `r` a point's distance from the stretch's axis and the same growth
+   `g`, and the same count and laws (part 17, steps 3 and 4). The sheets
+   graded are those whose edges run away from the axis (within 60° of
+   its radius on average over each block's four edges) and whose blocks
+   all lie in the stretch.
+2. *The sources* are the own cells of every edge of the stretch's blocks
+   that runs away from the axis, edge by edge within 60° (its span in
+   `r`, and its length in `r` over its count), the edges of the graded
+   sheets and of sheets that run out of the stretch alike. The ring at the pipe's radius goes on through each joined
+   cut into the pipe, so its sheet is not graded, but its cells size the
+   outer ring beside it. Part 17 took the own cells of the graded sheets
+   only: with that rule nothing is raised here (benchmark). The grading
+   along the axis takes the wider sources too; its counts on the twins
+   are the same.
+3. *A refusal.* A sheet whose size asks for more than 100,000 cells on
+   one edge refuses the grading. The sum of the cells samples the size
+   at 128 places per edge; a source far finer than those steps (an edge
+   whose distance changes by a rounding, were it a source) would ask for
+   a count no grid holds.
+4. *Order and report.* The grading across runs after the one along the
+   axis and before the gate of the joined whole; one that fails leaves
+   the cells as they were and the report says why. The report gives
+   `revolved_stretch.across_axis`: the growth, the sheets graded and how
+   many of them took more cells, or the reason.
+
+**Numbers** (the twins of part 15, default level):
+
+| twin | part 17 | now |
+| --- | --- | --- |
+| two bends, 20 to 64 facets round (7 counts) | 4,980 to 5,064 cells; the whole 0.791 to 0.794; largest growth 8.0 to 8.1 | 5,604 to 5,688 cells; 0.791 to 0.794; 1.69; 4.6 to 6.7 s |
+| one bend, 16 to 64 facets round (8 counts) | 2,304 to 2,940 cells; 0.792 to 0.794; 8.0 to 8.2 | 2,712 to 3,468 cells; 0.792 to 0.794; 1.67 to 1.69; 2.7 to 3.7 s |
+| two bends, 16 facets round | not blocked as a stretch | the same |
+
+All 15 stretches graded two sheets across the axis and gave both more
+cells: the chamber's outer ring five in place of one (its first cell
+0.072, the ring's thinnest beside it, its last 0.24) and the collector's
+ring two (its first 0.23). The trial grid's non-orthogonality is 8.1° to
+8.3° as before. Gridded at 48 facets round, FoehnCraft reads both twins
+back as valid: 5,688 and 3,384 hexahedra (part 17: 5,064 and 2,856), a
+largest volume ratio of 1.9 (15.0), and a largest non-orthogonality of
+8.8° and skewness of 0.21, as before.
+
+**Benchmark** (ALG-16):
+
+- *Against no grading across* (part 17): above; 12 % more cells on the
+  twins with two bends, 18 % on those with one.
+- *Sources from the graded sheets only* (part 17's rule): no sheet is
+  raised on the twins. The thin cells beside the outer ring belong to
+  the ring at the pipe's radius, whose sheet runs on into the pipes and
+  is not graded, so the outer ring's own cell (0.69) sizes it.
+- *Cells as thin as the ones beside, all the way across* (counted, not
+  built): 0.7 / 0.072, ten cells across the chamber's outer ring against
+  five graded, and three across the collector's against two.
+- *Another layout of the section* (more blocks across the chamber, from
+  the cross field of part 3): not built. The grading keeps the layout,
+  its blocks and the faces on the cuts; it changes counts and laws only.
+- *Grading every sheet in three dimensions* (part 17's prototype):
+  rejected there, 4.5 to 6 times the cells.
+- *The literature*: the same bound as part 17 (Persson 2006; Borouchaki,
+  Hecht and Frey 1998), on the distance from the axis: along any ray
+  from the axis the size is the lower envelope of the cones of its
+  sources. No source code was opened.
+
+**Limits.** The largest step left, 1.69, is round the axis at the pipe's
+radius: the ring there has cells 0.125 thick at its sides and 0.073 on
+its diagonals, and the outer ring takes one law all round, the finer.
+The size is one function of the distance from the axis: where the
+section's layout changes between two stations of the sweep (a station at
+a step that keeps a ring at the pipe's radius, the next one with that
+ring further in), the cells beside the ring change their thickness along
+the axis, and graded thinner cells beside them turn the line between two
+cell centroids further from the normal of the face they share. The gate
+measures non-orthogonality between the cells' corner averages, a
+finite-volume solver such as FoehnCraft between their volume centroids:
+on long cells that taper along the axis the gate's figure is the lower.
+The grading runs with the join: a stretch whose cuts all stay interfaces
+keeps its rings one cell across. The pipes keep their cells.
+
+**Rules taken out** (each alone, 12 tries; the test that fails):
+
+| rule | fails |
+| --- | --- |
+| the place along the line in place of the distance from it | unit, the ring and the sheet that leaves |
+| the sources taken from the graded sheets alone (part 17's rule) | unit, the sheet that leaves; engine, the stepped chamber (nothing raised across the axis) |
+| every edge taken as a source, not only those within 60° of the line | engine, the stepped chamber (edges round the axis whose distance changes by a rounding ask for trillions of cells: the test aborts on memory) |
+| a line without a direction taken | unit, the refusals across |
+| the grading across not kept, not reported or not written, or the pipes graded too | engine, the stepped chamber |
+| a size that asks for more cells than a grid holds taken | unit, the refusal of the count (added with the rule: without it the test does not end) |
+
+Two rules of the first version failed no test: the graded sheets' edges
+taken as sources apart from the others, with their sheet's count, and
+kept out of the pass over all edges. An edge has one count in all its
+blocks, so both did what the one pass over every edge does; they were
+folded into it, and the twins' numbers are the same.
+
+**Tests.** `grade.rs`:
+`the_cells_across_a_line_grow_from_the_finer_cells_nearer_it` (two
+blocks of four cells 0.125 thick, then a ring 2 thick with one cell, all
+about a line they lie beside: the ring takes 6 cells, its first about
+0.125, steps below 1.25 × 4/3; no law on an edge along the line or
+round it),
+`a_sheet_that_leaves_the_blocks_still_sizes_the_ring_beside_it` (the
+inner block's sheet runs into a block beyond the range: it keeps its
+cells, and the ring beside it is raised from one cell to six) and
+`a_grading_across_a_line_without_a_direction_or_a_growth_is_refused` and
+`a_size_that_asks_for_more_cells_than_a_grid_holds_is_refused` (cells
+beside of 1e-300: refused with the reason).
+Engine: `a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis`
+(now also: sheets graded across the axis and raised, the gate's largest
+growth below 2.5).
 
 ## 8. Sources also checked
 
