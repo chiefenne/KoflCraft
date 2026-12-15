@@ -44,8 +44,12 @@ Guided flow: `patch.propose` → `patch.set_role` / `patch.rename` /
    on a side of the bounding box (`xmin` … `zmax`).
 4. **The cut faces of a sector** (added 2026-12-14, see below): two plane
    faces of a part cut out of a body that repeats round an axis.
-5. **Map**: openings `opening_1…` (by area), box sides by side, the cut
-   faces of a sector as `symmetry_1` and `symmetry_2` (role symmetry),
+5. **The cut face of a half model** (added 2026-12-15, see below): the
+   one plane face of a body of revolution cut through its axis, when
+   step 4 found no pair.
+6. **Map**: openings `opening_1…` (by area), box sides by side, the cut
+   faces of a sector as `symmetry_1` and `symmetry_2` and the cut face
+   of a half model as `symmetry` (role symmetry),
    everything else in `walls` (role wall), or one patch per region
    (`plane_1`, `cylinder_1`, `sphere_1`, `wall_1`) with
    `merge_walls: false`. Openings and box sides get no role.
@@ -158,10 +162,67 @@ confirmed grid with the two cut faces as two flat boundaries.
 
 **Limits.** A sector that does not reach its axis (a ring: its cut faces
 do not meet) is not told from a bend with two alike ends and gets no
-proposal. A half model has one cut plane and no pair. A wall face that a
-feature edge splits between the two cuts fails test 5. A part that really
-is a wedge (a quarter-round tank) is proposed as a sector: the result
-says what was assumed, and `patch.set_role` changes it.
+proposal. A half model has one cut plane and no pair: next section. A
+wall face that a feature edge splits between the two cuts fails test 5.
+A part that really is a wedge (a quarter-round tank) is proposed as a
+sector: the result says what was assumed, and `patch.set_role` changes
+it.
+
+## The cut face of a half model (2026-12-15)
+
+Half a bowl, half a tank: a body of revolution cut by one plane through
+its axis. Its two cut faces lie in one plane and are one face of the
+part, so no second plane says where the axis is. When no pair of faces
+is a sector's (the section above), `patch.propose` looks for this one
+face. Step 5 of the method:
+
+1. the face is plane and the whole part lies behind it (openings are
+   candidates here: the cut face of half a tank is a flat face bounded
+   by one wall, as a capped opening is);
+2. the other faces turn about a line in its plane: the line that their
+   normals meet best exists and at least half of the faces that can tell
+   are a surface of revolution about it;
+3. the face lies on both sides of that line;
+4. no other face of the part passes 1 to 3.
+
+Tests 2 and 3 are one function, `mesh_algorithms::block::sector::half_model`,
+which the blocking calls too, so a proposed cut face is always one the
+blocking takes. How the line is found, how a flat facet is told to be
+part of a surface of revolution and how the fit compares with the
+principal axes of the cut face is in the design note of the blocking,
+[step 1b part 8](automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis).
+The face is written as the patch `symmetry` with the role symmetry;
+`proposal.sector` has the axis, `angle_deg` 180, `count` 2, the one
+patch name and `revolved`, the share of the other faces that is a
+surface of revolution about the axis as the blocking reports it.
+
+**Why each test,** each with a case of
+`faces_that_only_look_like_the_cut_face_of_a_half_model_are_left_alone`
+or of the positive test:
+
+| Part | Looks like a half model because | Fails |
+|---|---|---|
+| half a bowl with bumps of 0.25 on its wall | one face with the part behind it, the bumps repeat about the axis | 2: 23 % of the walls are a surface of revolution about the line |
+| the flat head of every half bowl | plane, the part behind it, the cylinder's wall turns about a line in it | 2: without the share it is a second cut face, and none is proposed |
+| half a ring with a square section | two faces in one plane, the walls turn about the axis | 3: each face lies on one side of the axis (not told from a pipe bent by half a turn) |
+| a dome of depth 1.94 under a flat head of radius 2 | the cut face passes | 4: the head passes too, for an axis of its own |
+
+**Results** (release build, container):
+
+| Surface | found |
+|---|---|
+| half a chamber with a bowl (scripted, 4,512 facets) | 180°, axis z through (0, 0, -0.69), revolved 1.00; the head stays the box side `zmax` |
+| the same with eight bumps of 0.06 on the wall | 180°, revolved 0.89 |
+| half a tank with domed ends | 180°, revolved 1.00, every patch has a role |
+| half a disc, with and without a vertex on its axis (through the command line) | 180°, axis z through (0, 0, 0.5) |
+| the same dome of depth 2 (a quarter of a ball) | a sector of 90°, as before |
+
+**Limits.** Half a ring gets no proposal. A half whose walls are round
+for less than half (deep bumps, large pockets or bosses) is not found;
+its cut face stays the box side or the wall it was. A wall of flat
+facets wider than 30° round the axis is not read as round. A part that
+really is a half disc is proposed as a half model: the result says what
+was assumed.
 
 ## Choices
 

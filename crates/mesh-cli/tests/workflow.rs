@@ -1076,13 +1076,14 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
 /// --mesher block --plan` proposes the half model blocked round the same
 /// axis.
 /// The same holds for the STL a CAD system writes of such a half, in
-/// which no vertex lies on the axis (the axis is no edge of the part).
+/// which no vertex lies on the axis (the axis is no edge of the part):
+/// every section then ends where the axis crosses an edge of the cut
+/// face's rim.
 /// Breaks if: the tool reads a half model's one cut face as the two of a
 /// sector (its text, its schema), the blocking does not find the axis
-/// the patch proposal named, or a section of the wall has to end at a
-/// vertex on the axis ("the section ends ... from the axis"). The engine
-/// tests do not go through the tool and the command line, and their
-/// fixtures have a vertex on the axis.
+/// the patch proposal named, or the sections of the wall need a vertex
+/// on the axis to end at. The engine tests do not go through the tool
+/// and the command line, and their fixtures have a vertex on the axis.
 #[test]
 fn a_bare_half_model_is_proposed_patched_and_blocked() {
     for hub in [true, false] {

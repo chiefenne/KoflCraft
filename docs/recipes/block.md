@@ -19,6 +19,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 187 | [Block a sector of a part of revolution](#propose-sector) |
 | 190 | [Block a sector whose section has a fillet, with a wall spacing](#propose-rounded-sector) |
 | 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](#propose-reentrant-bowl) |
+| 203 | [Block a half model: a part of revolution cut by one plane through its axis](#propose-half-model) |
 
 ---
 
@@ -263,9 +264,10 @@ a proposal: it could be a wall or an opening, so you say which.
 itself.
 
 A result without `sector` means the cut faces were not found: a ring
-that does not reach its axis, a half model, two cut faces that are not
-alike. Then select each one by hand with `patch.select_plane` (a point
-and the normal of the face, a name of its own, role `symmetry`).
+that does not reach its axis, two cut faces that are not alike. Then
+select each one by hand with `patch.select_plane` (a point and the
+normal of the face, a name of its own, role `symmetry`). A half model,
+with both cut faces in one plane, is recipe 203.
 
 `plan/blocks.svg` then has one line, for example `0: 8
 blocks, layout cross_field (sector blocked round its axis, 100 % of the
@@ -388,3 +390,82 @@ blocked by the same commands (two corners on the half round, one block
 in the section). A rim that is a knife edge is not: the picture and
 `proposal.json` say that one of its corners turns by far more than a
 quarter turn.
+
+<a id="propose-half-model"></a>
+## 203. Block a half model: a part of revolution cut by one plane through its axis
+
+Half a bowl, half a tank, half a chamber: a body of revolution cut by
+one plane through its axis. The cut face is the symmetry plane,
+everything else is wall, and the part needs no inlet and no outlet. No
+axis is typed in: KoflCraft finds the line in the cut plane that the
+walls turn about. The commands are those of a sector (recipe 187):
+
+```
+kofl call patch.propose --input propose.json   # {"surface": "half.stl", "output": "proposed.patches.json"}
+kofl call patch.set_role --input head.json     # {"surface": "half.stl", "patches": "proposed.patches.json", "name": "zmax", "role": "wall", "output": "half.patches.json"}
+kofl mesh half.stl plan --mesher block --plan
+```
+
+`patch.propose` writes the cut face as the patch `symmetry` with the
+role symmetry and says what it found in `proposal.sector` (the axis,
+`angle_deg` 180, `count` 2, `patches` with the one name) and in words in
+`proposal.next`: `The part looks like half of a body of revolution about
+the line through (0, 0, -0.6898) along (0, 0, 1): its cut face symmetry
+is proposed as a symmetry plane. If it is a wall after all, change it
+with patch.set_role. Give zmax a role with patch.set_role (...)`. The
+flat head `zmax` is a face on the bounding box and gets no role from a
+proposal, as for a sector; half a tank with domed ends has no such face,
+and its proposal is complete as it is (`Every patch has a role`). With a
+map written by hand, give the cut face the role `symmetry` and every
+other patch `wall`.
+
+`plan/blocks.svg` then has one line, for example `0: 16 blocks, layout
+cross_field (half model blocked round its axis, 100 % of the volume),
+quality 0.78 (good)`: the blocks of a sector carried through half a
+turn, with the kite at the axis. `plan/proposal.json` has the axis under
+`sector` (`axis_point`, `axis_direction`, `half_model`, and `revolved`,
+the share of the walls that is a surface of revolution about the axis).
+Confirm and grid as in recipe 176:
+
+```
+kofl mesh plan/blocks.json half-mesh --confirm
+```
+
+The half bowl 8 wide takes 0.3 s to propose and 0.1 s to grid (224
+hexahedra; read back by FoehnCraft: no inverted face, largest
+non-orthogonality 16.6°, largest skewness 0.17). With a wall spacing
+(`{"layers": {"first_height": 0.01, "growth": 1.2}}` in `settings.json`,
+then `--settings`) it has 26,880 hexahedra, quality 0.66, and takes 14 s
+to propose and about as long to grid; FoehnCraft reads it back with
+47.3° and 0.20. Half a tank with domed ends (22 blocks): the trial grid
+of the default level is coarse on the domes and misses 12 % of the
+volume, `--level medium` 3 %, `--level fine` 1.4 %.
+
+What makes a part a half model, for `patch.propose` and for the
+blocking alike:
+
+- its walls turn about one line in the cut plane (found from the
+  directions the walls face: every one of a surface of revolution points
+  at its axis);
+- at least half of the walls that can tell (all but flat faces square to
+  the line) are a surface of revolution about it. A bowl with small
+  bumps on its wall is still a half model (bumps of 0.06 on the bowl
+  above: 74 %); `revolved` then says how much of the wall is round;
+- the cut face lies on both sides of the line. A sector with only one
+  of its two cut faces marked is not half of anything, and the refusal
+  says so.
+
+When the blocking refuses a part with one symmetry plane, its message
+names the sign that is missing: `A part with one symmetry plane is
+blocked round its axis as a half model when its walls turn about a line
+in that plane: here 23 % of them are a surface of revolution about the
+best such line, and 50 % are needed. A sector cut out between two planes
+needs the role symmetry on both of its cut faces`.
+
+Not blocked yet: half a ring (a half model that does not reach its
+axis), a part with deep bumps or pockets over most of its wall (the
+axis cannot be given by hand yet), a mirror-symmetric part that is not
+a body of revolution (half a duct with its flow: block it as a sweep,
+recipe 176), a full body of revolution without a cut. A wall of flat
+facets wider than 30° round the axis (fewer than 12 round a full
+circle) is not read as round.
