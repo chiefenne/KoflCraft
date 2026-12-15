@@ -20,6 +20,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 190 | [Block a sector whose section has a fillet, with a wall spacing](#propose-rounded-sector) |
 | 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](#propose-reentrant-bowl) |
 | 203 | [Block a half model: a part of revolution cut by one plane through its axis](#propose-half-model) |
+| 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](#propose-ring-sector) |
 
 ---
 
@@ -264,10 +265,12 @@ a proposal: it could be a wall or an opening, so you say which.
 itself.
 
 A result without `sector` means the cut faces were not found: a ring
-that does not reach its axis, two cut faces that are not alike. Then
-select each one by hand with `patch.select_plane` (a point and the
-normal of the face, a name of its own, role `symmetry`). A half model,
-with both cut faces in one plane, is recipe 203.
+that does not reach its axis (recipe 204), two cut faces that are not
+alike. Then give each one the role `symmetry` by hand: with
+`patch.set_role` where the proposal has it as a patch of its own, else
+with `patch.select_plane` (a point and the normal of the face, a name of
+its own, role `symmetry`). A half model, with both cut faces in one
+plane, is recipe 203.
 
 `plan/blocks.svg` then has one line, for example `0: 8
 blocks, layout cross_field (sector blocked round its axis, 100 % of the
@@ -462,10 +465,69 @@ in that plane: here 23 % of them are a surface of revolution about the
 best such line, and 50 % are needed. A sector cut out between two planes
 needs the role symmetry on both of its cut faces`.
 
-Not blocked yet: half a ring (a half model that does not reach its
-axis), a part with deep bumps or pockets over most of its wall (the
+Half a ring, a half model that does not reach its axis, is recipe 204.
+Not blocked yet: a part with deep bumps or pockets over most of its wall (the
 axis cannot be given by hand yet), a mirror-symmetric part that is not
 a body of revolution (half a duct with its flow: block it as a sweep,
 recipe 176), a full body of revolution without a cut. A wall of flat
 facets wider than 30° round the axis (fewer than 12 round a full
 circle) is not read as round.
+
+<a id="propose-ring-sector"></a>
+## 204. Block a sector of a ring: a part of revolution that does not reach its axis
+
+A ring chamber, a gallery, a groove: a quarter or an eighth of it cut
+out between two planes through the axis, or half of it cut by one. The
+two cut faces are symmetry planes and everything else is wall, as for a
+sector that reaches the axis (recipe 187). The one difference is the
+first step: `patch.propose` cannot tell the cut faces of a ring from the
+two ends of a bent pipe, so it names them and you give them the role:
+
+```
+kofl call patch.propose --input propose.json    # {"surface": "ring.stl", "output": "proposed.patches.json"}
+kofl call patch.set_role --input one.json       # {"surface": "ring.stl", "patches": "proposed.patches.json", "name": "opening_1", "role": "symmetry", "output": "one.patches.json"}
+kofl call patch.set_role --input two.json       # {"surface": "ring.stl", "patches": "one.patches.json", "name": "opening_2", "role": "symmetry", "output": "ring.patches.json"}
+kofl mesh ring.stl plan --mesher block --plan
+```
+
+The cut faces of a ring with a round section come out as `opening_1` and
+`opening_2`. Flat cut faces on the bounding box come out as box sides:
+half a ring with a square section has `ymin` and `ymin_2` for its two
+cut faces, which lie in one plane, and `zmin` and `zmax` for its flat
+bottom and top, which get the role `wall`. `proposal.next` lists the
+patches that still need a role.
+
+`plan/blocks.svg` then has one line, for a quarter of a torus `0: 10
+blocks, layout ogrid (sector blocked round its axis, 100 % of the
+volume), quality 0.81 (good); other layouts: cross_field (0.84)`: a
+round section has no corners and gets the O-grid of a round pipe, its
+ring sides along the axis and across it. A section with corners gets
+the layouts of a sector: half a ring with a square section is `4 blocks,
+layout h_block (half model blocked round its axis, 100 % of the volume),
+quality 1.00 (good)`, with the axis read from its walls as in recipe
+203. Confirm and grid as in recipe 176:
+
+```
+kofl mesh plan/blocks.json ring-mesh --confirm
+```
+
+The quarter torus (radius 2, section radius 0.5) takes 2.1 s to propose
+and 0.2 s to grid: 864 hexahedra, read back by FoehnCraft with no
+inverted face, a largest non-orthogonality of 8.3° and a largest
+skewness of 0.16. The half ring with a square section takes 0.3 s: 512
+hexahedra, 1.7° and 0.02. With a wall spacing (`{"layers":
+{"first_height": 0.01, "growth": 1.2}}` in `settings.json`, then
+`--settings`) the torus has 3,168 hexahedra with wall cells of 0.0099
+(quality 0.82; FoehnCraft: 10.8° and 0.26) and the half ring 25,088
+with wall cells of 0.0100 (1.00, 18 s to propose; 2.8° and 0.03).
+
+Also blocked this way (a quarter each, default level): a square section
+with fillets (2 blocks, 0.89), a D (8 blocks, 0.84), an L (6 blocks,
+1.00), an ellipse (8 blocks, 0.85), a section that changes round the
+axis (a square whose outer side waves: 0.98). Not blocked: a round
+section drawn with fewer than 14 flat pieces, whose points count as
+corners.
+
+If the ring has an inlet and an outlet on its two end faces, it is a
+bent pipe and not this: recipe 176.
+

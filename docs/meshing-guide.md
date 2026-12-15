@@ -78,6 +78,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
 | sector of a bowl or a chamber round its axis, as a bare STL | `patch.propose`, `patch.set_role` for its flat ends, then `kofl mesh part.stl plan --mesher block --plan` | the two cut faces are found and proposed as symmetry planes, one patch each; the sector is blocked round its axis |
 | half of a part of revolution (a tank, a chamber with a bowl, cut through its axis), as a bare STL | the same three commands | the one cut face is found and proposed as `symmetry`; the axis is found from the walls and the half is blocked round it through 180° |
+| sector or half of a ring (a ring chamber, a gallery: a part of revolution that does not reach its axis), as a bare STL | `patch.propose`, `patch.set_role` to make its two cut faces `symmetry`, then `kofl mesh part.stl plan --mesher block --plan` | the cut faces of a ring are not told from the ends of a bent pipe, so you name them; the ring is blocked round its axis, a round section with the O-grid |
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
@@ -280,11 +281,20 @@ part with one symmetry plane that is not like that is refused, and the
 refusal says which of the three it lacks
 ([recipe 203](recipes/block.md#propose-half-model)).
 
+A sector or a half of a ring, a part of revolution that does not reach
+its axis, is blocked round its axis like the others. Its sections are
+closed loops: one with corners gets the layouts of a sector, one without
+(a round one) the O-grid of a round pipe. Only the first step differs:
+`patch.propose` cannot tell the two cut faces of a ring from the ends of
+a bent pipe and names them openings or box sides, and you give them the
+role `symmetry`
+([recipe 204](recipes/block.md#propose-ring-sector)).
+
 Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, half models of a duct (flow
 through a part with one symmetry plane), a half model whose walls are a
-surface of revolution for less than half, half a ring (a half model that
-does not reach its axis), a sector whose section has a knife edge, a
+surface of revolution for less than half, a sector whose section has a
+knife edge, a
 sector with several tight roundings when no wall spacing is set, STEP
 input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
@@ -316,9 +326,12 @@ how many cells a thin ring takes and how the cells beside it follow on:
 numbers](../research/automatic-rough-blocking.md#step-1b-part-7-cell-sizes-across-and-beside-a-thin-wall-ring);
 how the axis of a half model is found and when a part counts as one:
 [method and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis);
+how a ring is blocked round its axis and how that compares with blocking
+it as a bent pipe: [method and
+benchmarks](../research/automatic-rough-blocking.md#step-1b-part-9-sectors-of-a-ring).
 
-Next steps: half a ring, an axis given by hand for a half model whose
+Next steps: an axis given by hand for a half model whose
 walls do not say it, a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved region

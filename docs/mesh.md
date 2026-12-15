@@ -446,7 +446,11 @@ through half a turn: the axis is the line in the cut plane that its
 walls turn about, found from the walls, and `proposal.json` names it
 (`sector.half_model`, `sector.axis_point`, `sector.axis_direction`,
 `sector.revolved`, the share of the walls that is a surface of
-revolution about it).
+revolution about it). A sector or a half of a ring, whose section does
+not reach the axis, is blocked the same way (`section.on_axis` is
+`false`); a section without corners, a round one, gets the O-grid of a
+round pipe. `patch.propose` does not find the cut faces of a ring: give
+them the role `symmetry` with `patch.set_role` (recipe 204).
 
 **The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
 nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your

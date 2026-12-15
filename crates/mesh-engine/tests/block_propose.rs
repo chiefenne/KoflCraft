@@ -985,6 +985,82 @@ fn the_patches_proposed_for_a_bare_sector_block_it() {
     );
 }
 
+// Invariant (BS-24): a sector of a ring, a part of revolution that does
+// not reach its axis, is blocked round the axis like a sector that does:
+// its sections are closed loops, a square one is one block in its section
+// (two segments to a quarter turn), and a round one, which has no
+// corners, gets the O-grid of a round pipe (five blocks in its section)
+// with the quality of the pipe template. Half a ring is the half model of
+// the ring: its two cut faces lie in one plane on either side of the axis,
+// which is read from the walls. A quarter of 24 facets has every fourth of
+// its 17 stations on a facet line, half a ring of 48 every one: there a
+// closed loop starts at a point that rounding picks, and corners counted
+// from the loop's first point refused both ("does not have the corners of
+// the first one in their order"); a round ring had no layout. The other
+// sectors of these tests reach the axis, where every section starts.
+#[test]
+fn a_sector_of_a_ring_is_blocked_round_its_axis() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    for (name, d, half, layout, blocks, least) in [
+        (
+            "ring-quarter-square",
+            ducts::ring_sector(&ducts::square_ring_section(), FRAC_PI_2, 24),
+            false,
+            "h_block",
+            2,
+            0.95,
+        ),
+        (
+            "ring-half-square",
+            ducts::ring_sector(&ducts::square_ring_section(), PI, 48),
+            true,
+            "h_block",
+            4,
+            0.95,
+        ),
+        (
+            "ring-quarter-round",
+            ducts::ring_sector(&ducts::round_ring_section(), FRAC_PI_2, 24),
+            false,
+            "ogrid",
+            10,
+            0.78,
+        ),
+        (
+            "ring-half-round",
+            ducts::ring_sector(&ducts::round_ring_section(), PI, 48),
+            true,
+            "ogrid",
+            20,
+            0.78,
+        ),
+    ] {
+        let p = run(name, &d);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        assert_eq!(r["sector"]["half_model"], half, "{name}: {}", r["sector"]);
+        let turn = if half { 180.0 } else { 90.0 };
+        assert!((num(&r["sector"]["angle_deg"]) - turn).abs() < 1e-6);
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{name}: {region}");
+        assert_eq!(region["section"]["on_axis"], false);
+        assert_eq!(region["section"]["corners"], 4);
+        assert_eq!(region["layout"], layout, "{name}");
+        for end in region["ends"].as_array().unwrap() {
+            assert_eq!(end["patch"], "symmetry", "{end}");
+        }
+        let gate = &region["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > least, "{name}: {gate}");
+        assert!(
+            num(&gate["relative_volume_difference"]).abs() < 0.03,
+            "{name}: {gate}"
+        );
+        let file = p.topology.as_ref().unwrap();
+        assert_eq!(file.blocks.len(), blocks, "{name}");
+    }
+}
+
 // Invariant (BS-24): a half model, a part of revolution cut by one
 // symmetry plane through its axis, is blocked round that axis as a sector
 // of half a turn: the axis is found from its walls (no second plane says
