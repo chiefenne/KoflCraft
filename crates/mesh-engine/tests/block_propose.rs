@@ -1585,6 +1585,127 @@ fn a_stepped_chamber_is_blocked_round_its_axis() {
     }
 }
 
+/// The area of the grid's boundary faces of each patch, by name.
+fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
+    let (g, _) = block::grid(file, &default_block_algorithm()).unwrap();
+    let mut out = BTreeMap::new();
+    for (quad, patch, _) in &g.boundary {
+        let [a, b, c, d] = quad.map(|i| g.points[i]);
+        *out.entry(file.patches[*patch].name.clone()).or_insert(0.0) +=
+            0.5 * (c - a).cross(d - b).length();
+    }
+    out
+}
+
+// Invariant (BS-24, BS-25): a part with openings whose walls turn about an
+// axis over a stretch with steps, a stepped chamber between two bends, is
+// blocked complete: the stretch is cut off at the rings where the bends
+// begin and blocked round its axis as one region, each bend beyond by its
+// pipe; the faces on a cut are an interface patch off the wall surface,
+// with as many cells round the cut on both sides, so the two sides cover
+// the same disc. Where the stretch reaches an opening square to the axis
+// at the end of the part, that opening is its end. Breaking change: the
+// stretch route taken out (main blocks 17 to 25 % of these parts: the
+// chamber is a box and a remainder of the flow potential), the cap faces
+// left on the wall surface, the block corners on a rim left on the flat
+// cap (off the curved wall by more than block.check allows), the count
+// round the axis left to the cell size (8 cells round the cut against 16
+// on the pipe: an 8 % gap), the pieces beyond not blocked, or the
+// picture without the words for the stretch. No other test has a part
+// with openings and a revolved stretch.
+#[test]
+fn a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis() {
+    // facets round that put block corners between facet corners, where a
+    // corner on the flat cap is off the curved wall
+    for (name, low_bend, sides) in [
+        ("stepped-chamber-two-bends", true, 28),
+        ("stepped-chamber-one-bend", false, 36),
+    ] {
+        let p = run(name, &ducts::stepped_chamber(low_bend, sides));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        let s = &r["revolved_stretch"];
+        assert_eq!(s["blocked"], true, "{name}: {s}");
+        assert_eq!(s["ends"][0]["cut"], low_bend, "{name}: {s}");
+        assert_eq!(s["ends"][1]["cut"], true, "{name}: {s}");
+        for (end, x) in [(0, 0.0), (1, 7.0)] {
+            let point = &s["ends"][end]["point"];
+            assert!((num(&point[0]) - x).abs() < 1e-6, "{name}: {s}");
+            assert!(num(&point[1]).abs() < 1e-6 && num(&point[2]).abs() < 1e-6);
+        }
+        let regions = r["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), if low_bend { 3 } else { 2 }, "{name}");
+        let stretch = &regions[0];
+        assert_eq!(stretch["kind"], "revolved_stretch", "{name}");
+        assert_eq!(stretch["route"], "sector_blocks", "{name}: {stretch}");
+        // the picture says it in words
+        assert!(
+            picture(&p, name, &[]).contains("stretch along the axis cut off and blocked round it"),
+            "{name}"
+        );
+        assert_eq!(stretch["gate"]["verdict"], "good", "{name}: {stretch}");
+        assert!(num(&stretch["gate"]["min_scaled_jacobian"]) > 0.7, "{name}");
+        for bend in &regions[1..] {
+            assert_eq!(bend["route"], "sweep_blocks", "{name}: {bend}");
+            assert_eq!(bend["gate"]["verdict"], "good", "{name}: {bend}");
+        }
+        // the cut faces are interfaces, not on the wall surface
+        let topology = &r["topology"];
+        let faces = |patch: &str| {
+            topology["patches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == patch)
+                .map(|p| (p["role"].clone(), p["block_faces"].as_u64().unwrap()))
+        };
+        assert_eq!(faces("cut_0_end").unwrap().0, "interface", "{name}");
+        // the inlet keeps its patch, at the end of the stretch or of the
+        // bend before it
+        assert_eq!(faces("inlet").unwrap().0, "inlet", "{name}: {topology}");
+        // the regions share out the whole part, and the pieces beyond were
+        // scaffolded at the size of the whole part
+        let shares: f64 = regions.iter().map(|g| num(&g["volume_share"])).sum();
+        assert!((shares - 1.0).abs() < 0.01, "{name}: {shares}");
+        let size = (num(&r["volume"]) / (0.118 * 150_000.0)).cbrt();
+        assert!(
+            (num(&r["settings"]["scaffold_size"]) / size - 1.0).abs() < 1e-4,
+            "{name}: {}",
+            r["settings"]
+        );
+        assert_eq!(
+            topology["wall_surface"]["block_faces"].as_u64(),
+            faces("walls").map(|f| f.1),
+            "{name}: {topology}"
+        );
+        // both sides of each cut cover the disc of the pipe's radius 0.5,
+        // with as many cells round it: the stretch's cut faces and those of
+        // the bends at the cuts
+        let areas = patch_areas(p.topology.as_ref().unwrap());
+        let disc = std::f64::consts::PI * 0.25;
+        let mut sides: Vec<String> = vec!["cut_0_end".into()];
+        if low_bend {
+            sides.push("cut_0_start".into());
+        }
+        for g in &regions[1..] {
+            for e in g["ends"].as_array().unwrap() {
+                if e["kind"] == "cut" {
+                    sides.push(e["patch"].as_str().unwrap().into());
+                }
+            }
+        }
+        assert_eq!(sides.len(), if low_bend { 4 } else { 2 }, "{name}");
+        let cut: Vec<f64> = sides.iter().map(|k| areas[k]).collect();
+        for a in &cut {
+            assert!((a / disc - 1.0).abs() < 0.03, "{name}: {areas:?}");
+        }
+        let (lo, hi) = cut
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(hi / lo < 1.02, "{name}: {areas:?}");
+    }
+}
+
 // Invariant (BS-24): the axis of a whole part can be named by hand
 // (mesher.axis), for a part whose walls do not say it: a ball turns about
 // every line through its centre, and eight deep bumps round the bowl leave

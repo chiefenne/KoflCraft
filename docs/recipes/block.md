@@ -23,6 +23,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](#propose-ring-sector) |
 | 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
 | 209 | [Block a whole part of revolution: no opening, no cut face](#propose-whole-part) |
+| 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](#propose-revolved-stretch) |
 
 ---
 
@@ -695,3 +696,58 @@ blocked (0.76).
 A ring or a coil has a hole through it and stays a closed tube (recipe
 180); it refuses `mesher.axis`. Half a part is recipe 203, a sector
 recipe 187.
+
+<a id="propose-revolved-stretch"></a>
+## 211. Block a pipe with a chamber on its axis: the revolved stretch is cut off
+
+A pipe that steps out into a chamber (and perhaps a wider collector) and
+back into a pipe, with a bend at one end or at both, or with a port on
+the axis at one end. The STL needs its patch map with the roles inlet,
+outlet and wall, as for one pipe (recipe 176), and the commands are the
+same:
+
+```
+kofl mesh part.stl plan --mesher block --plan
+kofl mesh plan/blocks.json part-mesh --confirm
+```
+
+`plan/blocks.svg` has a line for the stretch and one for each piece
+beyond it, for a stepped chamber between two bends: `0: 72 blocks,
+layout cross_field (stretch along the axis cut off and blocked round it,
+81 % of the volume), quality 0.80 (good)`, and `1: 20 blocks, layout
+ogrid (pipe, 9 % of the volume), quality 0.81 (good)` for each bend.
+`plan/proposal.json` has under `revolved_stretch` the axis (`point`,
+`direction`), the share of the walls that turns about it (`revolved`,
+`turned`), and its two `ends`, each with the point on the axis and
+`cut` true where the part was cut there (false where the stretch reaches
+a port on the axis). The stretch is region 0, of the kind
+`revolved_stretch`; the pieces beyond are numbered after it.
+
+The part is cut where its straight pipes end: at the last ring of facet
+corners square to the axis before the first facet that does not turn
+about it (a bend's first facets turn about it nearly, so the cut lies
+just before the bend). Each cut becomes two patches of the role
+`interface`: `cut_0_start` or `cut_0_end` on the stretch's side,
+`cut_1_end` or `cut_2_start` on the side of the piece's region. The two
+sides have the same number of cells round but not the same points: a
+solver couples them as a non-conformal interface.
+
+The stepped chamber between two bends (pipes of diameter 1, chamber 2.4,
+collector 3.6, 48 facets round) takes 5.7 s to propose and 1.1 s to
+grid: 2,496 hexahedra, read back by FoehnCraft with no inverted face, a
+largest non-orthogonality of 13.4° and a largest skewness of 0.16; the
+two sides of a cut have 60 and 48 faces and differ by 1.4 % in area. On
+main the same part was a fourth blocked (the bends): the chamber was a
+box and remainders.
+
+When the part has no revolved stretch, `revolved_stretch` is `null` and
+the part takes the route of pipes as before: no axis that half of the
+walls turn about, no step in the stretch that turns about it (a straight
+pipe stays a sweep), or no ring of corners square to the axis between
+the facets that do not turn about it and the steps. When it has one
+that is not blocked, it takes that route too, and `revolved_stretch`
+has `blocked` false and a `reason`: a piece beyond holds both the inlet
+and the outlet or neither, a piece has no flow potential, or the
+stretch itself is not blocked round its axis (`tried` then gives what
+each layout reached). A chamber off the pipe's axis, a junction or a
+branch is not a revolved stretch.

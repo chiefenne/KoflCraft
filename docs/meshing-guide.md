@@ -82,7 +82,8 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
-| one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction or a chamber is only partly blocked: use auto |
+| one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction, or a chamber off the pipe's axis, is only partly blocked: use auto |
+| a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept; each cut is a pair of `interface` patches, not conformal |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
@@ -308,6 +309,23 @@ round their axis like a smooth part, whole or as a half model. Their meridional 
 and the blocks of the pipe run on across the chamber to the step on
 the other side, also when the two pipes differ a little in size.
 
+A part with an inlet and an outlet whose middle turns about one axis (a
+pipe that steps out into a chamber and back, with a bend at one end or
+both, or a port on the axis) is cut where its straight pipes end, at a
+ring of facet corners square to the axis, before the first facet that
+does not turn about the axis. The stretch between is blocked round its
+axis like a whole part; the pieces beyond take the route of a pipe. Each
+cut is two patches of the role `interface`, `cut_0_start` or `cut_0_end`
+on the stretch's side and `cut_N_start` or `cut_N_end` on the side of
+the piece's region N, with the same number of cells round but not the
+same points: a solver couples them as a non-conformal interface. `plan/proposal.json` says under
+`revolved_stretch` where the stretch was cut, about which axis, and why
+it was not when it was not
+([recipe 211](recipes/block.md#propose-revolved-stretch)). The ends need
+rings of facet corners square to the axis (a tessellation with no ring
+there is not cut), and a piece beyond holds the inlet or the outlet, not
+both.
+
 A sector or a half of a ring, a part of revolution that does not reach
 its axis, is blocked round its axis like the others. Its sections are
 closed loops: one with corners gets the layouts of a sector, one without
@@ -318,7 +336,7 @@ role `symmetry`
 ([recipe 204](recipes/block.md#propose-ring-sector)).
 
 Not blocked yet, and said so in the picture, the report and the result:
-junctions, chambers, bodies in the flow, half models of a duct (flow
+junctions, chambers off the axis of the pipes, bodies in the flow, half models of a duct (flow
 through a part with one symmetry plane), a half model or a whole part
 whose walls are a surface of revolution for less than half when its axis
 is not named, a
@@ -363,12 +381,16 @@ numbers](../research/automatic-rough-blocking.md#step-1b-part-10-the-axis-of-a-h
 how the axis of a whole part is found in space, how it compares with the
 principal axes of inertia, and what a pocket on one side does: [method
 and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-13-a-whole-part-of-revolution).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-13-a-whole-part-of-revolution);
+how the revolved stretch of a part with openings is found and cut off,
+and how it compares with the route of pipes and the axis of inertia:
+[method and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-15-the-revolved-stretch-of-a-part-with-openings).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, a revolved region
-inside a part, a periodic passage (one sector blocked and copied, or
+sweeps, a conformal join at the cuts of a revolved stretch, a revolved
+region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
@@ -467,7 +489,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| proposed blocks (`--mesher block --plan`) for junctions, chambers, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part and periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
+| proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |

@@ -30,13 +30,15 @@ use mesh_algorithms::block::propose::{
     self as carry, CarryOptions, FINISH, START, SectionLayout, Stations, SweptBlocks, WALL,
 };
 use mesh_algorithms::block::sector::{self, PlaneFace, Sector};
+use mesh_algorithms::block::stretch::{self, Source};
 use mesh_algorithms::block::{attach, cross_field, quality3d};
 use mesh_algorithms::fields::Role;
 use mesh_algorithms::fields::regions::{self, Kind};
 use mesh_algorithms::fields::sweep::{self, End, Skeleton, SweepOptions};
 use mesh_algorithms::remesh::ClosestSet;
 use mesh_algorithms::sizing::surface::Primitive;
-use mesh_core::geometry::Vec3;
+use mesh_core::geometry::{PatchId, Vec3};
+use mesh_geometry::SurfaceTriangle;
 use mesh_io::handoff::PatchRole;
 use serde_json::{Value, json};
 
@@ -45,7 +47,7 @@ use crate::block::{
 };
 use crate::fill::{self, PlanView};
 use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
-use crate::regions::{Analysis, RegionOptions, analyse};
+use crate::regions::{Analysis, RegionOptions, analyse_surface};
 use crate::{EngineError, ErrorCode};
 
 pub const PROPOSAL_FORMAT: &str = "koflcraft.block-proposal";
@@ -407,13 +409,29 @@ fn sweep_ends(region: usize, sk: &Skeleton, patches: &Patches) -> Vec<(String, P
         .collect()
 }
 
+/// A plane square to the axis that ends a revolved stretch
+/// ([`propose_stretch`]): the block faces that lie in it take its patch,
+/// or where it is the part's own end the patch of the input nearest them,
+/// and only those on a wall patch are on the wall surface.
+struct EndPlane {
+    point: Vec3,
+    /// Unit vector.
+    normal: Vec3,
+    /// Corners this close to the plane lie in it.
+    tol: f64,
+    /// The patch of a cut end; `None` at the part's own end.
+    patch: Option<(String, PatchRole)>,
+}
+
 /// The topology of one carried region: its patches named after the
 /// input's (the start and the finish as `ends` says, none for a sweep that
-/// closes on itself), its wall faces on the wall surface.
+/// closes on itself), its wall faces on the wall surface, those in one of
+/// `planes` named as the plane says.
 fn region_file(
     ends: &[(String, PatchRole)],
     swept: SweptBlocks,
     patches: &Patches,
+    planes: &[EndPlane],
     opts: &ProposeOptions,
 ) -> Result<Carried, EngineError> {
     let mut file = TopologyFile::from_topology(&swept.topology, None);
@@ -442,19 +460,60 @@ fn region_file(
             }),
         }
     }
-    // the wall faces by the wall patch closest to each
+    // the wall faces by the wall patch closest to each; those in an end
+    // plane as it says, off the wall surface unless on a wall patch
     let mut by_patch: BTreeMap<usize, Vec<[usize; 4]>> = BTreeMap::new();
+    let mut by_name: Vec<(String, PatchRole, Vec<[usize; 4]>)> = Vec::new();
+    let mut off_wall: std::collections::HashSet<[usize; 4]> = Default::default();
+    let point = |v: usize| {
+        let p = file.vertices[v];
+        Vec3::new(p[0], p[1], p[2])
+    };
     for face in faces_of(WALL) {
-        let p = patches
-            .nearest(centre(&file, &face), |r| r == Role::Wall)
-            .ok_or_else(|| bad(ErrorCode::InvalidPatchMap, "the map has no wall facets"))?;
-        by_patch.entry(p).or_default().push(face);
+        let plane = planes.iter().find(|e| {
+            face.iter()
+                .all(|&v| (point(v) - e.point).dot(e.normal).abs() <= e.tol)
+        });
+        match plane {
+            Some(EndPlane {
+                patch: Some((name, role)),
+                ..
+            }) => {
+                off_wall.insert(face);
+                match by_name.iter_mut().find(|(n, ..)| n == name) {
+                    Some(p) => p.2.push(face),
+                    None => by_name.push((name.clone(), *role, vec![face])),
+                }
+            }
+            Some(_) => {
+                let p = patches
+                    .nearest(centre(&file, &face), |_| true)
+                    .ok_or_else(|| bad(ErrorCode::InvalidPatchMap, "the map has no facets"))?;
+                if patches.sets[p].0 != Role::Wall {
+                    off_wall.insert(face);
+                }
+                by_patch.entry(p).or_default().push(face);
+            }
+            None => {
+                let p = patches
+                    .nearest(centre(&file, &face), |r| r == Role::Wall)
+                    .ok_or_else(|| bad(ErrorCode::InvalidPatchMap, "the map has no wall facets"))?;
+                by_patch.entry(p).or_default().push(face);
+            }
+        }
     }
     for (p, faces) in by_patch {
         let def = &patches.map.patches[p];
         out.push(PatchFile {
             name: def.name.clone(),
             role: Some(def.role),
+            faces,
+        });
+    }
+    for (name, role, faces) in by_name {
+        out.push(PatchFile {
+            name,
+            role: Some(role),
             faces,
         });
     }
@@ -466,7 +525,12 @@ fn region_file(
             patch_map: Some(opts.patch_map_file.clone()),
             patches: patches.wall_names(),
         },
-        faces: swept.wall_faces.clone(),
+        faces: swept
+            .wall_faces
+            .iter()
+            .filter(|f| !off_wall.contains(*f))
+            .copied()
+            .collect(),
         edges: Default::default(),
     }];
     file.meshes = vec![(
@@ -657,6 +721,7 @@ fn measure(
     carry_opts: &CarryOptions,
     ends: &[(String, PatchRole)],
     patches: &Patches,
+    planes: &[EndPlane],
     opts: &ProposeOptions,
     region_volume: f64,
 ) -> Result<(Vec<Value>, Kept), EngineError> {
@@ -670,7 +735,7 @@ fn measure(
                 continue;
             }
         };
-        let carried = region_file(ends, swept, patches, opts)?;
+        let carried = region_file(ends, swept, patches, planes, opts)?;
         let (numbers, verdict) = if opts.gate {
             gate(&carried, region_volume, opts.first_height)
         } else {
@@ -1053,236 +1118,34 @@ fn propose_sector(
     let patches = Patches::of(surface, roles, &patch_map);
     let volume = surface.volume();
     let t2 = Instant::now();
-    let smooth = attach::smooth_triangles(
-        patches.wall_vertices.clone(),
-        patches.wall_triangles.clone(),
-        attach::SHARP_DEG,
-    );
-    let degrees = sec.angle.to_degrees();
-    let mut entry = json!({
-        "region": 0,
-        "kind": "sector",
-        "volume": r6(volume),
-        "volume_share": 1.0,
-        // a component that is rounding noise reads as 0, not -0
-        "axis": {
-            "point": [r6(sec.origin.x) + 0.0, r6(sec.origin.y) + 0.0, r6(sec.origin.z) + 0.0],
-            "direction": [r6(sec.axis.x) + 0.0, r6(sec.axis.y) + 0.0, r6(sec.axis.z) + 0.0],
-        },
-        "angle_deg": r6(degrees),
-    });
-    // a whole part of revolution: a sweep round the axis that closes on
-    // itself, no cut face
     let closed = sec.is_whole();
-    if let Some(half) = half {
-        entry[if closed { "whole_part" } else { "half_model" }] = json!(true);
-        entry["axis"]["from"] = json!(if half.given { "settings" } else { "walls" });
-    }
-    // blocks at the axis turn at most 90° over a pair of segments; the
-    // stations: eight to a segment, the arcs of the block edges through
-    // them
-    let pairs = ((degrees / 90.0) - 1e-9).ceil().max(1.0) as usize;
-    let steps = 16 * pairs;
-    let mut whole: Option<TopologyFile> = None;
+    let degrees = sec.angle.to_degrees();
+    let SectorRegion { entry, kept } = sector_region(
+        &SectorPart {
+            vertices: &patches.wall_vertices,
+            triangles: &patches.wall_triangles,
+            volume,
+            share: 1.0,
+            kind: "sector",
+            planes: &[],
+            rims: None,
+            min_round: 0,
+        },
+        &patches,
+        surface,
+        sec,
+        half,
+        0,
+        opts,
+        choice.get(&0),
+    )?;
     let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut reference_regions = Vec::new();
-    let outcome = sector::stations(
-        &patches.wall_vertices,
-        &patches.wall_triangles,
-        &sec,
-        steps,
-        pairs,
-    );
-    match outcome {
-        Err(e) => {
-            entry["route"] = json!("not_blocked");
-            entry["reason"] = json!(format!("the sector has no stations round its axis: {e}"));
-        }
-        Ok(ss) => {
-            let on_wall = |k: usize, x: Vec3| {
-                let ring = &ss.rings[k];
-                let mut x = x;
-                for _ in 0..4 {
-                    if let Some((q, _)) = smooth.closest(x) {
-                        x = q;
-                    }
-                    x = x - ring.normal * (x - ring.centroid).dot(ring.normal);
-                }
-                x
-            };
-            let stations = Stations {
-                rings: &ss.rings,
-                anchors: &ss.anchors,
-                sharp_at: &ss.sharp_at,
-                pinned: &ss.pinned,
-                on_wall: None,
-                closed,
-                axis: ss.axis,
-                rounded: &ss.rounded,
-            }
-            .with_wall(&on_wall);
-            let mut layouts = carry::alternatives(&stations, opts.core_fraction);
-            let mut no_field = None;
-            match carry::cross_field(&stations, &cross_field::Options::default()) {
-                Ok(l) => {
-                    let one_block = l.inner.is_empty() && l.quads.len() == 1;
-                    if !(one_block && layouts.iter().any(|c| c.inner.is_empty())) {
-                        layouts.push(l);
-                    }
-                }
-                Err(e) => {
-                    entry["no_cross_field_layout"] = json!(e);
-                    no_field = Some(e);
-                }
-            }
-            // a section with a rounded corner: the cross field also inside a
-            // ring along the wall, so no block corner sits on the rounding
-            if no_field.is_none() && carry::rounded(&stations) {
-                match carry::cross_field_ring(&stations, &cross_field::Options::default()) {
-                    Ok(l) => layouts.push(l),
-                    Err(e) => entry["no_ring_layout"] = json!(e),
-                }
-            }
-            let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();
-            entry["alternatives"] = json!(names);
-            let order: Vec<&SectionLayout> = match choice.get(&0) {
-                Some(name) => match layouts.iter().find(|l| l.name == name) {
-                    Some(l) => vec![l],
-                    None => {
-                        return Err(bad(
-                            ErrorCode::InvalidArguments,
-                            format!(
-                                "region 0 has no layout {name}; its layouts are {}",
-                                names.join(", ")
-                            ),
-                        ));
-                    }
-                },
-                None => layouts.iter().collect(),
-            };
-            // the block stations are the pinned ones alone: the turn is
-            // even, and the section changes round the axis without a step
-            let carry_opts = CarryOptions {
-                cells_around: opts.cells_around,
-                first_height: opts.first_height,
-                max_growth: opts.max_growth,
-                core_fraction: opts.core_fraction,
-                max_turn_deg: 360.0,
-                bend_rate: f64::INFINITY,
-                change_rate: f64::INFINITY,
-                // the outer side of the turn is the longest
-                along_longest: true,
-                ..CarryOptions::default()
-            };
-            // the two cut faces: their symmetry patches
-            let end = |k: usize| -> (String, PatchRole) {
-                match patches.nearest(ss.rings[k].centroid, |r| r == Role::Symmetry) {
-                    Some(p) => {
-                        let def = &patches.map.patches[p];
-                        (def.name.clone(), def.role)
-                    }
-                    None => (
-                        format!("cut_0_{}", if k == 0 { "start" } else { "end" }),
-                        PatchRole::Interface,
-                    ),
-                }
-            };
-            let ends = if closed {
-                Vec::new()
-            } else {
-                vec![end(0), end(ss.rings.len() - 1)]
-            };
-            let (tried, kept) = measure(
-                &order,
-                &stations,
-                &carry_opts,
-                &ends,
-                &patches,
-                opts,
-                volume,
-            )?;
-            entry["tried"] = json!(tried);
-            match kept {
-                None => {
-                    entry["route"] = json!("not_blocked");
-                    entry["reason"] = json!(match (&no_field, layouts.is_empty()) {
-                        (Some(e), true) => format!(
-                            "the meridional section has {} corners, for which the template catalogue has no layout, and its cross field gives none: {e}",
-                            ss.anchors[0].len()
-                        ),
-                        _ => no_layout_passed(&tried),
-                    });
-                }
-                Some((carried, numbers, verdict)) => {
-                    *verdicts.entry(verdict).or_default() += 1;
-                    let s = &carried.swept;
-                    entry["route"] = json!("sector_blocks");
-                    entry["layout"] = json!(s.layout.name);
-                    entry["section"] = json!({
-                        "corners": ss.anchors[0].len(),
-                        "on_axis": ss.axis.is_some(),
-                    });
-                    entry["closed"] = json!(closed);
-                    entry["ends"] = if closed {
-                        json!([])
-                    } else {
-                        json!([
-                            {"kind": "symmetry", "patch": carried.end_patches[0]},
-                            {"kind": "symmetry", "patch": carried.end_patches[1]},
-                        ])
-                    };
-                    entry["stations"] = json!(ss.rings.len());
-                    entry["cell_size"] = json!(r6(s.cell_size));
-                    entry["segments"] = s
-                        .segments
-                        .iter()
-                        .map(|g| {
-                            json!({
-                                "stations": g.stations,
-                                "length": r6(g.length),
-                                "turn_deg": r6(g.turn_deg),
-                            })
-                        })
-                        .collect();
-                    entry["blocks"] = json!({"first": 0, "count": carried.file.blocks.len()});
-                    entry["blocked_volume"] = json!(r6(volume));
-                    entry["blocked_share"] = json!(1.0);
-                    entry["gate"] = numbers;
-                    reference_regions.push(json!({"region": 0, "layout": s.layout.name}));
-                    whole = Some(carried.file);
-                }
-            }
-        }
-    }
-    // not blocked about an axis the walls gave, some of which do not turn
-    // about it: pockets or bumps on one side pull the fit off the part's
-    // own axis, and the engineer can name it
-    if let Some(half) = half.filter(|h| !h.given && h.fit.revolved < 0.999)
-        && entry["route"] == "not_blocked"
-    {
-        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
-        entry["reason"] = json!(format!(
-            "{reason}. The axis is the line the walls turn about, {} ({:.0} % of the walls that can tell turn about it): pockets or bumps on one side pull it off the part's own axis, and a line off by a few thousandths of the part's size already puts block corners off the wall. Name the axis in the settings when it is known: mesher.axis",
-            axis_text(surface, half.fit.origin, half.fit.axis),
-            100.0 * half.fit.turned
-        ));
-    }
-    // not blocked about a named axis: the axis may be off the part's own
-    if let Some(half) = half.filter(|h| h.given)
-        && entry["route"] == "not_blocked"
-    {
-        let walls = match half.walls {
-            Some(w) => format!(
-                "; the best line the walls give is {} ({:.0} % of the walls that can tell turn about it)",
-                axis_text(surface, w.origin, w.axis),
-                100.0 * w.turned
-            ),
-            None => "; the walls give no line to compare with".to_string(),
-        };
-        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
-        entry["reason"] = json!(format!(
-            "{reason}. The axis is the one the settings name (mesher.axis): a line off the part's own axis by a few thousandths of its size already puts block corners off the wall{walls}"
-        ));
+    let mut whole: Option<TopologyFile> = None;
+    if let Some((file, verdict)) = kept {
+        *verdicts.entry(verdict).or_default() += 1;
+        reference_regions.push(json!({"region": 0, "layout": entry["layout"]}));
+        whole = Some(file);
     }
     let propose_seconds = t2.elapsed().as_secs_f64();
     let complete = whole.is_some();
@@ -1373,6 +1236,717 @@ fn propose_sector(
     })
 }
 
+/// The closed surface a sector region is sliced from, and how its blocks
+/// are named ([`sector_region`]).
+struct SectorPart<'a> {
+    vertices: &'a [Vec3],
+    triangles: &'a [[usize; 3]],
+    /// Its volume, and that as a share of the whole part's.
+    volume: f64,
+    share: f64,
+    /// The region's kind in the report: `sector`, or `revolved_stretch`.
+    kind: &'static str,
+    /// The planes square to the axis that end a revolved stretch.
+    planes: &'a [EndPlane],
+    /// The rims of a revolved stretch between its walls and its ends that
+    /// are no wall ([`stretch::rims`]), the wall as the grid sees it, and
+    /// how close to a rim a point lies on it.
+    rims: Option<(&'a [stretch::Rim], &'a attach::TriSurface, f64)>,
+    /// At least this many cells round the axis (0: by the cell size).
+    min_round: usize,
+}
+
+/// A sector region blocked ([`sector_region`]): its entry of the report,
+/// and its topology with the gate's verdict when it was blocked.
+struct SectorRegion {
+    entry: Value,
+    kept: Option<(TopologyFile, &'static str)>,
+}
+
+/// One region blocked round an axis: the stations of `part` are the
+/// half-planes through the axis of `sec` ([`sector::stations`]), a layout
+/// of its meridional section is carried round the axis, the blocks at the
+/// axis split so that none collapses. `region` is its number, `choice` the
+/// layout chosen for it; `surface` is the whole part, for the line of an
+/// axis in a reason.
+#[allow(clippy::too_many_arguments)]
+fn sector_region(
+    part: &SectorPart,
+    patches: &Patches,
+    surface: &mesh_geometry::ClosedSurface,
+    sec: Sector,
+    half: Option<Revolution>,
+    region: usize,
+    opts: &ProposeOptions,
+    choice: Option<&String>,
+) -> Result<SectorRegion, EngineError> {
+    let volume = part.volume;
+    let smooth = attach::smooth_triangles(
+        part.vertices.to_vec(),
+        part.triangles.to_vec(),
+        attach::SHARP_DEG,
+    );
+    let degrees = sec.angle.to_degrees();
+    let mut entry = json!({
+        "region": region,
+        "kind": part.kind,
+        "volume": r6(volume),
+        "volume_share": part.share,
+        // a component that is rounding noise reads as 0, not -0
+        "axis": {
+            "point": [r6(sec.origin.x) + 0.0, r6(sec.origin.y) + 0.0, r6(sec.origin.z) + 0.0],
+            "direction": [r6(sec.axis.x) + 0.0, r6(sec.axis.y) + 0.0, r6(sec.axis.z) + 0.0],
+        },
+        "angle_deg": r6(degrees),
+    });
+    // a whole part of revolution: a sweep round the axis that closes on
+    // itself, no cut face
+    let closed = sec.is_whole();
+    if let Some(half) = half {
+        if part.kind == "sector" {
+            entry[if closed { "whole_part" } else { "half_model" }] = json!(true);
+        }
+        entry["axis"]["from"] = json!(if half.given { "settings" } else { "walls" });
+    }
+    // blocks at the axis turn at most 90° over a pair of segments; the
+    // stations: eight to a segment, the arcs of the block edges through
+    // them
+    let pairs = ((degrees / 90.0) - 1e-9).ceil().max(1.0) as usize;
+    let steps = 16 * pairs;
+    let mut kept_file = None;
+    let outcome = sector::stations(part.vertices, part.triangles, &sec, steps, pairs);
+    match outcome {
+        Err(e) => {
+            entry["route"] = json!("not_blocked");
+            entry["reason"] = json!(format!("the sector has no stations round its axis: {e}"));
+        }
+        Ok(ss) => {
+            let on_wall = |k: usize, x: Vec3| {
+                let ring = &ss.rings[k];
+                let mut x = x;
+                for _ in 0..4 {
+                    if let Some((q, _)) = smooth.closest(x) {
+                        x = q;
+                    }
+                    x = x - ring.normal * (x - ring.centroid).dot(ring.normal);
+                }
+                // a point on the rim of an end that is no wall: on the wall
+                // as the grid sees it, and in the end's plane
+                if let Some((rims, wall, tol)) = part.rims
+                    && let Some(rim) = rims.iter().find(|r| segment_distance(x, r.a, r.b) <= tol)
+                {
+                    for _ in 0..4 {
+                        if let Some((q, _)) = wall.closest(x) {
+                            x = q;
+                        }
+                        x = x - ring.normal * (x - ring.centroid).dot(ring.normal);
+                        x = x - rim.normal * (x - rim.point).dot(rim.normal);
+                    }
+                }
+                x
+            };
+            let stations = Stations {
+                rings: &ss.rings,
+                anchors: &ss.anchors,
+                sharp_at: &ss.sharp_at,
+                pinned: &ss.pinned,
+                on_wall: None,
+                closed,
+                axis: ss.axis,
+                rounded: &ss.rounded,
+            }
+            .with_wall(&on_wall);
+            let mut layouts = carry::alternatives(&stations, opts.core_fraction);
+            let mut no_field = None;
+            match carry::cross_field(&stations, &cross_field::Options::default()) {
+                Ok(l) => {
+                    let one_block = l.inner.is_empty() && l.quads.len() == 1;
+                    if !(one_block && layouts.iter().any(|c| c.inner.is_empty())) {
+                        layouts.push(l);
+                    }
+                }
+                Err(e) => {
+                    entry["no_cross_field_layout"] = json!(e);
+                    no_field = Some(e);
+                }
+            }
+            // a section with a rounded corner: the cross field also inside a
+            // ring along the wall, so no block corner sits on the rounding
+            if no_field.is_none() && carry::rounded(&stations) {
+                match carry::cross_field_ring(&stations, &cross_field::Options::default()) {
+                    Ok(l) => layouts.push(l),
+                    Err(e) => entry["no_ring_layout"] = json!(e),
+                }
+            }
+            let names: Vec<&str> = layouts.iter().map(|l| l.name).collect();
+            entry["alternatives"] = json!(names);
+            let order: Vec<&SectionLayout> = match choice {
+                Some(name) => match layouts.iter().find(|l| l.name == name) {
+                    Some(l) => vec![l],
+                    None => {
+                        return Err(bad(
+                            ErrorCode::InvalidArguments,
+                            format!(
+                                "region {region} has no layout {name}; its layouts are {}",
+                                names.join(", ")
+                            ),
+                        ));
+                    }
+                },
+                None => layouts.iter().collect(),
+            };
+            // the block stations are the pinned ones alone: the turn is
+            // even, and the section changes round the axis without a step
+            let carry_opts = CarryOptions {
+                cells_around: opts.cells_around,
+                first_height: opts.first_height,
+                max_growth: opts.max_growth,
+                core_fraction: opts.core_fraction,
+                max_turn_deg: 360.0,
+                bend_rate: f64::INFINITY,
+                change_rate: f64::INFINITY,
+                // the outer side of the turn is the longest
+                along_longest: true,
+                min_cells_along: part.min_round,
+                ..CarryOptions::default()
+            };
+            // the two cut faces: their symmetry patches
+            let end = |k: usize| -> (String, PatchRole) {
+                match patches.nearest(ss.rings[k].centroid, |r| r == Role::Symmetry) {
+                    Some(p) => {
+                        let def = &patches.map.patches[p];
+                        (def.name.clone(), def.role)
+                    }
+                    None => (
+                        format!("cut_{region}_{}", if k == 0 { "start" } else { "end" }),
+                        PatchRole::Interface,
+                    ),
+                }
+            };
+            let ends = if closed {
+                Vec::new()
+            } else {
+                vec![end(0), end(ss.rings.len() - 1)]
+            };
+            let (tried, kept) = measure(
+                &order,
+                &stations,
+                &carry_opts,
+                &ends,
+                patches,
+                part.planes,
+                opts,
+                volume,
+            )?;
+            entry["tried"] = json!(tried);
+            match kept {
+                None => {
+                    entry["route"] = json!("not_blocked");
+                    entry["reason"] = json!(match (&no_field, layouts.is_empty()) {
+                        (Some(e), true) => format!(
+                            "the meridional section has {} corners, for which the template catalogue has no layout, and its cross field gives none: {e}",
+                            ss.anchors[0].len()
+                        ),
+                        _ => no_layout_passed(&tried),
+                    });
+                }
+                Some((carried, numbers, verdict)) => {
+                    let s = &carried.swept;
+                    entry["route"] = json!("sector_blocks");
+                    entry["layout"] = json!(s.layout.name);
+                    entry["section"] = json!({
+                        "corners": ss.anchors[0].len(),
+                        "on_axis": ss.axis.is_some(),
+                    });
+                    entry["closed"] = json!(closed);
+                    entry["ends"] = if closed {
+                        json!([])
+                    } else {
+                        json!([
+                            {"kind": "symmetry", "patch": carried.end_patches[0]},
+                            {"kind": "symmetry", "patch": carried.end_patches[1]},
+                        ])
+                    };
+                    entry["stations"] = json!(ss.rings.len());
+                    entry["cell_size"] = json!(r6(s.cell_size));
+                    entry["segments"] = s
+                        .segments
+                        .iter()
+                        .map(|g| {
+                            json!({
+                                "stations": g.stations,
+                                "length": r6(g.length),
+                                "turn_deg": r6(g.turn_deg),
+                            })
+                        })
+                        .collect();
+                    entry["blocks"] = json!({"first": 0, "count": carried.file.blocks.len()});
+                    entry["blocked_volume"] = json!(r6(volume));
+                    entry["blocked_share"] = json!(part.share);
+                    entry["gate"] = numbers;
+                    kept_file = Some((carried.file, verdict));
+                }
+            }
+        }
+    }
+    // not blocked about an axis the walls gave, some of which do not turn
+    // about it: pockets or bumps on one side pull the fit off the part's
+    // own axis, and the engineer can name it
+    if let Some(half) = half.filter(|h| !h.given && h.fit.revolved < 0.999)
+        && entry["route"] == "not_blocked"
+        && part.kind == "sector"
+    {
+        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
+        entry["reason"] = json!(format!(
+            "{reason}. The axis is the line the walls turn about, {} ({:.0} % of the walls that can tell turn about it): pockets or bumps on one side pull it off the part's own axis, and a line off by a few thousandths of the part's size already puts block corners off the wall. Name the axis in the settings when it is known: mesher.axis",
+            axis_text(surface, half.fit.origin, half.fit.axis),
+            100.0 * half.fit.turned
+        ));
+    }
+    // not blocked about a named axis: the axis may be off the part's own
+    if let Some(half) = half.filter(|h| h.given)
+        && entry["route"] == "not_blocked"
+    {
+        let walls = match half.walls {
+            Some(w) => format!(
+                "; the best line the walls give is {} ({:.0} % of the walls that can tell turn about it)",
+                axis_text(surface, w.origin, w.axis),
+                100.0 * w.turned
+            ),
+            None => "; the walls give no line to compare with".to_string(),
+        };
+        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
+        entry["reason"] = json!(format!(
+            "{reason}. The axis is the one the settings name (mesher.axis): a line off the part's own axis by a few thousandths of its size already puts block corners off the wall{walls}"
+        ));
+    }
+    Ok(SectorRegion {
+        entry,
+        kept: kept_file,
+    })
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let ab = b - a;
+    let l = ab.dot(ab);
+    let t = if l > 0.0 {
+        ((p - a).dot(ab) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p - (a + ab * t)).length()
+}
+
+/// What the stretch route gave ([`propose_stretch`]).
+enum Stretched {
+    /// The stretch blocked round its axis, the pieces beyond by their
+    /// pipes.
+    Blocked(Box<Proposed>),
+    /// A stretch was found and not blocked: what it is and why not, for
+    /// the report of the region route.
+    Not(Value),
+    /// The part has no revolved stretch.
+    None,
+}
+
+/// The patch a cut end of region `region` gets: `cut_<region>_start` or
+/// `cut_<region>_end`.
+fn cut_name(region: usize, end: usize) -> String {
+    format!("cut_{region}_{}", if end == 0 { "start" } else { "end" })
+}
+
+/// The volume a closed piece of triangles holds.
+fn piece_volume(p: &stretch::Piece) -> f64 {
+    let c = p.vertices.iter().fold(Vec3::ZERO, |s, &v| s + v) / p.vertices.len().max(1) as f64;
+    p.triangles
+        .iter()
+        .map(|t| {
+            let [a, b, e] = t.map(|i| p.vertices[i] - c);
+            a.dot(b.cross(e)) / 6.0
+        })
+        .sum()
+}
+
+/// The proposal of a part with openings that has a revolved stretch
+/// ([`stretch::revolved_stretch`]): the stretch cut off at planes square
+/// to its axis ([`stretch::cut`]) is region 0, blocked round its axis as a
+/// whole part of revolution; its block faces on a cut are the interface
+/// patches `cut_0_start` and `cut_0_end`, off the wall surface. Each piece
+/// beyond a cut is a part of its own, its cut face the opening it lacks
+/// (the outlet of a piece with the inlet), and goes the region route; its
+/// regions follow, and the block faces on its cut face are the interface
+/// patch of the region they belong to. A part whose stretch is not
+/// blocked goes the region route as a whole, and its report says why
+/// ([`Stretched::Not`]).
+#[allow(clippy::too_many_arguments)]
+fn propose_stretch(
+    surface: &mesh_geometry::ClosedSurface,
+    sha: &str,
+    roles: &[Role],
+    map: &Value,
+    opts: &ProposeOptions,
+    choice: &BTreeMap<usize, String>,
+    start: Instant,
+) -> Result<Stretched, EngineError> {
+    let vertices = surface.vertices();
+    let triangles: Vec<[usize; 3]> = surface
+        .facets()
+        .iter()
+        .map(|f| f.triangle.vertices)
+        .collect();
+    let walls: Vec<bool> = roles.iter().map(|&r| r == Role::Wall).collect();
+    let Some(st) = stretch::revolved_stretch(vertices, &triangles, &walls) else {
+        return Ok(Stretched::None);
+    };
+    let cut = stretch::cut(vertices, &triangles, &st);
+    let (q, d) = (st.fit.origin, st.fit.axis);
+    let ends_at = |e: usize| q + d * st.levels[e];
+    // a component that is rounding noise reads as 0, not -0
+    let point = |p: Vec3| json!([r6(p.x) + 0.0, r6(p.y) + 0.0, r6(p.z) + 0.0]);
+    let ends_json: Vec<Value> = (0..2)
+        .map(|e| json!({"point": point(ends_at(e)), "cut": st.cut[e]}))
+        .collect();
+    let mut note = json!({
+        "axis": {"point": point(q), "direction": point(d)},
+        "revolved": r6(st.fit.revolved),
+        "turned": r6(st.fit.turned),
+        "ends": ends_json,
+    });
+    let not = |mut note: Value, reason: String| {
+        note["blocked"] = json!(false);
+        note["reason"] = json!(reason);
+        Ok(Stretched::Not(note))
+    };
+    let side = |e: usize| if e == 0 { "lower" } else { "upper" };
+    // a piece beyond is blocked by its pipes when it has the inlet or the
+    // outlet: its cut face is then the other
+    let mut cap_roles = [Role::Wall; 2];
+    for (e, piece) in cut.beyond.iter().enumerate() {
+        let Some(p) = piece else { continue };
+        let has = |want: Role| {
+            p.from
+                .iter()
+                .any(|f| matches!(f, Source::Facet(i) if roles[*i] == want))
+        };
+        cap_roles[e] = match (has(Role::Inlet), has(Role::Outlet)) {
+            (true, false) => Role::Outlet,
+            (false, true) => Role::Inlet,
+            (both, _) => {
+                return not(
+                    note,
+                    format!(
+                        "the piece beyond the {} end of the stretch has {}: a piece beyond a cut goes the route of its pipes when it has the inlet or the outlet, and its cut face becomes the other",
+                        side(e),
+                        if both {
+                            "both the inlet and the outlet"
+                        } else {
+                            "no opening"
+                        }
+                    ),
+                );
+            }
+        };
+    }
+    let pieces: Vec<usize> = (0..2).filter(|&e| cut.beyond[e].is_some()).collect();
+    if pieces.is_empty()
+        && let Some(&id) = choice.keys().find(|&&id| id != 0)
+    {
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            format!(
+                "the layout of region {id} was chosen, and the proposal of this part (one revolved stretch) has region 0 alone"
+            ),
+        ));
+    }
+    let patch_map = patch_map(map, triangles.len(), sha)?;
+    let patches = Patches::of(surface, roles, &patch_map);
+    let total = surface.volume();
+    let size = surface.bounds().extent().length();
+    let planes: Vec<EndPlane> = (0..2)
+        .map(|e| EndPlane {
+            point: ends_at(e),
+            normal: d,
+            tol: 1e-6 * size,
+            patch: st.cut[e].then(|| (cut_name(0, e), PatchRole::Interface)),
+        })
+        .collect();
+    // the rims of the cut ends and of an opening at the part's own end
+    let rims = stretch::rims(&cut.stretch, |s| match s {
+        Source::Facet(i) => roles[i] == Role::Wall,
+        Source::Cap(_) => false,
+    });
+    let wall = attach::smooth_triangles(
+        patches.wall_vertices.clone(),
+        patches.wall_triangles.clone(),
+        attach::SHARP_DEG,
+    );
+    let t2 = Instant::now();
+    let volume = piece_volume(&cut.stretch);
+    let SectorRegion { mut entry, kept } = sector_region(
+        &SectorPart {
+            vertices: &cut.stretch.vertices,
+            triangles: &cut.stretch.triangles,
+            volume,
+            share: share(volume, total),
+            kind: "revolved_stretch",
+            planes: &planes,
+            rims: Some((&rims, &wall, 1e-6 * size)),
+            // as many round the axis as a pipe beyond a cut has round its
+            // wall: the two sides of the cut have as many cell edges
+            min_round: if pieces.is_empty() {
+                0
+            } else {
+                opts.cells_around
+            },
+        },
+        &patches,
+        surface,
+        Sector::whole(q, d),
+        Some(Revolution {
+            fit: st.fit,
+            given: false,
+            walls: None,
+        }),
+        0,
+        opts,
+        choice.get(&0),
+    )?;
+    let Some((mut whole, verdict)) = kept else {
+        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
+        // what each layout reached, for the engineer
+        note["tried"] = entry["tried"].clone();
+        return not(
+            note,
+            format!("the stretch is not blocked round its axis: {reason}"),
+        );
+    };
+    entry["ends"] = (0..2)
+        .map(|e| {
+            if st.cut[e] {
+                json!({"kind": "cut", "patch": cut_name(0, e), "point": point(ends_at(e))})
+            } else {
+                json!({"kind": "part_end", "point": point(ends_at(e))})
+            }
+        })
+        .collect();
+    let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    *verdicts.entry(verdict).or_default() += 1;
+    let mut reference_regions = vec![json!({"region": 0, "layout": entry["layout"]})];
+    let mut regions = vec![entry];
+    let (mut blocked_volume, mut blocked_regions, mut count) = (volume, 1usize, 1usize);
+    // the picture: the part's own facets of the stretch, region 0, reached
+    let own: Vec<[usize; 3]> = cut
+        .stretch
+        .from
+        .iter()
+        .filter_map(|f| match f {
+            Source::Facet(i) => Some(triangles[*i]),
+            Source::Cap(_) => None,
+        })
+        .collect();
+    let mut view = PlanView {
+        points: vertices.to_vec(),
+        region: vec![0; own.len()],
+        triangles: own,
+    };
+    let mut reached = vec![true; view.triangles.len()];
+    let mut seconds = [0.0f64; 3];
+    let mut sizes = Vec::new();
+    for (k, &e) in pieces.iter().enumerate() {
+        let Some(p) = &cut.beyond[e] else { continue };
+        // the piece as a part of its own, its cut face the opening it
+        // lacks, its patches the input's and the cut face
+        let piece = mesh_geometry::ClosedSurface::new(
+            p.vertices.clone(),
+            p.triangles
+                .iter()
+                .map(|&t| SurfaceTriangle {
+                    vertices: t,
+                    patch: PatchId(0),
+                })
+                .collect(),
+            vec!["piece".into()],
+        );
+        let piece = match piece {
+            Ok(s) => s,
+            Err(err) => {
+                return not(
+                    note,
+                    format!(
+                        "the piece beyond the {} end of the stretch is no closed surface: {err:?}",
+                        side(e)
+                    ),
+                );
+            }
+        };
+        let piece_roles: Vec<Role> = p
+            .from
+            .iter()
+            .map(|f| match f {
+                Source::Facet(i) => roles[*i],
+                Source::Cap(_) => cap_roles[e],
+            })
+            .collect();
+        let cap = format!("cut_0_{}_beyond", if e == 0 { "start" } else { "end" });
+        let mut defs = patch_map.patches.clone();
+        defs.push(PatchDef {
+            name: cap.clone(),
+            role: PatchRole::Interface,
+            source_name: None,
+        });
+        let piece_map = PatchMap {
+            format: PATCH_MAP_FORMAT.into(),
+            format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            source_sha256: sha.into(),
+            facet_count: p.triangles.len(),
+            facet_patch: p
+                .from
+                .iter()
+                .map(|f| match f {
+                    Source::Facet(i) => patch_map.facet_patch[*i],
+                    Source::Cap(_) => defs.len() - 1,
+                })
+                .collect(),
+            patches: defs,
+        };
+        // the scaffold of the whole part: a piece is part of it, and its
+        // own smaller volume would take finer tetrahedra to its details
+        let region = RegionOptions {
+            size: Some(
+                opts.region
+                    .size
+                    .unwrap_or_else(|| crate::regions::default_size(total)),
+            ),
+            ..opts.region
+        };
+        let a = match analyse_surface(piece, sha.to_string(), piece_roles, region, Instant::now()) {
+            Ok(a) => a,
+            Err(err) => {
+                return not(
+                    note,
+                    format!(
+                        "the piece beyond the {} end of the stretch has no flow potential: {}",
+                        side(e),
+                        err.message
+                    ),
+                );
+            }
+        };
+        let r = propose_regions(
+            &a,
+            &piece_map,
+            opts,
+            choice,
+            count,
+            k + 1 == pieces.len(),
+            Some(total),
+        )?;
+        // the region that ends at the cut face names it after itself
+        let first_block = whole.blocks.len();
+        let mut renamed: Option<String> = None;
+        let mut piece_regions = r.regions;
+        for entry in &mut piece_regions {
+            let id = entry["region"].as_u64().unwrap_or_default() as usize;
+            if let Some(first) = entry["blocks"]["first"].as_u64() {
+                entry["blocks"]["first"] = json!(first as usize + first_block);
+            }
+            if let Some(ends) = entry["ends"].as_array_mut() {
+                for (k, end) in ends.iter_mut().enumerate() {
+                    if end["patch"] == cap.as_str() {
+                        let name = cut_name(id, k);
+                        end["patch"] = json!(name);
+                        end["kind"] = json!("cut");
+                        renamed.get_or_insert(name);
+                    }
+                }
+            }
+        }
+        if let Some(mut w) = r.whole {
+            for patch in &mut w.patches {
+                if patch.name == cap
+                    && let Some(name) = &renamed
+                {
+                    patch.name = name.clone();
+                }
+            }
+            append(&mut whole, &w);
+        }
+        regions.extend(piece_regions);
+        reference_regions.extend(r.reference_regions);
+        blocked_volume += r.blocked_volume;
+        blocked_regions += r.blocked_regions;
+        count += r.count;
+        for (v, n) in r.verdicts {
+            *verdicts.entry(v).or_default() += n;
+        }
+        seconds[0] += a.scaffold_seconds;
+        seconds[1] += a.field_seconds;
+        seconds[2] += r.classify_seconds;
+        sizes.push(r6(a.h));
+        let base = view.points.len();
+        view.points.extend(r.view.points);
+        view.triangles
+            .extend(r.view.triangles.iter().map(|t| t.map(|v| v + base)));
+        view.region.extend(r.view.region);
+        reached.extend(r.reached);
+    }
+    let propose_seconds = t2.elapsed().as_secs_f64() - seconds.iter().sum::<f64>();
+    let complete = blocked_regions == count;
+    let topology_json = finish_topology(
+        Some(&mut whole),
+        sha,
+        reference_regions,
+        complete,
+        if complete { total } else { blocked_volume },
+        &patches,
+        opts,
+    )?;
+    note["blocked"] = json!(true);
+    let report = json!({
+        "format": PROPOSAL_FORMAT,
+        "format_version": PROPOSAL_FORMAT_VERSION,
+        "algorithm": PROPOSAL_ALGORITHM,
+        "source_sha256": sha,
+        "facets": triangles.len(),
+        "volume": r6(total),
+        "closed_loop": Value::Null,
+        "revolved_stretch": note,
+        "settings": {
+            "cells_around": opts.cells_around,
+            "first_height": opts.first_height,
+            "max_growth": opts.max_growth,
+            "core_fraction": opts.core_fraction,
+            "gate": opts.gate,
+            // the scaffold of each piece beyond, none for the stretch
+            "scaffold_size": sizes.first().copied(),
+        },
+        "regions": regions,
+        "blocked": {
+            "regions": blocked_regions,
+            "of_regions": count,
+            "volume_share": share(blocked_volume, total),
+        },
+        "complete": complete,
+        "gate": gate_counts(&verdicts, count - blocked_regions),
+        "topology": topology_json,
+        "seconds": {
+            "scaffold": r6(seconds[0]),
+            "fields": r6(seconds[1]),
+            "classify": r6(seconds[2]),
+            "propose": r6(propose_seconds.max(0.0)),
+            "total": r6(start.elapsed().as_secs_f64()),
+        },
+    });
+    Ok(Stretched::Blocked(Box::new(Proposed {
+        report,
+        topology: Some(whole),
+        patch_map,
+        view,
+        reached,
+    })))
+}
+
 /// Propose a block topology for an STL with its patch map. `choice` sets
 /// the layout of a region by its number in the report, by the name of one
 /// of the region's alternatives; an unknown region or name is refused.
@@ -1392,10 +1966,10 @@ pub fn propose(
     // symmetry planes (or by one, a half model), is a sweep round the
     // axis: no scaffold needed
     let mut half_note = None;
+    let start = Instant::now();
+    let (surface, sha) = crate::surface::import_closed(stl, None)?;
+    let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
     {
-        let start = Instant::now();
-        let (surface, sha) = crate::surface::import_closed(stl, None)?;
-        let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
         match sector_of(&surface, &roles, opts.axis)? {
             Cut::Sector(sector, half) => {
                 return propose_sector(
@@ -1468,13 +2042,117 @@ pub fn propose(
             Cut::Other => {}
         }
     }
-    let a: Analysis = analyse(stl, map, opts.region).map_err(|e| match &half_note {
-        Some(note) if e.code == ErrorCode::InvalidPatchMap => {
-            bad(e.code, format!("{}. {note}", e.message))
+    // a part with openings whose walls turn about an axis over a stretch
+    // with steps: that stretch cut off and blocked round the axis, the
+    // pieces beyond by their pipes (BS-24, BS-25)
+    let mut stretch_note = Value::Null;
+    if roles
+        .iter()
+        .any(|r| matches!(r, Role::Inlet | Role::Outlet))
+        && !roles.contains(&Role::Symmetry)
+    {
+        match propose_stretch(&surface, &sha, &roles, map, opts, choice, start)? {
+            Stretched::Blocked(p) => return Ok(*p),
+            Stretched::Not(note) => stretch_note = note,
+            Stretched::None => {}
         }
-        _ => e,
-    })?;
+    }
+    let a: Analysis =
+        analyse_surface(surface, sha, roles, opts.region, start).map_err(|e| match &half_note {
+            Some(note) if e.code == ErrorCode::InvalidPatchMap => {
+                bad(e.code, format!("{}. {note}", e.message))
+            }
+            _ => e,
+        })?;
     let patch_map = patch_map(map, a.facets, &a.sha)?;
+    let RegionRoute {
+        count,
+        volume: scaffold_volume,
+        regions: region_json,
+        mut whole,
+        reference_regions,
+        blocked_volume,
+        blocked_regions,
+        verdicts,
+        classify_seconds,
+        propose_seconds,
+        view,
+        reached,
+    } = propose_regions(&a, &patch_map, opts, choice, 0, true, None)?;
+    let patches = Patches::new(&a, &patch_map);
+    let complete = whole.is_some() && blocked_regions == count;
+    // the whole proposal: one topology, checked once more as one
+    let topology_json = finish_topology(
+        whole.as_mut(),
+        &a.sha,
+        reference_regions,
+        complete,
+        if complete { a.volume } else { blocked_volume },
+        &patches,
+        opts,
+    )?;
+    let report = json!({
+        "format": PROPOSAL_FORMAT,
+        "format_version": PROPOSAL_FORMAT_VERSION,
+        "algorithm": PROPOSAL_ALGORITHM,
+        "source_sha256": a.sha,
+        "facets": a.facets,
+        "volume": r6(a.volume),
+        "closed_loop": a.loop_cut.map(|(tets, faces, area)| json!({
+            "cut_tetrahedra": tets,
+            "section_faces": faces,
+            "section_area": r6(area),
+        })),
+        "settings": {
+            "cells_around": opts.cells_around,
+            "first_height": opts.first_height,
+            "max_growth": opts.max_growth,
+            "core_fraction": opts.core_fraction,
+            "gate": opts.gate,
+            "scaffold_size": r6(a.h),
+        },
+        "regions": region_json,
+        "revolved_stretch": stretch_note,
+        "blocked": {
+            "regions": blocked_regions,
+            "of_regions": count,
+            "volume_share": share(blocked_volume, scaffold_volume),
+        },
+        "complete": complete,
+        "gate": gate_counts(&verdicts, count - blocked_regions),
+        "topology": topology_json,
+        "seconds": {
+            "scaffold": r6(a.scaffold_seconds),
+            "fields": r6(a.field_seconds),
+            "classify": r6(classify_seconds),
+            "propose": r6(propose_seconds),
+            "total": r6(a.start.elapsed().as_secs_f64()),
+        },
+    });
+    Ok(Proposed {
+        report,
+        topology: whole,
+        patch_map,
+        view,
+        reached,
+    })
+}
+
+/// The region route of a part, or of a piece of one beyond its revolved
+/// stretch: the regions of its flow potential, each pipe region blocked
+/// as a sweep. `offset` is the number of the first region in the report;
+/// `last` says that no region of the part comes after these, so a layout
+/// chosen for a region beyond them is refused. `whole_volume` is the
+/// volume the shares are taken of (`None`: the scaffold's).
+fn propose_regions(
+    a: &Analysis,
+    patch_map: &PatchMap,
+    opts: &ProposeOptions,
+    choice: &BTreeMap<usize, String>,
+    offset: usize,
+    last: bool,
+    whole_volume: Option<f64>,
+) -> Result<RegionRoute, EngineError> {
     let t1 = Instant::now();
     let c = regions::classify(
         &a.mesh,
@@ -1485,14 +2163,17 @@ pub fn propose(
         opts.region.classify,
     );
     let classify_seconds = t1.elapsed().as_secs_f64();
-    for &id in choice.keys() {
-        match c.regions.get(id) {
+    // the layouts chosen for regions of this part (or piece); a region
+    // beyond the last of the whole part is refused here when `last`
+    for (&id, _) in choice.range(offset..) {
+        match c.regions.get(id - offset) {
+            None if !last => break,
             None => {
                 return Err(bad(
                     ErrorCode::InvalidArguments,
                     format!(
                         "the layout of region {id} was chosen, and the proposal of this part has regions 0 to {}",
-                        c.regions.len().saturating_sub(1)
+                        (offset + c.regions.len()).saturating_sub(1)
                     ),
                 ));
             }
@@ -1508,7 +2189,7 @@ pub fn propose(
             Some(_) => {}
         }
     }
-    let patches = Patches::new(&a, &patch_map);
+    let patches = Patches::new(a, patch_map);
     let stl_walls = ClosestSet::new(
         patches
             .wall_triangles
@@ -1529,12 +2210,14 @@ pub fn propose(
     // per blocked region: the potential levels its blocks lie between
     let mut levels: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
     let mut verdicts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let total = whole_volume.unwrap_or(c.volume);
     for (i, r) in c.regions.iter().enumerate() {
+        let id = i + offset;
         let mut entry = json!({
-            "region": i,
+            "region": id,
             "kind": r.kind.name(),
             "volume": r6(r.volume),
-            "volume_share": share(r.volume, c.volume),
+            "volume_share": share(r.volume, total),
             "centroid": [r6(r.centroid.x), r6(r.centroid.y), r6(r.centroid.z)],
         });
         let not_blocked = |entry: &mut Value, reason: String| {
@@ -1619,14 +2302,14 @@ pub fn propose(
         entry["alternatives"] = json!(names);
         // the layouts to try: the chosen one alone, else the recommended
         // one, then the others while the gate sends a region on
-        let order: Vec<&SectionLayout> = match choice.get(&i) {
+        let order: Vec<&SectionLayout> = match choice.get(&id) {
             Some(name) => match layouts.iter().find(|l| l.name == name) {
                 Some(l) => vec![l],
                 None => {
                     return Err(bad(
                         ErrorCode::InvalidArguments,
                         format!(
-                            "region {i} has no layout {name}; its layouts are {}",
+                            "region {id} has no layout {name}; its layouts are {}",
                             names.join(", ")
                         ),
                     ));
@@ -1641,13 +2324,14 @@ pub fn propose(
             core_fraction: opts.core_fraction,
             ..CarryOptions::default()
         };
-        let ends = sweep_ends(i, &sk, &patches);
+        let ends = sweep_ends(id, &sk, &patches);
         let (tried, kept) = measure(
             &order,
             &stations,
             &carry_opts,
             &ends,
             &patches,
+            &[],
             opts,
             sk.region_volume,
         )?;
@@ -1708,7 +2392,7 @@ pub fn propose(
         entry["blocks"] = json!({"first": first_block, "count": carried.file.blocks.len()});
         // the blocks fill the region between its end stations
         entry["blocked_volume"] = json!(r6(sk.region_volume));
-        entry["blocked_share"] = json!(share(sk.region_volume, c.volume));
+        entry["blocked_share"] = json!(share(sk.region_volume, total));
         entry["gate"] = numbers;
         if let (Some(first), Some(last)) = (sk.rings.first(), sk.rings.last()) {
             // a port end reaches the port, whatever level its cap has
@@ -1729,7 +2413,7 @@ pub fn propose(
             };
             levels.insert(i, (a, b));
         }
-        reference_regions.push(json!({"region": i, "layout": s.layout.name}));
+        reference_regions.push(json!({"region": id, "layout": s.layout.name}));
         blocked_volume += sk.region_volume;
         blocked_regions += 1;
         match &mut whole {
@@ -1739,55 +2423,7 @@ pub fn propose(
         region_json.push(entry);
     }
     let propose_seconds = t2.elapsed().as_secs_f64();
-    let complete = whole.is_some() && blocked_regions == c.regions.len();
-    // the whole proposal: one topology, checked once more as one
-    let topology_json = finish_topology(
-        whole.as_mut(),
-        &a.sha,
-        reference_regions,
-        complete,
-        if complete { a.volume } else { blocked_volume },
-        &patches,
-        opts,
-    )?;
-    let report = json!({
-        "format": PROPOSAL_FORMAT,
-        "format_version": PROPOSAL_FORMAT_VERSION,
-        "algorithm": PROPOSAL_ALGORITHM,
-        "source_sha256": a.sha,
-        "facets": a.facets,
-        "volume": r6(a.volume),
-        "closed_loop": a.loop_cut.map(|(tets, faces, area)| json!({
-            "cut_tetrahedra": tets,
-            "section_faces": faces,
-            "section_area": r6(area),
-        })),
-        "settings": {
-            "cells_around": opts.cells_around,
-            "first_height": opts.first_height,
-            "max_growth": opts.max_growth,
-            "core_fraction": opts.core_fraction,
-            "gate": opts.gate,
-            "scaffold_size": r6(a.h),
-        },
-        "regions": region_json,
-        "blocked": {
-            "regions": blocked_regions,
-            "of_regions": c.regions.len(),
-            "volume_share": share(blocked_volume, c.volume),
-        },
-        "complete": complete,
-        "gate": gate_counts(&verdicts, c.regions.len() - blocked_regions),
-        "topology": topology_json,
-        "seconds": {
-            "scaffold": r6(a.scaffold_seconds),
-            "fields": r6(a.field_seconds),
-            "classify": r6(classify_seconds),
-            "propose": r6(propose_seconds),
-            "total": r6(a.start.elapsed().as_secs_f64()),
-        },
-    });
-    let view = fill::plan_view(&a.mesh, &c.tet_region);
+    let mut view = fill::plan_view(&a.mesh, &c.tet_region);
     let reached = view
         .triangles
         .iter()
@@ -1799,13 +2435,42 @@ pub fn propose(
             })
         })
         .collect();
-    Ok(Proposed {
-        report,
-        topology: whole,
-        patch_map,
+    for r in &mut view.region {
+        *r += offset;
+    }
+    Ok(RegionRoute {
+        count: c.regions.len(),
+        volume: c.volume,
+        regions: region_json,
+        whole,
+        reference_regions,
+        blocked_volume,
+        blocked_regions,
+        verdicts,
+        classify_seconds,
+        propose_seconds,
         view,
         reached,
     })
+}
+
+/// What the region route gave ([`propose_regions`]).
+struct RegionRoute {
+    /// The regions and the volume of the scaffold.
+    count: usize,
+    volume: f64,
+    /// Their entries of the report.
+    regions: Vec<Value>,
+    /// The topology of the blocked ones.
+    whole: Option<TopologyFile>,
+    reference_regions: Vec<Value>,
+    blocked_volume: f64,
+    blocked_regions: usize,
+    verdicts: BTreeMap<&'static str, usize>,
+    classify_seconds: f64,
+    propose_seconds: f64,
+    view: PlanView,
+    reached: Vec<bool>,
 }
 
 /// The twelve edges of a block as pairs of its vertex slots.
@@ -1932,6 +2597,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             }
             "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
+            "revolved_stretch" => "stretch along the axis cut off and blocked round it",
             other => other,
         };
         let text = if blocked {

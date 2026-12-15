@@ -209,6 +209,12 @@ pub(crate) struct Analysis {
     pub loop_cut: Option<(usize, usize, f64)>,
 }
 
+/// The scaffold size of a part of this volume when none is set: about
+/// [`DEFAULT_TETS`] tetrahedra.
+pub(crate) fn default_size(volume: f64) -> f64 {
+    (volume / (0.118 * DEFAULT_TETS)).cbrt()
+}
+
 /// Whether a closed surface has no handle (a ball, a pipe with its ends
 /// capped, a body of revolution that reaches its axis), so no loop to cut
 /// open: its vertices less half its facets are 2 for every such shell, and
@@ -233,8 +239,20 @@ pub(crate) fn analyse(
 ) -> Result<Analysis, EngineError> {
     let start = Instant::now();
     let (surface, sha) = crate::surface::import_closed(stl, None)?;
+    let roles = facet_roles(map, surface.facets().len(), &sha)?;
+    analyse_surface(surface, sha, roles, opts, start)
+}
+
+/// [`analyse`] of a closed surface read already, with the role of each of
+/// its facets (a piece of a part cut off at its revolved stretch).
+pub(crate) fn analyse_surface(
+    surface: mesh_geometry::ClosedSurface,
+    sha: String,
+    roles: Vec<Role>,
+    opts: RegionOptions,
+    start: Instant,
+) -> Result<Analysis, EngineError> {
     let facets = surface.facets().len();
-    let roles = facet_roles(map, facets, &sha)?;
     let (inlet, outlet) = (roles.contains(&Role::Inlet), roles.contains(&Role::Outlet));
     // a part without an opening may be one closed tube
     let closed = opts.closed_loops && !inlet && !outlet;
@@ -258,7 +276,7 @@ pub(crate) fn analyse(
     let h = match opts.size {
         Some(h) if h.is_finite() && h > 0.0 => h,
         Some(_) => return Err(bad(ErrorCode::InvalidArguments, "size must be positive")),
-        None => (volume / (0.118 * DEFAULT_TETS)).cbrt(),
+        None => default_size(volume),
     };
     if !(opts.heat_m > 0.0 && opts.heat_m.is_finite()) {
         return Err(bad(ErrorCode::InvalidArguments, "heat_m must be positive"));

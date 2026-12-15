@@ -2618,6 +2618,209 @@ starts and ends at one node.
 into rectangles by chords from its reflex vertices is textbook
 computational geometry; no code was read.
 
+### Step 1b, part 15: the revolved stretch of a part with openings
+
+**Task.** A part with an inlet and an outlet whose middle turns about one
+axis while its ends do not: a pipe that steps out into a chamber and a
+wider collector and back into a pipe, with a bend at one end or at both.
+The route of pipes (part 1: a flow potential, regions along it, a sweep
+per region) cuts such a chamber into a box region and small remainders
+whose ends are curved level sets of the potential, and a sudden step has
+no smooth sections to sweep: only the bends and a short pipe were
+blocked, a sixth to a quarter of the volume. Round its axis the same
+chamber is the stepped part of revolution of part 14. The maintainer
+chose on a card (2026-12-15): cut the revolved stretch off, block it
+round its axis, and send the pieces beyond through the route of pipes.
+
+**Finding the stretch** (`block::stretch::revolved_stretch`):
+
+1. *The axis* the walls turn about (part 13), under the 50 % rule.
+2. *Free facets.* A wall facet is free when it turns about the axis (the
+   test of a round facet of part 8: its normal leans by at most 5°, its
+   spread at most 15°); every other facet and every opening blocks the
+   stretch of the axis it spans. A flat opening square to the axis at the
+   part's end (a port on the axis) spans no stretch, so the free stretch
+   reaches the part's end there.
+3. *A step inside.* Of the free stretches between the blocked ones, the
+   longest with a step in it: a wall facet square to the axis. Without a
+   step a pipe sweep blocks the stretch as well, and the part keeps the
+   route of pipes.
+4. *The axis again.* The pieces beyond pull the axis of all the walls
+   off: on the twins below by 0.5° to 0.7° and 0.004 to 0.018 in place.
+   It is fitted again to the walls between the first and the last step,
+   until it stands (at most four rounds); then it is exact. Fitting it to
+   the whole free stretch is not enough: a bend's first few degrees turn
+   about the axis within 5°, so they count as free and keep pulling.
+5. *The ends.* The part's own end where the free stretch reaches it;
+   else the level of a ring of facet corners nearest the blocking facets,
+   between them and the steps, where the plane square to the axis cuts no
+   facet, holds none, and meets the part in one simple loop round the
+   axis that every ray from the axis crosses once, so that a fan from the
+   axis closes it.
+
+The cut runs along facet edges only; no facet is split. The pieces keep
+the part's own facets, and a bend is not cut into: its first facets turn
+nearly about the axis, but no ring of corners square to the axis lies in
+it, so the clean rings end where it begins. A part whose stretch ends in
+facets that straddle every plane square to the axis has no stretch.
+
+**Cutting and blocking** (`stretch::cut`, engine `propose_stretch`).
+The stretch, closed by a fan from the axis at each cut end, is blocked as
+a whole part of revolution (part 13) about the fitted axis. Its caps are
+interface patches, `cut_0_start` and `cut_0_end`: off the wall surface,
+so that the grid keeps them flat. A face of the stretch at the part's own
+end takes the input patch nearest to it (the port). Each piece beyond,
+closed by the same fan the other way round, gets for its cap the role the
+piece lacks (inlet when it holds the outlet, outlet when it holds the
+inlet), so that the flow potential runs through it; a piece that holds
+both or neither is refused. It goes through the route of pipes with the
+scaffold size of the whole part, since its own smaller volume would take
+finer tetrahedra to its details. Its regions are numbered after the
+stretch, its cap patch is renamed `cut_{region}_{start|end}`, and its
+shares of the volume are shares of the whole part. When the stretch is
+not blocked or a piece has no flow potential, the part keeps the route of
+pipes, and the report's `revolved_stretch` says why.
+
+Two things the cut needs that the whole part did not:
+
+- *The rim of a cap.* A block corner on the rim where a cap meets the
+  wall lies on a flat facet's chord, while the wall the grid sees is
+  curved (Phong) beyond it, and block.check found it off the wall by more
+  than allowed. Such corners are now taken onto the wall's smooth surface
+  and back into the cap's plane (`stretch::rims`). Twins of 20, 28 and 36
+  facets round failed without this; 24 and 48 did not, as their block
+  corners fall on facet corners.
+- *The cells round a cut.* The stretch's sections had 8 cell edges where
+  the pipe beyond has 16 round, and the two sides of the interface
+  differed by 8 % in area. The cells round every rim of the stretch now
+  number at least the pipes' cells round (`CarryOptions.min_cells_along`);
+  the two sides differ by 1.4 %, and the stretch's quality went from
+  0.778 to 0.796.
+
+**Numbers** (the twin: pipe of radius 0.5 from x 0 to 1.5, chamber 1.2 to
+4.5, collector 1.8 to 5.5, pipe 0.5 to 7, then a bend of radius 1.5 and a
+leg to the outlet; one bend: the inlet on the axis at x 0; two bends: the
+inlet on a leg and a bend at the low end too; made-up sizes; default
+level; time of the proposal with its trial grid, both routes run while
+another build used the machine):
+
+| twin | main: blocked | now |
+| --- | --- | --- |
+| two bends, 20 to 64 facets round (7 counts) | 2 of 5 regions, 25 % of the volume (the bends), 9 to 14 s | complete: the stretch 72 blocks, 0.795 to 0.796; each bend 20 or 25 blocks, 0.806 to 0.807; 4 to 7 s |
+| one bend, 20 to 64 facets round (7 counts) | 2 of 5 regions, 17 % (the bend and a short pipe), 9 to 13 s | complete: the stretch 72 blocks, 0.796; the bend 20 or 25 blocks, 0.806 to 0.807; 2.4 to 4.5 s |
+| two bends, 16 facets round | 2 of 5, 25 % | the same as main: the scaffold of the upper bend piece is not recovered |
+| one bend, 16 facets round | 2 of 5, 17 % | complete: 72 blocks, 0.795; the bend 25 blocks, 0.804 |
+| 12 facets round | not blocked: the scaffold fails | the same: a facet spanning 30° is not round, no stretch |
+
+The stretch is cut at x 0 and 7 (the ends of the two straight pipes)
+with a bend at both ends, and at x 7 with the port at x 0 (`ends`: a
+`part_end` and a `cut`). Gridded (48 facets round), the twin with two
+bends has 2,496 hexahedra in 1.1 s and the one with one bend 1,488;
+FoehnCraft reads both back with no inverted face, a largest
+non-orthogonality of 13.4° and a largest skewness of 0.16. The two sides
+of each interface have 60 and 48 faces and areas of 0.776 and 0.765
+(π/4 = 0.785, the faceted circle less).
+
+**Benchmark** (ALG-16), on the 14 twins of 20 to 64 facets round:
+
+- *Against the route of pipes on main* (the table): main blocks a sixth
+  or a quarter of the volume, the bends; the chamber, the collector and
+  the steps stay a box region and remainders. The cut stretch blocks all
+  of it, in a fifth to two thirds of the time.
+- *The axis* against the classical axis of a solid, the principal axis
+  of inertia that stands out from the other two (part 13), and against
+  the fit to all the walls without the refit of step 4 (direction off as
+  the sine of the angle, place off as the distance of the true axis from
+  the line's point):
+
+  | twin | inertia | fit, all walls | fit, refit between the steps |
+  | --- | --- | --- | --- |
+  | two bends | 0.147 / 0.159 | 0.008 to 0.011 / 0.004 | 0 / below 1e-16 |
+  | one bend | 0.169 to 0.170 / 0.124 | 0.011 to 0.012 / 0.017 to 0.018 | 0 / below 1e-16 |
+
+  The inertia's axis is 8.5° to 10° off: the bends and their legs weigh
+  in. The fit to all the walls is 0.5° to 0.7° off, enough to make the
+  bends' first facets and the steps' rims look not round, and the
+  stretch then ends elsewhere or not at all (rule S1 below). Refitted, it
+  is exact. Outcome recorded: the fit with its refit is kept.
+- *Cutting by hand*, the classical way (split the part in the CAD and
+  mesh the pieces): the levels found are the ends of the two straight
+  pipes, the planes a user would split at; by hand the pieces are
+  separate parts whose interfaces the user pairs.
+
+**Limits.** The ends need clean rings: a stretch whose ends lie in facets
+that straddle every plane square to the axis is not cut (splitting
+facets is not built). A piece beyond must hold the inlet or the outlet,
+not both: a part with both ports on one side of the stretch keeps the
+route of pipes. The interfaces are not conformal: the stretch and each
+piece are blocked on their own, with the same number of cells round but
+not the same points: the two sides are patches of the role interface
+that a solver has to couple as a non-conformal interface. A conformal
+join is a later step. A piece the
+route of pipes does not block stays unblocked with its reason, and the
+proposal is incomplete as before.
+
+**Rules taken out** (each alone, 18 tries; the test that fails):
+
+| rule | fails |
+| --- | --- |
+| the axis not fitted again between the steps | unit, the stepped chamber and the port at the end; engine |
+| an opening never free (a port square to the axis at the part's end) | unit, the port at the upper end of the axis; the two chambers |
+| no step needed in the free stretch | unit, the pipe that turns square |
+| the first free stretch with a step, not the longest | unit, the two chambers |
+| a plane that cuts a facet, or holds one, taken as a cut | unit, the annulus (both halves of the rule) |
+| a loop that does not turn one way round the axis taken as a cut | unit, the loop with a hook |
+| the lower or the upper cut sought past the first or the last step | unit, the pipe whose corners lie off its rings, either way round |
+| the caps on the wall surface (no interface patch) | engine |
+| the part's own end given the nearest wall patch | engine |
+| no rim projection, or a rim tolerance of nil | engine (28 and 36 facets round) |
+| no least count of cells round the cuts | engine |
+| a piece scaffolded at its own size | engine |
+| the cap patch of a piece not renamed | engine |
+| the shares of a piece of its own volume | engine |
+
+One rule was thought dead and is not: with every opening counted as
+blocking, a flat port at the part's lower end blocks no stretch of the
+axis (it spans none) and nothing failed, but at the upper end it closes
+the free stretch there, and the stretch was cut one ring short of the
+port. The test now turns the part round.
+
+**Tests.** `stretch.rs`: `the_stretch_of_a_stepped_chamber_ends_where_its_bends_begin`
+(the twin with two bends, 48 facets round: cut at x 0 and 7, three
+closed pieces whose volumes add up to the part's, caps of 48 triangles),
+`a_stretch_reaches_an_opening_square_to_the_axis_at_the_end_of_the_part`
+(the twin with one bend, its port at the lower end and, turned round, at
+the upper), `a_cut_is_one_simple_loop`, `a_plane_that_cuts_or_holds_a_facet_is_no_cut`
+(an annulus whose inner tube crosses the plane or ends in it),
+`a_loop_that_a_ray_from_the_axis_crosses_more_than_once_is_no_cut`,
+`the_stretch_holds_its_steps` (a pipe whose corners lie 0.03 off its
+rings before the first step), `the_longest_free_stretch_with_a_step_is_taken`
+(two chambers apart by a square piece) and `a_bent_pipe_has_no_revolved_stretch`
+(and a pipe that turns square at its end). The engine test
+`a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis`
+proposes both twins at 28 and 36 facets round: complete, the stretch
+blocked round its axis as region 0 (quality above 0.7), the bends swept,
+the caps interface patches off the wall surface, an inlet patch kept,
+the shares adding up to 1, the pieces scaffolded at the whole part's
+size, and the two sides of each cut within 2 % of each other in area.
+Fixture `ducts::stepped_chamber`.
+
+**Literature.** The axis is the line geometry of parts 8 and 13
+(Pottmann and Randrup 1998). Gelfand and Guibas (SGP 2004, part 8)
+segment a shape into pieces of one kind of slippage, among them surfaces
+of revolution, bottom up: patches round every point merged with their
+most alike neighbours. Here the part is taken top down: one axis for the
+part, each facet tested against it, and the stretch of the axis that the
+facets turning about it fill; that needs no neighbourhood size and keeps
+the axis of the whole stretch, which a merge of local patches would
+average. Y. Lu, R. Gadh and T. J. Tautges, *Feature based hex meshing
+methodology: feature recognition and volume decomposition*,
+Computer-Aided Design 33, 2001, cut a solid for hexahedral meshing along
+surfaces laid over loops of its edges, so that the pieces can be swept
+or mapped; the cut here is the same idea on a facet mesh, a plane laid
+over a loop of facet edges. Read: the abstract and the summary of that
+page. No source code was opened.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

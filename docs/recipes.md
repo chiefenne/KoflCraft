@@ -51,3 +51,4 @@ its gallery entry.
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](recipes/block.md#propose-ring-sector) | [Block-structured meshes](recipes/block.md) |
 | 206 | [Name the axis of a half model whose walls do not say it](recipes/block.md#propose-half-model-axis) | [Block-structured meshes](recipes/block.md) |
 | 209 | [Block a whole part of revolution: no opening, no cut face](recipes/block.md#propose-whole-part) | [Block-structured meshes](recipes/block.md) |
+| 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](recipes/block.md#propose-revolved-stretch) | [Block-structured meshes](recipes/block.md) |

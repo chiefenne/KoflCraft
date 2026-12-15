@@ -22,6 +22,7 @@ pub mod revolved;
 pub mod section;
 pub mod sector;
 pub mod smooth;
+pub mod stretch;
 pub mod templates;
 pub mod tri_center;
 pub mod variational;
