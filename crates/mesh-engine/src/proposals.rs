@@ -53,16 +53,16 @@
 //! 5. A half model: a part of revolution cut by one plane through its
 //!    axis, as half a tank or half a chamber with a bowl. When step 4
 //!    found no sector, its cut face is a plane face the whole part lies
-//!    behind that is alone in its plane, the other faces turn about a line
-//!    in that plane (the axis, fitted to their normals,
+//!    behind, the other faces turn about a line in that plane (the axis,
+//!    fitted to their normals; at least half of those that can tell must,
 //!    [`mesh_algorithms::block::sector::half_model`]) and the face lies on
-//!    both sides of that line. A pipe end may be the cut face (the cut
-//!    face of half a tank looks like one, its whole rim turning into one
-//!    wall); the part is taken as a half model when exactly one of its
-//!    faces is like that. Half a ring, which does not reach its axis, has
-//!    two faces in the plane, is not told from a pipe bent by half a turn
-//!    and gets no proposal. The face is proposed as `symmetry` with the
-//!    role symmetry.
+//!    both sides of that line. A face that looks like a pipe end may be
+//!    the cut face (that of half a tank does, its whole rim turning into
+//!    one wall); the part is taken as a half model when exactly one of
+//!    its faces is like that. Half a ring, which does not reach its axis,
+//!    has two faces in the plane, each on one side of the axis: it is not
+//!    told from a pipe bent by half a turn and gets no proposal. The face
+//!    is proposed as `symmetry` with the role symmetry.
 //!
 //! Every result is deterministic: regions are ordered by their lowest facet,
 //! names by kind and then area.
@@ -538,15 +538,8 @@ fn half_cut(g: &FacetGeometry, regions: &[Region], tol: f64) -> Option<(Sector, 
             continue;
         };
         let (n, c) = (vec3(normal), vec3(region.centre));
-        // no other face of the part in its plane (half a ring, a pipe bent
-        // by half a turn), and the whole part behind it
-        let alone = regions.iter().enumerate().all(|(o, other)| {
-            o == r
-                || other.normal.is_none_or(|m| {
-                    vec3(m).dot(n) <= 1.0 - 1e-6 || (vec3(other.centre) - c).dot(n).abs() > tol
-                })
-        });
-        if !alone || !(0..g.len()).all(|f| g.corners(f).iter().all(|&v| (v - c).dot(n) <= tol)) {
+        // the whole part behind it
+        if !(0..g.len()).all(|f| g.corners(f).iter().all(|&v| (v - c).dot(n) <= tol)) {
             continue;
         }
         let mut cut = vec![false; g.len()];
