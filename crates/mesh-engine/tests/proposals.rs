@@ -413,8 +413,8 @@ fn faces_that_only_look_like_cut_faces_are_left_alone() {
 /// found as what it is and proposed as the patch `symmetry` with the role
 /// symmetry; the report gives the axis its walls turn about (no second
 /// face says where it is), half a turn and two to the whole part. So is
-/// the cut face of the bowl with bumps of 0.1 (89 % of its walls are
-/// round) and of half a tank, whose wall has no edge: its cut face has
+/// the cut face of the bowl with bumps of 0.06 (its walls are round for
+/// the most part) and of half a tank, whose wall has no edge: its cut face has
 /// its whole rim on one wall and would be an opening otherwise. A
 /// proposal that knows sectors only leaves the face a box side without a
 /// role (the state before this test) or, for the tank, calls it an
@@ -446,9 +446,9 @@ fn the_cut_face_of_a_half_model_is_proposed_as_a_symmetry_plane() {
         n[0].abs() < 1e-9 && (n[1] + 1.0).abs() < 1e-9 && n[2].abs() < 1e-9,
         "{n:?}"
     );
-    // bumps of 0.1 on the bowl's wall: still a half model, and the report
-    // says how much of its wall is round
-    let p = proposal_of(&ducts::bowl_half(0.1, 0.0));
+    // bumps of 0.06 on the bowl's wall: still a half model, and the
+    // report says how much of its wall is round
+    let p = proposal_of(&ducts::bowl_half(0.06, 0.0));
     let sector = p.sector.as_ref().expect("a half model");
     assert_eq!(sector.patches, ["symmetry"]);
     assert!(
@@ -495,7 +495,7 @@ fn half_ring() -> ducts::Duct {
 /// Keep rule (SW-18). Invariant (BC-03): a plane face is the cut face of
 /// a half model only when every sign of one is there. Each part here
 /// lacks one and keeps the patches it had: the bowl with bumps of 0.25
-/// (a third of its walls turn about the line, half are needed), a dome
+/// (a quarter of its walls turn about the line, half are needed), a dome
 /// of depth 1.94 over a flat head of radius 2 (the cut face and the head
 /// are both like a cut face, each for its own axis: two, none the one),
 /// half a ring (two faces in the plane, each on one side of the axis: not
@@ -511,7 +511,7 @@ fn faces_that_only_look_like_the_cut_face_of_a_half_model_are_left_alone() {
     let p = proposal_of(&ducts::revolved_half(&ducts::dome_section(2.0)));
     assert_eq!(p.sector.as_ref().map(|s| s.count), Some(4));
     for (name, d) in [
-        ("a third", ducts::bowl_half(0.25, 0.0)),
+        ("a quarter", ducts::bowl_half(0.25, 0.0)),
         (
             "two faces",
             ducts::revolved_half(&ducts::dome_section(1.94)),

@@ -525,10 +525,12 @@ fn sector_cuts(
 }
 
 /// The cut face of a half model (step 5 of the module's method): the
-/// sector of half a turn about the axis the other faces turn about, and
-/// the region of the face. `None` when no plane face is like the cut face
-/// of a half model, or more than one is.
-fn half_cut(g: &FacetGeometry, regions: &[Region], tol: f64) -> Option<(Sector, usize)> {
+/// sector of half a turn about the axis the other faces turn about, the
+/// region of the face and the share of the other faces that is a surface
+/// of revolution about the axis, as the blocking reports it
+/// ([`mesh_algorithms::block::sector::AxisFit::revolved`]). `None` when no
+/// plane face is like the cut face of a half model, or more than one is.
+fn half_cut(g: &FacetGeometry, regions: &[Region], tol: f64) -> Option<(Sector, usize, f64)> {
     // the corners of every facet in turn, as the vertices of its triangle
     let vertices: Vec<Vec3> = (0..g.len()).flat_map(|f| g.corners(f)).collect();
     let triangle = |f: usize| [3 * f, 3 * f + 1, 3 * f + 2];
@@ -556,11 +558,11 @@ fn half_cut(g: &FacetGeometry, regions: &[Region], tol: f64) -> Option<(Sector, 
             normal: n,
             centroid: c,
         };
-        if let Ok((sector, _)) = half_model(&vertices, &of(false), &of(true), face) {
+        if let Ok((sector, fit)) = half_model(&vertices, &of(false), &of(true), face) {
             if found.is_some() {
                 return None;
             }
-            found = Some((sector, r));
+            found = Some((sector, r, fit.revolved));
         }
     }
     found
@@ -765,7 +767,7 @@ impl PatchSurface {
         };
         let cuts: Option<(Sector, Vec<Vec<usize>>)> = match (sector, half) {
             (Some((s, faces)), _) => Some((s, faces.to_vec())),
-            (None, Some((s, face))) => Some((s, vec![vec![face]])),
+            (None, Some((s, face, _))) => Some((s, vec![vec![face]])),
             (None, None) => None,
         };
         let mut cut_of: Vec<Option<usize>> = vec![None; regions.len()];
@@ -798,7 +800,10 @@ impl PatchSurface {
             angle_deg: s.angle.to_degrees(),
             count: (std::f64::consts::TAU / s.angle).round() as usize,
             patches: (0..faces.len()).map(cut_name).collect(),
-            revolved: revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
+            revolved: match half {
+                Some((.., share)) => share,
+                None => revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
+            },
         });
 
         // names: openings by area, box sides by side, the cut faces of a

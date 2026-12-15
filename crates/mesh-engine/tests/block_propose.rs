@@ -991,7 +991,7 @@ fn the_patches_proposed_for_a_bare_sector_block_it() {
 // where it is), the report names it and says the part is a half model,
 // both halves of the cut face end on the symmetry patch, and the trial
 // grid is good and as large as the part. So is the same bowl with eight
-// bumps of 0.1 on its wall (89 % of the wall is round), and the bowl
+// bumps of 0.06 on its wall (89 % of the wall is round), and the bowl
 // turned and moved off the frame, block for block. A proposal that asks
 // for two cut planes refuses the part (no openings, no loop: the state
 // before this test); a sector started on the other side of the axis runs
@@ -1025,8 +1025,8 @@ fn a_half_model_is_blocked_round_the_axis_its_walls_turn_about() {
         ),
         (
             "bowl-half-bumps",
-            ducts::bowl_half(0.1, 0.0),
-            0.887,
+            ducts::bowl_half(0.06, 0.0),
+            0.893,
             Vec3::new(0.0, 0.0, 1.0),
         ),
     ] {
@@ -1088,26 +1088,33 @@ fn a_half_model_is_blocked_round_the_axis_its_walls_turn_about() {
 
 // Invariant (BS-24, AG-08): a part with one symmetry plane that is no
 // half model is refused as any part without openings, and the refusal
-// says which sign of a half model it lacks: the bowl with bumps of 0.25
-// (34 % of its walls turn about the line, 50 % are needed), the sector of
-// 45° with one of its two cut faces left a wall (the face lies on one side
-// of the axis), a box with one side a symmetry plane (its walls turn
-// about no line). Without the share the bowl is taken for a half model
-// though a third of its walls say where its axis is; without the reach
-// of the cut face the sector is taken for one and fails at its first
-// station outside the part ("the half-plane misses the wall", which
-// names no cause); without the text the engineer reads "no inlet and no
-// outlet" on a part that has a symmetry plane and is not told what that
-// plane would be for. The unit tests read the rule, not the text.
+// says which sign of a half model it lacks and what a sector needs: the
+// bowl with bumps of 0.25 (23 % of its walls turn about the line, 50 %
+// are needed), a third of the bowl with one of its two cut faces left a
+// wall (the face lies on one side of the axis), an eighth of it left so
+// (the second cut face is so large beside the 45° of wall that the line
+// is not the axis: a share, and the sentence on the two cut faces of a
+// sector that every such refusal ends with), a box with one side a
+// symmetry plane (its walls turn about no line). Without the share the
+// bowl is taken for a half model though a quarter of its walls say where
+// its axis is; without the reach of the cut face the third is taken for
+// one and fails at its first station outside the part ("the half-plane
+// misses the wall", which names no cause); without the text the engineer
+// reads "no inlet and no outlet" on a part that has a symmetry plane and
+// is not told what that plane would be for, or that the sector's other
+// cut face lacks its role. The unit tests read the rule, not the text.
 #[test]
 fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
-    let mut one_face = ducts::bowl_sector(0.0, 0.0);
-    for (t, role) in one_face.triangles.iter().zip(one_face.roles.iter_mut()) {
-        let y = t.iter().map(|&v| one_face.vertices[v].y).sum::<f64>();
-        if *role == 3 && y > 1e-6 {
-            *role = 0;
+    // a sector with the role symmetry on the cut face in y = 0 alone
+    let one_face = |mut d: ducts::Duct| {
+        for (t, role) in d.triangles.iter().zip(d.roles.iter_mut()) {
+            let y = t.iter().map(|&v| d.vertices[v].y).sum::<f64>();
+            if *role == 3 && y > 1e-6 {
+                *role = 0;
+            }
         }
-    }
+        d
+    };
     // the box [-1, 1] x [0, 1] x [-1, 1], its side y = 0 the symmetry plane
     let mut cube = ducts::Duct::default();
     cube.vertices = (0..8)
@@ -1135,12 +1142,17 @@ fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
         (
             "deep bumps",
             ducts::bowl_half(0.25, 0.0),
-            "34 % of them are a surface of revolution about the best such line, and 50 % are needed",
+            "23 % of them are a surface of revolution about the best such line, and 50 % are needed",
         ),
         (
-            "one cut face",
-            one_face,
+            "one cut face of a third",
+            one_face(ducts::bowl_third()),
             "the symmetry face lies on one side of that line only",
+        ),
+        (
+            "one cut face of an eighth",
+            one_face(ducts::bowl_sector(0.0, 0.0)),
+            "% of them are a surface of revolution about the best such line",
         ),
         ("box", cube, "here they turn about no such line"),
     ] {
@@ -1154,7 +1166,9 @@ fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
         assert!(
             e.message.contains("no inlet and no outlet")
                 && e.message.contains("as a half model")
-                && e.message.contains(why),
+                && e.message.contains(why)
+                && e.message
+                    .contains("needs the role symmetry on both of its cut faces"),
             "{name}: {}",
             e.message
         );

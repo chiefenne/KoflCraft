@@ -878,6 +878,14 @@ pub fn bowl_sector(wave: f64, round: f64) -> Duct {
     sector_of(&sections, angle)
 }
 
+/// A third of the round chamber with a piston bowl of [`bowl_sector`]: the
+/// same section carried round the z axis from the plane y = 0 through 120°
+/// in 32 steps, both planes of the cut symmetry faces (role 3).
+pub fn bowl_third() -> Duct {
+    let angle = 2.0 * std::f64::consts::FRAC_PI_3;
+    sector_of(&vec![bowl_section(0.0, 0.0); 33], angle)
+}
+
 /// Half of the round chamber with a piston bowl of [`bowl_sector`], cut by
 /// the plane y = 0 through its axis: the section of [`bowl_section`]
 /// carried round the z axis through 180° in 48 steps. The cut is one plane

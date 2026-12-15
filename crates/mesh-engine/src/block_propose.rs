@@ -1208,10 +1208,12 @@ pub fn propose(
                         100.0 * share,
                         100.0 * sector::HALF_TURNED
                     ),
-                    sector::NoHalf::OneSided => "here the symmetry face lies on one side of that line only (a sector has two cut faces, both with the role symmetry)".to_string(),
+                    sector::NoHalf::OneSided => {
+                        "here the symmetry face lies on one side of that line only".to_string()
+                    }
                 };
                 half_note = Some(format!(
-                    "A part with one symmetry plane is blocked round its axis as a half model when its walls turn about a line in that plane: {here}"
+                    "A part with one symmetry plane is blocked round its axis as a half model when its walls turn about a line in that plane: {here}. A sector cut out between two planes needs the role symmetry on both of its cut faces"
                 ));
             }
             Cut::Other => {}

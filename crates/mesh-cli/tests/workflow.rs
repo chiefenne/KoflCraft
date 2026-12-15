@@ -919,34 +919,50 @@ fn kofl_mesh_proposes_blocks_and_grids_them_after_the_confirm() {
 /// the plane y = 0, as ASCII STL: bottom, top, the round wall in 12 steps
 /// and the two cut faces.
 fn pie_sector_stl() -> String {
-    pie_stl(std::f64::consts::FRAC_PI_4, 12)
+    pie_stl(std::f64::consts::FRAC_PI_4, 12, true)
 }
 
 /// A sector of `angle` of a disc of radius 2 and height 1 about the z
 /// axis, from the plane y = 0, as ASCII STL: bottom, top, the round wall
 /// in `steps` steps and the two cut faces, which are one face in the
-/// plane y = 0 when the angle is half a turn.
-fn pie_stl(angle: f64, steps: usize) -> String {
+/// plane y = 0 when the angle is half a turn. With `hub` every flat face
+/// is a fan of triangles about its point on the axis; without (half a
+/// turn alone) no vertex lies on the axis, as in the STL of a CAD system,
+/// for which the axis is no edge of the half: the two ends are fans about
+/// a point of the rim and the cut face is two triangles.
+fn pie_stl(angle: f64, steps: usize, hub: bool) -> String {
     let at = |j: usize, z: f64| {
         let a = angle * j as f64 / steps as f64;
         [2.0 * a.cos(), 2.0 * a.sin(), z]
     };
     let (low, high) = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
-    for j in 0..steps {
-        facets.push([low, at(j + 1, 0.0), at(j, 0.0)]);
-    }
-    for j in 0..steps {
-        facets.push([high, at(j, 1.0), at(j + 1, 1.0)]);
+    if hub {
+        for j in 0..steps {
+            facets.push([low, at(j + 1, 0.0), at(j, 0.0)]);
+        }
+        for j in 0..steps {
+            facets.push([high, at(j, 1.0), at(j + 1, 1.0)]);
+        }
+    } else {
+        for j in 1..steps {
+            facets.push([at(0, 0.0), at(j + 1, 0.0), at(j, 0.0)]);
+            facets.push([at(0, 1.0), at(j, 1.0), at(j + 1, 1.0)]);
+        }
     }
     for j in 0..steps {
         facets.push([at(j, 0.0), at(j + 1, 0.0), at(j + 1, 1.0)]);
         facets.push([at(j, 0.0), at(j + 1, 1.0), at(j, 1.0)]);
     }
-    facets.push([low, at(0, 0.0), at(0, 1.0)]);
-    facets.push([low, at(0, 1.0), high]);
-    facets.push([low, at(steps, 1.0), at(steps, 0.0)]);
-    facets.push([low, high, at(steps, 1.0)]);
+    if hub {
+        facets.push([low, at(0, 0.0), at(0, 1.0)]);
+        facets.push([low, at(0, 1.0), high]);
+        facets.push([low, at(steps, 1.0), at(steps, 0.0)]);
+        facets.push([low, high, at(steps, 1.0)]);
+    } else {
+        facets.push([at(steps, 0.0), at(0, 0.0), at(0, 1.0)]);
+        facets.push([at(steps, 0.0), at(0, 1.0), at(steps, 1.0)]);
+    }
     let mut text = String::from("solid pie\n");
     for [a, b, c] in facets {
         let (u, v) = (
@@ -1059,16 +1075,26 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
 /// `patch.set_role` makes the two flat ends walls; `kofl mesh PART DIR
 /// --mesher block --plan` proposes the half model blocked round the same
 /// axis.
+/// The same holds for the STL a CAD system writes of such a half, in
+/// which no vertex lies on the axis (the axis is no edge of the part).
 /// Breaks if: the tool reads a half model's one cut face as the two of a
-/// sector (its text, its schema), or the blocking does not find the axis
-/// the patch proposal named. The engine tests do not go through the tool
-/// and the command line.
+/// sector (its text, its schema), the blocking does not find the axis
+/// the patch proposal named, or a section of the wall has to end at a
+/// vertex on the axis ("the section ends ... from the axis"). The engine
+/// tests do not go through the tool and the command line, and their
+/// fixtures have a vertex on the axis.
 #[test]
 fn a_bare_half_model_is_proposed_patched_and_blocked() {
+    for hub in [true, false] {
+        half_model_chain(hub);
+    }
+}
+
+fn half_model_chain(hub: bool) {
     let work = WorkDirectory::new();
     fs::write(
         work.path().join("half.stl"),
-        pie_stl(std::f64::consts::PI, 48),
+        pie_stl(std::f64::consts::PI, 48, hub),
     )
     .unwrap();
     let call = |tool: &str, input: Value| {

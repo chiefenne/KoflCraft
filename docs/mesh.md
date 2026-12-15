@@ -440,8 +440,13 @@ wall cell is more than 2 times smaller than another's is recommended
 before it; that is the ring on a filleted bowl (tallest wall cell 0.020
 for 0.01 asked, against 0.22 for the plain layout). A section that rounds
 off completely (two fillets that meet) gets no layout and is listed as
-not blocked with the reason; a half model whose cut faces lie in one
-plane is no sector.
+not blocked with the reason. A half model of a part of revolution (one
+cut face through its axis, role `symmetry`) is blocked the same way
+through half a turn: the axis is the line in the cut plane that its
+walls turn about, found from the walls, and `proposal.json` names it
+(`sector.half_model`, `sector.axis_point`, `sector.axis_direction`,
+`sector.revolved`, the share of the walls that is a surface of
+revolution about it).
 
 **The confirm step.** `kofl mesh plan/blocks.json mesh` refuses a proposal
 nobody has confirmed (BLOCK002) and names its picture. `--confirm` is your
