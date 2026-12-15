@@ -46,7 +46,11 @@ pub fn reentrant_bowl_section() -> Vec<(f64, f64)> {
         *at = (at.0 + c * length, at.1 + s * length);
     };
     // an arc that turns by `turn` degrees (clockwise negative)
-    let arc = |at: &mut (f64, f64), heading: &mut f64, radius: f64, turn: f64, p: &mut Vec<(f64, f64)>| {
+    let arc = |at: &mut (f64, f64),
+               heading: &mut f64,
+               radius: f64,
+               turn: f64,
+               p: &mut Vec<(f64, f64)>| {
         let side = turn.signum();
         let normal = |h: f64| {
             let (c, s) = (h.to_radians().cos(), h.to_radians().sin());

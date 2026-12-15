@@ -369,9 +369,7 @@ fn follow(
         let lo = (0..j).rev().find_map(|i| placed[i]).map_or(0, |v| v + 1);
         let hi = (j + 1..m).find_map(|i| placed[i]).unwrap_or(n);
         let v = (lo..hi)
-            .min_by(|&a, &b| {
-                apart(at[a], reference[j].0).total_cmp(&apart(at[b], reference[j].0))
-            })
+            .min_by(|&a, &b| apart(at[a], reference[j].0).total_cmp(&apart(at[b], reference[j].0)))
             .ok_or(lost)?;
         placed[j] = Some(v);
     }

@@ -641,9 +641,8 @@ pub fn field_corners(ring: &Ring, o: &field::Options) -> Vec<(usize, i32)> {
             .iter()
             .filter_map(|s| {
                 let (foot, distance) = f.nearest_wall(s.at);
-                let v = (0..n).min_by(|&a, &b| {
-                    apart(real[a], foot).total_cmp(&apart(real[b], foot))
-                })?;
+                let v = (0..n)
+                    .min_by(|&a, &b| apart(real[a], foot).total_cmp(&apart(real[b], foot)))?;
                 sorted
                     .iter()
                     .all(|&c| apart(real[c], real[v]) > reach)
@@ -760,8 +759,7 @@ fn field_layout(st: &Stations, o: &field::Options, ring_on: bool) -> Result<Sect
     let kinds = first_kinds(st, &real, &sorted);
     let (sharp_corners, round_corners) = split(&sorted, &kinds);
     let corners = sorted;
-    let layout =
-        field::Field::with_rounded(&real, &sharp_corners, &round_corners, o)?.layout()?;
+    let layout = field::Field::with_rounded(&real, &sharp_corners, &round_corners, o)?.layout()?;
     let outline = Outline::with_rounded(&real, &sharp_corners, &round_corners, o.wall_points)?;
     let perimeter = outline.perimeter();
     // the anchors as arc lengths of the outline, increasing from anchor 0:
@@ -1249,10 +1247,7 @@ fn corner_kinds(points: &[P2], corners: &[usize]) -> Vec<Option<i32>> {
     (0..m)
         .map(|k| {
             let c = place(corners[k]);
-            let (prev, next) = (
-                place(corners[(k + m - 1) % m]),
-                place(corners[(k + 1) % m]),
-            );
+            let (prev, next) = (place(corners[(k + m - 1) % m]), place(corners[(k + 1) % m]));
             let window = WINDOW * perimeter;
             let (reach_back, reach_ahead) = if m > 1 {
                 (
@@ -3519,19 +3514,13 @@ mod tests {
     fn a_corner_is_told_rounded_by_the_turn_beside_its_point() {
         let p: Vec<P2> = rounded_square().iter().map(|&(x, y)| [x, y]).collect();
         let corners = [0, 10, 22, 34];
-        assert_eq!(
-            corner_kinds(&p, &corners),
-            [None, None, Some(1), None]
-        );
+        assert_eq!(corner_kinds(&p, &corners), [None, None, Some(1), None]);
         // the other way round
         let n = p.len();
         let back: Vec<P2> = p.iter().rev().copied().collect();
         let mut mirrored: Vec<usize> = corners.iter().map(|&c| n - 1 - c).collect();
         mirrored.sort_unstable();
-        assert_eq!(
-            corner_kinds(&back, &mirrored),
-            [None, Some(1), None, None]
-        );
+        assert_eq!(corner_kinds(&back, &mirrored), [None, Some(1), None, None]);
         // a square with sharp corners, and a piece of a ten-thousandth of
         // its loop beside one of them, as a slice leaves it
         let mut square: Vec<P2> = (0..40)
@@ -3561,7 +3550,9 @@ mod tests {
             [None, None, None, Some(-1), None, None]
         );
         // a slot's half-round end, a corner at each quarter of it
-        let mut slot: Vec<P2> = (0..8).map(|i| [-1.0 + 2.0 * i as f64 / 8.0, -0.2]).collect();
+        let mut slot: Vec<P2> = (0..8)
+            .map(|i| [-1.0 + 2.0 * i as f64 / 8.0, -0.2])
+            .collect();
         slot.extend((0..=16).map(|i| {
             let a = std::f64::consts::PI * (i as f64 / 16.0 - 0.5);
             [1.0 + 0.2 * a.cos(), 0.2 * a.sin()]
@@ -3580,7 +3571,11 @@ mod tests {
         let centroid = points.iter().fold(Vec3::ZERO, |s, &p| s + p) / n as f64;
         let normal = Vec3::new(0.0, 0.0, 1.0);
         let area = (0..n)
-            .map(|i| 0.5 * (points[i] - centroid).cross(points[(i + 1) % n] - centroid).dot(normal))
+            .map(|i| {
+                0.5 * (points[i] - centroid)
+                    .cross(points[(i + 1) % n] - centroid)
+                    .dot(normal)
+            })
             .sum();
         Ring {
             level: 0.0,

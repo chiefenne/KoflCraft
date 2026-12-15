@@ -893,7 +893,10 @@ pub fn half_round_rim_sector() -> Duct {
 /// One 45° sector of a chamber with a re-entrant piston bowl
 /// ([`reentrant_bowl_section`]), its axis on the sector's edge.
 pub fn reentrant_bowl_sector() -> Duct {
-    sector_of(&vec![reentrant_bowl_section(); 13], std::f64::consts::FRAC_PI_4)
+    sector_of(
+        &vec![reentrant_bowl_section(); 13],
+        std::f64::consts::FRAC_PI_4,
+    )
 }
 
 /// One 45° sector of a disc whose rim is a knife edge: the section runs
