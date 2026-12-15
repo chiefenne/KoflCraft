@@ -786,9 +786,16 @@ fn finish_topology(
     }))
 }
 
+/// A part cut by one symmetry plane is a half model of a part of revolution
+/// when at least this share of its walls that turn about the axis is a
+/// surface of revolution about it ([`sector::AxisFit::turned`]).
+const HALF_TURNED: f64 = 0.5;
+
 /// The sector a part is, when it is one: a part without openings whose
 /// symmetry facets lie in two planes that meet in a line, a sector cut out
-/// of a body that repeats round that line (BS-24, BS-26). `None` otherwise.
+/// of a body that repeats round that line (BS-24, BS-26), or in one plane
+/// that holds the axis its walls turn about, a half model
+/// ([`sector::axis_in_plane`]). `None` otherwise.
 fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Option<Sector> {
     if roles
         .iter()
@@ -837,14 +844,26 @@ fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Option<S
             None => planes.push((n, centre, n * area, centre * area, area)),
         }
     }
-    let [a, b] = planes.as_slice() else {
-        return None;
-    };
     let face = |p: &(Vec3, Vec3, Vec3, Vec3, f64)| PlaneFace {
         normal: p.2 / p.2.length(),
         centroid: p.3 / p.4,
     };
-    Sector::between(face(a), face(b))
+    match planes.as_slice() {
+        [a, b] => Sector::between(face(a), face(b)),
+        // one plane: a half model, when its walls turn about a line in it
+        [a] => {
+            let walls: Vec<[usize; 3]> = surface
+                .facets()
+                .iter()
+                .zip(roles)
+                .filter(|(_, role)| **role != Role::Symmetry)
+                .map(|(facet, _)| facet.triangle.vertices)
+                .collect();
+            let fit = sector::axis_in_plane(vertices, &walls, face(a))?;
+            (fit.turned >= HALF_TURNED).then(|| Sector::half(face(a), fit.origin, fit.axis))
+        }
+        _ => None,
+    }
 }
 
 /// The proposal of a part that is one sector ([`sector_of`]): one region,

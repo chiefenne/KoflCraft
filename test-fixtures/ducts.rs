@@ -878,7 +878,24 @@ pub fn bowl_sector(wave: f64, round: f64) -> Duct {
     sector_of(&sections, angle)
 }
 
-/// One 45° sector of a thin disc whose rim is a half round: the section
+/// Half of the round chamber with a piston bowl of [`bowl_sector`], cut by
+/// the plane y = 0 through its axis: the section of [`bowl_section`]
+/// carried round the z axis through 180° in 48 steps. The cut is one plane
+/// face on either side of the axis (role 3), every other facet is wall.
+/// With `wave` the bowl's wall comes in by `wave (1 + cos 8a) / 2` at the
+/// angle a, as for the sector.
+pub fn bowl_half(wave: f64, round: f64) -> Duct {
+    let steps = 48;
+    let angle = std::f64::consts::PI;
+    let sections: Vec<Vec<(f64, f64)>> = (0..=steps)
+        .map(|j| {
+            let a = angle * j as f64 / steps as f64;
+            bowl_section(wave * (1.0 + (8.0 * a).cos()) / 2.0, round)
+        })
+        .collect();
+    sector_of(&sections, angle)
+}
+
 /// runs from the axis at the top (0, 0) out to (3, 0), round a half circle
 /// of radius 0.1 about (3, -0.1) and back in to the axis at (0, -0.2). The
 /// half round is one rounded corner that turns by half a turn, which no

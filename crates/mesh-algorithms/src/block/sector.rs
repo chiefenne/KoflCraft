@@ -100,6 +100,22 @@ impl Sector {
         })
     }
 
+    /// The half of a part of revolution behind the plane `face`, which
+    /// holds the axis through `origin`: angle 0 and the angle π both lie in
+    /// that plane, either side of the axis, and the sector runs from one
+    /// to the other through the part.
+    pub fn half(face: PlaneFace, origin: Vec3, axis: Vec3) -> Sector {
+        let axis = unit(axis);
+        // the direction of rising angle at angle 0 is axis x start: into
+        // the part, against the face's normal
+        Sector {
+            origin,
+            axis,
+            start: unit(axis.cross(face.normal)),
+            angle: std::f64::consts::PI,
+        }
+    }
+
     /// The unit vector out from the axis at angle `a`.
     pub fn out(&self, a: f64) -> Vec3 {
         self.start * a.cos() + self.axis.cross(self.start) * a.sin()
@@ -138,6 +154,188 @@ fn solve3(rows: [Vec3; 3], rhs: [f64; 3]) -> Option<Vec3> {
         + rows[0].cross(rows[1]) * rhs[2])
         / det;
     x.is_finite().then_some(x)
+}
+
+/// A facet of a wall leans out of its surface of revolution when its
+/// normal leaves the plane through the axis and its centroid by more than
+/// this (degrees).
+pub const REVOLVED_DEG: f64 = 5.0;
+
+/// The axis of a wall of revolution that lies in a given plane
+/// ([`axis_in_plane`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisFit {
+    /// The point of the axis nearest the plane face's centroid.
+    pub origin: Vec3,
+    /// Unit vector.
+    pub axis: Vec3,
+    /// The share of the wall's area that is a surface of revolution about
+    /// the axis, within [`REVOLVED_DEG`].
+    pub revolved: f64,
+    /// The same share of the wall that does not face along the axis. A
+    /// flat face square to the axis is a surface of revolution about every
+    /// line along it, so it tells the axis's direction and not its place:
+    /// a flat box has a large share of such faces and no axis.
+    pub turned: f64,
+}
+
+/// The axis of a part cut by one plane through its axis (a half model):
+/// the line in the plane of `face` that the wall's normals meet.
+/// `vertices` and `triangles` are the wall facets alone.
+///
+/// Every normal of a surface of revolution meets its axis. Two lines with
+/// the directions d, n through the points q, c meet (or are parallel) when
+/// d . ((c - q) x n) = 0, which is linear in the line's Plücker
+/// coordinates (d, q x d): the fit of an axis to the normals of a surface
+/// is an eigenvalue problem (Pottmann and Randrup, "Rotational and helical
+/// surface approximation for reverse engineering", Computing 60, 1998).
+/// A line in the plane with the unit normal N through p has the
+/// coordinates d = a u + b v (u, v span the plane) and
+/// q x d = p x d + k N, three numbers, and the residual of a facet is
+/// a u . g + b v . g + k N . n with g = (c - p) x n. The sum of its
+/// squares, weighted by area, is least for the eigenvector of the
+/// smallest eigenvalue of a 2 x 2 matrix once k is eliminated.
+///
+/// A facet is part of a surface of revolution about a line when its
+/// normal lies in the plane through the line and each of its corners: a
+/// flat side of a box does so along one line only, however its two
+/// triangles lie. Facets that lean out by more than twice
+/// [`REVOLVED_DEG`] at a corner (pockets, bumps, flat sides) are left out
+/// and the fit repeated. `None` when the wall has no such axis: every
+/// direction in the plane fits alike (a ball), or the normals never leave
+/// the plane's direction (a part extruded square to it).
+pub fn axis_in_plane(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    face: PlaneFace,
+) -> Option<AxisFit> {
+    let n = unit(face.normal);
+    let p = face.centroid;
+    // two unit vectors that span the plane
+    let least = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if n.y.abs() <= n.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let u = unit(least - n * least.dot(n));
+    let v = n.cross(u);
+    // the facets: corners, centroid, unit normal, area
+    let wall: Vec<([Vec3; 3], Vec3, Vec3, f64)> = triangles
+        .iter()
+        .filter_map(|t| {
+            let x = t.map(|i| vertices[i]);
+            let twice = (x[1] - x[0]).cross(x[2] - x[0]);
+            let l = twice.length();
+            (l > 0.0 && l.is_finite()).then(|| (x, (x[0] + x[1] + x[2]) / 3.0, twice / l, 0.5 * l))
+        })
+        .collect();
+    let total: f64 = wall.iter().map(|f| f.3).sum();
+    let scale: f64 = wall.iter().map(|f| f.3 * (f.1 - p).dot(f.1 - p)).sum();
+    if !(total > 0.0 && scale > 0.0) {
+        return None;
+    }
+    // how far a facet leans out of the surface of revolution about the
+    // line through q along d: the largest sine of the angle between its
+    // normal and the plane through the line and one of its corners
+    let lean = |f: &([Vec3; 3], Vec3, Vec3, f64), q: Vec3, d: Vec3| -> f64 {
+        f.0.iter()
+            .map(|&x| {
+                let around = d.cross(x - q);
+                let l = around.length();
+                // a corner on the axis has no direction round it
+                if l > 0.0 {
+                    (f.2.dot(around) / l).abs()
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0, f64::max)
+    };
+    let mut keep = vec![true; wall.len()];
+    let mut fit: Option<(Vec3, Vec3)> = None;
+    for _ in 0..4 {
+        let mut s = [[0.0f64; 3]; 3];
+        for (f, _) in wall.iter().zip(&keep).filter(|(_, k)| **k) {
+            let g = (f.1 - p).cross(f.2);
+            let row = [u.dot(g), v.dot(g), n.dot(f.2)];
+            for i in 0..3 {
+                for j in 0..3 {
+                    s[i][j] += f.3 * row[i] * row[j];
+                }
+            }
+        }
+        if s[2][2] <= 1e-12 * total {
+            return None;
+        }
+        // without k: the 2 x 2 matrix of (a, b)
+        let m11 = s[0][0] - s[0][2] * s[0][2] / s[2][2];
+        let m12 = s[0][1] - s[0][2] * s[1][2] / s[2][2];
+        let m22 = s[1][1] - s[1][2] * s[1][2] / s[2][2];
+        let (mean, half) = (0.5 * (m11 + m22), 0.5 * (m11 - m22));
+        let spread = half.hypot(m12);
+        let (small, large) = (mean - spread, mean + spread);
+        // every direction fits (a ball), or none is better than the rest
+        if large <= 1e-9 * scale || small > 0.5 * large {
+            return None;
+        }
+        // the eigenvector of the smallest eigenvalue is square to that of
+        // the largest
+        let turn = 0.5 * (2.0 * m12).atan2(m11 - m22);
+        let (a, b) = (-turn.sin(), turn.cos());
+        let k = -(a * s[0][2] + b * s[1][2]) / s[2][2];
+        let d = u * a + v * b;
+        let q = p + d.cross(n) * k;
+        fit = Some((q, d));
+        let limit = (2.0 * REVOLVED_DEG).to_radians().sin();
+        let next: Vec<bool> = wall.iter().map(|f| lean(f, q, d) <= limit).collect();
+        let kept: f64 = wall
+            .iter()
+            .zip(&next)
+            .filter(|(_, k)| **k)
+            .map(|(f, _)| f.3)
+            .sum();
+        if next == keep || kept < 0.3 * total {
+            break;
+        }
+        keep = next;
+    }
+    let (q, mut d) = fit?;
+    // one of the two directions, the same for the same part
+    let lead = [d.x, d.y, d.z]
+        .into_iter()
+        .fold(0.0f64, |m, c| if c.abs() > m.abs() { c } else { m });
+    if lead < 0.0 {
+        d = d * -1.0;
+    }
+    let limit = REVOLVED_DEG.to_radians().sin();
+    let cos = REVOLVED_DEG.to_radians().cos();
+    // area: all, of revolution; off the axis's direction: all, of revolution
+    let mut area = [0.0f64; 4];
+    for f in &wall {
+        let (round, cap) = (lean(f, q, d) <= limit, f.2.dot(d).abs() >= cos);
+        area[0] += f.3;
+        if round {
+            area[1] += f.3;
+        }
+        if !cap {
+            area[2] += f.3;
+            if round {
+                area[3] += f.3;
+            }
+        }
+    }
+    Some(AxisFit {
+        origin: q,
+        axis: d,
+        revolved: area[1] / area[0],
+        turned: if area[2] > 0.0 {
+            area[3] / area[2]
+        } else {
+            0.0
+        },
+    })
 }
 
 /// The stations of a sector and what [`super::propose::Stations`] needs of
@@ -1056,6 +1254,20 @@ mod tests {
     /// facet line at equal angles from 0 to `angle` about +z, and the
     /// sector between its planes.
     fn lofted(sections: &[Vec<(f64, f64)>], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
+        let (v, t) = wall_through(sections, angle);
+        let a = PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(2.0, 0.0, -0.5),
+        };
+        let b = PlaneFace {
+            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
+            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), -0.5),
+        };
+        (v, t, Sector::between(a, b).unwrap())
+    }
+
+    /// The wall of [`lofted`] alone: vertices and triangles.
+    fn wall_through(sections: &[Vec<(f64, f64)>], angle: f64) -> (Vec<Vec3>, Vec<[usize; 3]>) {
         let (n, steps) = (sections[0].len(), sections.len() - 1);
         let mut v = vec![
             Vec3::new(0.0, 0.0, sections[0][0].1),
@@ -1085,15 +1297,7 @@ mod tests {
                 }
             }
         }
-        let a = PlaneFace {
-            normal: Vec3::new(0.0, -1.0, 0.0),
-            centroid: Vec3::new(2.0, 0.0, -0.5),
-        };
-        let b = PlaneFace {
-            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
-            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), -0.5),
-        };
-        (v, t, Sector::between(a, b).unwrap())
+        (v, t)
     }
 
     /// Radius and height of a point.
