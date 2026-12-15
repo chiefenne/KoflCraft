@@ -176,19 +176,25 @@ fn segment_distance(p: P2, a: P2, b: P2) -> f64 {
 fn resample(
     outline: &[P2],
     corners: &[usize],
+    rounded: &[(usize, i32)],
     count: usize,
-) -> Result<(Vec<P2>, Vec<bool>), String> {
+) -> Result<Resampled, String> {
     let n = outline.len();
     if n < 3 {
         return Err("a section needs at least three points".into());
     }
-    if corners.iter().any(|&c| c >= n) {
+    if corners.iter().any(|&c| c >= n) || rounded.iter().any(|&(c, _)| c >= n) {
         return Err("a corner names a point the section does not have".into());
     }
     let mut points = outline.to_vec();
     let mut corner: Vec<bool> = vec![false; n];
+    let mut given: Vec<Option<i32>> = vec![None; n];
     for &c in corners {
         corner[c] = true;
+    }
+    for &(c, quarters) in rounded {
+        corner[c] = true;
+        given[c] = Some(quarters);
     }
     let area = signed_area(&points);
     if area == 0.0 || !area.is_finite() {
@@ -197,6 +203,7 @@ fn resample(
     if area < 0.0 {
         points.reverse();
         corner.reverse();
+        given.reverse();
     }
     let length = |i: usize| norm(sub(points[(i + 1) % n], points[i]));
     let perimeter: f64 = (0..n).map(length).sum();
@@ -208,6 +215,7 @@ fn resample(
     }
     let mut out = Vec::new();
     let mut sharp = Vec::new();
+    let mut quarters = Vec::new();
     for (k, &from) in breaks.iter().enumerate() {
         let to = breaks[(k + 1) % breaks.len()];
         let edges = if to > from { to - from } else { to + n - from };
@@ -225,13 +233,18 @@ fn resample(
             let t = if l > 0.0 { (s - before) / l } else { 0.0 };
             out.push(add(points[i], mul(sub(points[(i + 1) % n], points[i]), t)));
             sharp.push(cornered && q == 0);
+            quarters.push(if q == 0 { given[from] } else { None });
         }
     }
     if out.len() < 8 {
         return Err("the section is too small to lay a field into".into());
     }
-    Ok((out, sharp))
+    Ok((out, sharp, quarters))
 }
+
+/// The resampled loop, its corners, and the quarter turns given to its
+/// rounded corners.
+type Resampled = (Vec<P2>, Vec<bool>, Vec<Option<i32>>);
 
 /// A section's wall: its outline counter-clockwise, resampled at about
 /// equal arc length between the sharp corners, which stay.
@@ -240,6 +253,9 @@ pub struct Outline {
     pub points: Vec<P2>,
     /// Which points are sharp corners.
     pub sharp: Vec<bool>,
+    /// The quarter turns of a rounded corner: a corner of the layout where
+    /// the wall itself does not turn at one point.
+    pub rounded: Vec<Option<i32>>,
     /// The arc length along the wall at each point; one more entry, the
     /// perimeter.
     pub arc: Vec<f64>,
@@ -249,13 +265,30 @@ impl Outline {
     /// The outline (a closed loop, either way round) with the indices of
     /// its sharp corners, resampled to about `count` points.
     pub fn new(outline: &[P2], corners: &[usize], count: usize) -> Result<Self, String> {
-        let (points, sharp) = resample(outline, corners, count)?;
+        Self::with_rounded(outline, corners, &[], count)
+    }
+
+    /// The outline with its sharp corners and its rounded ones: each a
+    /// point of the loop and the quarter turns the wall takes around it
+    /// (+1 a convex rounding, −1 a re-entrant one).
+    pub fn with_rounded(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        count: usize,
+    ) -> Result<Self, String> {
+        let (points, sharp, rounded) = resample(outline, corners, rounded, count)?;
         let n = points.len();
         let mut arc = vec![0.0; n + 1];
         for i in 0..n {
             arc[i + 1] = arc[i] + norm(sub(points[(i + 1) % n], points[i]));
         }
-        Ok(Self { points, sharp, arc })
+        Ok(Self {
+            points,
+            sharp,
+            rounded,
+            arc,
+        })
     }
 
     pub fn perimeter(&self) -> f64 {
@@ -344,8 +377,13 @@ impl Outline {
 }
 
 impl Mesh {
-    fn new(outline: &[P2], corners: &[usize], count: usize) -> Result<Self, String> {
-        let outline = Outline::new(outline, corners, count)?;
+    fn new(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        count: usize,
+    ) -> Result<Self, String> {
+        let outline = Outline::with_rounded(outline, corners, rounded, count)?;
         let wall = outline.points.clone();
         let nb = wall.len();
         let h = outline.spacing();
@@ -523,7 +561,9 @@ impl WallAngle {
             .collect();
         let quarter: Vec<i32> = (0..nb)
             .map(|i| {
-                if m.outline.sharp[i] {
+                if let Some(quarters) = m.outline.rounded[i] {
+                    quarters.clamp(-1, 1)
+                } else if m.outline.sharp[i] {
                     // a cusp counts as a square corner
                     ((turn[i] / FRAC_PI_2).round() as i32).clamp(-1, 1)
                 } else {
@@ -575,6 +615,10 @@ fn gauss(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     }
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
+
+/// The singular point the smooth wall leaves beside a rounding lies within
+/// this share of the wall's length of the rounded corner.
+const OWN_REACH: f64 = 0.05;
 
 /// The solver's stop: the fields are smooth, the systems small.
 const TOLERANCE: f64 = 1e-10;
@@ -873,14 +917,60 @@ impl Field {
     /// The field of a section: its outline (a closed loop, either way
     /// round) and the indices of its sharp corners.
     pub fn new(outline: &[P2], corners: &[usize], o: &Options) -> Result<Self, String> {
-        let mesh = Mesh::new(outline, corners, o.wall_points)?;
+        Self::with_rounded(outline, corners, &[], o)
+    }
+
+    /// The field of a section with rounded corners: points of the outline
+    /// where the layout has a corner although the wall does not turn at
+    /// one point, each with its quarter turns (+1 convex, −1 re-entrant).
+    /// The singular point the smooth wall would put beside such a rounding
+    /// sits on the wall there.
+    pub fn with_rounded(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        o: &Options,
+    ) -> Result<Self, String> {
+        let mesh = Mesh::new(outline, corners, rounded, o.wall_points)?;
         let wall = WallAngle::new(&mesh);
         let (l, mass) = mesh.laplacian();
         let mut singular = start(&mesh, &l, &mass, &wall, o.start_steps);
+        // The start does not see a rounded corner: it leaves the singular
+        // point of the smooth wall beside the rounding (within a fiftieth
+        // of the loop of its middle, for roundings from a hundredth to a
+        // seventh of the loop in radius). That point is the corner. Each
+        // rounded corner takes the nearest singular point of its sign
+        // within reach, the closest pairs first; a rounding the start left
+        // no point beside (a small one next to a sharp corner) takes none,
+        // and never the point of another rounding further along.
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for i in 0..mesh.wall {
+            let Some(quarters) = mesh.outline.rounded[i] else {
+                continue;
+            };
+            for (k, s) in singular.iter().enumerate() {
+                if s.index.signum() == quarters.signum() {
+                    pairs.push((norm(sub(s.at, mesh.outline.point(i))), i, k));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let reach = OWN_REACH * mesh.outline.perimeter();
+        let (mut served, mut gone): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        for &(d, i, k) in &pairs {
+            if d <= reach && !served.contains(&i) && !gone.contains(&k) {
+                served.push(i);
+                gone.push(k);
+            }
+        }
+        gone.sort_unstable();
+        for &k in gone.iter().rev() {
+            singular.swap_remove(k);
+        }
         let sum: i32 = singular.iter().map(|s| s.index).sum();
         if sum != wall.total {
             return Err(format!(
-                "the cross field has singular points of total index {sum} where the section's corners call for {}",
+                "the corners of the section do not add up to a block layout: one of them turns by far more or less than a quarter turn (a knife edge, a very flat corner), which no block corner stands for (singular points of total index {sum} where the corners call for {})",
                 wall.total
             ));
         }
@@ -906,6 +996,12 @@ impl Field {
     /// The length of the wall.
     pub fn perimeter(&self) -> f64 {
         self.mesh.outline.perimeter()
+    }
+
+    /// The point of the wall nearest to `p`, and its distance.
+    pub fn nearest_wall(&self, p: P2) -> (P2, f64) {
+        let (arc, distance) = self.mesh.outline.nearest(p);
+        (self.mesh.outline.at_arc(arc), distance)
     }
 
     /// The cross angle at `p` (one of its four directions), and the
@@ -1692,6 +1788,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Invariant: a rounded corner given to the field is a corner of the
+    // layout on the wall as it is: the field takes its quarter turns
+    // there, the singular point the smooth wall leaves beside the rounding
+    // is gone, a convex one starts no line and a re-entrant one two. The
+    // rounded square with the middles of its four roundings given is one
+    // patch with those four points as its corners (without them: a
+    // singular point beside each rounding, five patches); the L whose
+    // inner corner is a fillet is three patches, as the L with a sharp
+    // inner corner. A field that kept the singular points beside the
+    // roundings (their indices then do not sum as the corners call for),
+    // or laid the corner off the given point, breaks it. The proposal
+    // tests see rounded corners only through the blocks.
+    #[test]
+    fn a_rounded_corner_is_a_corner_of_the_field_on_the_wall() {
+        let o = Options::default();
+        let (p, _) = section("rounded");
+        assert_eq!(Field::new(&p, &[], &o).unwrap().singular.len(), 4);
+        let given: Vec<(usize, i32)> = (0..4).map(|k| (16 * k + 8, 1)).collect();
+        let f = Field::with_rounded(&p, &[], &given, &o).unwrap();
+        assert!(f.singular.is_empty(), "{:?}", f.singular);
+        assert!(f.separatrices().is_empty());
+        let l = f.layout().unwrap();
+        assert_eq!(l.quads.len(), 1);
+        for &(c, _) in &given {
+            assert!(
+                l.nodes.iter().any(|n| {
+                    matches!(n.kind, NodeKind::Wall { corner: true, .. })
+                        && norm(sub(n.at, p[c])) < 1e-9
+                }),
+                "no corner at point {c}"
+            );
+        }
+        // the L with its inner corner (1, 1) rounded with radius 0.3
+        let mut ell: Vec<P2> = vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]];
+        ell.extend(arc([1.3, 1.3], 0.3, -FRAC_PI_2, -PI, 12));
+        ell.extend([[1.0, 2.0], [0.0, 2.0]]);
+        let f = Field::with_rounded(&ell, &[0, 1, 2, 16, 17], &[(9, -1)], &o).unwrap();
+        assert!(f.singular.is_empty(), "{:?}", f.singular);
+        let lines = f.separatrices();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| matches!(l.end, End::Wall(_))));
+        assert_eq!(f.layout().unwrap().quads.len(), 3);
     }
 
     /// Keep: sections the catalogue has no template for get a layout too.

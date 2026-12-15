@@ -46,3 +46,4 @@ its gallery entry.
 | 180 | [Block a coil or a ring that has no opening](recipes/block.md#propose-coil) | [Block-structured meshes](recipes/block.md) |
 | 187 | [Block a sector of a part of revolution](recipes/block.md#propose-sector) | [Block-structured meshes](recipes/block.md) |
 | 190 | [Block a sector whose section has a fillet, with a wall spacing](recipes/block.md#propose-rounded-sector) | [Block-structured meshes](recipes/block.md) |
+| 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](recipes/block.md#propose-reentrant-bowl) | [Block-structured meshes](recipes/block.md) |

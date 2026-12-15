@@ -18,6 +18,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 180 | [Block a coil or a ring that has no opening](#propose-coil) |
 | 187 | [Block a sector of a part of revolution](#propose-sector) |
 | 190 | [Block a sector whose section has a fillet, with a wall spacing](#propose-rounded-sector) |
+| 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](#propose-reentrant-bowl) |
 
 ---
 
@@ -293,8 +294,8 @@ and 0.36. A section with a fillet: recipe 190.
 ## 190. Block a sector whose section has a fillet, with a wall spacing
 
 A bowl whose floor meets its wall in a fillet is blocked by the commands
-of recipe 187: the fillet counts as a corner of the section, laid out as
-if it were sharp. Such a section is proposed with two layouts:
+of recipe 187: the fillet counts as a corner of the section, with the
+layout's corner on the fillet itself. Such a section is proposed with two layouts:
 `cross_field`, and `cross_field_ring` with a ring of thin blocks along
 the wall. Ask for the wall spacing in `settings.json` before you propose:
 
@@ -325,6 +326,55 @@ kofl mesh plan/blocks.json sector-mesh --confirm
 The proposal takes about 7 s (both layouts are trial gridded with the
 wall spacing), the grid 5 s: 11,984 hexahedra, the most skewed face at
 0.33 and no cell more than 2.8 times the volume of its neighbour (as
-FoehnCraft's `foehn mesh` reads it back). A section that rounds off
-completely (a disc with a half-round rim) is not blocked; the picture
-and `proposal.json` say why.
+FoehnCraft's `foehn mesh` reads it back). Roundings that are no plain
+fillets: recipe 199.
+
+<a id="propose-reentrant-bowl"></a>
+## 199. Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus
+
+A piston bowl that turns back under its rim has roundings that are no
+plain fillets: a small one right beside the sharp rim, a rounded lip
+that turns the other way, and a torus too wide to show as one corner.
+They are corners of the section all the same, found without a setting:
+the rim and its rounding one each, the lip one, the torus one. The
+commands are those of recipe 187 with the wall spacing of recipe 190;
+such a bowl needs a wall spacing today (below):
+
+```
+{"layers": {"first_height": 0.05, "growth": 1.3}}
+```
+
+```
+kofl call patch.propose --input propose.json   # {"surface": "sector.stl", "output": "proposed.patches.json"}
+kofl call patch.set_role --input head.json     # {"surface": "sector.stl", "patches": "proposed.patches.json", "name": "zmax", "role": "wall", "output": "sector.patches.json"}
+kofl mesh sector.stl plan --mesher block --plan --settings settings.json
+```
+
+`plan/blocks.svg` then reads, for a bowl sector of 45° with its rim at
+the radius 4, roundings of 0.25 and 0.2 and a torus of 0.8: `0: 22
+blocks, layout cross_field_ring (sector blocked round its axis, 100 % of
+the volume), quality 0.47 (good); other layouts: cross_field (0.21)`.
+`plan/proposal.json` has `section.corners: 6`: the two ends on the axis,
+the rim, its rounding, the lip and the torus. The section is three
+blocks; the ring along the wall adds one per wall side, and the blocks
+at the axis are split as in recipe 187. Confirm and grid:
+
+```
+kofl mesh plan/blocks.json sector-mesh --confirm
+```
+
+The proposal takes about 16 s, the grid 14 s: 2,168 hexahedra, no
+inverted face, the largest non-orthogonality 45°, the most skewed face
+at 0.56 (as FoehnCraft's `foehn mesh` reads it back). At one place the
+cells grow by 15 from one to the next (`gate.max_growth`; 1.4 in the
+mean): the ring is thin where the rim and its rounding lie close.
+
+Without a wall spacing this bowl is not blocked yet: the default level
+has cells 0.76 long where the lip has a radius of 0.2, and the line in
+the picture ends with `cross_field reaches 0.03, cross_field_ring
+reaches 0.01`. Set a wall spacing as above; a finer `--level` alone runs
+for minutes and does not help. A thin disc with a half-round rim is
+blocked by the same commands (two corners on the half round, one block
+in the section). A rim that is a knife edge is not: the picture and
+`proposal.json` say that one of its corners turns by far more than a
+quarter turn.

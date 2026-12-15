@@ -10,6 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use mesh_core::geometry::Vec3;
 
+#[path = "sections.rs"]
+mod sections;
+pub use sections::{half_round_rim_section, reentrant_bowl_section};
+
 /// Facet roles: 0 wall, 1 inlet, 2 outlet, 3 symmetry.
 #[derive(Default)]
 pub struct Duct {
@@ -880,12 +884,31 @@ pub fn bowl_sector(wave: f64, round: f64) -> Duct {
 /// half round is one rounded corner that turns by half a turn, which no
 /// sharp corner stands for.
 pub fn half_round_rim_sector() -> Duct {
+    sector_of(
+        &vec![half_round_rim_section(); 13],
+        std::f64::consts::FRAC_PI_4,
+    )
+}
+
+/// One 45° sector of a chamber with a re-entrant piston bowl
+/// ([`reentrant_bowl_section`]), its axis on the sector's edge.
+pub fn reentrant_bowl_sector() -> Duct {
+    sector_of(
+        &vec![reentrant_bowl_section(); 13],
+        std::f64::consts::FRAC_PI_4,
+    )
+}
+
+/// One 45° sector of a disc whose rim is a knife edge: the section runs
+/// from the axis at the top (0, 0) out to the edge at (3, 0) and straight
+/// back in to the axis at (0, -0.3). The edge turns by nearly half a turn
+/// at one point, two quarter turns where a corner stands for one.
+pub fn knife_rim_sector() -> Duct {
     let mut s: Vec<(f64, f64)> = (0..12).map(|i| (3.0 * i as f64 / 12.0, 0.0)).collect();
-    for i in 0..16 {
-        let a = std::f64::consts::PI * i as f64 / 16.0;
-        s.push((3.0 + 0.1 * a.sin(), -0.1 + 0.1 * a.cos()));
-    }
-    s.extend((0..=12).map(|i| (3.0 - 3.0 * i as f64 / 12.0, -0.2)));
+    s.extend((0..=12).map(|i| {
+        let t = i as f64 / 12.0;
+        (3.0 - 3.0 * t, -0.3 * t)
+    }));
     sector_of(&vec![s; 13], std::f64::consts::FRAC_PI_4)
 }
 

@@ -1132,7 +1132,8 @@ wall with a ring of thin blocks, for the cells a wall spacing asks for.
    anchor, except an end on the axis. A fillet in 8 facets of 11° each is
    one anchor in the middle of its turn on every station (unit test with
    fillet radii 0, 0.2 and 0.5).
-2. *Laid out sharp* (`block::propose`, `sharpen`). The section is laid
+2. *Laid out sharp* (`block::propose`, `sharpen`; replaced in part 5 by
+   corners of the field on the rounding itself). The section is laid
    out with each rounded corner replaced by the point where the straight
    runs on either side of it meet: from the anchor the walk goes back and
    on while consecutive pieces of the wall turn by more than 3° (at most
@@ -1231,7 +1232,7 @@ its block on the axis was skewed (above): both are the subject of part
 3. A section that rounds off
 completely (a thin disc with a half-round rim: two soft corners that
 meet) still has no layout, and the report says why
-(`ducts::half_round_rim_sector`). The ring is offered in sectors only;
+(`ducts::half_round_rim_sector`; blocked since part 5). The ring is offered in sectors only;
 the sweeps of step 1a do not find rounded corners in their sections yet.
 
 ### Step 1b, part 3: cell sizes where the ring meets the axis and at its corners
@@ -1354,6 +1355,175 @@ ones of the map written by hand. The six tests a pair of faces must
 pass, the parts each test is there for, the general symmetry search it
 was weighed against and the limits (a ring, a half model) are in the
 [note on patch proposals](bc-03-patch-proposals.md#the-cut-faces-of-a-sector-2026-12-14).
+
+### Step 1b, part 5: roundings as corners of the section
+
+Part 2 took a fillet for a corner and laid the section out with the
+fillet made sharp. That holds for a fillet between two straight walls
+that turns by a quarter turn. A re-entrant piston bowl has three
+roundings that are none of that: a small one right beside the sharp rim
+(no straight run between them), a rounded lip that turns the other way,
+and a torus so wide that the wall never turns by 60° within a tenth of
+the loop. On such a section (`ducts::reentrant_bowl_sector`, dimensions
+made up) part 2 found four corners: the rim stood for its rounding too,
+the torus was none. The cross field then left a singular point beside
+a rounding it was not told about, within 1.5 of its mesh sizes of the
+wall, and the lines from there ran past the corners in slivers: every
+layout failed the gate. And a rounding that is just a corner by its turn
+in one section and just none in the next changed the number of corners
+round the axis, which refused the sector outright.
+
+**Method.**
+
+1. *A rounded corner is a corner of the cross field on the wall as it
+   is* (`cross_field`, `Field::with_rounded`; replaces `sharpen`). The
+   field is given the point of the wall and the quarter turn it stands
+   for (+1 convex, -1 re-entrant), and its wall condition turns by that
+   much there, as at a sharp corner. The diffusion start does not see
+   the label and leaves the singular point of the smooth wall beside the
+   rounding; that point is the corner, so each rounded corner takes the
+   nearest singular point of its sign within 5 % of the loop and removes
+   it. Measured on an L with its inner corner rounded and on a square
+   with rounded corners, radii from 1.3 % to 14 % of the loop: the start
+   leaves the point within 2.2 % of the loop of the rounding's middle
+   every time. A rounding with no such point beside it (a small one next
+   to a sharp corner, whose turn the corner's label already covers)
+   takes none, and never the point of another rounding further along:
+   that was the failure of the first version, which gave every rounded
+   corner its nearest point at any distance. No straight runs are
+   needed, so a rounding beside a corner and one that turns by 50° or by
+   130° are laid out like a fillet.
+2. *Sharp or rounded* (`propose`, `corner_kinds`). A corner of the
+   section is rounded when the wall turns, within 5 % of the loop on
+   either side (at most half way to the next corner), by more than 20°
+   beyond its turn at the point itself; the sign of that turn is its
+   quarter turn. The turns are summed along the loop without its pieces
+   shorter than a thousandth of it: a slice through two facets of a
+   curved wall leaves such a piece beside a facet edge, and counting a
+   corner's turn at both ends of it made the sharp corners of the bowl
+   "rounded" (a ring where none belongs, and no wall spacing).
+3. *A sharp corner keeps its place beside a rounding* (`sector`,
+   `corners_at`). A corner where the wall turns by 45° or more at the
+   point stands for a quarter turn by itself (the field rounds a
+   corner's turn to quarter turns) and is not taken into a rounding
+   within reach; the rounding beside it is a corner of its own when it
+   turns by 45° or more without the sharp corner's share, and none when
+   it turns by less.
+4. *A rounding that turns by 135° or more is more than one corner*
+   (`corners_at`). A half round is two. Its corners are not guessed from
+   the turn but left to the field (5).
+5. *The field's corners* (`propose::field_corners`). With the corners so
+   far the field is laid on the first section. A singular point closer
+   to the wall than 2 of the field's mesh sizes (the loop in 160 pieces)
+   is moved onto the wall: the point of the loop nearest to it becomes a
+   rounded corner with the sign of the singular point, and the field is
+   laid again (at most 8 rounds; a point whose place on the wall is
+   within that reach of a corner stays). This is the relaxed singular
+   point of Lyon, Campen and Kobbelt (2021), whose layout step may move
+   the irregular vertices it was given within a radius, or remove them,
+   where the layout gets better or valid at all; here in the one
+   direction a section needs: onto the wall. Viertel, Osting and Staten (2019) simplify a separatrix
+   partition by collapsing chords and rule this move out on purpose (a
+   chord is collapsible only if "no singularity is connected to a
+   boundary across any transverse rung", so that the singularity set of
+   the field is kept); here the set is what is wrong, because the wall
+   was read as smooth where the part has a corner.
+6. *The corners are found once and followed round the axis* (`sector`,
+   `follow`). The first section gives the corners (3 to 5). In every
+   other section a corner it shows itself is the nearest one of its own
+   within 5 % of the loop of where the first section has it (closest
+   pairs first: a corner may move with the wall), and a corner it does
+   not show, or one the field gave, is the point of its loop nearest to
+   that place, between its neighbours. A sector is refused only when a
+   section has no room for the corners in their order.
+
+**Where the threshold of step 5 lies.** The distance of the singular
+points from the wall, in mesh sizes of the field, with the corners of
+steps 3 and 4 given:
+
+| Section | Singular points | Wall distance | Taken as corners |
+|---|---|---|---|
+| half-round rim of a thin disc (radius 0.1, loop 6.5) | two +1 | 0.1 and 0.5 | yes |
+| re-entrant bowl, torus (radius 0.8, loop 12.1) | one +1 | 1.4 | yes |
+| round section (a pipe) | four +1 | 3.8 | no: the O-grid's |
+| half-round section (a D) | two +1 | 4.6 | no |
+
+A singular point sits about 0.15 radii inside a rounding, so 2 mesh
+sizes are a radius of about 8 % of the loop: a tighter rounding is a
+corner of the section, a wider one keeps its singular point and gets a
+block of its own in front of it. No local measure was found that tells
+the two apart better; the gap between 1.4 and 3.8 is what the rule
+stands on, and the gate measures what comes out.
+
+**Benchmark (ALG-16): the section made sharp (part 2) against corners of
+the field on the wall (this part).** Sectors of 45°, default 16 cells
+around; "spacing" is a wall spacing of 0.01 with growth 1.2. Smallest
+scaled Jacobian of the recommended layout's trial grid, before | after:
+
+| Sector | Corners | Without a spacing | With the spacing | Time |
+|---|---|---|---|---|
+| bowl, sharp corner | 6 \| 6 | 0.61 \| 0.61 | 0.61 \| 0.61 | 0.2 s, 2.2 s |
+| bowl, sharp corner, wavy wall | 6 \| 6 | 0.59 \| 0.59 | 0.60 \| 0.60 | 0.2 s, 2.2 s |
+| bowl, fillet 0.5 | 6 \| 6 | 0.57 \| 0.57 | ring 0.46 \| ring 0.46 | 1.6 s, 7 s |
+| bowl, fillet 0.2 | 6 \| 6 | 0.59 \| 0.59 | ring 0.46 \| ring 0.46 | 0.3 s, 17 s |
+| thin disc, half-round rim | 3 \| 4 | not blocked \| 0.71 | not blocked \| ring 0.71 | 0.2 s, 2.7 s |
+| re-entrant bowl | 4 \| 6 | not blocked \| not blocked (0.03) | not blocked \| ring 0.42 | 9 s, 75 s |
+| disc with a knife-edge rim | 3 \| 3 | not blocked \| not blocked | same | 0.04 s |
+
+The four bowls of parts 1 to 3 keep their numbers to the third digit
+(cells, wall cells, skewness and growth too): on a fillet between two
+straight walls the corner on the wall and the corner made sharp give the
+same layout. The disc with the half-round rim is one block in its section
+(two corners on the half round, on either side of its tip); with the
+spacing its ring keeps wall cells of 0.0102 at the tallest for 0.01
+asked, where the one block alone has cells 0.39 tall at its corners. The
+re-entrant bowl has three blocks in its section and 22 with the ring;
+with the spacing the ring's grid is good (0.42; wall cells 0.026 at the
+tallest, 11,020 cells), the plain layout is not kept (0.11). **Outcome:
+the corners of the field on the wall replace the section made sharp;**
+`sharpen` is removed.
+
+**Read back.** The re-entrant bowl by the commands of recipe 199 (bare
+STL, `patch.propose`, a wall spacing of 0.05 with growth 1.3): 22 blocks,
+the ring recommended (0.47; the plain layout 0.21, flagged), proposal
+16 s, grid 14 s. FoehnCraft reads it back as 2,168 hexahedra with no
+inverted face, largest non-orthogonality 45.0° and no face above 70°,
+largest skewness 0.558 (the gate's 0.558), and a largest volume ratio of
+15.5 at one face (mean 1.39) (by hand).
+
+**Two rules that were built and taken out again.** A second pairing pass
+gave a rounded corner that found no singular point in reach the nearest
+one that brought the index sum closer, however far; and a fallback moved
+the nearest three-block singular point onto the wall when the layout
+still failed. With either removed every test and every section above
+gives the same result, so neither is in the code.
+
+**Limits.** *The default level.* Without a wall spacing the re-entrant
+bowl is not blocked: its trial grid has 64 cells (120 with the ring), a
+cell is 0.76 long where the lip has a radius of 0.2, and both layouts
+stay under 0.2 (0.03 and 0.01). A wall spacing puts enough cells on the
+block edges; `--level medium` or `fine` alone runs the gate's smoother
+for more than two minutes and is no way round. Cell counts that follow
+the turn of a block edge, and a smoother that gives up sooner, are the
+next step. *Growth.* The ring is thin where two corners of the layout
+lie close (the rim and its rounding are 0.3 apart): beside it the cells
+grow by up to 15 from one to the next (12 with the spacing of 0.01,
+where the most skewed face is at 0.94 and the picture says so); the
+fillet bowls have 3. *One threshold* decides which roundings are
+corners (above). *Knife edges.* A corner that turns by nearly half a
+turn at one point has no layout: a block corner stands for a quarter
+turn. The report says so in those words (`ducts::knife_rim_sector`).
+*Sweeps.* Corners of the field and the ring are offered in sectors only;
+the sweeps of step 1a do not look for rounded corners in their sections.
+
+**Opened:** the full text of Viertel, Osting and Staten, [Coarse Quad
+Layouts Through Robust Simplification of Cross Field Separatrix
+Partitions](https://arxiv.org/abs/1905.09097) (2019), and the abstract
+page of Lyon, Campen and Kobbelt, [Simpler Quad Layouts using Relaxed
+Singularities](https://graphics.rwth-aachen.de/publication/03336)
+(Computer Graphics Forum 40(5), SGP 2021). **Not opened:** the full text
+of the latter and their Quad Layouts via Constrained T-Mesh Quantization
+(2021), on which it builds. No code of either group was read.
 
 ## 8. Sources also checked
 

@@ -932,6 +932,7 @@ fn propose_sector(
                 on_wall: None,
                 closed: false,
                 axis: ss.axis,
+                rounded: &ss.rounded,
             }
             .with_wall(&on_wall);
             let mut layouts = carry::alternatives(&stations, opts.core_fraction);
