@@ -2160,27 +2160,30 @@ pub fn carry(
         .fold(None, |least: Option<f64>, l| {
             Some(least.map_or(l, |m| m.min(l)))
         });
-    // The length an edge counts its wall layers on: a mitre counts as the
-    // ring's thickness. The grid lines between two mitres are normal to
-    // the wall and take the first cell of the mitres as it is, so cells
-    // counted on the mitre's own length would have to shrink away from
-    // the wall on the lines between (0.05, 0.03, 0.01 in a ring 0.09
-    // thick, beside cells of 0.2).
-    let layer_len = |a: usize, b: usize| match ring_thickness {
-        Some(t) if across(a, b) && on_mitre(a, b) => t,
-        _ => edge_len(a, b),
-    };
-    // the ring's last cell, at its inner side
-    let ring_last = match (o.first_height, ring_thickness) {
+    // The cells across the ring. An edge on a mitre is longer than the
+    // ring is thick and would take more cells than the lines between two
+    // mitres have room for: those are normal to the wall, take the first
+    // cell of the mitres as it is, and with too many cells shrink away
+    // from the wall (0.05, 0.03, 0.01 in a ring 0.09 thick, beside cells
+    // of 0.2). So a mitre takes no more cells than fill the ring's
+    // thickness without shrinking.
+    let ring_cells = match (o.first_height, ring_thickness) {
         (Some(h), Some(t)) => {
-            let cells = edge_ids
+            let fit = geometric_cells(h, t, o.max_growth).max((t / h).floor() as usize);
+            edge_ids
                 .keys()
                 .filter(|&&(a, b)| across(a, b))
-                .map(|&(a, b)| geometric_cells(h, layer_len(a, b), o.max_growth))
+                .map(|&(a, b)| {
+                    let cells = geometric_cells(h, edge_len(a, b), o.max_growth);
+                    if on_mitre(a, b) { cells.min(fit) } else { cells }
+                })
                 .max()
-                .unwrap_or(1);
-            Some(last_cell(h, t, cells))
         }
+        _ => None,
+    };
+    // the ring's last cell, at its inner side
+    let ring_last = match (o.first_height, ring_thickness, ring_cells) {
+        (Some(h), Some(t), Some(cells)) => Some(last_cell(h, t, cells)),
         _ => None,
     };
     // The cell length asked at each end of an edge (none: no clustering
@@ -2210,10 +2213,13 @@ pub fn carry(
             }
         }
     };
-    // the fewest cells of an edge of this length with those cell lengths
-    // at its ends
-    let layer_cells = |len: f64, ends: [Option<f64>; 2]| -> usize {
-        match ends {
+    // the fewest cells of an edge with those cell lengths at its ends
+    let layer_cells = |a: usize, b: usize| -> usize {
+        if across(a, b) {
+            return ring_cells.unwrap_or(1);
+        }
+        let len = edge_len(a, b);
+        match spacings(a, b) {
             [Some(p), Some(q)] => {
                 geometric_cells(p, 0.5 * len, o.max_growth)
                     + geometric_cells(q, 0.5 * len, o.max_growth)
@@ -2226,7 +2232,7 @@ pub fn carry(
     for (&(a, b), &e) in &edge_ids {
         let len = edge_len(a, b);
         let mut cells = ((len / cell).round() as usize).max(1);
-        cells = cells.max(layer_cells(layer_len(a, b), spacings(a, b)));
+        cells = cells.max(layer_cells(a, b));
         let r = find(&mut class, e);
         let c = count.entry(r).or_insert(1);
         *c = (*c).max(cells);
@@ -2268,7 +2274,7 @@ pub fn carry(
             }
             let len = edge_len(a, b);
             cells = cells.max((len / size).round() as usize);
-            cells = cells.max(layer_cells(layer_len(a, b), spacings(a, b)));
+            cells = cells.max(layer_cells(a, b));
         }
         count.insert(r, cells);
     }
