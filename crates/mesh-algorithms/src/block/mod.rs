@@ -558,10 +558,10 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
             Some((m, _)) => MESH_VERTEX_TOLERANCE * m.diagonal(),
             None => 1e-6 * spec.surface.scale(),
         };
+        // from the nearer side of a sharp edge of the facets, each of which
+        // curves on its own
         let off = |p: Vec3| match mesh {
-            Some((_, tri)) => tri
-                .closest(p)
-                .map_or(f64::INFINITY, |(q, _)| (q - p).length()),
+            Some((_, tri)) => tri.distance(p).unwrap_or(f64::INFINITY),
             None => (spec.surface.project(p) - p).length(),
         };
         for &face in &spec.faces {

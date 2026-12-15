@@ -107,6 +107,9 @@ pub struct TriSurface {
     /// feature curves and the edge ids of each curve. Unclassified, every
     /// crease sharper than the angle asked for is a feature curve.
     classes: Option<Classes>,
+    /// How far the Phong surface leaves the plane of a triangle at most,
+    /// over all of them ([`TriSurface::distance`]).
+    bulge: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +205,18 @@ impl TriSurface {
         normals: Vec<[Vec3; 3]>,
         triangles: Vec<[usize; 3]>,
     ) -> Self {
+        // the offset at a point is a mean of (flat - v_i).n_i over the
+        // corners, and flat a mean of the corners: no more than the largest
+        // (v_j - v_i).n_i
+        let bulge = PHONG_ALPHA
+            * triangles
+                .iter()
+                .zip(&normals)
+                .flat_map(|(t, n)| {
+                    let v = t.map(|i| vertices[i]);
+                    (0..9).map(move |k| (v[k % 3] - v[k / 3]).dot(n[k / 3]).abs())
+                })
+                .fold(0.0, f64::max);
         let mut s = Self {
             vertices,
             normals,
@@ -210,6 +225,7 @@ impl TriSurface {
             nodes: Vec::new(),
             exact: None,
             classes: None,
+            bulge,
         };
         if !s.triangles.is_empty() {
             let n = s.triangles.len();
@@ -463,17 +479,65 @@ impl TriSurface {
             return e.0.closest(p);
         }
         let (t, w) = self.closest_flat(p)?;
-        let tri = self.triangles[t];
-        let v = tri.map(|i| self.vertices[i]);
+        let n = self.normals[t];
+        let normal = unit(n[0] * w[0] + n[1] * w[1] + n[2] * w[2])?;
+        Some((self.phong(t, w), normal))
+    }
+
+    /// The Phong point of triangle `t` at the barycentric coordinates `w`.
+    fn phong(&self, t: usize, w: [f64; 3]) -> Vec3 {
+        let v = self.triangles[t].map(|i| self.vertices[i]);
         let n = self.normals[t];
         let flat = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
         let mut phong = Vec3::ZERO;
         for i in 0..3 {
             phong = phong + (flat - n[i] * (flat - v[i]).dot(n[i])) * w[i];
         }
-        let point = flat * (1.0 - PHONG_ALPHA) + phong * PHONG_ALPHA;
-        let normal = unit(n[0] * w[0] + n[1] * w[1] + n[2] * w[2])?;
-        Some((point, normal))
+        flat * (1.0 - PHONG_ALPHA) + phong * PHONG_ALPHA
+    }
+
+    /// The distance of `p` from the curved surface: from the nearest of
+    /// the Phong points of the triangles near it, each at the triangle's
+    /// closest flat point. Where a sharp edge parts two sides, each side
+    /// curves on its own (a curved side bulges past the chord that a flat
+    /// side ends on), and a point on either lies on the surface;
+    /// [`Self::closest`] takes the side of the nearest flat triangle,
+    /// which at the edge itself is a tie that rounding decides.
+    pub fn distance(&self, p: Vec3) -> Option<f64> {
+        if let Some(e) = &self.exact {
+            return e.0.closest(p).map(|(q, _)| (q - p).length());
+        }
+        let (q, _) = self.closest(p)?;
+        let mut best = (q - p).length();
+        // a triangle whose flat point is further than that by more than
+        // the bulge has no Phong point nearer
+        let reach = best + self.bulge;
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let Some(&node) = self.nodes.get(i) else {
+                break;
+            };
+            if box_sq(p, node.min, node.max) > reach * reach {
+                continue;
+            }
+            match node.children {
+                None => {
+                    for &t in &self.order[node.start..node.end] {
+                        let [a, b, c] = self.triangles[t].map(|v| self.vertices[v]);
+                        let w = closest_barycentric(p, a, b, c);
+                        let flat = a * w[0] + b * w[1] + c * w[2];
+                        if (flat - p).length() - self.bulge < best {
+                            best = best.min((self.phong(t, w) - p).length());
+                        }
+                    }
+                }
+                Some((l, r)) => {
+                    stack.push(l);
+                    stack.push(r);
+                }
+            }
+        }
+        Some(best)
     }
 }
 
@@ -1626,6 +1690,62 @@ mod tests {
             assert!(n.dot(Vec3::new(a.cos(), a.sin(), 0.0)) > 0.99);
         }
         assert!(worst < 0.1 * sag, "worst {worst:e} sag {sag:e}");
+    }
+
+    /// Invariant: a point on the curved surface lies at distance zero from
+    /// it on either side of a sharp edge, where each side curves on its
+    /// own. Here a round post of 16 flat facets with a flat top: the top
+    /// ends on the chords of its rim, the side bulges past them by up to
+    /// 1e-2 (half way along a facet). A block corner put on either was
+    /// measured by block.check from the Phong point of the nearest flat
+    /// triangle, which at the rim is a tie: half a bowl with 47 facets
+    /// round had corners on its rims 2.2e-3 and 1.7e-3 off where 9.2e-4
+    /// is allowed, and no layout passed. Away from sharp edges the
+    /// distance is the one of the closest point (the cylinder above).
+    #[test]
+    fn a_point_on_either_side_of_a_sharp_rim_is_on_the_surface() {
+        let m = 16;
+        let mut vertices = vec![Vec3::new(0.0, 0.0, 1.0)];
+        for z in [0.0, 1.0] {
+            for i in 0..m {
+                let a = std::f64::consts::TAU * i as f64 / m as f64;
+                vertices.push(Vec3::new(a.cos(), a.sin(), z));
+            }
+        }
+        let mut triangles = Vec::new();
+        for i in 0..m {
+            let j = (i + 1) % m;
+            triangles.push([1 + i, 1 + j, 1 + m + j]);
+            triangles.push([1 + i, 1 + m + j, 1 + m + i]);
+            triangles.push([0, 1 + m + i, 1 + m + j]);
+        }
+        let s = smooth_triangles(vertices, triangles, SHARP_DEG);
+        let half = std::f64::consts::PI / m as f64;
+        for k in 0..m {
+            // half way along facet k, and a quarter of the way
+            for f in [0.5, 0.25] {
+                let a = (2.0 * k as f64 + 2.0 * f) * half;
+                let out = Vec3::new(a.cos(), a.sin(), 0.0);
+                // the side's own point on the rim: the closest point of a
+                // point outside it below the rim (the side has the same
+                // bulge all the way up)
+                let (side, _) = s.closest(out * 1.5 + Vec3::new(0.0, 0.0, 0.999)).unwrap();
+                let side = Vec3::new(side.x, side.y, 1.0);
+                // the top's: on the chord, under the same direction
+                let chord = half.cos() / (a - (2 * k + 1) as f64 * half).cos();
+                let top = out * chord + Vec3::new(0.0, 0.0, 1.0);
+                assert!((side - top).length() > 1e-3, "{k} {f}");
+                for p in [side, top] {
+                    let d = s.distance(p).unwrap();
+                    assert!(d < 1e-8, "facet {k} at {f}: {p:?} is {d:e} off");
+                }
+            }
+        }
+        // away from the rim the nearest side is the closest point's
+        for p in [Vec3::new(1.3, 0.2, 0.5), Vec3::new(0.2, -0.3, 1.4)] {
+            let (q, _) = s.closest(p).unwrap();
+            assert!((s.distance(p).unwrap() - (q - p).length()).abs() < 1e-12);
+        }
     }
 
     /// A plane face of exact geometry bounded by one line: the half of the
