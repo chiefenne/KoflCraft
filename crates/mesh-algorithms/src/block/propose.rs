@@ -1595,6 +1595,31 @@ fn kite_share(out: usize, turn: usize, most: f64) -> (f64, usize) {
     }
 }
 
+/// The last of `cells` cells that grow by one ratio from `first` and fill
+/// `length` (the ratio is below one when they have to shrink to fit).
+fn last_cell(first: f64, length: f64, cells: usize) -> f64 {
+    if cells <= 1 || !(first > 0.0 && length > 0.0) {
+        return length;
+    }
+    let total = |r: f64| {
+        if (r - 1.0).abs() < 1e-12 {
+            first * cells as f64
+        } else {
+            first * (r.powi(cells as i32) - 1.0) / (r - 1.0)
+        }
+    };
+    let (mut lo, mut hi) = (1e-3f64, 1e3f64);
+    for _ in 0..200 {
+        let mid = (lo * hi).sqrt();
+        if total(mid) < length {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    first * (lo * hi).sqrt().powi(cells as i32 - 1)
+}
+
 /// The fewest cells that reach `length` from a first cell `first` with a
 /// growth of at most `growth`.
 fn geometric_cells(first: f64, length: f64, growth: f64) -> usize {
@@ -2092,24 +2117,6 @@ pub fn carry(
                 })
         })
     };
-    let wall_ends = |a: usize, b: usize| -> [bool; 2] {
-        match (copy_of(a), copy_of(b)) {
-            (Some(x), Some(y)) if on_wall(x, y).is_some() => wall_ends_of(x, y),
-            _ => {
-                let ends = wall_ends_of(a, b);
-                [ends[0] || corner_copy(a, b), ends[1] || corner_copy(b, a)]
-            }
-        }
-    };
-    // the fewest cells of an edge of this length with the wall spacing at
-    // those ends
-    let layer_cells = |h: f64, len: f64, ends: [bool; 2]| -> usize {
-        match ends {
-            [true, true] => 2 * geometric_cells(h, 0.5 * len, o.max_growth),
-            [false, false] => 1,
-            _ => geometric_cells(h, len, o.max_growth),
-        }
-    };
     // the length of every layout edge: the longest over the block
     // stations, so no cell is larger than asked where the section widens
     let edge_len = |a: usize, b: usize| -> f64 {
@@ -2136,13 +2143,90 @@ pub fn carry(
             })
             .fold(0.0, f64::max)
     };
+    // The ring along the wall, when the layout has one: an edge across it
+    // runs from a wall vertex to its copy. Where the wall has a corner (or
+    // meets the axis) that edge stands on a mitre and is longer than the
+    // ring is thick; elsewhere it is normal to the wall.
+    let across = |a: usize, b: usize| copy_of(a) == Some(b) || copy_of(b) == Some(a);
+    let on_mitre = |a: usize, b: usize| {
+        let v = if copy_of(a) == Some(b) { b } else { a };
+        let anchor = (layout.wall[v].round() as usize) % anchors;
+        whole(layout.wall[v]) && !rounded.get(anchor).copied().unwrap_or(false)
+    };
+    let ring_thickness = edge_ids
+        .keys()
+        .filter(|&&(a, b)| across(a, b))
+        .map(|&(a, b)| edge_len(a, b))
+        .fold(None, |least: Option<f64>, l| {
+            Some(least.map_or(l, |m| m.min(l)))
+        });
+    // The length an edge counts its wall layers on: a mitre counts as the
+    // ring's thickness. The grid lines between two mitres are normal to
+    // the wall and take the first cell of the mitres as it is, so cells
+    // counted on the mitre's own length would have to shrink away from
+    // the wall on the lines between (0.05, 0.03, 0.01 in a ring 0.09
+    // thick, beside cells of 0.2).
+    let layer_len = |a: usize, b: usize| match ring_thickness {
+        Some(t) if across(a, b) && on_mitre(a, b) => t,
+        _ => edge_len(a, b),
+    };
+    // the ring's last cell, at its inner side
+    let ring_last = match (o.first_height, ring_thickness) {
+        (Some(h), Some(t)) => {
+            let cells = edge_ids
+                .keys()
+                .filter(|&&(a, b)| across(a, b))
+                .map(|&(a, b)| geometric_cells(h, layer_len(a, b), o.max_growth))
+                .max()
+                .unwrap_or(1);
+            Some(last_cell(h, t, cells))
+        }
+        _ => None,
+    };
+    // The cell length asked at each end of an edge (none: no clustering
+    // there). A line that leaves the ring into the section starts with the
+    // ring's last cell, so the cells grow on from the ring instead of
+    // jumping to the plain size.
+    let spacings = |a: usize, b: usize| -> [Option<f64>; 2] {
+        let Some(h) = o.first_height else {
+            return [None, None];
+        };
+        match (copy_of(a), copy_of(b)) {
+            (Some(x), Some(y)) if on_wall(x, y).is_some() => {
+                wall_ends_of(x, y).map(|e| e.then_some(h))
+            }
+            _ => {
+                let ends = wall_ends_of(a, b);
+                let end = |v: usize, other: usize, wall: bool| {
+                    if wall || corner_copy(v, other) {
+                        Some(h)
+                    } else if copy_of(v).is_some() && !across(a, b) {
+                        ring_last
+                    } else {
+                        None
+                    }
+                };
+                [end(a, b, ends[0]), end(b, a, ends[1])]
+            }
+        }
+    };
+    // the fewest cells of an edge of this length with those cell lengths
+    // at its ends
+    let layer_cells = |len: f64, ends: [Option<f64>; 2]| -> usize {
+        match ends {
+            [Some(p), Some(q)] => {
+                geometric_cells(p, 0.5 * len, o.max_growth)
+                    + geometric_cells(q, 0.5 * len, o.max_growth)
+            }
+            [None, None] => 1,
+            [Some(p), None] | [None, Some(p)] => geometric_cells(p, len, o.max_growth),
+        }
+    };
     let mut count: HashMap<usize, usize> = HashMap::new();
     for (&(a, b), &e) in &edge_ids {
         let len = edge_len(a, b);
         let mut cells = ((len / cell).round() as usize).max(1);
-        if let Some(h) = o.first_height {
-            cells = cells.max(layer_cells(h, len, wall_ends(a, b)));
-        }
+        cells = cells.max(layer_cells(layer_len(a, b), spacings(a, b)));
         let r = find(&mut class, e);
         let c = count.entry(r).or_insert(1);
         *c = (*c).max(cells);
@@ -2184,9 +2268,7 @@ pub fn carry(
             }
             let len = edge_len(a, b);
             cells = cells.max((len / size).round() as usize);
-            if let Some(h) = o.first_height {
-                cells = cells.max(layer_cells(h, len, wall_ends(a, b)));
-            }
+            cells = cells.max(layer_cells(layer_len(a, b), spacings(a, b)));
         }
         count.insert(r, cells);
     }
@@ -2218,17 +2300,27 @@ pub fn carry(
         let most = axial.iter().copied().max().unwrap_or(1);
         axial.iter_mut().for_each(|c| *c = most);
     }
-    let law = |ends: [bool; 2]| match (o.first_height, ends) {
-        (Some(h), [true, true]) => Distribution::Tanh { first: h, last: h },
-        (Some(h), [true, false]) => Distribution::Geometric {
-            spacing: h,
+    // An end cell is never longer than the even cell of its edge. An edge
+    // that shares its count with a longer one has more cells than its own
+    // length asks for, and a law with larger cells at its ends than
+    // between them would be the wall spacing turned round. The edge keeps
+    // its law (now even), so the grid lines beside it still take their
+    // end cells from it.
+    let fitting = |a: usize, b: usize| -> [Option<f64>; 2] {
+        let even = edge_len(a, b) / cells_of(a, b) as f64;
+        spacings(a, b).map(|s| s.map(|s| s.min(even)))
+    };
+    let law = |ends: [Option<f64>; 2]| match ends {
+        [Some(first), Some(last)] => Distribution::Tanh { first, last },
+        [Some(spacing), None] => Distribution::Geometric {
+            spacing,
             at: EdgeEnd::Start,
         },
-        (Some(h), [false, true]) => Distribution::Geometric {
-            spacing: h,
+        [None, Some(spacing)] => Distribution::Geometric {
+            spacing,
             at: EdgeEnd::End,
         },
-        _ => Distribution::Uniform,
+        [None, None] => Distribution::Uniform,
     };
     // the quadrilaterals on the axis, each with its edge on it first
     let mut on_axis_quads: Vec<[usize; 4]> = Vec::new();
@@ -2328,7 +2420,7 @@ pub fn carry(
                 ),
             };
             let (p0, p1) = if first == a { (pa, pb) } else { (pb, pa) };
-            let distribution = law(wall_ends(first, second));
+            let distribution = law(fitting(first, second));
             let curve = curve(p0, through, p1);
             if curve != Curve::Line || distribution != Distribution::Uniform {
                 edges.push(EdgeSpec {
@@ -2403,9 +2495,8 @@ pub fn carry(
             let [oa, ob, bb, ba] = *q;
             let n_out = cells_of(oa, ba);
             let k_cells = cells_of(oa, ob);
-            let along_law = law(wall_ends(oa, ob));
+            let along_law = law(fitting(oa, ob));
             let (f, n_radial) = kite_share(n_out, axial[0], o.core_fraction);
-            let first_height = o.first_height;
             for p in 0..segs.len() / 2 {
                 let ss = [2 * p, 2 * p + 1, 2 * p + 2];
                 // the turn of the pair, and how far out the kite's middle
@@ -2446,19 +2537,17 @@ pub fn carry(
                     // one out to the rest of the section, which starts
                     // with cells as long as the kite's when it ends with
                     // the wall spacing
-                    let ends = wall_ends(o, b);
+                    let ends = spacings(o, b);
                     let length: f64 = path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
                     let kite_cell = f * length / n_turn as f64;
-                    let outer_law = match (first_height, ends[1]) {
-                        (Some(h), true)
-                            if n_radial >= 3 && kite_cell + h < 0.9 * (1.0 - t) * length =>
-                        {
+                    let outer_law = match ends[1] {
+                        Some(h) if n_radial >= 3 && kite_cell + h < 0.9 * (1.0 - t) * length => {
                             Distribution::Tanh {
                                 first: kite_cell,
                                 last: h,
                             }
                         }
-                        _ => law([false, ends[1]]),
+                        _ => law([None, ends[1]]),
                     };
                     let outer = curve(at, outside, pos(block_stations[s], b));
                     if outer != Curve::Line || outer_law != Distribution::Uniform {
