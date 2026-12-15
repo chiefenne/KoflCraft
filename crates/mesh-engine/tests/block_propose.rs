@@ -1226,3 +1226,39 @@ fn a_re_entrant_bowl_with_three_kinds_of_rounding_is_blocked_inside_a_ring() {
     let (q, _) = quality(p.topology.as_ref().unwrap());
     assert!(q > 0.4, "{q}");
 }
+
+// Invariant: the gate's smoother leaves a good coarse grid good where a
+// rounding of the section lies right beside a sharp edge. At the default
+// level the re-entrant bowl has cells 0.76 long: the grid turns by more
+// than 30° at the rim (a crease of the wall) and at the rounding 0.3
+// beside it (no crease). Both layouts pass the gate, the plain one with
+// 0.63, as its grid has before the smoother, and the ring with 0.53; the
+// plain one is recommended. Before, the smoother took the rounding's row
+// of nodes for a row on the rim's crease and put it there: the blocks
+// between the two rows closed, the gate measured 0.03 and 0.01, and the
+// bowl was not blocked without a wall spacing. The unit test of the
+// attachment checks which row holds the curve on a channel floor; only
+// this test sees the gate's verdict on a proposed sector.
+#[test]
+fn a_re_entrant_bowl_is_blocked_at_the_default_level() {
+    let d = ducts::reentrant_bowl_sector();
+    let p = run("reentrant-bowl-default", &d);
+    let region = &p.report["regions"][0];
+    assert_eq!(p.report["complete"], true, "{region}");
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    assert_eq!(region["layout"], "cross_field");
+    assert_eq!(region["blocks"]["count"], 8);
+    let gate = &region["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert_eq!(gate["folded_corners"], 0, "{gate}");
+    assert!(num(&gate["min_scaled_jacobian"]) > 0.6, "{gate}");
+    let tried = region["tried"].as_array().unwrap();
+    let ring = tried
+        .iter()
+        .find(|t| t["layout"] == "cross_field_ring")
+        .unwrap();
+    assert_eq!(ring["verdict"], "good", "{ring}");
+    assert!(num(&ring["min_scaled_jacobian"]) > 0.5, "{ring}");
+    let (q, _) = quality(p.topology.as_ref().unwrap());
+    assert!(q > 0.6, "{q}");
+}

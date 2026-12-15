@@ -1145,6 +1145,21 @@ fn crease_curve(
         if q.at_end || d > 2.0 * reach || q.tangent.dot(*d1).abs() < sharp {
             continue;
         }
+        // the curve is this node's only when no wall neighbour across the
+        // grid's crease is nearer to it: such a curve is the next row's
+        // (a rounding beside a sharp rim, on a coarse grid a crease of
+        // the grid too), and this node pulled onto it would close the
+        // cells between the two rows
+        let nearer = at_edge.keys().any(|&w| {
+            let across = unit(x[w] - x[v]).is_some_and(|e| e.dot(*d1).abs() < sharp);
+            across
+                && att.curves[c]
+                    .closest(x[w])
+                    .is_some_and(|o| (o.point - x[w]).length() < d)
+        });
+        if nearer {
+            continue;
+        }
         if best.is_none_or(|(_, bd)| d < bd) {
             best = Some((c, d));
         }
@@ -1714,5 +1729,106 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 3);
+    }
+
+    /// Invariant: a row of grid nodes takes a feature curve of the wall
+    /// only when it is the row nearest to it. The floor of a channel has
+    /// a sharp crease (40°) and, 0.4 further on, a rounding of 40° (ten
+    /// facets, no crease of the surface); the coarse grid has a node row
+    /// on each, and turns by more than 30° at both, so both rows are
+    /// creases of the grid. The row on the crease slides along it; the
+    /// row on the rounding stays where it is. Taking the nearest feature
+    /// curve within two quad edges (here 2.2) tied the rounding's row to
+    /// the crease too: projected, both rows lay on the crease and the
+    /// cells between them were closed (the re-entrant bowl sector at the
+    /// default level: scaled Jacobian 0.63 before the smoother, 0.03
+    /// after). The engine's bowl tests see the gate's verdict, not which
+    /// row holds the curve.
+    #[test]
+    fn a_rounding_beside_a_crease_does_not_take_its_feature_curve() {
+        let t = crate::block::templates::channel([4.0, 1.0, 1.0], [4, 4, 1], None).unwrap();
+        let mut g = crate::block::build(&t.topology).unwrap();
+        let original = g.points.clone();
+        let turn = 40f64.to_radians();
+        let dir = |a: f64| Vec3::new(a.cos(), 0.0, a.sin());
+        // the floor's profile by arc length: flat to the crease at 2, a
+        // straight piece of 0.3, an arc of 0.2 turning 40°, a straight end
+        let radius = 0.2 / turn;
+        let crease = Vec3::new(2.0, 0.0, 0.0);
+        let arc_start = crease + dir(turn) * 0.3;
+        let centre = arc_start + dir(turn + std::f64::consts::FRAC_PI_2) * radius;
+        let on_arc = |a: f64| centre - dir(turn + a + std::f64::consts::FRAC_PI_2) * radius;
+        let profile = |s: f64| {
+            if s <= 2.0 {
+                Vec3::new(s, 0.0, 0.0)
+            } else if s <= 2.3 {
+                crease + dir(turn) * (s - 2.0)
+            } else if s <= 2.5 {
+                on_arc((s - 2.3) / radius)
+            } else {
+                on_arc(turn) + dir(2.0 * turn) * (s - 2.5)
+            }
+        };
+        // the grid's columns: two on the flat, the crease, the middle of
+        // the rounding, the end
+        let columns = [0.0, 1.0, 2.0, 2.4, 3.5];
+        for (p, o) in g.points.iter_mut().zip(&original) {
+            let q = profile(columns[o.x.round() as usize]);
+            *p = Vec3::new(q.x, o.y, q.z + o.z);
+        }
+        // the floor as triangles: the arc in ten facets of 4°
+        let mut stations = vec![0.0, 2.0, 2.3];
+        stations.extend((1..=10).map(|k| 2.3 + 0.02 * k as f64));
+        stations.push(3.5);
+        let mut vertices = Vec::new();
+        for &s in &stations {
+            let q = profile(s);
+            vertices.push(Vec3::new(q.x, 0.0, q.z));
+            vertices.push(Vec3::new(q.x, 1.0, q.z));
+        }
+        let mut triangles = Vec::new();
+        for k in 0..stations.len() - 1 {
+            let (a, b, c, d) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+            triangles.push([a, b, c]);
+            triangles.push([b, d, c]);
+        }
+        g.surfaces = vec![Surface::Mesh { index: 0 }];
+        g.meshes = vec![smooth_triangles(vertices, triangles, SHARP_DEG)];
+        g.boundary_surfaces = g
+            .boundary
+            .iter()
+            .map(|(q, _, _)| q.iter().all(|&v| original[v].z == 0.0).then_some(0))
+            .collect();
+        assert_eq!(g.meshes[0].feature_curves(SHARP_DEG).len(), 1);
+        let att = attach(
+            &g,
+            &AttachOptions {
+                curved: true,
+                ..AttachOptions::default()
+            },
+        );
+        let mut rows = [0, 0];
+        for (v, &o) in original.iter().enumerate() {
+            // the floor's nodes away from the side walls
+            if o.z != 0.0 || o.y == 0.0 || o.y == 1.0 {
+                continue;
+            }
+            if o.x == 2.0 {
+                assert!(!att.fixed[v], "node {v} on the crease is held");
+                let on_curve: Vec<bool> = att.constraints[v]
+                    .iter()
+                    .map(|&e| matches!(att.entities[e], Entity::Curve(_)))
+                    .collect();
+                assert_eq!(on_curve, [true], "node {v}");
+                rows[0] += 1;
+            } else if o.x == 3.0 {
+                assert!(att.fixed[v], "node {v} on the rounding is not held");
+                let q = att.project(v, g.points[v], 0.25);
+                assert!((q - g.points[v]).length() < 1e-12, "{q:?}");
+                rows[1] += 1;
+            }
+        }
+        assert_eq!(rows, [3, 3]);
+        assert_eq!((att.crease_nodes, att.crease_held), (3, 3));
     }
 }
