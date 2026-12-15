@@ -2117,9 +2117,9 @@ pub fn carry(
                 })
         })
     };
-    // the length of every layout edge: the longest over the block
-    // stations, so no cell is larger than asked where the section widens
-    let edge_len = |a: usize, b: usize| -> f64 {
+    // the length of every layout edge, the shortest and the longest over
+    // the block stations
+    let edge_lens = |a: usize, b: usize| -> (f64, f64) {
         block_stations
             .iter()
             .map(|&k| match on_wall(a, b) {
@@ -2141,8 +2141,12 @@ pub fn carry(
                     path.windows(2).map(|w| (w[1] - w[0]).length()).sum()
                 }
             })
-            .fold(0.0, f64::max)
+            .fold((f64::INFINITY, 0.0), |(least, most), l: f64| {
+                (least.min(l), most.max(l))
+            })
     };
+    // the longest: no cell is larger than asked where the section widens
+    let edge_len = |a: usize, b: usize| edge_lens(a, b).1;
     // The ring along the wall, when the layout has one: an edge across it
     // runs from a wall vertex to its copy. Where the wall has a corner (or
     // meets the axis) that edge stands on a mitre and is longer than the
@@ -2175,15 +2179,20 @@ pub fn carry(
                 .filter(|&&(a, b)| across(a, b))
                 .map(|&(a, b)| {
                     let cells = geometric_cells(h, edge_len(a, b), o.max_growth);
-                    if on_mitre(a, b) { cells.min(fit) } else { cells }
+                    if on_mitre(a, b) {
+                        cells.min(fit)
+                    } else {
+                        cells
+                    }
                 })
                 .max()
         }
         _ => None,
     };
-    // the ring's last cell, at its inner side
+    // the ring's last cell, at its inner side, on a line normal to the wall
+    // (whose first cell is no longer than its even one, see `fitting`)
     let ring_last = match (o.first_height, ring_thickness, ring_cells) {
-        (Some(h), Some(t), Some(cells)) => Some(last_cell(h, t, cells)),
+        (Some(h), Some(t), Some(cells)) => Some(last_cell(h.min(t / cells as f64), t, cells)),
         _ => None,
     };
     // The cell length asked at each end of an edge (none: no clustering
@@ -2306,14 +2315,14 @@ pub fn carry(
         let most = axial.iter().copied().max().unwrap_or(1);
         axial.iter_mut().for_each(|c| *c = most);
     }
-    // An end cell is never longer than the even cell of its edge. An edge
-    // that shares its count with a longer one has more cells than its own
-    // length asks for, and a law with larger cells at its ends than
-    // between them would be the wall spacing turned round. The edge keeps
-    // its law (now even), so the grid lines beside it still take their
-    // end cells from it.
+    // An end cell is never longer than the even cell of its edge, at the
+    // station where the edge is shortest. An edge that shares its count
+    // with a longer one has more cells than its own length asks for, and a
+    // law with larger cells at its ends than between them would be the
+    // wall spacing turned round. The edge keeps its law (now even), so the
+    // grid lines beside it still take their end cells from it.
     let fitting = |a: usize, b: usize| -> [Option<f64>; 2] {
-        let even = edge_len(a, b) / cells_of(a, b) as f64;
+        let even = edge_lens(a, b).0 / cells_of(a, b) as f64;
         spacings(a, b).map(|s| s.map(|s| s.min(even)))
     };
     let law = |ends: [Option<f64>; 2]| match ends {

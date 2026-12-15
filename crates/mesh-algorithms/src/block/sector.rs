@@ -1701,4 +1701,204 @@ mod tests {
         let g = grid::build(&b.topology).unwrap();
         assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
     }
+
+    /// The blocks of the re-entrant bowl inside the ring along its wall,
+    /// with a wall spacing.
+    fn reentrant_ring(first: f64, growth: f64) -> crate::block::propose::SweptBlocks {
+        use crate::block::propose::{CarryOptions, carry, cross_field_ring};
+        let section = super::sections::reentrant_bowl_section();
+        let (v, t, s) = revolved(&section, std::f64::consts::FRAC_PI_4);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        let st = read(&ss);
+        let ring = cross_field_ring(&st, &cross_field_options()).unwrap();
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            first_height: Some(first),
+            max_growth: growth,
+            ..CarryOptions::default()
+        };
+        carry(&st, &ring, &o).unwrap()
+    }
+
+    /// The cells along the block edge between two vertices.
+    fn cells_between(t: &mesh_core::block::BlockTopology, a: usize, c: usize) -> usize {
+        // the four edges of a block along each of its axes, by vertex slot
+        const ALONG: [[(usize, usize); 4]; 3] = [
+            [(0, 1), (3, 2), (4, 5), (7, 6)],
+            [(1, 2), (0, 3), (5, 6), (4, 7)],
+            [(0, 4), (1, 5), (2, 6), (3, 7)],
+        ];
+        t.blocks
+            .iter()
+            .find_map(|b| {
+                (0..3).find_map(|axis| {
+                    ALONG[axis]
+                        .iter()
+                        .any(|&(p, q)| {
+                            let e = (b.vertices[p], b.vertices[q]);
+                            e == (a, c) || e == (c, a)
+                        })
+                        .then_some(b.cells[axis])
+                })
+            })
+            .unwrap()
+    }
+
+    /// The cell length the law of an edge asks for at its vertex `a`.
+    fn asked_at(e: &mesh_core::block::EdgeSpec, a: usize) -> Option<f64> {
+        use mesh_core::block::{Distribution, EdgeEnd};
+        let start = e.vertices[0] == a;
+        match e.distribution {
+            Distribution::Geometric { spacing, at } => {
+                ((at == EdgeEnd::Start) == start).then_some(spacing)
+            }
+            Distribution::Tanh { first, last } => Some(if start { first } else { last }),
+            Distribution::Uniform => None,
+        }
+    }
+
+    // Invariant: across a ring that is thinner than two cells of the wall
+    // spacing grown as allowed, the first cell at the wall is still the
+    // one asked for (to a tenth), on every edge across the ring. The edge
+    // across the ring at a sharp corner stands on a mitre and is longer
+    // than the ring is thick (0.15 at the rim of this bowl, the ring 0.09
+    // thick): counted on its own length it takes three cells of 0.05, and
+    // the lines normal to the wall, which share its count, have room for
+    // 0.03 each, 40 % less than asked (or, without the limit below, start
+    // with 0.05 and shrink to 0.01 beside core cells of 0.2). A change
+    // that counts the mitre's cells on its own length breaks it. The
+    // engine's test of this bowl reads the largest cell at the wall, not
+    // the smallest.
+    #[test]
+    fn the_first_cell_across_a_thin_ring_is_the_one_asked_for() {
+        let first = 0.05;
+        let b = reentrant_ring(first, 1.3);
+        let copy_of = |a: usize| b.layout.copies.iter().find(|c| c.0 == a).map(|c| c.1);
+        let mut across = 0;
+        for e in &b.topology.edges {
+            let [a, c] = e.vertices;
+            let wall = if copy_of(a) == Some(c) {
+                c
+            } else if copy_of(c) == Some(a) {
+                a
+            } else {
+                continue;
+            };
+            assert_eq!(cells_between(&b.topology, a, c), 2, "{a}-{c}");
+            let asked = asked_at(e, wall).unwrap();
+            assert!(
+                asked > 0.9 * first && asked < first + 1e-12,
+                "{a}-{c}: {asked}"
+            );
+            across += 1;
+        }
+        // at the six corners of the first section and half way along the head
+        assert_eq!(across, 7);
+    }
+
+    // Invariant: a line that leaves the ring into the section, where the
+    // wall has no corner, starts with the ring's last cell: the cells grow
+    // on from the ring into the core. Here: the two lines on the axis from
+    // the ring's ends there, and the line from the ring under the head to
+    // the copy of the lip, which ends with the wall spacing (the copy of a
+    // corner that turns away from the section). With even cells on those
+    // lines (as it was) a core cell of the plain size lies beside the
+    // ring's last one: 12 times its size with a wall spacing of 0.01 on
+    // this bowl, 6 times with this rule. A change that leaves those ends
+    // without a spacing breaks it. No engine test runs the fine spacing,
+    // whose gate takes 90 s.
+    #[test]
+    fn a_line_that_leaves_the_ring_starts_with_the_ring_s_last_cell() {
+        let first = 0.05;
+        let b = reentrant_ring(first, 1.3);
+        let (x, edges) = (&b.topology.vertices, &b.topology.edges);
+        let copies = &b.layout.copies;
+        let copy_of = |a: usize| copies.iter().find(|c| c.0 == a).map(|c| c.1);
+        let copy = |w: usize| copies.iter().find(|c| c.1 == w).map(|c| c.0).unwrap();
+        let edge = |a: usize, c: usize| {
+            edges
+                .iter()
+                .find(|e| e.vertices == [a, c] || e.vertices == [c, a])
+                .unwrap()
+        };
+        // the wall vertex half way along the head and the lip
+        let w = b.layout.wall.len();
+        let head = (0..w)
+            .find(|&v| b.layout.wall[v].fract() > 1e-9 && rz(x[v]).0 > 1e-6)
+            .unwrap();
+        let lip = (0..w)
+            .find(|&v| (rz(x[v]).0 - 2.52).hypot(rz(x[v]).1 + 1.05) < 0.1)
+            .unwrap();
+        // the ring's last cell, on the edge across it at the head: the
+        // second of two
+        let e = edge(head, copy(head));
+        assert_eq!(cells_between(&b.topology, head, copy(head)), 2);
+        let thickness = (x[head] - x[copy(head)]).length();
+        let last = thickness - asked_at(e, head).unwrap();
+        let alike =
+            |asked: Option<f64>, size: f64| asked.is_some_and(|s| (s / size - 1.0).abs() < 1e-3);
+        let e = edge(copy(head), copy(lip));
+        assert!(alike(asked_at(e, copy(head)), last), "{e:?} {last}");
+        assert!(alike(asked_at(e, copy(lip)), first), "{e:?}");
+        // on the axis, in the first section
+        let nv = w + b.layout.inner.len();
+        let mut on_axis = 0;
+        for e in edges {
+            let [a, c] = e.vertices;
+            if a >= nv || c >= nv || rz(x[a]).0 > 1e-9 || rz(x[c]).0 > 1e-9 {
+                continue;
+            }
+            if copy_of(a) == Some(c) || copy_of(c) == Some(a) {
+                continue;
+            }
+            for v in [a, c] {
+                if copy_of(v).is_some() {
+                    assert!(alike(asked_at(e, v), last), "{e:?} {last}");
+                    on_axis += 1;
+                }
+            }
+        }
+        assert_eq!(on_axis, 2);
+    }
+
+    // Invariant: no edge asks for an end cell longer than its even cell.
+    // An edge shares its count with the edges opposite it in its blocks,
+    // so a short one has more cells than its own length asks for: the wall
+    // between the rim and the rounding below it (0.3 long) has the twelve
+    // cells of the line across the bowl. With the wall spacing 0.05 at
+    // both its ends the cells between them were smaller than those at the
+    // ends, the wall spacing turned round, and the start grid of the
+    // smoother folded (a proposal of 16 s; 4 s now). A change that hands an
+    // edge its asked spacing whatever its count breaks it. The grid tests
+    // look at folds and sizes of whole grids, not at the law of an edge.
+    #[test]
+    fn no_edge_asks_for_an_end_cell_longer_than_its_even_cell() {
+        use mesh_core::block::Curve;
+        let b = reentrant_ring(0.05, 1.3);
+        let x = &b.topology.vertices;
+        let mut with_a_law = 0;
+        for e in &b.topology.edges {
+            let [a, c] = e.vertices;
+            // along its curve, through the points that define it
+            let mut path = vec![x[a]];
+            match &e.curve {
+                Curve::Line => {}
+                Curve::Arc { through } => path.push(*through),
+                Curve::Spline { through } => path.extend(through.iter().copied()),
+            }
+            path.push(x[c]);
+            let length: f64 = path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+            let even = length / cells_between(&b.topology, a, c) as f64;
+            for v in [a, c] {
+                if let Some(asked) = asked_at(e, v) {
+                    assert!(asked < 1.02 * even, "{e:?}: {asked} {even}");
+                    with_a_law += 1;
+                }
+            }
+        }
+        assert!(with_a_law > 40, "{with_a_law}");
+    }
 }

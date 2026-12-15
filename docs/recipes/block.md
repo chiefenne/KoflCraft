@@ -310,7 +310,7 @@ kofl mesh sector.stl plan --mesher block --plan --patches sector.patches.json --
 `plan/blocks.svg` then reads, for a bowl sector of 45° with radius 4 and
 a fillet of 0.5: `0: 22 blocks, layout cross_field_ring (sector blocked
 round its axis, 100 % of the volume), quality 0.46 (good), wall cells up
-to 0.0225 tall (0.01 asked); other layouts: cross_field (0.27)`. The ring
+to 0.0223 tall (0.01 asked); other layouts: cross_field (0.27)`. The ring
 is recommended because its tallest wall cell is more than 2 times
 smaller than that of the plain layout (0.221 on the fillet); without a
 wall spacing the plain layout has the better quality and is recommended.
@@ -353,7 +353,7 @@ kofl mesh sector.stl plan --mesher block --plan --settings settings.json
 `plan/blocks.svg` then reads, for a bowl sector of 45° with its rim at
 the radius 4, roundings of 0.25 and 0.2 and a torus of 0.8: `0: 22
 blocks, layout cross_field_ring (sector blocked round its axis, 100 % of
-the volume), quality 0.47 (good); other layouts: cross_field (0.21)`.
+the volume), quality 0.51 (good); other layouts: cross_field (0.21)`.
 `plan/proposal.json` has `section.corners: 6`: the two ends on the axis,
 the rim, its rounding, the lip and the torus. The section is three
 blocks; the ring along the wall adds one per wall side, and the blocks
@@ -363,11 +363,18 @@ at the axis are split as in recipe 187. Confirm and grid:
 kofl mesh plan/blocks.json sector-mesh --confirm
 ```
 
-The proposal takes about 16 s, the grid 14 s: 2,168 hexahedra, no
-inverted face, the largest non-orthogonality 45°, the most skewed face
-at 0.56 (as FoehnCraft's `foehn mesh` reads it back). At one place the
-cells grow by 15 from one to the next (`gate.max_growth`; 1.4 in the
-mean): the ring is thin where the rim and its rounding lie close.
+The proposal takes about 4 s, the grid 3 s: 2,304 hexahedra, no
+inverted face, the largest non-orthogonality 44°, the most skewed face
+at 0.42 and no cell more than 8 times the volume of its neighbour (1.2
+in the mean; as FoehnCraft's `foehn mesh` reads it back). The ring is
+0.09 thick on this bowl, thinner than two cells of the spacing grown by
+1.3, so it has two cells of 0.046 across: the first cell at the wall is
+the one asked for to a tenth (`gate.wall_spacing.median`: 0.045). The
+largest step in size (`gate.max_growth`: 9) is where the rim and its
+rounding lie close: the block under the head ends there in a tip 0.15
+wide. A spacing far below the ring's thickness (0.01 with a growth of
+1.2) takes about 90 s to propose: 13,216 hexahedra, quality 0.46, and
+the line ends with `skewness up to 1.09 (a solver warns above 0.9)`.
 
 Without a wall spacing (no `--settings`) the proposal takes about a
 second and the plain layout is the one recommended: `0: 8 blocks, layout
