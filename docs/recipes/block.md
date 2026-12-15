@@ -337,8 +337,8 @@ plain fillets: a small one right beside the sharp rim, a rounded lip
 that turns the other way, and a torus too wide to show as one corner.
 They are corners of the section all the same, found without a setting:
 the rim and its rounding one each, the lip one, the torus one. The
-commands are those of recipe 187 with the wall spacing of recipe 190;
-such a bowl needs a wall spacing today (below):
+commands are those of recipe 187, here with the wall spacing of recipe
+190 (without one: below):
 
 ```
 {"layers": {"first_height": 0.05, "growth": 1.3}}
@@ -369,11 +369,14 @@ at 0.56 (as FoehnCraft's `foehn mesh` reads it back). At one place the
 cells grow by 15 from one to the next (`gate.max_growth`; 1.4 in the
 mean): the ring is thin where the rim and its rounding lie close.
 
-Without a wall spacing this bowl is not blocked yet: the default level
-has cells 0.76 long where the lip has a radius of 0.2, and the line in
-the picture ends with `cross_field reaches 0.03, cross_field_ring
-reaches 0.01`. Set a wall spacing as above; a finer `--level` alone runs
-for minutes and does not help. A thin disc with a half-round rim is
+Without a wall spacing (no `--settings`) the proposal takes about a
+second and the plain layout is the one recommended: `0: 8 blocks, layout
+cross_field (sector blocked round its axis, 100 % of the volume),
+quality 0.63 (good); other layouts: cross_field_ring (0.53)`. Its grid
+at the default level is a first look of 64 hexahedra (largest
+non-orthogonality 42°, most skewed face at 0.23, as `foehn mesh` reads
+it back); `--level medium` and `--level fine` give 0.50 in one to two
+seconds. A thin disc with a half-round rim is
 blocked by the same commands (two corners on the half round, one block
 in the section). A rim that is a knife edge is not: the picture and
 `proposal.json` say that one of its corners turns by far more than a
