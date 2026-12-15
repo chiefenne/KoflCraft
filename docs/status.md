@@ -176,6 +176,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 ### Patch proposals and the FoehnCraft boundary-condition skeleton (BC-03, BC-05)
 
 - `the_cut_faces_of_a_sector_are_proposed_as_symmetry_planes` in [crates/mesh-engine/tests/proposals.rs](../crates/mesh-engine/tests/proposals.rs)
+- `neighbours_are_the_ids_of_the_regions_across_the_rim` in [crates/mesh-engine/tests/proposals.rs](../crates/mesh-engine/tests/proposals.rs)
 - `faces_that_only_look_like_cut_faces_are_left_alone` in [crates/mesh-engine/tests/proposals.rs](../crates/mesh-engine/tests/proposals.rs)
 - `the_patches_proposed_for_a_bare_sector_block_it` in [crates/mesh-engine/tests/block_propose.rs](../crates/mesh-engine/tests/block_propose.rs)
 - `a_bare_sector_is_proposed_patched_and_blocked` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
