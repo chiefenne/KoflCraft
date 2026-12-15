@@ -2530,6 +2530,94 @@ and Randrup 1998) in its six-number form, the linear complex of the
 normals with its pitch dropped. The principal axes of inertia are the
 textbook method the benchmark compares against.
 
+### Step 1b, part 14: sections with sudden steps
+
+**Finding.** A part of revolution with sudden steps (a pipe that steps
+out into a chamber and back into a pipe) was not blocked when its meridional
+section has two re-entrant corners whose lines meet. Each re-entrant
+corner of a section sends two lines of the cross field into it, along
+the two walls that meet there (part 3). The line along the wall of the
+inlet pipe crosses the chamber to the step on the other side. With the
+two pipes alike it runs straight into the other step's corner, did not
+stop there, and ran on along the outlet pipe's wall (the field lies
+along the wall, so the line stays on it) to the next corner; the other
+step's line did the same the other way. The two lines gave two edges
+between the same corners with nothing between them, and carrying the
+layout round the axis found "an edge open inside the section". With
+the outlet pipe 0.05 narrower (a tenth of the field's mesh size) the
+two lines pass each other: each ends on the wall beside the other's
+corner, is merged into that corner (line ends within half a mesh size
+of a node are that node), and the strip between them, crossed by the
+line down from the step, was "a patch with 3 corners".
+
+**Rules** (`block::cross_field`):
+
+1. *A line that reaches a sharp corner ends there* (`Field::trace`), as
+   one ends at a singular point it reaches: within one mesh size of the
+   corner no cell fits between the line and the corner. Twice that
+   changes no test.
+2. *Two lines that join the same two nodes and run within a mesh size
+   of each other are one* (`arrange`; the distance is the largest of a
+   point of either from the other). The first is kept. The distance
+   matters: without it, two lines that join the same two singular
+   points on either side of a patch (in the layout of an ellipse) were
+   merged and the layout broke.
+
+This is the narrowest case of what Viertel, Osting and Staten (2019)
+do in general: they collapse a chord of the separatrix partition (a
+strip of patches between two near lines) when no singular point is
+connected across it to the wall. Here the strip has no patch at all or
+one of three corners, so the two lines are merged before the patches
+are formed. A general chord collapse (strips of four-sided patches
+narrower than a cell) is not built.
+
+**Before and after** (whole parts of revolution, 96 facets round, made-up
+sizes; `block.propose` at the default level; quality is the smallest
+scaled Jacobian of the trial grid):
+
+| part | main | now |
+| --- | --- | --- |
+| one step out, closed end | 32 blocks, 0.78 | the same |
+| pipe into a chamber, closed end | 32, 0.80 | the same |
+| out into a chamber and back, pipes alike | not blocked: an edge open | 44 blocks, 0.78 |
+| the same, outlet pipe 0.05 narrower | not blocked: a patch with 3 corners | 44, 0.78 |
+| three steps (pipe, chamber, wider chamber, pipe 0.05 narrower) | not blocked: a patch with 3 corners | 72, 0.78 |
+| orifice plate in a pipe | 52, 0.78 | the same |
+| two chambers in a row | not blocked: an edge open | 76, 0.78 |
+
+Every proposal takes 0.2 to 0.5 s. Where main blocked a part, the
+blocks and the quality are the same (0.7783, 0.795184, 0.778091), and
+every other test passes unchanged.
+
+**Benchmark** (ALG-16): the classical partition of a section bounded by
+straight lines parallel to two directions cuts it along the extension
+of every wall at each re-entrant corner (the partition into rectangles
+by chords from reflex vertices). On the sections above it gives the same
+patches as the field where the steps line up; where the two pipes differ
+by 0.05 it keeps both extensions and leaves two strips 0.05 thick on
+each part, the longer 1:120 and 1:440 against its length, which hold no
+cell. The field's layout has no such strip. The classical partition
+does not reach curved sections at all, which the field takes as before.
+
+**Tests.** `cross_field::lines_that_join_the_same_corners_side_by_side_are_one`
+lays out the two stepped sections in the plane (four and seven patches,
+no singular point); the engine test
+`a_stepped_chamber_is_blocked_round_its_axis` blocks the whole stepped
+chamber with the outlet pipe alike and 0.05 narrower (44 blocks each)
+and its half model (22 blocks; fixture `ducts::stepped_section`). Both
+fail on main with the two messages above. Taken out one at a time: rule 1 and rule 2 each fail the unit
+test, and rule 2 without its distance fails the layout of the ellipse
+(`sections_without_a_template_get_four_sided_patches`). Three things
+that failed nothing went out: ending lines at re-entrant corners only
+(every sharp corner is as good), sparing a line its own corner (it
+leaves at one mesh size and never comes back), and sparing a line that
+starts and ends at one node.
+
+**Literature.** Viertel, Osting and Staten (2019), as opened in part 5
+(chord collapse in a separatrix partition). The partition of a polygon
+into rectangles by chords from its reflex vertices is textbook
+computational geometry; no code was read.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
