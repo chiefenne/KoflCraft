@@ -12,7 +12,7 @@ use mesh_core::geometry::Vec3;
 
 #[path = "sections.rs"]
 mod sections;
-pub use sections::{half_round_rim_section, reentrant_bowl_section};
+pub use sections::{dome_section, half_round_rim_section, reentrant_bowl_section};
 
 /// Facet roles: 0 wall, 1 inlet, 2 outlet, 3 symmetry.
 #[derive(Default)]
@@ -913,6 +913,13 @@ pub fn revolved_half(section: &[(f64, f64)]) -> Duct {
     sector_of(&vec![section.to_vec(); 49], std::f64::consts::PI)
 }
 
+/// Half a dome of `depth` under a flat head of radius 2
+/// ([`dome_section`]), cut by the plane y = 0 through its axis, 48 facets
+/// round ([`revolved_half`]).
+pub fn dome_half(depth: f64) -> Duct {
+    revolved_half(&dome_section(depth))
+}
+
 /// The meridional section of a tank: a cylinder of radius 1 from z = -1 to
 /// z = -1.8 between two half balls, from the axis at the top (0, 0) round
 /// to the axis at (0, -2.8). Its wall has no edge, so the cut face of half
@@ -933,23 +940,12 @@ pub fn tank_section() -> Vec<(f64, f64)> {
     s
 }
 
-/// The meridional section of a dome under a flat head: from the axis at
-/// (0, 0) out along the head to (2, 0) and down a quarter of an ellipse to
-/// the axis at (0, -`depth`). With a depth of 2 the dome is half a ball,
-/// which turns about every line through its centre.
-pub fn dome_section(depth: f64) -> Vec<(f64, f64)> {
-    let mut s: Vec<(f64, f64)> = (0..12).map(|i| (2.0 * i as f64 / 12.0, 0.0)).collect();
-    s.extend((0..=24).map(|i| {
-        let a = std::f64::consts::FRAC_PI_2 * i as f64 / 24.0;
-        (2.0 * a.cos(), -depth * a.sin())
-    }));
-    s
-}
-
-/// runs from the axis at the top (0, 0) out to (3, 0), round a half circle
-/// of radius 0.1 about (3, -0.1) and back in to the axis at (0, -0.2). The
-/// half round is one rounded corner that turns by half a turn, which no
-/// sharp corner stands for.
+/// One 45° sector of a thin disc whose rim is a half round, its axis on
+/// the sector's edge ([`half_round_rim_section`]): the section runs from
+/// the axis at the top (0, 0) out to (3, 0), round a half circle of radius
+/// 0.1 about (3, -0.1) and back in to the axis at (0, -0.2). The half
+/// round is one rounded corner that turns by half a turn, which no sharp
+/// corner stands for.
 pub fn half_round_rim_sector() -> Duct {
     sector_of(
         &vec![half_round_rim_section(); 13],
