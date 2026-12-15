@@ -170,10 +170,13 @@ pub struct Region {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_score: Option<f64>,
     pub bounds: [[f64; 3]; 2],
-    /// Ids of the regions across its rim.
+    /// Ids of the regions across its rim, in increasing order.
     pub neighbours: Vec<usize>,
     #[serde(skip)]
     pub members: Vec<usize>,
+    /// The regions across its rim as positions in the list of regions.
+    #[serde(skip)]
+    pub around: Vec<usize>,
 }
 
 /// The sector a part is, when it is one: cut out of a body that repeats
@@ -455,7 +458,7 @@ fn sector_cuts(
     let around = |p: usize| -> BTreeSet<usize> {
         let own = &planes[p].4;
         own.iter()
-            .flat_map(|&r| regions[r].neighbours.iter().copied())
+            .flat_map(|&r| regions[r].around.iter().copied())
             .filter(|r| !own.contains(r))
             .collect()
     };
@@ -606,8 +609,9 @@ impl PatchSurface {
                 box_side: None,
                 opening_score: None,
                 bounds: [point(bmin), point(bmax)],
-                neighbours: neighbours.into_iter().collect(),
+                neighbours: Vec::new(),
                 members,
+                around: neighbours.into_iter().collect(),
             };
             if min_cos >= cos_plane {
                 region.kind = Kind::Plane;
@@ -673,11 +677,17 @@ impl PatchSurface {
             }
             regions.push(region);
         }
+        // the neighbours by id, as a reader of the result finds them
+        let ids: Vec<usize> = regions.iter().map(|r| r.id).collect();
+        for region in &mut regions {
+            region.neighbours = region.around.iter().map(|&r| ids[r]).collect();
+            region.neighbours.sort_unstable();
+        }
         for c in &detection.candidates {
             let r = region_of[c.members[0]];
             // a round pipe end, or a cap whose whole rim turns into one
             // surrounding wall (a pipe of any section)
-            let capped = c.pipe_end_rim >= 1.0 && regions[r].neighbours.len() == 1;
+            let capped = c.pipe_end_rim >= 1.0 && regions[r].around.len() == 1;
             if c.score < OPENING_SCORE && !capped {
                 continue;
             }

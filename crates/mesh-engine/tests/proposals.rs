@@ -148,6 +148,51 @@ fn jacket_openings_and_cylinders() {
     assert_eq!(p.map.patches.len(), p.regions.len());
 }
 
+/// Keep rule (SW-18). Invariant: the `neighbours` of a region are the ids
+/// of the regions across its rim, the `id` each region is listed with (its
+/// lowest facet), so a reader finds a neighbour by its id. On a box every
+/// side names its four adjoining sides and not the opposite one, and each
+/// of them names it back; on a round pipe the wall names the two openings
+/// and each opening the wall. They were positions in the list of regions
+/// (0 to 5 on the box, whose ids are facet numbers up to 10), which name
+/// another region or none. The other tests read patches and fits, not
+/// neighbours.
+#[test]
+fn neighbours_are_the_ids_of_the_regions_across_the_rim() {
+    let s = PatchSurface::import(UNIT_BOX, None).unwrap();
+    let p = s.propose_patches(ProposalOptions::default()).unwrap();
+    assert_eq!(p.regions.len(), 6);
+    for r in &p.regions {
+        assert_eq!(r.neighbours.len(), 4, "{r:?}");
+        let n = r.normal.unwrap();
+        for &id in &r.neighbours {
+            let Some(other) = p.regions.iter().find(|o| o.id == id) else {
+                panic!("region {} names a neighbour {id} that is no region", r.id);
+            };
+            // an adjoining side stands square to this one
+            let m = other.normal.unwrap();
+            let dot = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+            assert!(dot.abs() < 1e-9, "{r:?} {other:?}");
+            assert!(other.neighbours.contains(&r.id), "{r:?} {other:?}");
+        }
+    }
+    let stl = shapes::ascii_stl(&shapes::strip_cylinder(1.0, -2.0, 0.5, 4.0, 64));
+    let s = PatchSurface::import(&stl, None).unwrap();
+    let p = s.propose_patches(ProposalOptions::default()).unwrap();
+    let wall = p.regions.iter().find(|r| r.patch == "walls").unwrap();
+    let mut openings: Vec<usize> = p
+        .regions
+        .iter()
+        .filter(|r| r.suggestion == Suggestion::Opening)
+        .map(|r| {
+            assert_eq!(r.neighbours, [wall.id], "{r:?}");
+            r.id
+        })
+        .collect();
+    openings.sort_unstable();
+    assert_eq!(wall.neighbours, openings);
+}
+
 fn proposal_of(d: &ducts::Duct) -> mesh_engine::proposals::Proposal {
     let s = PatchSurface::import(&ducts::files(d).0, None).unwrap();
     s.propose_patches(ProposalOptions::default()).unwrap()
