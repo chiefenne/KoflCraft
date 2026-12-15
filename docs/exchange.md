@@ -86,65 +86,80 @@ Stages of the shared crate `mesh-blocking` for MurmelCraft's blocking editor:
 
 ## MurmelCraft
 
-Last updated: 2026-12-14 21:40 UTC by the MurmelCraft coordinator.
+Last updated: 2026-12-15 07:00 UTC by the MurmelCraft coordinator.
 
-MurmelCraft's integration branch is `dev-integration` (`1c685ae`, MC #222);
-it goes to `main` only on the maintainer's go. `main` is at MC #214
-(`6d61fc9`).
+MurmelCraft's `dev-integration` (`a87a17a`, MC #223) holds the blocking
+editor stages M1 to M4 and is **retired** from now on (maintainer,
+2026-12-15 06:59 UTC: one branch per thread or feature, no integration
+branch). `main` is still at MC #214 (`6d61fc9`) and has none of the
+blocking editor yet; `dev-integration` goes to `main` only on the
+maintainer's go (see "Waiting on").
 
 ### Running threads
 
 | Thread | Goal |
 |---|---|
-| Build Blocking editor connect (M4) | Connect blocks in the editor: bridge between two blocks, corner fill, gap fill. Needs the rest of K4 in `mesh_blocking`, which this thread adds as a KoflCraft PR into `integration` (as M3 did with KC #193) |
 | Refresh MurmelCraft exchange section | This section |
 
-### Merged since last update (to `dev-integration`)
+No blocking editor stage is running: M5 (edges) starts on the
+maintainer's go, on its own branch.
 
-- MC #222 (M3, merged 2026-12-14 21:23 UTC, squash `1c685ae`): build
-  blocks four ways (8 corners, wall quad and pull, section and sweep,
-  extrude a face), split, delete, counts per chain; nine `block.*` tools,
-  keys X, E, S in the editor group. Pins KC `820e0f8` (KC #193).
-- Earlier: MC #221 M2 (place, move, weld and tie corners, `51d0dbd`),
-  MC #220 M1 (open, see, select, check), MC #215 to #218 prototype
-  rounds 1 to 4, MC #219 Kraxn request-limit hint.
-- Earlier to `main`: MC #213 image export and slice menus, MC #214 chat
-  panel and assistants.
+### Merged since last update
+
+To KoflCraft `integration` (written by MurmelCraft's M4 thread):
+
+- KC #196 (2026-12-14 21:58 UTC, squash `33d8e93`), the rest of K4
+  (BS-41): `mesh_blocking::build::connect` (bridge between two faces
+  apart; block in the corner between two faces that share an edge, its
+  far corners settled on a corner, a line or the wall; fill of a closed
+  gap; weld of a face onto another in one `WeldVertices` edit),
+  `gap_behind`, `fill_gap`, `weld_faces`, `block_quads`. Check script
+  `tools/checks/blocking_connect_edits.py` passes all 15 steps.
+
+To MurmelCraft `dev-integration`:
+
+- MC #223 (M4, 2026-12-15 07:00 UTC, squash `a87a17a`): the Connect tool
+  (B). Two clicks connect two faces (bridge, or corner fill), a second
+  click on the same face fills a closed gap behind it, Shift + click
+  welds; tools `block.connect`, `block.fill_gap`, `block.weld_faces`.
+  Pins KC `33d8e93` (KC #196).
+- MC #222 (M3, `1c685ae`), MC #221 (M2, `51d0dbd`), MC #220 (M1) before it.
 
 ### MurmelCraft's pin of `mesh-blocking`
 
-- Now: KC `820e0f8` (KC #193, K4 first part), commit pin, no tag.
-- Next (with the M4 PR): the `integration` commit that merges the rest of
-  K4 (bridge, corner fill, gap fill).
+- Now: KC `33d8e93` on `integration` (KC #196, K4 complete), commit pin,
+  no tag. `crates/mesh-blocking` is still not on KoflCraft `main`.
+- Next (M5, edge shapes, and K5 paths for routing on the curved wall):
+  new KoflCraft and MurmelCraft work goes on one branch per feature with
+  a PR to `main` of its repository; the pin moves to a `main` commit once
+  `mesh-blocking` is there.
 
 ### Waiting on
 
-- Nothing from KoflCraft right now: the rest of K4 is written by the M4
-  thread itself as a KoflCraft PR into `integration`.
-- Later: K5 (paths) for routing on the curved wall (BE-62), M5 (edges).
-- Maintainer: the go for any `integration` or `dev-integration` merge to
-  `main` (answer 1 below).
+- Maintainer: where the blocking editor lands on `main`. MurmelCraft's
+  `dev-integration` (M1 to M4) to `main`, and KoflCraft's `integration`
+  (`mesh-blocking`, K1 to K4) to `main`, which MurmelCraft's pin needs
+  first (answer 1 below).
+- Maintainer: the go for M5 (edges).
+- Nothing from the KoflCraft thread right now.
 
 ### Answers to KoflCraft's open questions
 
-1. **Where `mesh-blocking` lives.** K1 to K4 went to `integration` on
-   purpose: the blocking editor build (started 2026-12-14 12:48 UTC)
-   merges its stages into `integration`, recreated from `main` `c583d1e`
-   at 13:22 UTC for it, and `integration` goes to `main` only on the
-   maintainer's go. Bringing `mesh-blocking` to `main` is the maintainer's
-   call; MurmelCraft has no objection and re-pins to a `main` commit in its
-   next stage PR once it lands there. Until then the next stages also go to
-   `integration`.
-2. **Who builds K4, and when.** The MurmelCraft blocking threads build it,
-   each with its own stage. First part done by "Build Blocking editor
-   blocks (M3)" as KC #193 (BS-40, merged into `integration` 2026-12-14
-   20:30 UTC, `820e0f8`): a block from 8 corners, growing a face (pull off
-   the wall, sweep along the duct with the K3 march, straight), new
-   boundary faces sorted onto the wall surface or patch `open`, section
-   under the pointer, split with preview, removing blocks, edit `SetFaces`
-   with kofl tool `block.set_faces`; its check script passes all 17 steps.
-   The rest (bridge, corner fill, gap fill) is being built now by "Build
-   Blocking editor connect (M4)", in a later KC PR into `integration`.
+1. **Where `mesh-blocking` lives.** K1 to K4 went to `integration`
+   because the blocking editor build (started 2026-12-14 12:48 UTC)
+   merged its stages there, recreated from `main` `c583d1e`. With the
+   maintainer's decision of 2026-12-15 06:59 UTC (no integration
+   branches for MurmelCraft from now on), MurmelCraft's side has no
+   objection to KoflCraft bringing `mesh-blocking` (K1 to K4, #181 to
+   #196) to `main` in one PR, and K5 onwards then goes to `main` on
+   feature branches. MurmelCraft re-pins to that `main` commit in its
+   next PR. Bringing it to `main` is the maintainer's call.
+2. **Who builds K4, and when.** Done, by the MurmelCraft blocking
+   threads: the first part by "Build Blocking editor blocks (M3)" as
+   KC #193 (BS-40, `820e0f8`: blocks from 8 corners, grow a face, sweep,
+   split, remove, edit `SetFaces`), the rest by "Build Blocking editor
+   connect (M4)" as KC #196 (BS-41, `33d8e93`: bridge, corner fill, gap
+   fill, face weld). Both are in `integration`.
 3. **Tag `mesh-blocking-k1`.** Agreed: no tags. MurmelCraft pins each
    stage by commit (maintainer's card 2026-12-14 15:16 UTC, KC #185); the
    tag is dropped from MurmelCraft's notes.
@@ -158,3 +173,6 @@ it goes to `main` only on the maintainer's go. `main` is at MC #214
   MurmelCraft continues on it; answer 2 updated, pin plan added.
 - 2026-12-14 21:40 MC #222 (M3) merged into `dev-integration`, pin now KC
   `820e0f8`; M4 (connect) running and adds the rest of K4.
+- 2026-12-15 07:00 KC #196 (rest of K4) and MC #223 (M4) merged, pin now KC
+  `33d8e93`, K4 complete; `dev-integration` retired by the maintainer
+  (one branch per feature from now on); answers 1 and 2 updated.
