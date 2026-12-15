@@ -507,28 +507,7 @@ impl Wall {
     /// `q` along `d`: how far the middle of its corners' sines is off zero,
     /// and half their spread; `None` for a face square to the line.
     fn lie(&self, f: &WallFacet, q: Vec3, d: Vec3) -> Option<(f64, f64)> {
-        let on_axis = 1e-9 * (self.scale / self.total).sqrt();
-        let along = f.2.dot(d);
-        if along.abs() >= REVOLVED_DEG.to_radians().cos() {
-            return None;
-        }
-        let across = (1.0 - along * along).sqrt();
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &x in &f.0 {
-            let around = d.cross(x - q);
-            let l = around.length();
-            // a corner on the axis has no direction round it
-            if l > on_axis {
-                let sine = f.2.dot(around) / (l * across);
-                lo = lo.min(sine);
-                hi = hi.max(sine);
-            }
-        }
-        Some(if lo > hi {
-            (0.0, 0.0)
-        } else {
-            (0.5 * (hi + lo).abs(), 0.5 * (hi - lo))
-        })
+        lie(&f.0, f.2, q, d, 1e-9 * (self.scale / self.total).sqrt())
     }
 
     /// The shares of the wall that are a surface of revolution about the
@@ -563,10 +542,38 @@ impl Wall {
     }
 }
 
+/// How a facet with the corners `x` and the unit normal `n` lies to the
+/// surface of revolution about the line through `q` along the unit vector
+/// `d` ([`Wall::lie`]); corners within `on_axis` of the line have no
+/// direction round it and are left out.
+pub(crate) fn lie(x: &[Vec3; 3], n: Vec3, q: Vec3, d: Vec3, on_axis: f64) -> Option<(f64, f64)> {
+    let along = n.dot(d);
+    if along.abs() >= REVOLVED_DEG.to_radians().cos() {
+        return None;
+    }
+    let across = (1.0 - along * along).sqrt();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &x in x {
+        let around = d.cross(x - q);
+        let l = around.length();
+        // a corner on the axis has no direction round it
+        if l > on_axis {
+            let sine = n.dot(around) / (l * across);
+            lo = lo.min(sine);
+            hi = hi.max(sine);
+        }
+    }
+    Some(if lo > hi {
+        (0.0, 0.0)
+    } else {
+        (0.5 * (hi + lo).abs(), 0.5 * (hi - lo))
+    })
+}
+
 /// A facet that lies so ([`Wall::lie`]) is part of a surface of
 /// revolution: its middle within `off`, its spread within
 /// [`REVOLVED_SPAN_DEG`].
-fn round(lie: Option<(f64, f64)>, off: f64) -> bool {
+pub(crate) fn round(lie: Option<(f64, f64)>, off: f64) -> bool {
     let spread = (0.5 * REVOLVED_SPAN_DEG).to_radians().sin();
     lie.is_none_or(|(middle, half)| middle <= off && half <= spread)
 }

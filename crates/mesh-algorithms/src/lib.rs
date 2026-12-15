@@ -1,3 +1,7 @@
+// the shared test fixtures name this crate by its name (test-fixtures/ducts.rs)
+#[cfg(test)]
+extern crate self as mesh_algorithms;
+
 pub mod block;
 pub mod cap_mesh;
 pub mod clipping;

@@ -361,8 +361,21 @@ pub fn revolved(profile: &[(f64, f64)], sides: usize) -> Duct {
 /// segments around. The cap at the first ring is the inlet, the cap at the
 /// last the outlet.
 pub fn tube(rings: &[(Vec3, Vec3, Vec3)], radius: f64, sides: usize) -> Duct {
+    let rings: Vec<(Vec3, Vec3, Vec3, f64)> = rings
+        .iter()
+        .map(|&(c, n1, n2)| (c, n1, n2, radius))
+        .collect();
+    stepped_tube(&rings, sides)
+}
+
+/// A round tube whose radius may change from ring to ring: each ring is
+/// its centre, two unit vectors that span its plane (`n1` x `n2` along the
+/// tube) and its radius. Two rings with the same centre and two radii make
+/// the flat ring between them, a step square to the tube. The cap at the
+/// first ring is the inlet, the cap at the last the outlet.
+pub fn stepped_tube(rings: &[(Vec3, Vec3, Vec3, f64)], sides: usize) -> Duct {
     let mut d = Duct::default();
-    for &(c, n1, n2) in rings {
+    for &(c, n1, n2, radius) in rings {
         for i in 0..sides {
             let a = std::f64::consts::TAU * i as f64 / sides as f64;
             d.vertices
@@ -392,6 +405,76 @@ pub fn tube(rings: &[(Vec3, Vec3, Vec3)], radius: f64, sides: usize) -> Duct {
         }
     }
     d
+}
+
+/// A stepped chamber between two pipes, all round about the x axis, with
+/// a bend beyond: a pipe of radius 0.5 from x = 0 to 1.5, a step out to a
+/// chamber of radius 1.2 up to x = 4.5, a step out to a collector of
+/// radius 1.8 up to x = 5.5, an end plate in to a pipe of radius 0.5 up to
+/// x = 7, then a bend of 90° (centreline radius 1.5) in the xy plane and a
+/// leg of 1.5 along y to the outlet; rings every 0.25 along x, every 3° in
+/// the bend and every 0.1 on the leg, `sides` round. With `low_bend` the pipe
+/// at x = 0 comes out of a bend of its own (centreline radius 1.5, in the
+/// xz plane) after a leg of 1.5 down from the inlet; without, the inlet is
+/// the end of the pipe at x = 0, square to the axis.
+pub fn stepped_chamber(low_bend: bool, sides: usize) -> Duct {
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let mut rings: Vec<(Vec3, Vec3, Vec3, f64)> = Vec::new();
+    if low_bend {
+        // the leg down from the inlet, along -z, then the bend from -z to
+        // +x: the frame turned about y by phi, so n1 x n2 points along the
+        // pipe
+        for j in (1..=15).rev() {
+            let s = 0.1 * j as f64;
+            rings.push((Vec3::new(-1.5, 0.0, 1.5 + s), y, x, 0.5));
+        }
+        for j in (1..=30).rev() {
+            let phi = (3.0 * j as f64).to_radians();
+            rings.push((
+                Vec3::new(-1.5 * phi.sin(), 0.0, 1.5 - 1.5 * phi.cos()),
+                y,
+                Vec3::new(phi.sin(), 0.0, phi.cos()),
+                0.5,
+            ));
+        }
+    }
+    // (x, r) along the axis: two rings at one x are a step
+    let mut profile: Vec<(f64, f64)> = Vec::new();
+    let run = |profile: &mut Vec<(f64, f64)>, from: f64, to: f64, r: f64| {
+        let n = ((to - from) / 0.25).round() as usize;
+        for j in 0..=n {
+            profile.push((from + (to - from) * j as f64 / n as f64, r));
+        }
+    };
+    run(&mut profile, 0.0, 1.5, 0.5);
+    run(&mut profile, 1.5, 4.5, 1.2);
+    run(&mut profile, 4.5, 5.5, 1.8);
+    run(&mut profile, 5.5, 7.0, 0.5);
+    for (a, r) in profile {
+        rings.push((x * a, y, z, r));
+    }
+    for j in 1..=30 {
+        let phi = (3.0 * j as f64).to_radians();
+        rings.push((
+            Vec3::new(7.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
+            Vec3::new(-phi.sin(), phi.cos(), 0.0),
+            z,
+            0.5,
+        ));
+    }
+    for j in 1..=15 {
+        rings.push((
+            Vec3::new(8.5, 1.5 + 0.1 * j as f64, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            z,
+            0.5,
+        ));
+    }
+    stepped_tube(&rings, sides)
 }
 
 /// A round pipe with a 90° bend: diameter 1, a leg of length 2 along x, a

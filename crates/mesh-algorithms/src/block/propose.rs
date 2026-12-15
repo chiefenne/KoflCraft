@@ -285,6 +285,12 @@ pub struct CarryOptions {
     /// side of a turn about an axis), not from the length of its path:
     /// no cell along it is then longer than the cell size.
     pub along_longest: bool,
+    /// At least this many cells along the whole sweep, shared out over
+    /// its segments by their length (0: none asked). A stretch of
+    /// revolution cut off a part takes as many round its axis as the pipe
+    /// beyond its cut has round its wall, so the two sides of the cut have
+    /// as many cell edges round it.
+    pub min_cells_along: usize,
 }
 
 impl Default for CarryOptions {
@@ -299,6 +305,7 @@ impl Default for CarryOptions {
             change_rate: 0.03,
             max_change_length: 1.0,
             along_longest: false,
+            min_cells_along: 0,
         }
     }
 }
@@ -2311,6 +2318,13 @@ pub fn carry(
             ((length / cell).round() as usize).max(1)
         })
         .collect();
+    let total: f64 = segs.iter().map(|seg| seg.length).sum();
+    if o.min_cells_along > 0 && total > 0.0 {
+        for (c, seg) in axial.iter_mut().zip(&segs) {
+            let least = (o.min_cells_along as f64 * seg.length / total - 1e-9).ceil() as usize;
+            *c = (*c).max(least);
+        }
+    }
     if st.axis.is_some() {
         let most = axial.iter().copied().max().unwrap_or(1);
         axial.iter_mut().for_each(|c| *c = most);
