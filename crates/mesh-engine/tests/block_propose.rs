@@ -1116,16 +1116,18 @@ fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
         d
     };
     // the box [-1, 1] x [0, 1] x [-1, 1], its side y = 0 the symmetry plane
-    let mut cube = ducts::Duct::default();
-    cube.vertices = (0..8)
-        .map(|i| {
-            Vec3::new(
-                if i & 1 == 0 { -1.0 } else { 1.0 },
-                if i & 2 == 0 { 0.0 } else { 1.0 },
-                if i & 4 == 0 { -1.0 } else { 1.0 },
-            )
-        })
-        .collect();
+    let mut cube = ducts::Duct {
+        vertices: (0..8)
+            .map(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { 0.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
     for (q, role) in [
         ([0, 1, 5, 4], 3),
         ([2, 6, 7, 3], 0),

@@ -271,9 +271,10 @@ half a turn. Its one cut face has the role `symmetry` (`patch.propose`
 finds it on a bare STL and writes it as `symmetry`). No second plane says
 where the axis is, so KoflCraft finds it from the walls: the line in the
 cut plane that the walls turn about. The part counts as a half model when
-at least half of its walls that turn about that line are a surface of
-revolution about it (bumps and pockets on the rest are carried along as
-on a sector) and the cut face lies on both sides of the line. The report
+at least half of its walls are a surface of revolution about that line
+(flat faces square to it are left out of the count; bumps and pockets on
+the rest are carried along as on a sector) and the cut face lies on both
+sides of the line. The report
 names the axis and the share (`sector.half_model`, `sector.revolved`). A
 part with one symmetry plane that is not like that is refused, and the
 refusal says which of the three it lacks

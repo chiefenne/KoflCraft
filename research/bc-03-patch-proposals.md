@@ -211,11 +211,11 @@ or of the positive test:
 
 | Surface | found |
 |---|---|
-| half a chamber with a bowl (scripted, 4,512 facets) | 180°, axis z through (0, 0, -0.69), revolved 1.00; the head stays the box side `zmax` |
+| half a chamber with a bowl (scripted, 3,822 facets) | 180°, axis z through (0, 0, -0.69), revolved 1.00; the head stays the box side `zmax` |
 | the same with eight bumps of 0.06 on the wall | 180°, revolved 0.89 |
 | half a tank with domed ends | 180°, revolved 1.00, every patch has a role |
 | half a disc, with and without a vertex on its axis (through the command line) | 180°, axis z through (0, 0, 0.5) |
-| the same dome of depth 2 (a quarter of a ball) | a sector of 90°, as before |
+| a dome of depth 2 under a flat head of radius 2 (a quarter of a ball) | a sector of 90°, as before |
 
 **Limits.** Half a ring gets no proposal. A half whose walls are round
 for less than half (deep bumps, large pockets or bosses) is not found;

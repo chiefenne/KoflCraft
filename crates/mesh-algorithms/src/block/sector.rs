@@ -213,10 +213,11 @@ pub struct AxisFit {
 /// [`REVOLVED_SPAN_DEG`]: a cylinder of 12 or of 200 facets is round, a
 /// bump on it and the flat side of a box are not, however their triangles
 /// lie. Facets whose middle is off by more than twice [`REVOLVED_DEG`]
-/// (pockets, bumps, flat sides) are left out and the fit repeated. `None`
-/// when the wall has no such axis: every direction in the plane fits
-/// alike (a ball), or the normals never leave the plane's direction (a
-/// part extruded square to it).
+/// (pockets, bumps, flat sides) are left out and the fit repeated, and of
+/// the lines so found the one about which the largest share of the wall
+/// is round is the axis. `None` when the wall has no such axis: every
+/// direction in the plane fits alike (a ball), or the normals never leave
+/// the plane's direction (a part extruded square to it).
 pub fn axis_in_plane(
     vertices: &[Vec3],
     triangles: &[[usize; 3]],
