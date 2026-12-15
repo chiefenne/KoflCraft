@@ -239,13 +239,14 @@ pub fn axis_in_plane(
     // how far a facet leans out of the surface of revolution about the
     // line through q along d: the largest sine of the angle between its
     // normal and the plane through the line and one of its corners
+    let on_axis = 1e-9 * (scale / total).sqrt();
     let lean = |f: &([Vec3; 3], Vec3, Vec3, f64), q: Vec3, d: Vec3| -> f64 {
         f.0.iter()
             .map(|&x| {
                 let around = d.cross(x - q);
                 let l = around.length();
                 // a corner on the axis has no direction round it
-                if l > 0.0 {
+                if l > on_axis {
                     (f.2.dot(around) / l).abs()
                 } else {
                     0.0
@@ -258,11 +259,16 @@ pub fn axis_in_plane(
     for _ in 0..4 {
         let mut s = [[0.0f64; 3]; 3];
         for (f, _) in wall.iter().zip(&keep).filter(|(_, k)| **k) {
-            let g = (f.1 - p).cross(f.2);
-            let row = [u.dot(g), v.dot(g), n.dot(f.2)];
-            for i in 0..3 {
-                for j in 0..3 {
-                    s[i][j] += f.3 * row[i] * row[j];
+            // the square of the residual over the facet: it is linear in
+            // the point, so the three edge midpoints give its integral
+            for e in 0..3 {
+                let c = (f.0[e] + f.0[(e + 1) % 3]) * 0.5;
+                let g = (c - p).cross(f.2);
+                let row = [u.dot(g), v.dot(g), n.dot(f.2)];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        s[i][j] += f.3 / 3.0 * row[i] * row[j];
+                    }
                 }
             }
         }
@@ -336,6 +342,65 @@ pub fn axis_in_plane(
             0.0
         },
     })
+}
+
+/// A part with one cut plane is a half model when at least this share of
+/// its walls that turn about a line in that plane are a surface of
+/// revolution about it ([`AxisFit::turned`]): half, so that no second line
+/// can hold as much.
+pub const HALF_TURNED: f64 = 0.5;
+
+/// The cut face of a half model lies on both sides of the axis: it reaches
+/// at least this far out on its shorter side, as a share of the longer one
+/// (1 for a part of revolution, 0 for a sector with one of its two cut
+/// faces).
+pub const HALF_REACH: f64 = 0.5;
+
+/// Why a part with one cut plane is no half model ([`half_model`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoHalf {
+    /// The walls turn about no line in the plane.
+    NoAxis,
+    /// This share of the walls that turn about the best line in the plane
+    /// is a surface of revolution about it, under [`HALF_TURNED`].
+    Turned(f64),
+    /// The cut face lies on one side of that line: a sector with one cut
+    /// face, not a half.
+    OneSided,
+}
+
+/// The half model a part with one cut plane is: a part of revolution cut
+/// by the plane of `face` through its axis, as the sector of half a turn
+/// about that axis and the fit that found it. `walls` are the facets of
+/// the wall, `cut` those of the cut face.
+///
+/// Three things make a half model: its walls turn about a line in the
+/// plane ([`axis_in_plane`]), at least [`HALF_TURNED`] of those that can
+/// tell are a surface of revolution about it, and the cut face lies on
+/// both sides of the line ([`HALF_REACH`]).
+pub fn half_model(
+    vertices: &[Vec3],
+    walls: &[[usize; 3]],
+    cut: &[[usize; 3]],
+    face: PlaneFace,
+) -> Result<(Sector, AxisFit), NoHalf> {
+    let fit = axis_in_plane(vertices, walls, face).ok_or(NoHalf::NoAxis)?;
+    if fit.turned < HALF_TURNED {
+        return Err(NoHalf::Turned(fit.turned));
+    }
+    let sector = Sector::half(face, fit.origin, fit.axis);
+    // how far the cut face reaches out from the axis at the angle 0 and at
+    // the angle π
+    let mut reach = [0.0f64; 2];
+    for &i in cut.iter().flatten() {
+        let out = (vertices[i] - sector.origin).dot(sector.start);
+        reach[usize::from(out < 0.0)] = reach[usize::from(out < 0.0)].max(out.abs());
+    }
+    let (near, far) = (reach[0].min(reach[1]), reach[0].max(reach[1]));
+    if near < HALF_REACH * far {
+        return Err(NoHalf::OneSided);
+    }
+    Ok((sector, fit))
 }
 
 /// The stations of a sector and what [`super::propose::Stations`] needs of

@@ -386,8 +386,8 @@ pub struct ProposeInput {
 }
 
 /// Split a bare closed STL into the faces an engineer names (BC-03):
-/// openings, box sides, the cut faces of a sector and walls, each with its
-/// primitive and evidence.
+/// openings, box sides, the cut faces of a sector or a half model and
+/// walls, each with its primitive and evidence.
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     use mesh_engine::proposals::ProposalOptions;
     let i: ProposeInput = decode(input)?;
@@ -434,8 +434,9 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     Ok(result)
 }
 
-/// What a person reads about the sector a part was found to be: its angle,
-/// its axis, and what its two cut faces were proposed as.
+/// What a person reads about the sector or the half model a part was
+/// found to be: its angle, its axis, and what its cut faces were proposed
+/// as.
 fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
     // four significant digits, no trailing zeros, no -0
     let digits = |x: f64| {
@@ -447,8 +448,24 @@ fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
         }
     };
     let triple = |p: [f64; 3]| format!("({}, {}, {})", digits(p[0]), digits(p[1]), digits(p[2]));
+    if let [cut] = s.patches.as_slice() {
+        // a half model: one cut face, and the axis found from the walls
+        return format!(
+            "The part looks like half of a {} about the line through {} along {}: its cut face {cut} is proposed as a symmetry plane. If it is a wall after all, change it with patch.set_role.",
+            if s.revolved >= 0.99 {
+                "body of revolution".to_string()
+            } else {
+                format!(
+                    "body that turns ({} % of its walls are a surface of revolution)",
+                    (100.0 * s.revolved).round()
+                )
+            },
+            triple(s.axis_point),
+            triple(s.axis),
+        );
+    }
     format!(
-        "The part looks like one of {} sectors of {}\u{b0} of a {} about the line through {} along {}: its cut faces {} and {} are proposed as symmetry planes, one patch each. If they are walls after all, change them with patch.set_role.",
+        "The part looks like one of {} sectors of {}\u{b0} of a {} about the line through {} along {}: its cut faces {} are proposed as symmetry planes, one patch each. If they are walls after all, change them with patch.set_role.",
         s.count,
         digits(s.angle_deg),
         if s.revolved >= 0.99 {
@@ -458,8 +475,7 @@ fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
         },
         triple(s.axis_point),
         triple(s.axis),
-        s.patches[0],
-        s.patches[1],
+        s.patches.join(" and "),
     )
 }
 
