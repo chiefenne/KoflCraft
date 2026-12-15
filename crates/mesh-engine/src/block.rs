@@ -124,6 +124,18 @@ pub enum DistributionFile {
     },
 }
 
+/// The law of an edge as the topology file writes it.
+pub(crate) fn distribution_file(d: Distribution) -> DistributionFile {
+    match d {
+        Distribution::Uniform => DistributionFile::Uniform,
+        Distribution::Geometric { spacing, at } => DistributionFile::Geometric {
+            first: (at == EdgeEnd::Start).then_some(spacing),
+            last: (at == EdgeEnd::End).then_some(spacing),
+        },
+        Distribution::Tanh { first, last } => DistributionFile::Tanh { first, last },
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeFile {
@@ -977,16 +989,7 @@ impl TopologyFile {
                             through: through.iter().copied().map(a3).collect(),
                         },
                     },
-                    distribution: match e.distribution {
-                        Distribution::Uniform => DistributionFile::Uniform,
-                        Distribution::Geometric { spacing, at } => DistributionFile::Geometric {
-                            first: (at == EdgeEnd::Start).then_some(spacing),
-                            last: (at == EdgeEnd::End).then_some(spacing),
-                        },
-                        Distribution::Tanh { first, last } => {
-                            DistributionFile::Tanh { first, last }
-                        }
-                    },
+                    distribution: distribution_file(e.distribution),
                 })
                 .collect(),
             blocks: t

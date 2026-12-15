@@ -327,11 +327,14 @@ cells round but not the same points: a solver couples them as a
 non-conformal interface. `plan/proposal.json` says under
 `revolved_stretch` where the stretch was cut, about which axis, whether
 each cut was joined (`join`: `conformal` or `interface`, with
-`join_reason`), the joined grid's gate (`joined_gate`), and why the
+`join_reason`), the joined grid's gate (`joined_gate`), how the
+stretch's cells along the axis were graded (`along_axis`), and why the
 stretch was not blocked when it was not
-([recipe 211](recipes/block.md#propose-revolved-stretch)). The cells
-along the axis beside a cut are longer on the stretch's side than on
-the pipe's (up to ten times on the twins). The ends need
+([recipe 211](recipes/block.md#propose-revolved-stretch)). The stretch's
+cells along the axis grow from the pipe's at each joined cut, by at
+most the proposal's largest growth (1.25, or `layers.growth`) from one
+cell to the next ([recipe 213](recipes/block.md#propose-graded-stretch)). The
+ends need
 rings of facet corners square to the axis (a tessellation with no ring
 there is not cut), and a piece beyond holds the inlet or the outlet, not
 both.
@@ -398,12 +401,15 @@ and how it compares with the route of pipes and the axis of inertia:
 benchmark](../research/automatic-rough-blocking.md#step-1b-part-15-the-revolved-stretch-of-a-part-with-openings);
 how the cuts are joined into one grid, and how the count of a line of
 block edges through a cut compares with the count solve's: [method and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-16-the-conformal-join-at-the-cuts).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-16-the-conformal-join-at-the-cuts);
+how the stretch's cells along the axis are graded to the pipes', and how
+that compares with grading every line of the grid: [method and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-17-the-stretchs-cells-along-the-axis-graded-to-the-pipes).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, cells along the axis of a revolved stretch graded to the pipe's
-at each cut, a revolved
+sweeps, the cells at the axis of a revolved stretch grown towards its
+ring (the step across the axis in the chamber), a revolved
 region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 

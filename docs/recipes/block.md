@@ -732,8 +732,8 @@ block faces there as its layout (`joined`), and the two are welded into
 one grid with no patch at the cut (recipe 212).
 
 The stepped chamber between two bends (pipes of diameter 1, chamber 2.4,
-collector 3.6, 48 facets round) takes 6.1 s to propose and 1.2 s to
-grid: 4,152 hexahedra, read back by FoehnCraft as valid with the
+collector 3.6, 48 facets round) takes 6.1 s to propose and about 2 s
+to grid: 5,064 hexahedra, read back by FoehnCraft as valid with the
 boundaries walls, inlet and outlet alone, a largest non-orthogonality of
 8.8° and a largest skewness of 0.21. On main the same part was a fourth
 blocked (the bends): the chamber was a box and remainders.
@@ -771,8 +771,9 @@ The regions on the two sides name each other (`"kind": "joined",
 cut takes the larger of the two sides' cell counts, so the pipes have
 the stretch's 24 cells round where they would have 16 on their own.
 `joined_gate` is the trial grid of the whole: 0.79 on the stepped
-chamber, its largest growth 8 to 14 where the stretch's cells along the
-axis (1.5 long) meet the pipe's (0.16).
+chamber, its largest growth 8.1 to 8.3 in the chamber, where the thin
+cells of the kites at the axis meet the ring (recipe 213 has the cells
+along the axis).
 
 To keep a cut as an interface, choose another layout for the pipe's
 region in `plan/settings.json` (the bend beyond the upper cut is region
@@ -791,3 +792,38 @@ stretch's side and `cut_1_start` on the bend's, with as many cells round
 but not the same points, and `join` is `interface` with `join_reason`
 `the layout ogrid was chosen for the region`. A cut whose piece beyond is
 not blocked stays an interface the same way, with the reason.
+
+<a id="propose-graded-stretch"></a>
+## 213. See how the cells of a revolved stretch were graded along its axis
+
+The stretch of recipe 211 is blocked from its meridional section, whose
+cells along the axis are about as long as the section is wide; the pipes
+joined to it at its cuts (recipe 212) have cells several times shorter.
+The proposal grades the stretch's cells along the axis so that they grow
+from the pipe's at each cut by at most the proposal's largest growth
+per cell (1.25, or `layers.growth` when a wall spacing
+`layers.first_height` is set), and no cell is longer than it was. `plan/proposal.json` says it under `revolved_stretch`:
+
+```json
+"along_axis": {"growth": 1.25, "sheets": 4, "raised": 4,
+               "beside_cuts": [{"at": -3.93, "cell_length": 0.168},
+                               {"at": 3.07, "cell_length": 0.168}]}
+```
+
+`beside_cuts` gives, for each joined cut, where it lies along the axis
+(from the axis point) and the mean length of the pipe's first cells
+there; `sheets` the lines of block edges along the axis that were graded
+(those that do not run into a pipe), `raised` how many of them took more
+cells. On the stepped chamber between two bends at 48 facets round the
+stretch's first cells at a cut are now about the pipe's (they were 1.5
+long against 0.13 to 0.17), the largest step from one cell to the next
+along the axis is 1.6 (it was 11.5), and the grid has 5,064 hexahedra in
+place of 4,152. FoehnCraft reads it back as before: 8.8° and 0.21 at
+most, and a largest volume ratio of 15, which lies in the chamber where
+the thin cells of the kites at the axis meet the ring, not at the cuts.
+
+The growth follows the wall layers: with `layers.first_height` and
+`layers.growth` set in the settings, the cells along the axis grow by
+`layers.growth`, and a larger growth gives fewer of them. A cut that stays an interface (recipe 212) gives no cells beside, and when
+an edge cannot hold its graded law, `along_axis` has a `reason` and the
+joined grid keeps its cells.

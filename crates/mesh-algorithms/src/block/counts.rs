@@ -205,6 +205,22 @@ pub fn most(t: &BlockTopology) -> Result<Vec<[usize; 3]>, String> {
         return Err("a topology with T-junctions takes the count solve".into());
     }
     let nb = t.blocks.len();
+    let sheet = sheets(t);
+    let mut largest: HashMap<usize, usize> = HashMap::new();
+    for id in 0..3 * nb {
+        let c = largest.entry(sheet[id]).or_insert(1);
+        *c = (*c).max(t.blocks[id / 3].cells[id % 3]);
+    }
+    Ok((0..nb)
+        .map(|b| std::array::from_fn(|axis| largest[&sheet[3 * b + axis]]))
+        .collect())
+}
+
+/// The sheet of every block axis (`3 * block + axis`), as the id of one of
+/// its block axes: the axes that share a whole edge, and so on, are one
+/// sheet (without T-junctions).
+pub(crate) fn sheets(t: &BlockTopology) -> Vec<usize> {
+    let nb = t.blocks.len();
     let mut cl = Classes((0..3 * nb).collect());
     let mut on_edge: HashMap<(usize, usize), usize> = HashMap::new();
     for (b, block) in t.blocks.iter().enumerate() {
@@ -219,15 +235,7 @@ pub fn most(t: &BlockTopology) -> Result<Vec<[usize; 3]>, String> {
             }
         }
     }
-    let mut largest: HashMap<usize, usize> = HashMap::new();
-    for id in 0..3 * nb {
-        let r = cl.find(id);
-        let c = largest.entry(r).or_insert(1);
-        *c = (*c).max(t.blocks[id / 3].cells[id % 3]);
-    }
-    Ok((0..nb)
-        .map(|b| std::array::from_fn(|axis| largest[&cl.find(3 * b + axis)]))
-        .collect())
+    (0..3 * nb).map(|id| cl.find(id)).collect()
 }
 
 /// An integer basis of { x ∈ ℤⁿ : A x = 0 } by column Hermite reduction:

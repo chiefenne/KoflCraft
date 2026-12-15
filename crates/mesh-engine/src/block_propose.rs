@@ -31,7 +31,7 @@ use mesh_algorithms::block::propose::{
 };
 use mesh_algorithms::block::sector::{self, PlaneFace, Sector};
 use mesh_algorithms::block::stretch::{self, Source};
-use mesh_algorithms::block::{attach, cross_field, quality3d};
+use mesh_algorithms::block::{attach, cross_field, grade, quality3d};
 use mesh_algorithms::fields::Role;
 use mesh_algorithms::fields::regions::{self, Kind};
 use mesh_algorithms::fields::sweep::{self, End, Skeleton, SweepOptions};
@@ -746,27 +746,132 @@ fn join_face(w: &TopologyFile, patch: &str, cap: &str) -> Option<JoinFace> {
 
 /// What the conformal join of the cuts came to: the joined topology when
 /// the whole passed, the welds made (by their place in the list asked),
-/// the reasons of those not made, and the numbers of the gate.
+/// the reasons of those not made, the numbers of the gate, and what the
+/// grading along the axis did.
 struct JoinedCuts {
     file: Option<TopologyFile>,
     welded: Vec<usize>,
     refused: Vec<(usize, String)>,
     gate: Option<Value>,
+    graded: Option<Value>,
+}
+
+/// The grading of the stretch's cells along its axis towards the cells of
+/// the pipes at the joined cuts: the stretch's blocks are the first
+/// `blocks` of the whole, its axis the line `origin + s direction`.
+struct AlongAxis {
+    blocks: usize,
+    origin: Vec3,
+    direction: Vec3,
+    growth: f64,
+}
+
+/// Grade the cells of the stretch along its axis ([`grade::along_line`])
+/// towards the mean length, along the axis, of the pipes' first cells at
+/// each joined cut (`cuts`: the points of the stretch's side of each),
+/// and write the counts and laws into `joined`. The report says where the
+/// cells beside each cut lie and how long they are, and how many sheets
+/// were graded.
+fn grade_along_axis(
+    joined: &mut TopologyFile,
+    cuts: &[Vec<[f64; 3]>],
+    along: &AlongAxis,
+) -> Result<Value, String> {
+    let t = joined.topology().map_err(|err| err.message)?;
+    let d = along.direction / along.direction.length();
+    let mut beside = Vec::new();
+    for points in cuts {
+        let at: Vec<usize> = points
+            .iter()
+            .filter_map(|p| joined.vertices.iter().position(|v| v == p))
+            .collect();
+        let cells = grade::cells_beside(
+            &t,
+            along.blocks..t.blocks.len(),
+            &at,
+            along.origin,
+            along.direction,
+        )?;
+        // a cut without cells beside it gives no place and no length, and
+        // along_line refuses it
+        let x = at
+            .iter()
+            .map(|&v| (t.vertices[v] - along.origin).dot(d))
+            .sum::<f64>()
+            / at.len() as f64;
+        beside.push(grade::Beside {
+            at: x,
+            length: cells.iter().sum::<f64>() / cells.len() as f64,
+        });
+    }
+    let g = grade::along_line(
+        &t,
+        0..along.blocks,
+        along.origin,
+        along.direction,
+        &beside,
+        along.growth,
+    )?;
+    for (b, c) in joined.blocks.iter_mut().zip(&g.cells) {
+        b.cells = *c;
+    }
+    for (v, law) in &g.laws {
+        let file = block::distribution_file(*law);
+        // the law is on the edge's vertices in the order of the edge list
+        match joined.edges.iter_mut().find(|e| e.vertices == *v) {
+            Some(e) => e.distribution = file,
+            None => joined.edges.push(block::EdgeFile {
+                vertices: *v,
+                curve: CurveFile::Line,
+                distribution: file,
+            }),
+        }
+    }
+    Ok(json!({
+        "growth": along.growth,
+        "beside_cuts": beside
+            .iter()
+            .map(|b| json!({"at": r6(b.at), "cell_length": r6(b.length)}))
+            .collect::<Vec<_>>(),
+        "sheets": g.sheets,
+        "raised": g.raised,
+    }))
 }
 
 /// Welds each pair of cut patches of `whole` ([`weld`]), gives every sheet
 /// of block edges through a cut the largest count of its blocks
 /// (`counts::most`) and checks the whole: on a trial grid when `gate`
 /// names the volume it should have and the wall spacing asked
-/// ([`gate_file`]), else with `block.check`. When the whole does not pass,
-/// no cut is joined and each weld made is refused with the reason, so the
-/// cuts stay interfaces.
+/// ([`gate_file`]), else with `block.check`. With `along`, the cells of
+/// the stretch along its axis are graded towards the pipes' at the cuts
+/// first ([`grade_along_axis`]); a grading that fails leaves them as they
+/// were and the report says why. When the whole does not pass, no cut is
+/// joined and each weld made is refused with the reason, so the cuts stay
+/// interfaces.
 fn join_cuts(
     whole: &TopologyFile,
     welds: &[(String, String)],
     gate: Option<(f64, Option<f64>)>,
+    along: Option<&AlongAxis>,
 ) -> JoinedCuts {
     let mut joined = whole.clone();
+    // the points of the first side of each cut, which the weld keeps
+    let cut_points: Vec<Vec<[f64; 3]>> = welds
+        .iter()
+        .map(|(a, _)| {
+            let mut v: Vec<usize> = whole
+                .patches
+                .iter()
+                .filter(|p| p.name == *a)
+                .flat_map(|p| p.faces.iter().flatten().copied())
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v.iter()
+                .filter_map(|&i| whole.vertices.get(i).copied())
+                .collect()
+        })
+        .collect();
     let (mut welded, mut refused) = (Vec::new(), Vec::new());
     for (i, (a, b)) in welds.iter().enumerate() {
         match weld(&mut joined, a, b) {
@@ -781,9 +886,11 @@ fn join_cuts(
             welded,
             refused,
             gate: None,
+            graded: None,
         };
     }
     let mut numbers = None;
+    let mut graded = None;
     let passed = joined
         .topology()
         .map_err(|err| err.message)
@@ -792,6 +899,18 @@ fn join_cuts(
         .and_then(|cells| {
             for (b, c) in joined.blocks.iter_mut().zip(cells) {
                 b.cells = c;
+            }
+            if let Some(along) = along {
+                let cuts: Vec<Vec<[f64; 3]>> =
+                    welded.iter().map(|&i| cut_points[i].clone()).collect();
+                let mut graded_file = joined.clone();
+                graded = Some(match grade_along_axis(&mut graded_file, &cuts, along) {
+                    Ok(report) => {
+                        joined = graded_file;
+                        report
+                    }
+                    Err(err) => json!({"reason": err}),
+                });
             }
             match gate {
                 Some((volume, first_height)) => {
@@ -823,6 +942,7 @@ fn join_cuts(
             welded,
             refused,
             gate: numbers,
+            graded,
         },
         Err(err) => {
             refused.extend(welded.drain(..).map(|i| (i, err.clone())));
@@ -831,6 +951,7 @@ fn join_cuts(
                 welded,
                 refused,
                 gate: numbers,
+                graded,
             }
         }
     }
@@ -1975,6 +2096,8 @@ fn propose_stretch(
             format!("the stretch is not blocked round its axis: {reason}"),
         );
     };
+    // the stretch's blocks come first in the whole
+    let stretch_blocks = whole.blocks.len();
     entry["ends"] = (0..2)
         .map(|e| {
             if st.cut[e] {
@@ -2175,13 +2298,23 @@ fn propose_stretch(
             .iter()
             .map(|(e, _, _, name)| (cut_name(0, *e), name.clone()))
             .collect();
+        let along = AlongAxis {
+            blocks: stretch_blocks,
+            origin: q,
+            direction: d,
+            growth: opts.max_growth,
+        };
         let j = join_cuts(
             &whole,
             &pairs,
             opts.gate.then_some((blocked_volume, opts.first_height)),
+            Some(&along),
         );
         if let Some(numbers) = j.gate {
             note["joined_gate"] = numbers;
+        }
+        if let Some(graded) = j.graded {
+            note["along_axis"] = graded;
         }
         for (i, err) in j.refused {
             why_not_joined[welds[i].0] = Some(err);
@@ -3259,7 +3392,7 @@ mod tests {
         };
         let mut f = cubes();
         f.blocks[1].cells = [3, 4, 5];
-        let j = join_cuts(&f, &cut, Some((2.0, None)));
+        let j = join_cuts(&f, &cut, Some((2.0, None)), None);
         assert_eq!(j.welded, [0]);
         assert!(j.refused.is_empty());
         assert_eq!(
@@ -3275,7 +3408,7 @@ mod tests {
         // weld is made, the whole folds, and nothing is joined
         let mut folded = cubes();
         folded.vertices[14] = [0.5, 1.0, 1.0];
-        let j = join_cuts(&folded, &cut, Some((2.0, None)));
+        let j = join_cuts(&folded, &cut, Some((2.0, None)), None);
         assert!(j.file.is_none());
         assert!(j.welded.is_empty());
         assert_eq!(j.refused.len(), 1);
@@ -3400,5 +3533,131 @@ mod tests {
             let e = patch_map(&map, facets, "abc").unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidPatchMap, "{map}");
         }
+    }
+
+    // Invariant (BS-24): the grading along the axis changes only the
+    // stretch's blocks (the range before the pipes): their counts and the
+    // laws of their edges along the axis, a law on an edge the file lists
+    // written onto that edge and the others added as new edges, once each;
+    // the pipe's blocks keep their cells even where the stretch's are the
+    // finer. Breaking change: the laws not written onto the edges the file
+    // lists (a wall spacing or an arc keeps the old law), the counts or the
+    // new edges left out, or the pipes graded too (their cells refined
+    // from the stretch's). The twins list none of their edges along the
+    // axis and their pipes' cells are already the finer, so the engine
+    // test sees neither case.
+    #[test]
+    fn only_the_stretch_takes_the_cells_graded_along_its_axis() {
+        use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec};
+        // a unit cube at x = 0..1 (the stretch) and one at x = 1..2 (the
+        // pipe) on the face x = 1, with `stretch` and `pipe` cells along x
+        let pair = |stretch: usize, pipe: usize| {
+            let corners = [
+                (0, 0, 0),
+                (1, 0, 0),
+                (1, 1, 0),
+                (0, 1, 0),
+                (0, 0, 1),
+                (1, 0, 1),
+                (1, 1, 1),
+                (0, 1, 1),
+            ];
+            let mut vertices: Vec<Vec3> = corners
+                .iter()
+                .map(|&(i, j, k)| Vec3::new(f64::from(i), f64::from(j), f64::from(k)))
+                .collect();
+            // the pipe's far corners: (2,0,0) = 8, (2,1,0) = 9, (2,0,1) =
+            // 10, (2,1,1) = 11
+            vertices.extend([
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 1.0, 0.0),
+                Vec3::new(2.0, 0.0, 1.0),
+                Vec3::new(2.0, 1.0, 1.0),
+            ]);
+            let t = BlockTopology {
+                vertices,
+                blocks: vec![
+                    BlockSpec {
+                        vertices: [0, 1, 2, 3, 4, 5, 6, 7],
+                        cells: [stretch, 1, 1],
+                        domain: "fluid".into(),
+                    },
+                    BlockSpec {
+                        vertices: [1, 8, 9, 2, 5, 10, 11, 6],
+                        cells: [pipe, 1, 1],
+                        domain: "fluid".into(),
+                    },
+                ],
+                // a wall spacing the file lists on one of the stretch's
+                // edges along x
+                edges: vec![EdgeSpec {
+                    vertices: [0, 1],
+                    curve: Curve::Line,
+                    distribution: Distribution::Geometric {
+                        spacing: 0.5,
+                        at: EdgeEnd::Start,
+                    },
+                }],
+                ..Default::default()
+            };
+            TopologyFile::from_topology(&t, None)
+        };
+        let cut: Vec<[f64; 3]> = [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ]
+        .to_vec();
+        let along = AlongAxis {
+            blocks: 1,
+            origin: Vec3::ZERO,
+            direction: Vec3::new(1.0, 0.0, 0.0),
+            growth: 1.25,
+        };
+        // a coarse stretch beside a fine pipe: the stretch takes more
+        // cells, graded towards the cut
+        let mut f = pair(1, 5);
+        let report = grade_along_axis(&mut f, std::slice::from_ref(&cut), &along).unwrap();
+        assert_eq!(
+            (report["sheets"].clone(), report["raised"].clone()),
+            (json!(1), json!(1)),
+            "{report}"
+        );
+        assert!(
+            (report["beside_cuts"][0]["cell_length"].as_f64().unwrap() - 0.2).abs() < 1e-9,
+            "{report}"
+        );
+        assert_eq!(f.blocks[0].cells, [3, 1, 1]);
+        assert_eq!(f.blocks[1].cells, [5, 1, 1]);
+        let t = f.topology().unwrap();
+        for (a, b) in [(0, 1), (3, 2), (4, 5), (7, 6)] {
+            let on: Vec<&EdgeSpec> = t
+                .edges
+                .iter()
+                .filter(|e| {
+                    let [p, q] = e.vertices;
+                    (p.min(q), p.max(q)) == (a.min(b), a.max(b))
+                })
+                .collect();
+            assert_eq!(on.len(), 1, "{a}-{b}: {on:?}");
+            match on[0].distribution {
+                // finer at the cut; at x = 0 no longer than the wall
+                // spacing where the file had one
+                Distribution::Tanh { first, last } => {
+                    assert!(last < first && last < 0.25, "{a}-{b}: {first} {last}");
+                    assert!((a, b) != (0, 1) || first <= 0.5);
+                }
+                other => panic!("{a}-{b}: {other:?}"),
+            }
+        }
+        // a fine stretch beside a coarse pipe: nothing changes, the pipe
+        // is not refined from the stretch's cells
+        let mut f = pair(10, 2);
+        let before = f.edges.len();
+        grade_along_axis(&mut f, std::slice::from_ref(&cut), &along).unwrap();
+        assert_eq!(f.blocks[0].cells, [10, 1, 1]);
+        assert_eq!(f.blocks[1].cells, [2, 1, 1]);
+        assert_eq!(f.edges.len(), before);
     }
 }
