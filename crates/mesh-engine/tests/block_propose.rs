@@ -985,6 +985,230 @@ fn the_patches_proposed_for_a_bare_sector_block_it() {
     );
 }
 
+// Invariant (BS-24): a half model, a part of revolution cut by one
+// symmetry plane through its axis, is blocked round that axis as a sector
+// of half a turn: the axis is found from its walls (no second plane says
+// where it is), the report names it and says the part is a half model,
+// both halves of the cut face end on the symmetry patch, and the trial
+// grid is good and as large as the part. So is the same bowl with eight
+// bumps of 0.1 on its wall (89 % of the wall is round), and the bowl
+// turned and moved off the frame, block for block. A proposal that asks
+// for two cut planes refuses the part (no openings, no loop: the state
+// before this test); a sector started on the other side of the axis runs
+// out of the part and has no stations. The sector tests give two planes,
+// and the unit tests of the axis block nothing.
+#[test]
+fn a_half_model_is_blocked_round_the_axis_its_walls_turn_about() {
+    // a turn by 0.7 about (1, 2, 3) and a shift
+    let k = Vec3::new(1.0, 2.0, 3.0) / 14.0f64.sqrt();
+    let turn = |x: Vec3| {
+        let (sin, cos) = 0.7f64.sin_cos();
+        x * cos + k.cross(x) * sin + k * (k.dot(x) * (1.0 - cos))
+    };
+    let mut turned = ducts::bowl_half(0.0, 0.0);
+    for v in &mut turned.vertices {
+        *v = turn(*v) + Vec3::new(3.0, -2.0, 5.0);
+    }
+    let mut first: Option<(usize, f64)> = None;
+    for (name, d, revolved, axis) in [
+        (
+            "bowl-half",
+            ducts::bowl_half(0.0, 0.0),
+            1.0,
+            Vec3::new(0.0, 0.0, 1.0),
+        ),
+        (
+            "bowl-half-turned",
+            turned,
+            1.0,
+            turn(Vec3::new(0.0, 0.0, 1.0)),
+        ),
+        (
+            "bowl-half-bumps",
+            ducts::bowl_half(0.1, 0.0),
+            0.887,
+            Vec3::new(0.0, 0.0, 1.0),
+        ),
+    ] {
+        let p = run(name, &d);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        let sector = &r["sector"];
+        assert_eq!(sector["half_model"], true, "{sector}");
+        assert!((num(&sector["angle_deg"]) - 180.0).abs() < 1e-6);
+        assert!(
+            (num(&sector["revolved"]) - revolved).abs() < 1e-3,
+            "{sector}"
+        );
+        let found = Vec3::new(
+            num(&sector["axis_direction"][0]),
+            num(&sector["axis_direction"][1]),
+            num(&sector["axis_direction"][2]),
+        );
+        assert!(found.cross(axis).length() < 2e-6, "{name}: {sector}");
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{region}");
+        assert_eq!(region["section"]["on_axis"], true);
+        assert_eq!(region["layout"], "cross_field");
+        let ends = region["ends"].as_array().unwrap();
+        assert_eq!(ends.len(), 2);
+        for end in ends {
+            assert_eq!(end["patch"], "symmetry", "{end}");
+        }
+        assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+        assert!(
+            num(&region["gate"]["relative_volume_difference"]).abs() < 0.01,
+            "{}",
+            region["gate"]
+        );
+        // two pairs of segments of 45° round the axis, eight blocks each
+        let file = p.topology.as_ref().unwrap();
+        assert_eq!(file.blocks.len(), 16);
+        let (q, _) = quality(file);
+        assert!(q > 0.7, "{name}: {q}");
+        // the bowl off the frame is the same blocking
+        match (name, first) {
+            ("bowl-half", _) => first = Some((file.vertices.len(), q)),
+            ("bowl-half-turned", Some((vertices, straight))) => {
+                assert_eq!(file.vertices.len(), vertices);
+                assert!((q - straight).abs() < 1e-3, "{q} {straight}");
+            }
+            _ => {}
+        }
+        let svg = picture(&p, name, &[]);
+        let words: Vec<&str> = svg.split_whitespace().collect();
+        assert!(
+            words
+                .join(" ")
+                .contains("half model blocked round its axis"),
+            "the picture does not name the half model"
+        );
+    }
+}
+
+// Invariant (BS-24, AG-08): a part with one symmetry plane that is no
+// half model is refused as any part without openings, and the refusal
+// says which sign of a half model it lacks: the bowl with bumps of 0.25
+// (34 % of its walls turn about the line, 50 % are needed), the sector of
+// 45° with one of its two cut faces left a wall (the face lies on one side
+// of the axis), a box with one side a symmetry plane (its walls turn
+// about no line). Without the share the bowl is taken for a half model
+// though a third of its walls say where its axis is; without the reach
+// of the cut face the sector is taken for one and fails at its first
+// station outside the part ("the half-plane misses the wall", which
+// names no cause); without the text the engineer reads "no inlet and no
+// outlet" on a part that has a symmetry plane and is not told what that
+// plane would be for. The unit tests read the rule, not the text.
+#[test]
+fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
+    let mut one_face = ducts::bowl_sector(0.0, 0.0);
+    for (t, role) in one_face.triangles.iter().zip(one_face.roles.iter_mut()) {
+        let y = t.iter().map(|&v| one_face.vertices[v].y).sum::<f64>();
+        if *role == 3 && y > 1e-6 {
+            *role = 0;
+        }
+    }
+    // the box [-1, 1] x [0, 1] x [-1, 1], its side y = 0 the symmetry plane
+    let mut cube = ducts::Duct::default();
+    cube.vertices = (0..8)
+        .map(|i| {
+            Vec3::new(
+                if i & 1 == 0 { -1.0 } else { 1.0 },
+                if i & 2 == 0 { 0.0 } else { 1.0 },
+                if i & 4 == 0 { -1.0 } else { 1.0 },
+            )
+        })
+        .collect();
+    for (q, role) in [
+        ([0, 1, 5, 4], 3),
+        ([2, 6, 7, 3], 0),
+        ([0, 4, 6, 2], 0),
+        ([1, 3, 7, 5], 0),
+        ([0, 2, 3, 1], 0),
+        ([4, 5, 7, 6], 0),
+    ] {
+        cube.triangles
+            .extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+        cube.roles.extend([role, role]);
+    }
+    for (name, d, why) in [
+        (
+            "deep bumps",
+            ducts::bowl_half(0.25, 0.0),
+            "34 % of them are a surface of revolution about the best such line, and 50 % are needed",
+        ),
+        (
+            "one cut face",
+            one_face,
+            "the symmetry face lies on one side of that line only",
+        ),
+        ("box", cube, "here they turn about no such line"),
+    ] {
+        let (stl, map) = ducts::files(&d);
+        let map: Value = serde_json::from_str(&map).unwrap();
+        let e = match propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()) {
+            Ok(p) => panic!("{name}: proposed, {}", p.report["regions"]),
+            Err(e) => e,
+        };
+        assert_eq!(e.code, ErrorCode::InvalidPatchMap, "{name}");
+        assert!(
+            e.message.contains("no inlet and no outlet")
+                && e.message.contains("as a half model")
+                && e.message.contains(why),
+            "{name}: {}",
+            e.message
+        );
+    }
+}
+
+// Invariant (BC-03, BS-26): the patches KoflCraft proposes for a bare
+// half model are the ones its blocking needs. With the head made a wall,
+// the half bowl is blocked exactly as with the map written by hand, and
+// the axis the patch proposal reports is the one the blocking turns
+// about. A proposal of patches that left the cut face a box side without
+// a role, or found another axis than the blocking, breaks the chain an
+// engineer runs (patch.propose, one role, kofl mesh); the test above
+// reads a map written by hand, the tests of the patch proposal block
+// nothing.
+#[test]
+fn the_patches_proposed_for_a_bare_half_model_block_it() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::bowl_half(0.0, 0.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert_eq!(patches.needs_role, ["zmax"]);
+    let cuts = patches.sector.as_ref().expect("a half model");
+    let (map, _) = set_role(&patches.map, "zmax", PatchRole::Wall).unwrap();
+    let map = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &map, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    assert_eq!(p.report["complete"], true, "{}", p.report["regions"]);
+    let region = &p.report["regions"][0];
+    assert_eq!(region["route"], "sector_blocks", "{region}");
+    let ends: Vec<&str> = region["ends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["patch"].as_str().unwrap())
+        .collect();
+    assert_eq!(ends, ["symmetry", "symmetry"]);
+    let sector = &p.report["sector"];
+    assert_eq!(sector["half_model"], true);
+    for k in 0..3 {
+        assert!((num(&sector["axis_direction"][k]) - cuts.axis[k]).abs() < 1e-6);
+        assert!((num(&sector["axis_point"][k]) - cuts.axis_point[k]).abs() < 1e-6);
+    }
+    let by_hand = run("bowl-half", &d);
+    assert_eq!(
+        p.topology.as_ref().unwrap().blocks.len(),
+        by_hand.topology.as_ref().unwrap().blocks.len()
+    );
+    assert_eq!(
+        region["gate"]["min_scaled_jacobian"],
+        by_hand.report["regions"][0]["gate"]["min_scaled_jacobian"]
+    );
+}
+
 // Invariant: the gate measures the skewness of the trial grid as a solver
 // does (between the centroids of volumes and faces), and the picture says
 // so when a face is above 0.9, the level at which FoehnCraft's reader

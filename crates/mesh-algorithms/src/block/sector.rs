@@ -2170,4 +2170,167 @@ mod tests {
         }
         assert!(with_a_law > 40, "{with_a_law}");
     }
+
+    /// The wall of a half model: `sections` carried through half a turn
+    /// about +z from the plane y = 0, and its cut face in that plane as
+    /// triangles through the points of the first and the last section.
+    #[allow(clippy::type_complexity)]
+    fn half_wall(sections: &[Vec<(f64, f64)>]) -> (Vec<Vec3>, Vec<[usize; 3]>, Vec<[usize; 3]>) {
+        let (v, t) = wall_through(sections, std::f64::consts::PI);
+        let (n, steps) = (sections[0].len(), sections.len() - 1);
+        let at = |j: usize, i: usize| 2 + j * (n - 2) + i - 1;
+        let cut = [0, steps]
+            .iter()
+            .flat_map(|&j| (1..n - 2).map(move |i| [0, at(j, i), at(j, i + 1)]))
+            .collect();
+        (v, t, cut)
+    }
+
+    /// The plane y = 0 as a cut face, its centroid off the axis.
+    fn cut_face() -> PlaneFace {
+        PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(0.37, 0.0, -0.81),
+        }
+    }
+
+    /// A bowl ([`bowl`]) whose wall comes in by `wave (1 + cos 8a) / 2` at
+    /// the angle a: eight bumps round the whole bowl.
+    fn bumpy(wave: f64) -> Vec<Vec<(f64, f64)>> {
+        (0..=48)
+            .map(|j| {
+                let a = std::f64::consts::PI * j as f64 / 48.0;
+                let mut s = bowl(0.5);
+                for p in s.iter_mut().filter(|p| p.1 < -0.6 && p.0 > 1.0) {
+                    p.0 -= wave * (1.0 + (8.0 * a).cos()) / 2.0;
+                }
+                s
+            })
+            .collect()
+    }
+
+    // Invariant (BS-24): the axis of a half model is found from its wall
+    // alone, as the line in the cut plane that the wall's normals meet, to
+    // rounding and wherever the part lies: here two bowls turned and
+    // moved so that neither the axis nor the plane follows the frame, the
+    // face's centroid off the axis. The sector of half a turn about it
+    // starts and ends in the cut plane on either side of the axis, runs
+    // through the part, and the stations of a sector between two planes
+    // are cut from it as they are. A fit that reads each facet at its
+    // centroid alone finds the axis 7e-5 off (the two triangles of a quad
+    // lie on either side of its middle and are not alike on a cone); a
+    // start on the other side of the axis turns the sector out of the
+    // part, where no station meets the wall; a corner on the axis read as
+    // leaning takes the facets at the axis out of the share. The other
+    // sector tests give the axis as the line of two planes.
+    #[test]
+    fn the_axis_of_a_half_model_is_the_line_its_wall_s_normals_meet() {
+        // a turn by 0.7 about (1, 2, 3) and a shift
+        let k = unit(Vec3::new(1.0, 2.0, 3.0));
+        let turn = |x: Vec3| {
+            let (sin, cos) = 0.7f64.sin_cos();
+            x * cos + k.cross(x) * sin + k * (k.dot(x) * (1.0 - cos))
+        };
+        let shift = Vec3::new(3.0, -2.0, 5.0);
+        for round in [0.0, 0.5] {
+            let (v, t, cut) = half_wall(&vec![bowl(round); 49]);
+            let v: Vec<Vec3> = v.iter().map(|&x| turn(x) + shift).collect();
+            let face = PlaneFace {
+                normal: turn(cut_face().normal),
+                centroid: turn(cut_face().centroid) + shift,
+            };
+            let (sector, fit) = half_model(&v, &t, &cut, face).expect("a half model");
+            let z = turn(Vec3::new(0.0, 0.0, 1.0));
+            assert!(fit.axis.cross(z).length() < 1e-9, "{:?}", fit.axis);
+            assert!(
+                (fit.origin - shift).cross(z).length() < 1e-9,
+                "{:?}",
+                fit.origin
+            );
+            // the point of the axis nearest the face's centroid
+            assert!((fit.origin - face.centroid).dot(z).abs() < 1e-9);
+            assert!(
+                fit.revolved > 1.0 - 1e-12 && fit.turned > 1.0 - 1e-12,
+                "{fit:?}"
+            );
+            assert_eq!(sector.angle, std::f64::consts::PI);
+            for a in [0.0, std::f64::consts::PI] {
+                assert!(sector.out(a).dot(face.normal).abs() < 1e-9);
+            }
+            assert!(sector.out(std::f64::consts::FRAC_PI_2).dot(face.normal) < -1.0 + 1e-9);
+            let ss = stations(&v, &t, &sector, 32, 2).expect("stations");
+            assert_eq!(ss.rings.len(), 33);
+            let side = |r: &Ring| (r.centroid - sector.origin).dot(sector.start);
+            assert!(side(&ss.rings[0]) > 1.0 && side(&ss.rings[32]) < -1.0);
+            assert!(ss.axis.is_some());
+        }
+    }
+
+    // Invariant (BS-24): a part with one cut plane is a half model only
+    // when its walls turn about a line in that plane, at least half of
+    // those that can tell, and the cut face lies on both sides of the
+    // line. Boxes behind the plane (two triangles a face) have no such
+    // line; a bowl with eight bumps of 0.1 on its wall is still a half
+    // model (72 % of the walls that turn), with bumps of 0.3 it is none
+    // (under 50 %); a sector of 100° with its second cut face among the
+    // walls turns about its axis for more than half, and its one cut face
+    // lies on one side of it. A lean read at the centroid of a facet makes
+    // a long box turn about its long edge for 52 %; a gate of 0.3 or 0.8
+    // moves one of the two bowls across; without the reach of the cut
+    // face the sector is taken for a half and its stations miss the wall
+    // at 100°. The test above has parts of revolution only.
+    #[test]
+    fn a_part_that_does_not_turn_about_a_line_in_its_cut_plane_is_no_half_model() {
+        // boxes behind the plane y = 0: every face but the one in it
+        for (hx, hy, hz) in [(2.0, 1.0, 1.0), (5.0, 5.0, 0.5), (0.5, 0.5, 5.0)] {
+            let v: Vec<Vec3> = (0..8)
+                .map(|i| {
+                    Vec3::new(
+                        if i & 1 == 0 { -hx } else { hx },
+                        if i & 2 == 0 { 0.0 } else { hy },
+                        if i & 4 == 0 { -hz } else { hz },
+                    )
+                })
+                .collect();
+            let quads = [
+                [2, 3, 7, 6],
+                [0, 4, 6, 2],
+                [1, 3, 7, 5],
+                [0, 1, 3, 2],
+                [4, 5, 7, 6],
+            ];
+            let t: Vec<[usize; 3]> = quads
+                .iter()
+                .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+                .collect();
+            let cut = [[0, 1, 5], [0, 5, 4]];
+            match half_model(&v, &t, &cut, cut_face()) {
+                Err(NoHalf::NoAxis) => {}
+                Err(NoHalf::Turned(share)) => assert!(share < 0.05, "{hx} {hy} {hz}: {share}"),
+                other => panic!("{hx} {hy} {hz}: {other:?}"),
+            }
+        }
+        let (v, t, cut) = half_wall(&bumpy(0.1));
+        let (_, fit) = half_model(&v, &t, &cut, cut_face()).expect("a half model");
+        assert!(fit.turned > 0.6 && fit.turned < 0.8, "{fit:?}");
+        // the bumps that stay in the fit lean a little: the axis to 1e-3
+        let off = fit.axis.cross(Vec3::new(0.0, 0.0, 1.0)).length();
+        assert!(off < 1e-3 && fit.origin.x.abs() < 1e-3, "{fit:?}");
+        let (v, t, cut) = half_wall(&bumpy(0.3));
+        match half_model(&v, &t, &cut, cut_face()) {
+            Err(NoHalf::Turned(share)) => assert!(share > 0.3 && share < 0.5, "{share}"),
+            other => panic!("{other:?}"),
+        }
+        // a sector of 100°: its wall and its second cut face are the
+        // walls, its first cut face the cut
+        let angle = 100.0f64.to_radians();
+        let section = bowl(0.0);
+        let n = section.len();
+        let (v, mut t) = wall_through(&vec![section; 13], angle);
+        let at = |j: usize, i: usize| 2 + j * (n - 2) + i - 1;
+        let face = |j: usize| (1..n - 2).map(move |i| [0, at(j, i), at(j, i + 1)]);
+        t.extend(face(12));
+        let cut: Vec<[usize; 3]> = face(0).collect();
+        assert_eq!(half_model(&v, &t, &cut, cut_face()), Err(NoHalf::OneSided));
+    }
 }
