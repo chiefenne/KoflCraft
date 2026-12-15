@@ -605,9 +605,8 @@ const MOST_ROUNDS: usize = 8;
 /// where that makes the layout simpler: Lyon, Campen & Kobbelt 2021): the
 /// point of the loop nearest to it becomes a rounded corner, and the field
 /// is laid again, until no singular point is closer to the wall than
-/// [`NEAR_WALL`] mesh sizes. Where the layout of the field still fails,
-/// the three-block singular point nearest to the wall goes the same way.
-/// A point whose place on the wall is within that reach of a corner stays.
+/// [`NEAR_WALL`] mesh sizes. A point whose place on the wall is within
+/// that reach of a corner stays.
 pub fn field_corners(ring: &Ring, o: &field::Options) -> Vec<(usize, i32)> {
     let real = plane_loop(ring);
     let n = real.len();
@@ -652,14 +651,11 @@ pub fn field_corners(ring: &Ring, o: &field::Options) -> Vec<(usize, i32)> {
             })
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut add: Vec<(usize, i32)> = found
+        let add: Vec<(usize, i32)> = found
             .iter()
             .filter(|x| x.0 < reach)
             .map(|x| (x.1, x.2))
             .collect();
-        if add.is_empty() && f.layout().is_err() {
-            add.extend(found.iter().find(|x| x.2 > 0).map(|x| (x.1, x.2)));
-        }
         let before = extra.len();
         for (v, quarters) in add {
             if extra.iter().all(|e| apart(real[e.0], real[v]) > reach) {

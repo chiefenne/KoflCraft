@@ -250,17 +250,25 @@ and the blocks at the axis split so that none collapses; the block at
 the axis takes cells as long as the cells beside it, so `core_fraction`
 is only its largest share of a side there
 ([recipe 187](recipes/block.md#propose-sector)). A fillet in the section
-counts as a corner: the section is laid out as if it were sharp there.
-Such a section also gets the layout `cross_field_ring`, a ring of thin
-blocks along the wall, which keeps the wall spacing on the fillet; with
-`layers.first_height` set it is the one recommended
-([recipe 190](recipes/block.md#propose-rounded-sector)). A section that
-rounds off completely (a disc with a half-round rim) is listed as not
-blocked.
+counts as a corner of the layout, on the fillet itself. So do a rounding
+right beside a sharp corner, a rounded lip that turns the other way and
+a wide rounding such as the torus of a re-entrant bowl; a half-round rim
+is two corners. The corners are found on the first cut face and followed
+round the axis. A section with a rounding also gets the layout
+`cross_field_ring`, a ring of thin blocks along the wall, which keeps the
+wall spacing on the roundings; with `layers.first_height` set it is the
+one recommended ([recipe 190](recipes/block.md#propose-rounded-sector)).
+A bowl with several tight roundings needs that wall spacing today:
+without it the default level has too few cells round the roundings and
+no layout passes the gate
+([recipe 199](recipes/block.md#propose-reentrant-bowl)). A section with a
+knife edge (a corner that turns by nearly half a turn at one point) is
+listed as not blocked, with the reason.
 
 Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, half models with one symmetry
-plane, a sector whose section rounds off completely, STEP input. A proposal that blocks
+plane, a sector whose section has a knife edge, a sector with several
+tight roundings when no wall spacing is set, STEP input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
 for such a part. A pipe whose section changes its sharp corners along
 the way other than a square that rounds off is not blocked either.
@@ -281,9 +289,13 @@ layout: [method and
 numbers](../research/automatic-rough-blocking.md#step-1b-part-2-rounded-sections-of-a-sector);
 how the cell sizes fit where the ring meets the axis and at its corners,
 and what skewness measures: [causes and
-numbers](../research/automatic-rough-blocking.md#step-1b-part-3-cell-sizes-where-the-ring-meets-the-axis-and-at-its-corners).
+numbers](../research/automatic-rough-blocking.md#step-1b-part-3-cell-sizes-where-the-ring-meets-the-axis-and-at-its-corners);
+which roundings are corners of a section, and how they are found:
+[method and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section).
 
-Next steps: the wall ring in sweeps, a revolved region
+Next steps: cell counts that follow the roundings of a section at the
+default level, the wall ring in sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
