@@ -1533,6 +1533,58 @@ fn a_whole_part_of_revolution_is_blocked_round_the_axis_its_walls_turn_about() {
     }
 }
 
+// Invariant (BS-24, BS-25): a part of revolution with sudden steps is
+// blocked round its axis: a pipe that steps out into a chamber and back
+// into a pipe, whole. The meridional section has a re-entrant corner at
+// each step, and a line of the cross field leaves each along the pipe's
+// wall. With the two pipes alike the two lines run into each other head
+// on; with the outlet pipe 0.05 narrower they pass a third of a mesh
+// size apart. Each line now ends at the corner it reaches, and the two
+// lines between the same corners are one: the chamber's core is one patch
+// across. Before, the head-on lines ran on along the wall past the corner
+// and the sweep found an edge open inside the section; side by side they
+// left a patch with three corners. Half of the chamber, cut through its
+// axis, is blocked the same way. The unit test of the layout runs the
+// same sections without the sweep round the axis; no other part of
+// revolution has two steps.
+#[test]
+fn a_stepped_chamber_is_blocked_round_its_axis() {
+    for (name, d, whole, blocks) in [
+        (
+            "stepped",
+            ducts::revolved_whole(&ducts::stepped_section(1.0), 96),
+            true,
+            44,
+        ),
+        (
+            "stepped-narrower-outlet",
+            ducts::revolved_whole(&ducts::stepped_section(0.95), 96),
+            true,
+            44,
+        ),
+        (
+            "stepped-half",
+            ducts::revolved_half(&ducts::stepped_section(1.0)),
+            false,
+            22,
+        ),
+    ] {
+        let p = run(name, &d);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        assert_eq!(r["sector"]["whole_part"], whole, "{name}");
+        assert_eq!(r["sector"]["half_model"], !whole, "{name}");
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{name}: {region}");
+        assert_eq!(region["layout"], "cross_field", "{name}");
+        assert_eq!(region["section"]["corners"], 8, "{name}: {region}");
+        let gate = &region["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > 0.7, "{name}: {gate}");
+        assert_eq!(p.topology.as_ref().unwrap().blocks.len(), blocks, "{name}");
+    }
+}
+
 // Invariant (BS-24): the axis of a whole part can be named by hand
 // (mesher.axis), for a part whose walls do not say it: a ball turns about
 // every line through its centre, and eight deep bumps round the bowl leave

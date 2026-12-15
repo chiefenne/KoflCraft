@@ -1106,6 +1106,37 @@ pub fn bowl_whole_fan_head() -> Duct {
     d
 }
 
+/// The meridional section of a stepped chamber about the z axis, from the
+/// axis at the top round to the axis at the bottom, in pieces of about
+/// 0.25: a pipe of radius 1 from the top (height 10) down to 8, a sudden
+/// step out to a chamber of radius 3 down to 2, a step back in to a pipe
+/// of radius `outlet` down to 0. Its two re-entrant corners are the inner
+/// corners of the steps; with `outlet` 1 they lie on one line along the
+/// axis.
+pub fn stepped_section(outlet: f64) -> Vec<(f64, f64)> {
+    let corners = [
+        (0.0, 10.0),
+        (1.0, 10.0),
+        (1.0, 8.0),
+        (3.0, 8.0),
+        (3.0, 2.0),
+        (outlet, 2.0),
+        (outlet, 0.0),
+        (0.0, 0.0),
+    ];
+    let mut s = Vec::new();
+    for w in corners.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let pieces = (((b.0 - a.0).hypot(b.1 - a.1) / 0.25).round() as usize).max(1);
+        s.extend((0..pieces).map(|k| {
+            let t = k as f64 / pieces as f64;
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        }));
+    }
+    s.push(corners[7]);
+    s
+}
+
 /// The meridional section of a ball of radius 2 about the origin, from the
 /// axis at the top round to the axis at the bottom in 24 pieces: a part
 /// that turns about every line through its centre.
@@ -1204,8 +1235,13 @@ fn sector_of(sections: &[Vec<(f64, f64)>], angle: f64) -> Duct {
     // Delaunay), facing out of the sector
     for (j, out) in [(0, false), (steps, true)] {
         let s = &sections[j];
-        let lo = [0.0 - 1.0, -3.0];
-        let hi = [5.0, 1.0];
+        // a box round the section, at least the one the first fixtures
+        // were made in
+        let (mut lo, mut hi): ([f64; 2], [f64; 2]) = ([-1.0, -3.0], [5.0, 1.0]);
+        for &(r, z) in s {
+            lo = [lo[0].min(r - 1.0), lo[1].min(z - 1.0)];
+            hi = [hi[0].max(r + 1.0), hi[1].max(z + 1.0)];
+        }
         let mut cdt = mesh_algorithms::planar::Cdt::new(lo, hi);
         let ids: Vec<usize> = s
             .iter()

@@ -1074,6 +1074,12 @@ impl Field {
             Start::Singular(i) => i,
             Start::Corner(_) => NONE,
         };
+        // a line that reaches a sharp corner ends there, as at a singular
+        // point: one that passes it runs on along the wall beyond it
+        let corners: Vec<(usize, P2)> = (0..m.wall)
+            .filter(|&i| m.outline.sharp[i])
+            .map(|i| (i, m.outline.point(i)))
+            .collect();
         let mut points = vec![from];
         let mut p = add(from, mul(dir, m.h));
         let mut d = dir;
@@ -1121,6 +1127,13 @@ impl Field {
                 points.push(p);
                 points.push(s.at);
                 break End::Singular(j);
+            }
+            // within a mesh size: no cell fits between the line and the
+            // corner
+            if let Some(&(i, c)) = corners.iter().find(|(_, c)| norm(sub(p, *c)) < m.h) {
+                points.push(p);
+                points.push(c);
+                break End::Wall(m.outline.arc[i]);
             }
             points.push(p);
         };
@@ -1284,6 +1297,23 @@ pub(super) fn faces(nodes: usize, edges: &[Line], clear: f64) -> Vec<Vec<usize>>
     found
 }
 
+/// How far apart two paths are: the largest distance of a point of
+/// either from the other (Hausdorff).
+fn apart(a: &[P2], b: &[P2]) -> f64 {
+    let one_way = |a: &[P2], b: &[P2]| {
+        a.iter()
+            .map(|&p| match b {
+                [only] => norm(sub(p, *only)),
+                _ => b
+                    .windows(2)
+                    .map(|w| segment_distance(p, w[0], w[1]))
+                    .fold(f64::INFINITY, f64::min),
+            })
+            .fold(0.0, f64::max)
+    };
+    one_way(a, b).max(one_way(b, a))
+}
+
 fn arrange(field: &Field, mut lines: Vec<Separatrix>) -> Result<Layout, String> {
     let m = &field.mesh;
     let perimeter = field.perimeter();
@@ -1403,6 +1433,34 @@ fn arrange(field: &Field, mut lines: Vec<Separatrix>) -> Result<Layout, String> 
             vec![(0.0, first), ((l.points.len() - 1) as f64, last)]
         })
         .collect();
+    // two lines that join the same two nodes and run within a mesh size of
+    // each other are one line: the lines from two re-entrant corners on
+    // one line run into each other head on, or side by side when the
+    // corners are a little apart and the end of each was merged into the
+    // other corner; the first is kept
+    let ends = |e: &[(f64, usize)]| (e[0].1.min(e[1].1), e[0].1.max(e[1].1));
+    let mut one = vec![true; lines.len()];
+    for a in 0..lines.len() {
+        for b in a + 1..lines.len() {
+            if one[a]
+                && one[b]
+                && ends(&along[a]) == ends(&along[b])
+                && apart(&lines[a].points, &lines[b].points) <= m.h
+            {
+                one[b] = false;
+            }
+        }
+    }
+    let mut k = 0;
+    lines.retain(|_| {
+        k += 1;
+        one[k - 1]
+    });
+    let mut k = 0;
+    along.retain(|_| {
+        k += 1;
+        one[k - 1]
+    });
     for a in 0..lines.len() {
         for b in a + 1..lines.len() {
             let (pa, pb) = (&lines[a].points, &lines[b].points);
@@ -1638,6 +1696,41 @@ mod tests {
                     [0.0, 2.0],
                 ],
                 vec![0, 1, 2, 3, 4, 5],
+            ),
+            // the meridional section of a pipe that widens into a
+            // chamber and narrows back to a pipe of the same size, its
+            // axis below: the lines from the two re-entrant corners run
+            // along one line, head on
+            "stepped" => (
+                vec![
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 1.0],
+                    [8.0, 1.0],
+                    [8.0, 3.0],
+                    [2.0, 3.0],
+                    [2.0, 1.0],
+                    [0.0, 1.0],
+                ],
+                (0..8).collect(),
+            ),
+            // a pipe, a chamber that steps out twice, and a pipe 0.05
+            // narrower than the first: the lines along the two pipes'
+            // walls pass a tenth of a mesh size apart
+            "stepped_near" => (
+                vec![
+                    [0.0, 0.0],
+                    [30.0, 0.0],
+                    [30.0, 1.2],
+                    [26.0, 1.2],
+                    [26.0, 5.0],
+                    [22.0, 5.0],
+                    [22.0, 3.0],
+                    [4.0, 3.0],
+                    [4.0, 1.25],
+                    [0.0, 1.25],
+                ],
+                (0..10).collect(),
             ),
             _ => panic!("no test section {name}"),
         }
@@ -1903,6 +1996,30 @@ mod tests {
             let on_left = norm(sub(end, [0.0, 1.0])) < 0.02;
             let below = norm(sub(end, [1.0, 0.0])) < 0.02;
             assert!(on_left || below, "{end:?}");
+        }
+    }
+
+    /// Pin: two lines of the field that join the same two nodes and run
+    /// within a mesh size of each other are one line of the layout. The
+    /// meridional section of a pipe that widens into a chamber and narrows
+    /// back has two re-entrant corners on one line: the line from each
+    /// runs along the pipe's wall into the other, head on, and the two
+    /// gave two edges between the same corners with no patch between them
+    /// (the sweep then found an edge open inside the section). With the
+    /// outlet pipe 0.05 narrower each line ends a tenth of a mesh size
+    /// from the other corner, is merged into it, and the strip between the
+    /// two lines, crossed by the line from the third corner, was a patch
+    /// with three corners. Keeping both lines breaks it; no other section
+    /// has two re-entrant corners.
+    #[test]
+    fn lines_that_join_the_same_corners_side_by_side_are_one() {
+        for (name, quads) in [("stepped", 4), ("stepped_near", 7)] {
+            let (outline, corners) = section(name);
+            let layout = layout(&outline, &corners, &Options::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            check(name, &layout);
+            assert_eq!(layout.singular.len(), 0, "{name}");
+            assert_eq!(layout.quads.len(), quads, "{name}");
         }
     }
 

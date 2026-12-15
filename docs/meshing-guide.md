@@ -302,6 +302,12 @@ blocked: the reason gives that line, and naming the axis blocks it. A
 ring or a coil, which has a hole through it, stays a closed tube
 ([recipe 209](recipes/block.md#propose-whole-part)).
 
+Sudden steps are no obstacle: a pipe that steps out into a chamber and
+back into a pipe, an orifice plate or two chambers in a row are blocked
+round their axis like a smooth part, whole or as a half model. Their meridional section has a re-entrant corner at each step,
+and the blocks of the pipe run on across the chamber to the step on
+the other side, also when the two pipes differ a little in size.
+
 A sector or a half of a ring, a part of revolution that does not reach
 its axis, is blocked round its axis like the others. Its sections are
 closed loops: one with corners gets the layouts of a sector, one without
