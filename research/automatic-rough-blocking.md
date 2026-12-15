@@ -1568,8 +1568,9 @@ and time of the proposal, both layouts tried:
 
 The grid of the default level, read back by FoehnCraft (by hand): 64
 hexahedra, no inverted face, largest non-orthogonality 42.2°, largest
-skewness 0.231, largest volume ratio 2.0. The ten cases of the smoother
-benchmark (`block_smoother_benchmark`) are unchanged.
+skewness 0.231, largest volume ratio 2.0. The thirteen cases of the
+smoother benchmark (`block_smoother_benchmark`, 65 rows) keep every
+number.
 
 **Limits.** With a wall spacing the gate still takes 16 to 80 s on this
 bowl, and the cells beside the thin ring between the rim and its
