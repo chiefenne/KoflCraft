@@ -79,3 +79,16 @@ pub fn reentrant_bowl_section() -> Vec<(f64, f64)> {
     p.push((0.0, at.1));
     p
 }
+
+/// The meridional section of a dome under a flat head: from the axis at
+/// (0, 0) out along the head to (2, 0) and down a quarter of an ellipse to
+/// the axis at (0, -`depth`). With a depth of 2 the dome is half a ball,
+/// which turns about every line through its centre.
+pub fn dome_section(depth: f64) -> Vec<(f64, f64)> {
+    let mut s: Vec<(f64, f64)> = (0..12).map(|i| (2.0 * i as f64 / 12.0, 0.0)).collect();
+    s.extend((0..=24).map(|i| {
+        let a = std::f64::consts::FRAC_PI_2 * i as f64 / 24.0;
+        (2.0 * a.cos(), -depth * a.sin())
+    }));
+    s
+}

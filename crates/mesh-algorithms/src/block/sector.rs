@@ -1562,6 +1562,76 @@ mod tests {
         }
     }
 
+    // Invariant: every corner of a block face on the wall lies on the wall
+    // where the stations' wall closure puts it, the corners of the kite at
+    // the axis too. Here a quarter of half a ball of radius 2 under a flat
+    // head (a dome of depth 2), the closure onto the ball exact. The kite's
+    // corners were put on the path of the side that leaves the axis, a
+    // polyline of points on the wall, and so on a chord of it: the corner
+    // in the middle of the turn lay 5.2e-4 inside the ball (those at the
+    // ends of the turn, near points of the path, 2e-8), and 8.7e-4 under
+    // the Phong surface of the engine's dome of depth 1, which block.check
+    // refused on every dome under a flat head. The kites of the tests above
+    // have flat walls along the axis, where a chord is on the wall.
+    #[test]
+    fn the_corners_of_the_kite_at_the_axis_lie_on_a_curved_wall() {
+        use crate::block::check;
+        use crate::block::propose::{CarryOptions, Stations, carry, cross_field};
+        let (v, t, s) = revolved(&sections::dome_section(2.0), std::f64::consts::FRAC_PI_2);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        // the head (z = 0) is flat: a chord of it is on it
+        let on_wall = |_: usize, x: Vec3| {
+            if x.z < -1e-9 {
+                x * (2.0 / x.length())
+            } else {
+                x
+            }
+        };
+        let st = Stations {
+            rings: &ss.rings,
+            anchors: &ss.anchors,
+            sharp_at: &ss.sharp_at,
+            pinned: &ss.pinned,
+            on_wall: None,
+            closed: false,
+            axis: ss.axis,
+            rounded: &ss.rounded,
+        }
+        .with_wall(&on_wall);
+        let layout = cross_field(&st, &cross_field_options()).unwrap();
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        check(&b.topology).unwrap();
+        let x = &b.topology.vertices;
+        let on_faces: std::collections::BTreeSet<usize> =
+            b.wall_faces.iter().flatten().copied().collect();
+        for &i in &on_faces {
+            let off = (on_wall(0, x[i]) - x[i]).length();
+            assert!(
+                off < 1e-9,
+                "vertex {i} at {:?} is {off:.1e} off the wall",
+                x[i]
+            );
+        }
+        // the kite at the bottom of the ball has three corners on it, one
+        // in the middle of the turn
+        let on_ball: std::collections::BTreeSet<usize> = b
+            .topology
+            .blocks
+            .iter()
+            .filter(|k| k.vertices.iter().any(|&i| s.radius(x[i]) < 1e-9))
+            .flat_map(|k| k.vertices)
+            .filter(|&i| on_faces.contains(&i) && s.radius(x[i]) > 1e-9 && x[i].z < -1e-9)
+            .collect();
+        assert_eq!(on_ball.len(), 3, "{on_ball:?}");
+    }
+
     /// The meridional section of a chamber with a bowl, from the axis at
     /// the top round to the axis at the bottom (radius, height): a flat
     /// top, a step in at the height -0.5, the bowl's side at the radius 2.5

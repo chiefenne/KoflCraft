@@ -1885,7 +1885,8 @@ grid is named):
   sentence on the two cut faces of a sector.
 - A dome under a flat head is recognised, and its proposal misses
   `block.check` by a hair (a block vertex 5.5e-4 off the wall where
-  4.9e-4 is allowed).
+  4.9e-4 is allowed). Fixed in part 11: a corner of the kite at the axis
+  lay on a chord of the dome.
 - A wall of flat facets is read as round up to a span of 30° a facet;
   at 12 facets round the circle the spread sits on the limit.
 - A bowl that sits off centre by a little passes as a surface of
@@ -2209,8 +2210,9 @@ walls, with the same spacing: quality 0.64, skewness 0.76, 8 s.
   a sharp rim of the wall between two facet lines can lie on the flat
   facet and still miss `block.check`, which measures against the curved
   (Phong) surface of one of the two triangles at the edge. The half
-  bowl with 47 facets round fails so (48, 50 and 31 pass), as does the
-  dome under a flat head of part 8. Next small fix.
+  bowl with 47 facets round fails so (48, 50 and 31 pass). The dome
+  under a flat head of part 8 fails for another reason, a corner of the
+  kite at the axis on a chord of the dome, fixed in part 11.
 - Deep bumps under thin wall cells: the bowl with bumps of 0.25 and a
   wall spacing of 0.01 passes the gate (0.53) with cells skewed up to
   5.9 and takes 92 s, against 0.76 and 8 s for bumps of 0.06. The block
@@ -2222,6 +2224,67 @@ walls, with the same spacing: quality 0.64, skewness 0.76, 8 s.
 
 **Literature.** No new method: the line is taken as named. The share of
 the wall about it is the measure of part 8 (Pottmann and Randrup 1998).
+
+### Step 1b, part 11: the corners of the blocks at the axis on a curved wall
+
+**Task.** Part 8 found that a dome under a flat head is recognised as a
+half model and still refused by `block.check` by a hair, and part 10
+put that down to the sharp rim between the dome and the head. Measured
+vertex by vertex, the refusals have two causes. This part takes the one
+at the axis; the rim is the next part.
+
+**Cause.** Where the section of a sector or a half model touches the
+axis, the block with a side on the axis is split over each pair of
+segments into a kite at the axis and two blocks outside it (part 1).
+The kite's corners lie on the two sides that leave the axis, at a share
+of each side's length: at the stations that end the pair at the share
+of part 3, in the middle of the pair further out, so that the kite has
+right angles at its other corners. A side along the wall is a path of
+17 points that the stations' wall closure puts on the wall, and the
+corner was taken between two of them, on the chord. Where the wall
+along that side is flat (the flat head, the cone of the bowl's floor
+along its line) the chord lies on the wall. On a dome it does not: the
+corner in the middle of the turn lay 8.7e-4 under the curved (Phong)
+surface of the dome of depth 1, where `block.check` allows 4.6e-4, and
+5.2e-4 under the half ball (4.9e-4 allowed). Every dome under a flat
+head was refused so, at every number of facets round the axis.
+
+**Rule.** A corner of the kite on a side along the wall is moved onto
+the wall at its station, as every other corner of a wall face is: the
+stations' wall closure (the curved surface, then the station's plane).
+A side inside the section keeps its corner where it was.
+
+**Numbers** (the half models of `ducts::revolved_half` and of
+`sector_of`, default level, quality the smallest scaled Jacobian of the
+trial grid):
+
+| part | facets round | before | after |
+| --- | --- | --- | --- |
+| half a dome of depth 1 under a flat head of radius 2 | 31, 47, 48, 50 | refused (`block.check`) | 16 blocks, 0.809 |
+| half a ball of radius 2 under a flat head | 31, 47, 48, 50 | refused (`block.check`) | 16 blocks, 0.795 |
+| half a chamber with a bowl (flat head, cone at the axis) | 31, 48, 50 | 16 blocks, 0.778 | the same |
+| the same | 47 | refused (`block.check`, the rim) | refused (the rim, part 12) |
+
+The other parts of the engine's tests are unchanged to six digits (a
+sector of 45° of the chamber with a bowl, sharp, with a fillet of 0.5
+and with bumps; a third of it; half of it, plain and with bumps of
+0.06; the re-entrant bowl; the disc with a half-round rim), except half
+a tank with domed ends, whose wall is curved at the axis too: 0.748454
+to 0.748460, skewness 0.247755 to 0.247728. Its corners lay on chords
+as well, within what `block.check` allows. The fast tests of the five
+crates that propose blocks pass (466, 3 ignored).
+
+**Tests.** The unit test `the_corners_of_the_kite_at_the_axis_lie_on_a_curved_wall`
+carries a quarter of the half ball with a wall closure onto the exact
+ball and asks that every corner of a wall face lies on it; without the
+rule the kite's corner in the middle of the turn lies 5.2e-4 inside.
+The engine test `a_half_dome_under_a_flat_head_is_blocked_round_its_axis`
+blocks half the dome and half the ball through the Phong surface and the
+gate; without the rule both are refused by `block.check`.
+
+**Literature.** No new method: a corner of a block face on the wall is
+put on the wall, as part 1 does for the others.
+
 
 ## 8. Sources also checked
 

@@ -1412,6 +1412,35 @@ fn a_half_model_is_blocked_round_the_axis_the_settings_name() {
     }
 }
 
+// Invariant (BS-24): a half model whose wall is curved where it meets
+// the axis is blocked round it: half a dome of depth 1 under a flat head
+// of radius 2 and half a ball of radius 2 under one, each 48 facets
+// round. The blocks at the axis put their corners on the curved wall, as
+// every other block does. They lay on a chord of the wall, 8.7e-4 and
+// 5.2e-4 under its curved (Phong) surface, where block.check allows
+// 4.6e-4 and 4.9e-4, and no dome under a flat head was blocked. The other
+// half models meet the axis with flat walls, a head and a cone, where a
+// chord is on the wall; the unit test of the kite has an exact ball.
+#[test]
+fn a_half_dome_under_a_flat_head_is_blocked_round_its_axis() {
+    for (name, depth) in [("half-dome", 1.0), ("half-ball", 2.0)] {
+        let p = run(name, &ducts::dome_half(depth));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        assert_eq!(r["sector"]["half_model"], true, "{name}");
+        let region = &r["regions"][0];
+        assert_eq!(region["route"], "sector_blocks", "{name}: {region}");
+        let gate = &region["gate"];
+        assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+        assert!(num(&gate["min_scaled_jacobian"]) > 0.75, "{name}: {gate}");
+        assert!(
+            num(&gate["relative_volume_difference"]).abs() < 0.03,
+            "{name}: {gate}"
+        );
+        assert_eq!(p.topology.as_ref().unwrap().blocks.len(), 16, "{name}");
+    }
+}
+
 // Invariant (BC-03, BS-26): the patches KoflCraft proposes for a bare
 // half model are the ones its blocking needs. With the head made a wall,
 // the half bowl is blocked exactly as with the map written by hand, and

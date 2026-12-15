@@ -2544,6 +2544,13 @@ pub fn carry(
                     }
                     let path = side_path(s, o, b);
                     let (at, inside, outside) = split_path(&path, t);
+                    // a point of the path between two of its points lies
+                    // on a chord, under a curved wall (a dome at the axis)
+                    let at = if on_wall(o, b).is_some() {
+                        st.wall(block_stations[s], at)
+                    } else {
+                        at
+                    };
                     let v = vertices.len();
                     vertices.push(at);
                     extra.insert((o.min(b), o.max(b), s), v);

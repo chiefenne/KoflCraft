@@ -268,7 +268,8 @@ knife edge (a corner that turns by nearly half a turn at one point) is
 listed as not blocked, with the reason.
 
 A half model of a part of revolution (half a tank, half a chamber with a
-bowl, cut by one plane through its axis) is blocked the same way through
+bowl, half a dome under a flat head, cut by one plane through its axis)
+is blocked the same way through
 half a turn. Its one cut face has the role `symmetry` (`patch.propose`
 finds it on a bare STL and writes it as `symmetry`). No second plane says
 where the axis is, so KoflCraft finds it from the walls: the line in the
