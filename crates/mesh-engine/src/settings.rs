@@ -24,6 +24,7 @@ use crate::fill::{FillOptions, RegionMesher};
 use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
 use crate::{EngineError, ErrorCode};
+use mesh_core::geometry::Vec3;
 
 pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
 pub const SETTINGS_VERSION: u32 = 1;
@@ -194,6 +195,22 @@ pub struct MesherSettings {
     /// region's `alternatives` in `proposal.json`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layouts: BTreeMap<usize, String>,
+    /// `block` on a surface (the proposed blocking, `--plan`): the axis of
+    /// a half model, named by hand. A part with one symmetry plane is
+    /// blocked round this line in that plane as a half model, whatever
+    /// share of its walls turns about it (found from the walls without).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<AxisSettings>,
+}
+
+/// A line: `mesher.axis`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AxisSettings {
+    /// A point of the line.
+    pub point: [f64; 3],
+    /// Its direction: any length, either way.
+    pub direction: [f64; 3],
 }
 
 /// The swept sections of `mesher.default: auto`.
@@ -345,6 +362,11 @@ pub fn resolve(
     if !settings.mesher.layouts.is_empty() {
         return Err(invalid(
             "mesher.layouts chooses the section layouts of a proposed blocking (mesher.default block with --plan); the polyhedral and auto meshers have none",
+        ));
+    }
+    if settings.mesher.axis.is_some() {
+        return Err(invalid(
+            "mesher.axis names the axis of a half model for a proposed blocking (mesher.default block with --plan); the polyhedral and auto meshers block nothing round an axis",
         ));
     }
     resolve_surface(data, patch_map, settings)
@@ -684,6 +706,11 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
             "mesher.layouts does not apply to a block topology: the layouts are chosen when the blocking is proposed (kofl mesh PART DIR --mesher block --plan --settings FILE); the topology already has its blocks",
         ));
     }
+    if s.mesher.axis.is_some() {
+        return Err(invalid(
+            "mesher.axis does not apply to a block topology: the axis of a half model is named when the blocking is proposed (kofl mesh PART DIR --mesher block --plan --settings FILE); the topology already has its blocks",
+        ));
+    }
     if let Some(m) = s.mesher.default
         && m != MesherKind::Block
     {
@@ -741,8 +768,9 @@ pub struct ProposalResolved {
 /// `size.level` (cells around a section: 16, 24, 32),
 /// `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height`
 /// and `growth` (the wall spacing of the block edges; uniform edges
-/// without) and `mesher.layouts`. Every other key belongs to a mesh, which
-/// a proposal does not write, and is refused by name.
+/// without), `mesher.layouts` and `mesher.axis` (the axis of a half model,
+/// named by hand). Every other key belongs to a mesh, which a proposal
+/// does not write, and is refused by name.
 pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, EngineError> {
     check_format(settings)?;
     let s = settings;
@@ -846,6 +874,21 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
             )));
         }
     }
+    let axis = match s.mesher.axis {
+        Some(a) => {
+            let [point, direction] = [a.point, a.direction].map(|[x, y, z]| Vec3::new(x, y, z));
+            let length = direction.length();
+            if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite())
+                || !(length.is_finite() && length > 0.0)
+            {
+                return Err(invalid(
+                    "mesher.axis is a point and a direction of three numbers each, the direction not all zeros: {\"point\": [x, y, z], \"direction\": [x, y, z]}",
+                ));
+            }
+            Some(crate::block_propose::HandAxis { point, direction })
+        }
+        None => None,
+    };
     let written = MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
         format_version: Some(SETTINGS_VERSION),
@@ -866,6 +909,7 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
                 axial_size: None,
             },
             layouts: s.mesher.layouts.clone(),
+            axis: s.mesher.axis,
             ..MesherSettings::default()
         },
         ..MeshSettings::default()
@@ -876,6 +920,7 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
             first_height: s.layers.first_height,
             max_growth,
             core_fraction,
+            axis,
             ..d
         },
         layouts: s.mesher.layouts.clone(),
@@ -1015,6 +1060,7 @@ fn written_out(
             regions: s.mesher.regions.clone(),
             block: None,
             layouts: BTreeMap::new(),
+            axis: None,
         },
         shells: p.shells.clone(),
         zones: p.zones.clone(),
@@ -1130,5 +1176,84 @@ mod tests {
         let layouts = settings(serde_json::json!({"mesher": {"layouts": {"0": "ogrid"}}}));
         let e = resolve_block(&layouts).err().unwrap();
         assert!(e.message.contains("mesher.layouts"), "{e:?}");
+    }
+
+    // Invariant (BS-24, BS-30): `mesher.axis`, the axis of a half model
+    // named by hand, reaches the proposal as a line and is written out
+    // with the settings, so that a rerun with them blocks round the same
+    // axis; an axis without a direction, or a number that is none, is
+    // refused with the form the key takes; a block topology and the
+    // surface meshers refuse the key by name (they block nothing round an
+    // axis). A resolver that dropped the key would block round the axis
+    // the walls give, or refuse the part, silently; one that wrote it
+    // only when asked would lose it in `settings.json` of the plan. The
+    // engine tests pass the line in the options, not in the settings.
+    #[test]
+    fn the_axis_of_a_half_model_is_a_setting_of_the_proposal_alone() {
+        let r = resolve_proposal(&settings(serde_json::json!({
+            "mesher": {"axis": {"point": [1.0, 0.0, 2.0], "direction": [0.0, 0.0, -2.0]}},
+        })))
+        .unwrap();
+        let axis = r.options.axis.expect("the axis");
+        assert_eq!(axis.point, Vec3::new(1.0, 0.0, 2.0));
+        assert_eq!(axis.direction, Vec3::new(0.0, 0.0, -2.0));
+        let w = serde_json::to_value(&r.settings).unwrap();
+        assert_eq!(
+            w["mesher"]["axis"],
+            serde_json::json!({"point": [1.0, 0.0, 2.0], "direction": [0.0, 0.0, -2.0]})
+        );
+        let again = resolve_proposal(&r.settings).unwrap();
+        assert_eq!(again.options, r.options);
+        // none without the key
+        assert_eq!(
+            resolve_proposal(&MeshSettings::default())
+                .unwrap()
+                .options
+                .axis,
+            None
+        );
+        let e = resolve_proposal(&settings(serde_json::json!({
+            "mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 0.0]}},
+        })))
+        .err()
+        .unwrap();
+        assert!(
+            e.message.contains("mesher.axis is a point and a direction"),
+            "{e:?}"
+        );
+        // three numbers each, nothing else
+        for bad in [
+            serde_json::json!({"mesher": {"axis": {"point": [0.0, 0.0], "direction": [0.0, 0.0, 1.0]}}}),
+            serde_json::json!({"mesher": {"axis": {"point": [0.0, 0.0, 0.0]}}}),
+            serde_json::json!({"mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0], "angle": 180}}}),
+        ] {
+            assert!(
+                serde_json::from_value::<MeshSettings>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        let axis = settings(serde_json::json!({
+            "mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]}},
+        }));
+        let e = resolve_block(&axis).err().unwrap();
+        assert!(
+            e.message
+                .contains("mesher.axis does not apply to a block topology"),
+            "{e:?}"
+        );
+        let map = PatchMap::Map(crate::patches::PatchMap {
+            format: String::new(),
+            format_version: String::new(),
+            source_sha256: String::new(),
+            facet_count: 0,
+            patches: Vec::new(),
+            facet_patch: Vec::new(),
+        });
+        let e = resolve(b"", &map, &axis).err().unwrap();
+        assert!(
+            e.message
+                .contains("mesher.axis names the axis of a half model"),
+            "{e:?}"
+        );
     }
 }

@@ -11,7 +11,7 @@ use mesh_core::geometry::Vec3;
 use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TemplateConfig, TopologyFile};
 use mesh_engine::block_propose::{
-    LAYOUT_MARGIN, ProposeOptions, Proposed, confirm, digits3, picture, propose,
+    HandAxis, LAYOUT_MARGIN, ProposeOptions, Proposed, confirm, digits3, picture, propose,
 };
 use mesh_engine::settings::default_block_algorithm;
 use serde_json::Value;
@@ -1220,7 +1220,7 @@ fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
         (
             "deep bumps",
             ducts::bowl_half(0.25, 0.0),
-            "23 % of them are a surface of revolution about the best such line, and 50 % are needed",
+            "23 % of them are a surface of revolution about the best such line, and 50 % are needed. When the part is a half model all the same (bumps, pockets), name its axis in the settings: mesher.axis {\"point\": [0, 0, -0.66",
         ),
         (
             "one cut face of a third",
@@ -1242,11 +1242,170 @@ fn a_part_with_one_symmetry_plane_that_is_no_half_model_is_told_why() {
         };
         assert_eq!(e.code, ErrorCode::InvalidPatchMap, "{name}");
         assert!(
+            name == "one cut face of a third"
+                || e.message
+                    .contains("name its axis in the settings: mesher.axis"),
+            "{name}: {}",
+            e.message
+        );
+        assert!(
             e.message.contains("no inlet and no outlet")
                 && e.message.contains("as a half model")
                 && e.message.contains(why)
                 && e.message
                     .contains("needs the role symmetry on both of its cut faces"),
+            "{name}: {}",
+            e.message
+        );
+    }
+}
+
+// Invariant (BS-24, BS-30): the axis of a half model named in the
+// settings (`mesher.axis`) is the axis it is blocked round, whatever share
+// of its walls turns about it: the half bowls with eight bumps of 0.25 and
+// of 0.4 (23 % of their walls turn about the best line; refused without
+// the setting, test above) are blocked as the plain half bowl is, the
+// report and the picture say that the axis came from the settings, and
+// the report gives the best line of the walls beside it. The plain half
+// bowl about the line its walls give, named from another of its points
+// and the other way round, is the same blocking (its corners within 1e-5
+// of 9). A named axis that is wrong leaves the region not blocked, and its
+// reason says that the axis came from the settings and gives the line of
+// the walls. An axis that cannot be one is refused with the reason: a
+// line out of the cut plane (by how much, and what is taken as rounding),
+// a line beside the cut face, a part with two cut planes (a sector, whose
+// axis is the line its planes meet in) and a part with an inlet and an
+// outlet. Without the setting the bumpy bowls stay refused; an axis taken
+// on a part with two planes would turn the sector about another line than
+// its planes say, and one ignored on a pipe would leave the engineer
+// believing it was used. The tests above find the axis from the walls.
+#[test]
+fn a_half_model_is_blocked_round_the_axis_the_settings_name() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let hand = |point: Vec3, direction: Vec3| ProposeOptions {
+        axis: Some(HandAxis { point, direction }),
+        ..ProposeOptions::default()
+    };
+    let found = run("bowl-half-found", &ducts::bowl_half(0.0, 0.0));
+    assert_eq!(found.report["sector"]["axis_from"], "walls");
+    let found_file = found.topology.as_ref().unwrap();
+    for (name, opts) in [
+        ("bowl-half-named", hand(Vec3::ZERO, z)),
+        (
+            "bowl-half-named-down",
+            hand(Vec3::new(0.0, 0.0, 7.0), z * -3.0),
+        ),
+    ] {
+        let p = run_with(name, &ducts::bowl_half(0.0, 0.0), &opts);
+        assert_eq!(p.report["sector"]["axis_from"], "settings", "{name}");
+        assert_eq!(
+            p.report["sector"]["axis_point"],
+            found.report["sector"]["axis_point"]
+        );
+        assert_eq!(
+            p.report["sector"]["axis_direction"],
+            found.report["sector"]["axis_direction"]
+        );
+        // the same blocks; their corners to the tolerance of the cross
+        // field's solve (the two lines differ in the last digits)
+        let file = p.topology.as_ref().unwrap();
+        assert_eq!(file.blocks, found_file.blocks, "{name}");
+        for (a, b) in file.vertices.iter().zip(&found_file.vertices) {
+            let off = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-5, "{name}: {a:?} {b:?}");
+        }
+    }
+    for wave in [0.25, 0.4] {
+        let name = format!("bowl-half-bumps-{wave}-named");
+        let p = run_with(&name, &ducts::bowl_half(wave, 0.0), &hand(Vec3::ZERO, z));
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{name}: {}", r["regions"]);
+        let sector = &r["sector"];
+        assert_eq!(sector["half_model"], true, "{sector}");
+        assert_eq!(sector["axis_from"], "settings", "{sector}");
+        // the share of all the wall, the head and the floor counted
+        assert!(num(&sector["revolved"]) < 0.75, "{sector}");
+        let region = &r["regions"][0];
+        assert_eq!(region["axis"]["from"], "settings", "{region}");
+        assert_eq!(region["gate"]["verdict"], "good", "{}", region["gate"]);
+        assert!(
+            num(&region["gate"]["relative_volume_difference"]).abs() < 0.01,
+            "{}",
+            region["gate"]
+        );
+        let file = p.topology.as_ref().unwrap();
+        assert_eq!(file.blocks.len(), 16);
+        let (q, _) = quality(file);
+        assert!(q > 0.7, "{name}: {q}");
+        let svg = picture(&p, &name, &[]);
+        let words: Vec<&str> = svg.split_whitespace().collect();
+        assert!(
+            words
+                .join(" ")
+                .contains("half model blocked round the axis the settings name"),
+            "the picture does not say where the axis came from"
+        );
+        // the best line from the walls beside the named one: the same line,
+        // about which too little turns for the walls to say it alone
+        let walls = &sector["walls_axis"];
+        assert!(num(&walls["turned"]) < 0.5, "{walls}");
+        assert_eq!(walls["direction"], serde_json::json!([0.0, 0.0, 1.0]));
+    }
+    // a named axis that is wrong: the region is not blocked, and its reason
+    // says the axis came from the settings and gives the line of the walls
+    // (here turned by 10° in the plane, about which the section has seven
+    // corners and no layout)
+    let (s, c) = 10.0f64.to_radians().sin_cos();
+    let p = run_with(
+        "bowl-half-tilted",
+        &ducts::bowl_half(0.0, 0.0),
+        &hand(Vec3::ZERO, Vec3::new(s, 0.0, c)),
+    );
+    assert_eq!(p.report["complete"], false);
+    let reason = p.report["regions"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("The axis is the one the settings name (mesher.axis)")
+            && reason.contains(
+                "the best line the walls give is {\"point\": [0, 0, -0.68981], \"direction\": [0, 0, 1]} (100 %"
+            ),
+        "{reason}"
+    );
+    let (s, c) = 5.0f64.to_radians().sin_cos();
+    for (name, d, opts, why) in [
+        (
+            "out of the plane",
+            ducts::bowl_half(0.25, 0.0),
+            hand(Vec3::ZERO, Vec3::new(0.0, s, c)),
+            "the direction given leaves that plane by 5.0° and the point by 0.000 (up to 1° and 0.092",
+        ),
+        (
+            "beside the cut face",
+            ducts::bowl_half(0.25, 0.0),
+            hand(Vec3::new(3.5, 0.0, 0.0), z),
+            "lies on one side of the line given only",
+        ),
+        (
+            "a sector",
+            ducts::bowl_third(),
+            hand(Vec3::ZERO, z),
+            "this part has two symmetry planes, and the axis of a sector between two planes is the line they meet in",
+        ),
+        (
+            "a pipe",
+            ducts::bent_pipe(),
+            hand(Vec3::ZERO, z),
+            "this part has an inlet or an outlet",
+        ),
+    ] {
+        let (stl, map) = ducts::files(&d);
+        let map: Value = serde_json::from_str(&map).unwrap();
+        let e = match propose(&stl, &map, &opts, &BTreeMap::new()) {
+            Ok(p) => panic!("{name}: proposed, {}", p.report["regions"]),
+            Err(e) => e,
+        };
+        assert_eq!(e.code, ErrorCode::InvalidArguments, "{name}");
+        assert!(
+            e.message.contains("mesher.axis") && e.message.contains(why),
             "{name}: {}",
             e.message
         );

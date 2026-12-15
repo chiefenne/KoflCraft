@@ -231,6 +231,7 @@ reader warns. More cells along the sweep or the turn (a finer
 |---|---|---|
 | propose | `kofl mesh part.stl plan --mesher block --plan` (`block.propose`) | `plan/blocks.svg` to look at, `blocks.json` (a topology marked "proposal, not confirmed"), `proposal.json`, `settings.json` |
 | another layout | `mesher.layouts` in `plan/settings.json`, then propose again with `--settings` (or `layouts` of `block.propose`) | the region with its other layout |
+| axis of a half model (optional) | `mesher.axis` in the settings, a point and a direction in the cut plane (or `axis` of `block.propose`) | a half model with bumps or pockets over most of its wall blocked round that line |
 | edit (optional) | any `block.*` tool on `plan/blocks.json` | counts, spacings, vertices; the proposal state stays |
 | confirm and grid | `kofl mesh plan/blocks.json out --confirm` | the mesh; without `--confirm` the proposal is refused (BLOCK002) |
 | confirm only | `block.confirm` | a confirmed copy of the topology, which `kofl mesh` grids without the flag |
@@ -279,7 +280,12 @@ sides of the line. The report
 names the axis and the share (`sector.half_model`, `sector.revolved`). A
 part with one symmetry plane that is not like that is refused, and the
 refusal says which of the three it lacks
-([recipe 203](recipes/block.md#propose-half-model)).
+([recipe 203](recipes/block.md#propose-half-model)). When it is a half
+model all the same, with bumps or pockets over most of its wall, name
+its axis in the settings (`mesher.axis`, a point and a direction in the
+cut plane; the refusal gives the best line it found): the part is then
+blocked round that line whatever its walls say
+([recipe 206](recipes/block.md#propose-half-model-axis)).
 
 A sector or a half of a ring, a part of revolution that does not reach
 its axis, is blocked round its axis like the others. Its sections are
@@ -293,8 +299,8 @@ role `symmetry`
 Not blocked yet, and said so in the picture, the report and the result:
 junctions, chambers, bodies in the flow, half models of a duct (flow
 through a part with one symmetry plane), a half model whose walls are a
-surface of revolution for less than half, a sector whose section has a
-knife edge, a
+surface of revolution for less than half when its axis is not named, a
+sector whose section has a knife edge, a
 sector with several tight roundings when no wall spacing is set, STEP
 input. A proposal that blocks
 only part of the domain is not gridded by `--confirm`; use `--mesher auto`
@@ -329,10 +335,12 @@ how the axis of a half model is found and when a part counts as one:
 numbers](../research/automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis);
 how a ring is blocked round its axis and how that compares with blocking
 it as a bent pipe: [method and
-benchmarks](../research/automatic-rough-blocking.md#step-1b-part-9-sectors-of-a-ring).
+benchmarks](../research/automatic-rough-blocking.md#step-1b-part-9-sectors-of-a-ring);
+how an axis named by hand is checked and how exact it must be: [rules and
+numbers](../research/automatic-rough-blocking.md#step-1b-part-10-the-axis-of-a-half-model-named-by-hand).
 
-Next steps: an axis given by hand for a half model whose
-walls do not say it, a faster gate where a wall spacing far below the ring's
+Next steps: block corners on a sharp rim between two facet lines that
+miss `block.check` today, a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved region
 inside a part, a periodic passage (one sector blocked and copied, or

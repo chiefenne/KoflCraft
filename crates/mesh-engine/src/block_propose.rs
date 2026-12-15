@@ -78,6 +78,14 @@ pub const SPACING_FACTOR: f64 = 2.0;
 /// The surface of the topology that holds the wall facets.
 const WALL_SURFACE: &str = "wall";
 
+/// A line named by hand: a point of it and its direction (any length,
+/// either way).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandAxis {
+    pub point: Vec3,
+    pub direction: Vec3,
+}
+
 /// The settings of a proposal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposeOptions {
@@ -95,6 +103,11 @@ pub struct ProposeOptions {
     /// Run the gate on a trial grid (default true). Off, every region is
     /// kept unchecked.
     pub gate: bool,
+    /// The axis of a half model, named by hand (`mesher.axis`): a part
+    /// with one symmetry plane is then blocked round this line in that
+    /// plane, whatever share of its walls turns about it. `None`: the
+    /// axis is found from the walls ([`sector::half_model`]).
+    pub axis: Option<HandAxis>,
     /// The names the topology gives the surface file and its patch map
     /// (read relative to the topology file's folder).
     pub surface_file: String,
@@ -123,6 +136,7 @@ impl Default for ProposeOptions {
             max_growth: c.max_growth,
             core_fraction: c.core_fraction,
             gate: true,
+            axis: None,
             surface_file: "surface.stl".into(),
             patch_map_file: "patches.json".into(),
             picture_file: "blocks.svg".into(),
@@ -786,28 +800,99 @@ fn finish_topology(
     }))
 }
 
+/// The axis of a half model: the line and the shares of the wall that
+/// turn about it, and whether the settings named it (`mesher.axis`) or
+/// the walls did.
+#[derive(Clone, Copy)]
+struct Half {
+    fit: sector::AxisFit,
+    given: bool,
+    /// When the settings named the axis: the best line the walls give,
+    /// for the engineer to compare with.
+    walls: Option<sector::AxisFit>,
+}
+
+/// A line as `mesher.axis` takes it: the point to a hundred-thousandth
+/// of the part's size, the direction to six digits.
+fn axis_text(surface: &mesh_geometry::ClosedSurface, q: Vec3, d: Vec3) -> String {
+    let (lo, hi) = surface.vertices().iter().fold(
+        (
+            Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+            Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ),
+        |(lo, hi), p| {
+            (
+                Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+            )
+        },
+    );
+    let size = (hi - lo).length();
+    let digits = (-(1e-5 * size).log10()).ceil().clamp(0.0, 12.0) as usize;
+    let n = |x: f64, digits: usize| {
+        let text = format!("{:.*}", digits, x + 0.0);
+        let text = if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            text
+        };
+        if text == "-0" { "0".to_string() } else { text }
+    };
+    format!(
+        "{{\"point\": [{}, {}, {}], \"direction\": [{}, {}, {}]}}",
+        n(q.x, digits),
+        n(q.y, digits),
+        n(q.z, digits),
+        n(d.x, 6),
+        n(d.y, 6),
+        n(d.z, 6)
+    )
+}
+
 /// What a part without openings is by its symmetry faces ([`sector_of`]).
 enum Cut {
-    /// A sector to block round its axis; with the axis found from the
-    /// walls when it is a half model.
-    Sector(Sector, Option<sector::AxisFit>),
+    /// A sector to block round its axis; with the axis of a half model
+    /// when it is one.
+    Sector(Sector, Option<Half>),
     /// One symmetry plane, and no half model, for this reason.
     NoHalf(sector::NoHalf),
     /// Neither.
     Other,
 }
 
+/// The settings name an axis (`mesher.axis`) and the part is no half
+/// model that could take it.
+fn axis_unused(why: &str) -> EngineError {
+    bad(
+        ErrorCode::InvalidArguments,
+        format!(
+            "mesher.axis names the axis of a half model, a part without openings that is cut by one plane through its axis, the cut face with the role symmetry: {why}. Take mesher.axis out of the settings"
+        ),
+    )
+}
+
 /// The sector a part is, when it is one: a part without openings whose
 /// symmetry facets lie in two planes that meet in a line, a sector cut out
 /// of a body that repeats round that line (BS-24, BS-26), or in one plane
 /// that holds the axis its walls turn about, a half model
-/// ([`sector::half_model`]).
-fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Cut {
+/// ([`sector::half_model`]). With `axis` the line the settings name is the
+/// axis of the half model ([`sector::half_about`]), and a part that is no
+/// half model, or a line that is none of its cut plane, is refused.
+fn sector_of(
+    surface: &mesh_geometry::ClosedSurface,
+    roles: &[Role],
+    axis: Option<HandAxis>,
+) -> Result<Cut, EngineError> {
     if roles
         .iter()
         .any(|r| matches!(r, Role::Inlet | Role::Outlet))
     {
-        return Cut::Other;
+        if axis.is_some() {
+            return Err(axis_unused(
+                "this part has an inlet or an outlet and is blocked along its pipes",
+            ));
+        }
+        return Ok(Cut::Other);
     }
     let vertices = surface.vertices();
     let (lo, hi) = vertices.iter().fold(
@@ -854,9 +939,17 @@ fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Cut {
         normal: p.2 / p.2.length(),
         centroid: p.3 / p.4,
     };
-    match planes.as_slice() {
+    if axis.is_some() && planes.len() != 1 {
+        return Err(axis_unused(&match planes.len() {
+            0 => "this part has no face with the role symmetry".to_string(),
+            2 => "this part has two symmetry planes, and the axis of a sector between two planes is the line they meet in".to_string(),
+            n => format!("the symmetry faces of this part lie in {n} planes"),
+        }));
+    }
+    Ok(match planes.as_slice() {
         [a, b] => Sector::between(face(a), face(b)).map_or(Cut::Other, |s| Cut::Sector(s, None)),
         // one plane: a half model, when its walls turn about a line in it
+        // or the settings name its axis
         [a] => {
             let of = |cut: bool| -> Vec<[usize; 3]> {
                 surface
@@ -867,13 +960,27 @@ fn sector_of(surface: &mesh_geometry::ClosedSurface, roles: &[Role]) -> Cut {
                     .map(|(facet, _)| facet.triangle.vertices)
                     .collect()
             };
-            match sector::half_model(vertices, &of(false), &of(true), face(a)) {
-                Ok((half, fit)) => Cut::Sector(half, Some(fit)),
+            let (walls, cut) = (of(false), of(true));
+            let found = match axis {
+                Some(line) => {
+                    sector::half_about(vertices, &walls, &cut, face(a), line.point, line.direction)
+                }
+                None => sector::half_model(vertices, &walls, &cut, face(a)),
+            };
+            match found {
+                Ok((half, fit)) => Cut::Sector(
+                    half,
+                    Some(Half {
+                        fit,
+                        given: axis.is_some(),
+                        walls: axis.and_then(|_| sector::axis_in_plane(vertices, &walls, face(a))),
+                    }),
+                ),
                 Err(why) => Cut::NoHalf(why),
             }
         }
         _ => Cut::Other,
-    }
+    })
 }
 
 /// The proposal of a part that is one sector ([`sector_of`]): one region,
@@ -886,7 +993,7 @@ fn propose_sector(
     sha: &str,
     roles: &[Role],
     sec: Sector,
-    half: Option<sector::AxisFit>,
+    half: Option<Half>,
     map: &Value,
     opts: &ProposeOptions,
     choice: &BTreeMap<usize, String>,
@@ -916,14 +1023,16 @@ fn propose_sector(
         "kind": "sector",
         "volume": r6(volume),
         "volume_share": 1.0,
+        // a component that is rounding noise reads as 0, not -0
         "axis": {
-            "point": [r6(sec.origin.x), r6(sec.origin.y), r6(sec.origin.z)],
-            "direction": [r6(sec.axis.x), r6(sec.axis.y), r6(sec.axis.z)],
+            "point": [r6(sec.origin.x) + 0.0, r6(sec.origin.y) + 0.0, r6(sec.origin.z) + 0.0],
+            "direction": [r6(sec.axis.x) + 0.0, r6(sec.axis.y) + 0.0, r6(sec.axis.z) + 0.0],
         },
         "angle_deg": r6(degrees),
     });
-    if half.is_some() {
+    if let Some(half) = half {
         entry["half_model"] = json!(true);
+        entry["axis"]["from"] = json!(if half.given { "settings" } else { "walls" });
     }
     // blocks at the axis turn at most 90° over a pair of segments; the
     // stations: eight to a segment, the arcs of the block edges through
@@ -1093,6 +1202,23 @@ fn propose_sector(
             }
         }
     }
+    // not blocked about a named axis: the axis may be off the part's own
+    if let Some(half) = half.filter(|h| h.given)
+        && entry["route"] == "not_blocked"
+    {
+        let walls = match half.walls {
+            Some(w) => format!(
+                "; the best line the walls give is {} ({:.0} % of the walls that can tell turn about it)",
+                axis_text(surface, w.origin, w.axis),
+                100.0 * w.turned
+            ),
+            None => "; the walls give no line to compare with".to_string(),
+        };
+        let reason = entry["reason"].as_str().unwrap_or_default().to_string();
+        entry["reason"] = json!(format!(
+            "{reason}. The axis is the one the settings name (mesher.axis): a line off the part's own axis by a few thousandths of its size already puts block corners off the wall{walls}"
+        ));
+    }
     let propose_seconds = t2.elapsed().as_secs_f64();
     let complete = whole.is_some();
     let topology_json = finish_topology(
@@ -1105,8 +1231,9 @@ fn propose_sector(
         opts,
     )?;
     // a half model: its axis is the line in the cut plane that the walls
-    // turn about, and this share of them is a surface of revolution about
-    // it; a component that is rounding noise reads as 0, not -0
+    // turn about, or the one the settings name, and this share of them is
+    // a surface of revolution about it; a component that is rounding
+    // noise reads as 0, not -0
     let r6z = |x: f64| r6(x) + 0.0;
     let mut sector_entry = json!({
         "axis_point": [r6z(sec.origin.x), r6z(sec.origin.y), r6z(sec.origin.z)],
@@ -1114,8 +1241,17 @@ fn propose_sector(
         "angle_deg": r6(degrees),
         "half_model": half.is_some(),
     });
-    if let Some(fit) = half {
-        sector_entry["revolved"] = json!(r6(fit.revolved));
+    if let Some(half) = half {
+        sector_entry["revolved"] = json!(r6(half.fit.revolved));
+        sector_entry["axis_from"] = json!(if half.given { "settings" } else { "walls" });
+        // the axis named: the best line from the walls beside it
+        if let Some(w) = half.walls {
+            sector_entry["walls_axis"] = json!({
+                "point": [r6z(w.origin.x), r6z(w.origin.y), r6z(w.origin.z)],
+                "direction": [r6z(w.axis.x), r6z(w.axis.y), r6z(w.axis.z)],
+                "turned": r6(w.turned),
+            });
+        }
     }
     let report = json!({
         "format": PROPOSAL_FORMAT,
@@ -1194,21 +1330,42 @@ pub fn propose(
         let start = Instant::now();
         let (surface, sha) = crate::surface::import_closed(stl, None)?;
         let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
-        match sector_of(&surface, &roles) {
+        match sector_of(&surface, &roles, opts.axis)? {
             Cut::Sector(sector, half) => {
                 return propose_sector(
                     &surface, &sha, &roles, sector, half, map, opts, choice, start,
                 );
             }
+            Cut::NoHalf(why) if opts.axis.is_some() => {
+                return Err(bad(
+                    ErrorCode::InvalidArguments,
+                    match why {
+                        sector::NoHalf::OffPlane {
+                            degrees,
+                            distance,
+                            allowed,
+                        } => format!(
+                            "mesher.axis names the axis of a half model, a line in the symmetry plane of the part: the direction given leaves that plane by {degrees:.1}° and the point by {distance:.3} (up to {:.0}° and {allowed:.3}, 1 % of the part's size, are taken as rounding)",
+                            sector::AXIS_OFF_DEG
+                        ),
+                        sector::NoHalf::OneSided => "mesher.axis names the axis of a half model, and the symmetry face of this part lies on one side of the line given only: the cut face of a half model lies on both sides of its axis".to_string(),
+                        _ => "mesher.axis has no direction".to_string(),
+                    },
+                ));
+            }
             Cut::NoHalf(why) => {
+                let by_hand = "When the part is a half model all the same (bumps, pockets), name its axis in the settings: mesher.axis";
                 let here = match why {
-                    sector::NoHalf::NoAxis => "here they turn about no such line".to_string(),
-                    sector::NoHalf::Turned(share) => format!(
-                        "here {:.0} % of them are a surface of revolution about the best such line, and {:.0} % are needed",
-                        100.0 * share,
-                        100.0 * sector::HALF_TURNED
+                    sector::NoHalf::NoAxis => format!(
+                        "here they turn about no such line. {by_hand} {{\"point\": [x, y, z], \"direction\": [x, y, z]}}, a line in the symmetry plane"
                     ),
-                    sector::NoHalf::OneSided => {
+                    sector::NoHalf::Turned(fit) => format!(
+                        "here {:.0} % of them are a surface of revolution about the best such line, and {:.0} % are needed. {by_hand} {}, a line in the symmetry plane (these numbers are the best line found here: check them against the part)",
+                        100.0 * fit.turned,
+                        100.0 * sector::HALF_TURNED,
+                        axis_text(&surface, fit.origin, fit.axis)
+                    ),
+                    sector::NoHalf::OneSided | sector::NoHalf::OffPlane { .. } => {
                         "here the symmetry face lies on one side of that line only".to_string()
                     }
                 };
@@ -1674,6 +1831,9 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sweep" => "pipe",
             "obstacle" => "body in the flow",
             "box" => "chamber",
+            "sector" if row["axis"]["from"] == "settings" => {
+                "half model blocked round the axis the settings name"
+            }
             "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
             other => other,

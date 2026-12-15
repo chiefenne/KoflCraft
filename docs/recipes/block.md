@@ -21,6 +21,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 199 | [Block a re-entrant bowl: a rounding beside a sharp rim, a rounded lip, a wide torus](#propose-reentrant-bowl) |
 | 203 | [Block a half model: a part of revolution cut by one plane through its axis](#propose-half-model) |
 | 204 | [Block a sector of a ring: a part of revolution that does not reach its axis](#propose-ring-sector) |
+| 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
 
 ---
 
@@ -462,12 +463,14 @@ When the blocking refuses a part with one symmetry plane, its message
 names the sign that is missing: `A part with one symmetry plane is
 blocked round its axis as a half model when its walls turn about a line
 in that plane: here 23 % of them are a surface of revolution about the
-best such line, and 50 % are needed. A sector cut out between two planes
-needs the role symmetry on both of its cut faces`.
+best such line, and 50 % are needed. When the part is a half model all
+the same (bumps, pockets), name its axis in the settings: mesher.axis
+{"point": [0, 0, -0.66912], "direction": [0, 0, 1]}, a line in the
+symmetry plane (...). A sector cut out between two planes needs the role
+symmetry on both of its cut faces`. Naming the axis is recipe 206.
 
 Half a ring, a half model that does not reach its axis, is recipe 204.
-Not blocked yet: a part with deep bumps or pockets over most of its wall (the
-axis cannot be given by hand yet), a mirror-symmetric part that is not
+Not blocked yet: a mirror-symmetric part that is not
 a body of revolution (half a duct with its flow: block it as a sweep,
 recipe 176), a full body of revolution without a cut. A wall of flat
 facets wider than 30° round the axis (fewer than 12 round a full
@@ -531,3 +534,82 @@ corners.
 If the ring has an inlet and an outlet on its two end faces, it is a
 bent pipe and not this: recipe 176.
 
+<a id="propose-half-model-axis"></a>
+## 206. Name the axis of a half model whose walls do not say it
+
+A half model whose wall is bumps or pockets for more than half (a
+chamber whose bowl has eight bumps round it, a part with many pockets)
+is refused by recipe 203: too little of its wall turns about the line
+that KoflCraft finds, so it does not take that line for the axis on its
+own. Name the axis in the settings and the part is blocked round it.
+The map is that of recipe 203 (the cut face `symmetry`, the rest
+`wall`). Without an axis the refusal ends with the line it found, in
+the form of the setting:
+
+```
+kofl mesh half.stl plan --mesher block --plan
+# ... here 23 % of them are a surface of revolution about the best such
+# line, and 50 % are needed. When the part is a half model all the same
+# (bumps, pockets), name its axis in the settings: mesher.axis
+# {"point": [0, 0, -0.66912], "direction": [0, 0, 1]}, a line in the
+# symmetry plane (these numbers are the best line found here: check them
+# against the part) ...
+```
+
+Check the line against the part (take it from the CAD if you can: an
+axis off the part's own by 0.5 % of its size is not blocked) and put it
+in a settings file, `axis.json`:
+
+```json
+{"mesher": {"default": "block", "axis": {"point": [0, 0, -0.66912], "direction": [0, 0, 1]}}}
+```
+
+```
+kofl mesh half.stl plan --mesher block --plan --settings axis.json
+kofl mesh plan/blocks.json half-mesh --confirm
+```
+
+The point is any point of the axis and the direction either way along
+it. The line must lie in the cut plane: a direction within 1° of it and
+a point within 1 % of the part's size are taken as rounding and laid
+into the plane; more is refused, with both numbers (`the direction
+given leaves that plane by 5.0° and the point by 0.000 (up to 1° and
+0.092, 1 % of the part's size, are taken as rounding)`). A line beside
+the cut face, so that the face lies on one side of it, is refused too.
+With `block.propose` the same object is the input `axis`.
+
+`plan/blocks.svg` then says where the axis came from: `0: 16 blocks,
+layout cross_field (half model blocked round the axis the settings
+name, 100 % of the volume), quality 0.77`. `plan/proposal.json` has
+`sector.axis_from` `settings` and, beside the named line, `walls_axis`,
+the best line the walls give with the share that turns about it (0.23
+here). `plan/settings.json` keeps `mesher.axis`, so a rerun with it
+blocks round the same line; a proposal whose axis was found from the
+walls writes none.
+
+The half bowl 8 wide with eight bumps of 0.25 takes 0.5 s to propose and
+0.3 s to grid: 224 hexahedra, read back by FoehnCraft with no inverted
+face, a largest non-orthogonality of 20.9° and a largest skewness of
+0.15. With bumps of 0.1 and of 0.4 the quality is 0.78 and 0.76. With a
+wall spacing (`"layers": {"first_height": 0.01, "growth": 1.2}` added to
+`axis.json`) the bowl with bumps of 0.25 has 27,520 hexahedra and
+quality 0.53, takes 92 s to propose and as long to grid, and its thin
+wall cells over the bumps are skewed: the picture says `skewness up to
+5.88 (a solver warns above 0.9)`, and FoehnCraft reads it back with no
+inverted face but 320 faces above 70° of non-orthogonality. Bumps of
+0.06 with the same spacing take 8 s, quality 0.64 and a skewness of
+0.76: deep bumps under thin wall cells are a limit of the sector
+blocking, whether the axis is named or found.
+
+If the blocking fails about a named axis, the region's reason says that
+the axis came from the settings and gives the best line the walls give,
+to compare: `... The axis is the one the settings name (mesher.axis): a
+line off the part's own axis by a few thousandths of its size already
+puts block corners off the wall; the best line the walls give is
+{"point": [0, 0, -0.68981], "direction": [0, 0, 1]} (100 % of the walls
+that can tell turn about it)`.
+
+`mesher.axis` is for a half model only. On a part with an inlet or an
+outlet, without a symmetry face, or with two symmetry planes (a sector:
+its axis is the line the planes meet in) it is refused with the reason,
+and the polyhedral and auto meshers refuse it too.
