@@ -22,6 +22,12 @@
 //! section takes them over where it has them, so a rounding that is just a
 //! corner in one section and just none in the next does not change the
 //! count.
+//!
+//! A section that does not reach the axis (the sector of a ring) is a
+//! closed loop. It starts wherever the slice starts it, so its corners
+//! are in order when they come once round the loop from the first of
+//! them ([`follow`]); one without corners gets the four anchors of a
+//! round pipe ([`quarters`]).
 
 use mesh_core::geometry::Vec3;
 
@@ -460,8 +466,12 @@ pub fn half_model(
 pub struct SectorStations {
     pub rings: Vec<Ring>,
     /// The anchors of each station as arc lengths: the two ends of the side
-    /// on the axis and the sharp corners of the wall between.
+    /// on the axis and the corners of the wall between; the corners of a
+    /// closed section in the order of the first one, from wherever the
+    /// loop starts; four points of a closed section without corners.
     pub anchors: Vec<Vec<f64>>,
+    /// Whether the anchors are corners of the section: not those of a
+    /// closed section without corners.
     pub sharp_at: Vec<bool>,
     /// The stations the blocks start and end at (pairs of segments).
     pub pinned: Vec<bool>,
@@ -487,9 +497,12 @@ pub const CORNER_DEG: f64 = 30.0;
 ///
 /// `vertices` and `triangles` are the wall facets alone (the two plane
 /// faces of the cut left out). The corners are those of the first section
-/// (see the module), followed through the others. Refused when a section
-/// is not one piece, does not reach the axis at both ends or not at all,
-/// or has no room for the corners of the first one in their order.
+/// (see the module), followed through the others; a section off the axis
+/// that has none (a round one, the section of a ring) gets the four
+/// anchors of a round pipe at every station ([`quarters`]), which are no
+/// sharp corners. Refused when a section is not one piece, does not reach
+/// the axis at both ends or not at all, or has no room for the corners of
+/// the first one in their order.
 pub fn stations(
     vertices: &[Vec3],
     triangles: &[[usize; 3]],
@@ -557,6 +570,8 @@ pub fn stations(
     // height), with the quarter turns of those its field gave
     let mut reference: Vec<([f64; 2], Option<i32>)> = Vec::new();
     let mut rounded: Vec<(usize, i32)> = Vec::new();
+    // a closed section without corners: the four anchors of a round pipe
+    let mut round = false;
     for k in 0..=steps {
         let a = sector.angle * k as f64 / steps as f64;
         let cut = a.clamp(nudge, sector.angle - nudge);
@@ -591,6 +606,7 @@ pub fn stations(
                 .filter_map(|(m, r)| r.1.map(|q| (m, q)))
                 .collect();
             axis_side = ring.1.then(|| corners.len() - 1);
+            round = corners.is_empty() && !ring.1;
             corners
         } else {
             if ring.1 != axis_side.is_some() {
@@ -604,15 +620,24 @@ pub fn stations(
             follow(&ring.0, ring.1, &reference, sector)
                 .map_err(|e| format!("the section at {:.1}° {e}", a.to_degrees()))?
         };
-        let s = arc(&ring.0.points);
-        anchors.push(corners.iter().map(|&i| s[i]).collect());
+        if round {
+            anchors.push(quarters(&ring.0, sector, a).ok_or_else(|| {
+                format!(
+                    "the section at {:.1}° has no corners and does not run once round its centroid; a section without corners is blocked as a round one",
+                    a.to_degrees()
+                )
+            })?);
+        } else {
+            let s = arc(&ring.0.points);
+            anchors.push(corners.iter().map(|&i| s[i]).collect());
+        }
         ring.0.corners = corners;
         rings.push(ring.0);
         angles.push(a);
     }
     let every = steps / (2 * pairs);
     Ok(SectorStations {
-        sharp_at: vec![true; rings.len()],
+        sharp_at: vec![!round; rings.len()],
         pinned: (0..=steps)
             .map(|k| k > 0 && k < steps && k % every == 0)
             .collect(),
@@ -624,13 +649,68 @@ pub fn stations(
     })
 }
 
+/// The anchors of a closed section without corners, as a sweep gives a
+/// round section its four: where the rays from its centroid at 45° + 90° m
+/// meet the loop, as arc lengths. The angles are measured in the station's
+/// half-plane from the direction of the axis towards the direction away
+/// from it (the way the loop runs), so the anchors lie alike at every
+/// station, in the loop's order, and the sides between them face along
+/// the axis and across it. `None` when a ray does not meet the loop in one
+/// point: the loop does not run once round its centroid, as that of a
+/// convex section does.
+fn quarters(ring: &Ring, sector: &Sector, a: f64) -> Option<Vec<f64>> {
+    let p = &ring.points;
+    let n = p.len();
+    let s = arc(p);
+    let (e1, e2) = (sector.axis, sector.out(a));
+    let flat: Vec<[f64; 2]> = p
+        .iter()
+        .map(|&x| {
+            let d = x - ring.centroid;
+            [d.dot(e1), d.dot(e2)]
+        })
+        .collect();
+    let size = flat.iter().map(|x| x[0].hypot(x[1])).fold(0.0, f64::max);
+    // a ray through a point of the loop meets the pieces before and after
+    // it, both within rounding of their ends: one crossing
+    let same = 1e-9;
+    let mut at = Vec::with_capacity(4);
+    for m in 0..4 {
+        let (sin, cos) = (45.0 + 90.0 * m as f64).to_radians().sin_cos();
+        // the ray l (cos, sin) meets the piece from point i at its share t
+        let mut hit: Option<(f64, f64)> = None;
+        for i in 0..n {
+            let (u, v) = (flat[i], flat[(i + 1) % n]);
+            let e = [v[0] - u[0], v[1] - u[1]];
+            let det = e[0] * sin - e[1] * cos;
+            if det == 0.0 {
+                continue;
+            }
+            let l = (e[0] * u[1] - e[1] * u[0]) / det;
+            let t = (cos * u[1] - sin * u[0]) / det;
+            if l > 0.0 && t >= -same && t <= 1.0 + same {
+                match hit {
+                    Some((other, _)) if (l - other).abs() > same * size => return None,
+                    Some(_) => {}
+                    None => hit = Some((l, s[i] + t.clamp(0.0, 1.0) * (s[i + 1] - s[i]))),
+                }
+            }
+        }
+        at.push(hit?.1);
+    }
+    Some(at)
+}
+
 /// A point of the sector in its half-plane: its distance from the axis and
 /// its height along it.
 fn meridian(sector: &Sector, p: Vec3) -> [f64; 2] {
     [sector.radius(p), (p - sector.origin).dot(sector.axis)]
 }
 
-/// The corners of the first section in another one, in the same order.
+/// The corners of the first section in another one, in the same order:
+/// rising along a section that runs from the axis to the axis, and once
+/// round a closed loop from the first of them, since a closed loop starts
+/// at a point that depends on how the file numbers its vertices.
 ///
 /// A corner the first section shows itself (`None` in `reference`) is the
 /// nearest corner this section shows ([`corners_at`]) within
@@ -680,15 +760,37 @@ fn follow(
         if placed[j].is_some() {
             continue;
         }
-        let lo = (0..j).rev().find_map(|i| placed[i]).map_or(0, |v| v + 1);
-        let hi = (j + 1..m).find_map(|i| placed[i]).unwrap_or(n);
+        // the stretch of the loop between its neighbours: from the axis to
+        // the axis, or once round a closed loop, which starts anywhere
+        let (lo, hi) = if on_axis {
+            (
+                (0..j).rev().find_map(|i| placed[i]).map_or(0, |v| v + 1),
+                (j + 1..m).find_map(|i| placed[i]).unwrap_or(n),
+            )
+        } else {
+            let before = (1..m).find_map(|d| placed[(j + m - d) % m]);
+            let after = (1..m).find_map(|d| placed[(j + d) % m]);
+            match (before, after) {
+                (Some(b), Some(a)) => (b + 1, if a > b { a } else { a + n }),
+                _ => (0, n),
+            }
+        };
         let v = (lo..hi)
+            .map(|i| i % n)
             .min_by(|&a, &b| apart(at[a], reference[j].0).total_cmp(&apart(at[b], reference[j].0)))
             .ok_or(lost)?;
         placed[j] = Some(v);
     }
     let corners: Vec<usize> = placed.into_iter().flatten().collect();
-    if corners.len() != m || corners.windows(2).any(|w| w[0] >= w[1]) {
+    // in their order: rising from the axis, or once round a closed loop
+    // from the first of them
+    let from = if on_axis {
+        0
+    } else {
+        corners.first().copied().unwrap_or(0)
+    };
+    let round: Vec<usize> = corners.iter().map(|&c| (c + n - from) % n).collect();
+    if corners.len() != m || round.windows(2).any(|w| w[0] >= w[1]) {
         return Err(lost.into());
     }
     Ok(corners)
@@ -1896,6 +1998,176 @@ mod tests {
         crate::block::cross_field::Options::default()
     }
 
+    /// The wall of a ring about +z through the closed loops `sections`
+    /// (radius and height, all of as many points), one per facet line at
+    /// equal angles from 0 to `angle`, and the sector between its planes.
+    /// The vertices of facet line j are numbered from its section's point
+    /// j * `shift` on, as a mesher numbers them that knows nothing of the
+    /// sections.
+    fn ring_wall(
+        sections: &[Vec<(f64, f64)>],
+        angle: f64,
+        shift: usize,
+    ) -> (Vec<Vec3>, Vec<[usize; 3]>, Sector) {
+        let (n, facets) = (sections[0].len(), sections.len() - 1);
+        let mut v = vec![Vec3::ZERO; (facets + 1) * n];
+        let at = |j: usize, i: usize| j * n + (i + n - (j * shift) % n) % n;
+        for (j, section) in sections.iter().enumerate() {
+            let a = angle * j as f64 / facets as f64;
+            for (i, &(r, z)) in section.iter().enumerate() {
+                v[at(j, i)] = Vec3::new(r * a.cos(), r * a.sin(), z);
+            }
+        }
+        let mut t = Vec::new();
+        for j in 0..facets {
+            for i in 0..n {
+                let (a, b, c, e) = (
+                    at(j, i),
+                    at(j, (i + 1) % n),
+                    at(j + 1, (i + 1) % n),
+                    at(j + 1, i),
+                );
+                t.extend([[a, b, c], [a, c, e]]);
+            }
+        }
+        let a = PlaneFace {
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            centroid: Vec3::new(2.0, 0.0, 0.0),
+        };
+        let b = PlaneFace {
+            normal: Vec3::new(-angle.sin(), angle.cos(), 0.0),
+            centroid: Vec3::new(2.0 * angle.cos(), 2.0 * angle.sin(), 0.0),
+        };
+        (v, t, Sector::between(a, b).unwrap())
+    }
+
+    /// A square of side 1 about (2, 0) in (radius, height), three pieces
+    /// to a side, from its corner (1.5, -0.5) on; with `round` its corner
+    /// (2.5, 0.5) is a fillet of that radius in 12 pieces (18 points more).
+    fn square_off_the_axis(round: f64) -> Vec<(f64, f64)> {
+        let corners = [(1.5, -0.5), (2.5, -0.5), (2.5, 0.5), (1.5, 0.5)];
+        let mut p = Vec::new();
+        for k in 0..4 {
+            let (mut a, mut b) = (corners[k], corners[(k + 1) % 4]);
+            // the sides that meet in the fillet end where it starts
+            if k == 1 {
+                b.1 -= round;
+            }
+            if k == 2 {
+                a.0 -= round;
+            }
+            for i in 0..3 {
+                let t = i as f64 / 3.0;
+                p.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+            if k == 1 && round > 0.0 {
+                for i in 0..12 {
+                    let turn = std::f64::consts::FRAC_PI_2 * i as f64 / 12.0;
+                    p.push((
+                        2.5 - round + round * turn.cos(),
+                        0.5 - round + round * turn.sin(),
+                    ));
+                }
+            }
+        }
+        p
+    }
+
+    // Invariant: a section that does not reach the axis is a closed loop,
+    // and its corners are those of the first section in their order round
+    // the loop, wherever the loop starts. A slice starts a closed loop at
+    // the crossing of the facet edge with the lowest vertex numbers, so the
+    // start is a matter of how the file numbers its vertices, and of
+    // rounding when a station falls on a facet line (three of the 17
+    // stations here). A quarter of a ring with a square section, its facet
+    // lines numbered alike and from the section's points 0, 5, 10, 3, ...:
+    // every station has the four corners of the square in the order of the
+    // first, and the one block carried round the axis passes the check and
+    // fills the ring. The third case has a fillet at one corner that widens
+    // from 0.15 at the planes of the cut to 0.45 half way: the first
+    // section shows it as a corner by its turn, the middle ones do not, and
+    // it is the point of their loop nearest to where the first section has
+    // it, between its neighbours round the loop, on the fillet's diagonal.
+    // Corners asked to rise by their place in the loop from its first
+    // point (as for a section that starts on the axis) refuse the ring
+    // ("does not have the corners of the first one in their order"), and
+    // so does a search between neighbours that does not go round the
+    // loop's start. The other sectors of these tests reach the axis, where
+    // every loop starts.
+    #[test]
+    fn a_section_off_the_axis_keeps_its_corners_wherever_its_loop_starts() {
+        use crate::block::propose::{CarryOptions, carry, catalogue};
+        use crate::block::{check, grid};
+        let angle = std::f64::consts::FRAC_PI_2;
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 0.01;
+        let square = vec![square_off_the_axis(0.0); 13];
+        let widening: Vec<Vec<(f64, f64)>> = (0..=12)
+            .map(|j| {
+                let round = 0.15 + 0.3 * (std::f64::consts::PI * j as f64 / 12.0).sin();
+                square_off_the_axis(round)
+            })
+            .collect();
+        for (name, sections, shift) in [
+            ("square", &square, 0),
+            ("square numbered from anywhere", &square, 5),
+            ("a fillet that widens", &widening, 5),
+        ] {
+            let (v, t, s) = ring_wall(sections, angle, shift);
+            let ss = stations(&v, &t, &s, 16, 1).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(ss.axis, None);
+            assert!(ss.sharp_at.iter().all(|&sharp| sharp));
+            for (k, ring) in ss.rings.iter().enumerate() {
+                let at: Vec<(f64, f64)> =
+                    ring.corners.iter().map(|&c| rz(ring.points[c])).collect();
+                assert_eq!(at.len(), 4, "{name}, station {k}: {at:?}");
+                // the sharp corners, in the order of the first section
+                // (the loop runs from the axis' direction outwards)
+                let sharp = [(1.5, -0.5), (1.5, 0.5), (2.5, -0.5)];
+                let mut found = [false; 3];
+                for (i, &corner) in sharp.iter().enumerate() {
+                    found[i] = at.iter().any(|&x| near(x, corner));
+                }
+                assert!(found.iter().all(|&f| f), "{name}, station {k}: {at:?}");
+                let first: Vec<(f64, f64)> = ss.rings[0]
+                    .corners
+                    .iter()
+                    .map(|&c| rz(ss.rings[0].points[c]))
+                    .collect();
+                for i in 0..4 {
+                    if sharp.iter().any(|&corner| near(first[i], corner)) {
+                        assert!(near(at[i], first[i]), "{name}, station {k}: {at:?}");
+                    } else {
+                        // the fourth corner: the square's, or on the
+                        // diagonal of its fillet
+                        let (r, z) = at[i];
+                        assert!(r > 2.3 && z > 0.3, "{name}, station {k}: {at:?}");
+                        assert!((r - 2.0 - z).abs() < 0.03, "{name}, station {k}: {at:?}");
+                    }
+                }
+            }
+            let st = read(&ss);
+            let layout = catalogue(&st, 0.5).unwrap();
+            assert_eq!(layout.quads.len(), 1);
+            let o = CarryOptions {
+                max_turn_deg: 360.0,
+                bend_rate: f64::INFINITY,
+                change_rate: f64::INFINITY,
+                along_longest: true,
+                ..CarryOptions::default()
+            };
+            let b = carry(&st, &layout, &o).unwrap();
+            check(&b.topology).unwrap();
+            let g = grid::build(&b.topology).unwrap();
+            assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
+            if sections[0].len() == 12 {
+                // a quarter of the ring: angle / 2 * (2.5^2 - 1.5^2) * 1
+                let volume: f64 = g.volumes().iter().sum();
+                let exact = 2.0 * angle;
+                assert!((volume - exact).abs() < 0.02 * exact, "{volume} {exact}");
+            }
+        }
+    }
+
     // Invariant: a rounding of a section is a corner of its layout whether
     // or not a sharp corner lies beside it and however wide it is. The
     // re-entrant bowl has a sharp rim with a small rounding right after it
@@ -2451,5 +2723,145 @@ mod tests {
             fit.axis.cross(z).length() < 1e-3 && fit.origin.x.abs() < 5e-3,
             "{fit:?}"
         );
+    }
+
+    // Invariant: a section off the axis without corners (a round one, the
+    // section of a ring) has the four anchors of a round pipe at every
+    // station: the points of its loop at 45° + 90° m about its centroid,
+    // counted from the direction of the axis towards the outside, which
+    // are no sharp corners, so the catalogue lays the O-grid into it with
+    // its ring sides along the axis and across it. Here a quarter of a
+    // torus with a section of 20 flat pieces, the facet lines numbered
+    // from different points of it: the anchors lie within the sag of the
+    // facets (0.02) of (2 ± 0.354, ± 0.354) at every station, in one
+    // order, and the five blocks carried round the axis in two segments
+    // pass the check and fill the torus. Without the anchors the ring is refused (no corners: no
+    // layout); anchors at 0° + 90° m turn the O-grid by 45°; anchors
+    // called sharp get one block with four flat corners. The other
+    // sectors of these tests have corners.
+    #[test]
+    fn a_round_section_off_the_axis_gets_the_four_anchors_of_a_round_pipe() {
+        use crate::block::propose::{CarryOptions, carry, catalogue};
+        use crate::block::{check, grid};
+        let angle = std::f64::consts::FRAC_PI_2;
+        let section: Vec<(f64, f64)> = (0..20)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 20.0;
+                (2.0 + 0.5 * a.cos(), 0.5 * a.sin())
+            })
+            .collect();
+        let (v, t, s) = ring_wall(&vec![section; 13], angle, 7);
+        let ss = stations(&v, &t, &s, 16, 1).unwrap();
+        assert_eq!(ss.axis, None);
+        assert!(ss.sharp_at.iter().all(|&sharp| !sharp));
+        assert!(ss.rounded.is_empty());
+        let d = 0.5 * std::f64::consts::FRAC_1_SQRT_2;
+        let expected = [(2.0 + d, d), (2.0 + d, -d), (2.0 - d, -d), (2.0 - d, d)];
+        for (k, ring) in ss.rings.iter().enumerate() {
+            assert!(ring.corners.is_empty());
+            let lengths = arc(&ring.points);
+            let n = ring.points.len();
+            let at: Vec<(f64, f64)> = ss.anchors[k]
+                .iter()
+                .map(|&a| {
+                    let i = lengths.partition_point(|&l| l <= a).clamp(1, n) - 1;
+                    let share = (a - lengths[i]) / (lengths[i + 1] - lengths[i]);
+                    let (p, q) = (ring.points[i], ring.points[(i + 1) % n]);
+                    rz(p + (q - p) * share)
+                })
+                .collect();
+            assert_eq!(at.len(), 4);
+            for m in 0..4 {
+                let off = (at[m].0 - expected[m].0).hypot(at[m].1 - expected[m].1);
+                assert!(off < 0.02, "station {k}: {at:?}");
+            }
+        }
+        let st = read(&ss);
+        let layout = catalogue(&st, 0.5).unwrap();
+        assert_eq!(layout.name, "ogrid");
+        let o = CarryOptions {
+            max_turn_deg: 360.0,
+            bend_rate: f64::INFINITY,
+            change_rate: f64::INFINITY,
+            along_longest: true,
+            ..CarryOptions::default()
+        };
+        let b = carry(&st, &layout, &o).unwrap();
+        assert_eq!(b.topology.blocks.len(), 10);
+        check(&b.topology).unwrap();
+        let g = grid::build(&b.topology).unwrap();
+        let volume: f64 = g.volumes().iter().sum();
+        // a quarter of the torus: angle * 2 * pi * 0.5^2; the 20 flat
+        // pieces of the section take 1.6 % of it and the few straight
+        // cells of this grid along each quarter of the circle 3.7 % more
+        let exact = angle * 2.0 * std::f64::consts::PI * 0.25;
+        assert!((volume - exact).abs() < 0.08 * exact, "{volume} {exact}");
+        assert!(g.quality().iter().all(|q| q.min_jacobian > 0.0));
+    }
+
+    // Invariant: the four anchors of a section without corners are the
+    // crossings of four rays from its centroid, and a section a ray meets
+    // more than once has no such anchors: it is refused, not given the
+    // nearest or the farthest crossing, between which nothing chooses. A
+    // rectangle 2.3 by 2 has its anchors where the diagonals from its
+    // centroid meet its two long sides, in the loop's order; the same
+    // rectangle with a slot cut in from one side, across the first ray,
+    // has none. A ray through a point of the loop (the corner of a square
+    // about its centroid) meets the two pieces that end there and is one
+    // crossing. Taking the outermost crossing gives the slotted section
+    // anchors; counting the two pieces at a corner as two crossings
+    // refuses the square. The sections of the other tests are convex, and
+    // none has a point on a ray but by rounding.
+    #[test]
+    fn a_section_without_corners_has_anchors_when_its_rays_meet_it_once() {
+        let s = Sector {
+            origin: Vec3::ZERO,
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            start: Vec3::new(1.0, 0.0, 0.0),
+            angle: std::f64::consts::FRAC_PI_2,
+        };
+        // a loop in the half-plane y = 0 from (height, radius) points,
+        // counter-clockwise from the axis' direction outwards, about the
+        // centroid given
+        let loop_of = |at: &[(f64, f64)], centroid: (f64, f64)| Ring {
+            level: 0.0,
+            points: at.iter().map(|&(z, r)| Vec3::new(r, 0.0, z)).collect(),
+            normal: s.turn(0.0),
+            centroid: Vec3::new(centroid.1, 0.0, centroid.0),
+            area: 1.0,
+            flatness: 0.0,
+            corners: Vec::new(),
+            planar: true,
+        };
+        let whole = [(-1.0, 4.0), (1.3, 4.0), (1.3, 6.0), (-1.0, 6.0)];
+        let anchors = quarters(&loop_of(&whole, (0.15, 5.0)), &s, 0.0).expect("a rectangle");
+        // the loop: 2.3 along the side at radius 4, 2 up, 2.3 back along
+        // the side at radius 6, 2 down. The diagonals from (0.15, 5) reach
+        // the side at radius 6 at the heights 1.15 and -0.85, and the
+        // side at radius 4 at -0.85 and 1.15
+        let expected = [4.3 + 0.15, 4.3 + 2.15, 0.15, 2.15];
+        for m in 0..4 {
+            assert!((anchors[m] - expected[m]).abs() < 1e-9, "{anchors:?}");
+        }
+        let slotted = [
+            (-1.0, 4.0),
+            (1.3, 4.0),
+            (1.3, 5.4),
+            (0.2, 5.4),
+            (0.2, 5.6),
+            (1.3, 5.6),
+            (1.3, 6.0),
+            (-1.0, 6.0),
+        ];
+        assert_eq!(quarters(&loop_of(&slotted, (0.12, 4.975)), &s, 0.0), None);
+        let square = [(-1.0, 4.0), (1.0, 4.0), (1.0, 6.0), (-1.0, 6.0)];
+        let corners = quarters(&loop_of(&square, (0.0, 5.0)), &s, 0.0).expect("a square");
+        for (m, &corner) in [4.0, 6.0, 8.0, 2.0].iter().enumerate() {
+            let off: f64 = corners[m] - corner;
+            assert!(
+                off.abs() < 1e-9 || (off.abs() - 8.0).abs() < 1e-9,
+                "{corners:?}"
+            );
+        }
     }
 }

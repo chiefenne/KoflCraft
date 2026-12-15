@@ -162,7 +162,8 @@ confirmed grid with the two cut faces as two flat boundaries.
 
 **Limits.** A sector that does not reach its axis (a ring: its cut faces
 do not meet) is not told from a bend with two alike ends and gets no
-proposal. A half model has one cut plane and no pair: next section. A
+proposal: its cut faces come out as openings or box sides, and with the
+role symmetry set by hand it is blocked (recipe 204). A half model has one cut plane and no pair: next section. A
 wall face that a feature edge splits between the two cuts fails test 5.
 A part that really is a wedge (a quarter-round tank) is proposed as a
 sector: the result says what was assumed, and `patch.set_role` changes
@@ -217,7 +218,9 @@ or of the positive test:
 | half a disc, with and without a vertex on its axis (through the command line) | 180°, axis z through (0, 0, 0.5) |
 | a dome of depth 2 under a flat head of radius 2 (a quarter of a ball) | a sector of 90°, as before |
 
-**Limits.** Half a ring gets no proposal. A half whose walls are round
+**Limits.** Half a ring gets no proposal (with the role symmetry set by
+hand on its two end faces it is blocked: recipe 204). A half whose walls
+are round
 for less than half (deep bumps, large pockets or bosses) is not found;
 its cut face stays the box side or the wall it was. A wall of flat
 facets wider than 30° round the axis is not read as round. A part that

@@ -979,6 +979,58 @@ pub fn knife_rim_sector() -> Duct {
     sector_of(&vec![s; 13], std::f64::consts::FRAC_PI_4)
 }
 
+/// A sector of a ring about the z axis, a part of revolution that does not
+/// reach its axis: the closed `section` (radius, height; star-shaped about
+/// (2, 0), from where its two cut faces are fanned) carried from the plane
+/// y = 0 through `angle` in `steps` steps. The two cut faces are symmetry
+/// faces (role 3), which lie in one plane for half a ring; every other
+/// facet is wall.
+pub fn ring_sector(section: &[(f64, f64)], angle: f64, steps: usize) -> Duct {
+    let rings: Vec<(Vec3, Vec3, Vec3)> = (0..=steps)
+        .map(|j| {
+            let a = angle * j as f64 / steps as f64;
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            (out * 2.0, Vec3::new(0.0, 0.0, 1.0), out)
+        })
+        .collect();
+    // in the coordinates of `swept`: (height, radius - 2), counter-clockwise
+    let mut around: Vec<(f64, f64)> = section.iter().map(|&(r, z)| (z, r - 2.0)).collect();
+    let n = around.len();
+    let twice: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (around[i], around[(i + 1) % n]);
+            a.0 * b.1 - a.1 * b.0
+        })
+        .sum();
+    if twice < 0.0 {
+        around.reverse();
+    }
+    let mut d = swept(&rings, &around);
+    for role in &mut d.roles {
+        if *role != 0 {
+            *role = 3;
+        }
+    }
+    d
+}
+
+/// A square of side 1 about (2, 0) in (radius, height), four pieces to a
+/// side: the section of a ring ([`ring_sector`]).
+pub fn square_ring_section() -> Vec<(f64, f64)> {
+    polygon(&[(1.5, -0.5), (2.5, -0.5), (2.5, 0.5), (1.5, 0.5)], 0.25)
+}
+
+/// A circle of radius 0.5 about (2, 0) in (radius, height), 48 pieces: the
+/// section of a torus ([`ring_sector`]).
+pub fn round_ring_section() -> Vec<(f64, f64)> {
+    (0..48)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 48.0;
+            (2.0 + 0.5 * a.cos(), 0.5 * a.sin())
+        })
+        .collect()
+}
+
 /// The wall of a sector of `angle` about the z axis through the sections
 /// of `sections` (radius, height; from the axis round to the axis, one per
 /// step), the two planes of the cut as symmetry faces (role 3).

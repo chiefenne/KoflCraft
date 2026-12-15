@@ -1864,15 +1864,14 @@ grid is named):
 
 **Limits.**
 
-- Half a ring, a half model that does not reach its axis, is not
-  blocked. `patch.propose` gives it no cut face (each of its two end
-  faces lies on one side of the axis, as the ends of a pipe bent by half
-  a turn do). With the role set by hand the axis is found, and then a
-  square section fails where a station falls on a facet line ("does not
-  have the corners of the first one in their order": a closed loop
-  starts at a point that depends on rounding), and a round one has no
-  layout (no corners). The first is a fault of step 1b part 1 that
-  shows on any ring sector and gets a fix of its own.
+- Half a ring, a half model that does not reach its axis, was not
+  blocked when this part was written. `patch.propose` gives it no cut
+  face (each of its two end faces lies on one side of the axis, as the
+  ends of a pipe bent by half a turn do). With the role set by hand the
+  axis is found, and then a square section failed where a station falls
+  on a facet line ("does not have the corners of the first one in their
+  order": a closed loop starts at a point that depends on rounding), and
+  a round one had no layout (no corners). Both are lifted in part 9.
 - One number, 50 %, decides. A bowl whose bumps cover half its wall is
   refused (48 % with bumps of 0.1, 23 % with 0.25) although the sector
   code blocks it well once it has the axis (0.78 and 0.77 with the gate
@@ -1912,6 +1911,158 @@ one, the turn about its axis. Read: the abstract. The search for the
 symmetries of a whole part that BS-26 names (Mitra, Guibas, Pauly 2006)
 is not needed here for the reason of part 4: the cut face is a face of
 the part. No source code was opened.
+
+### Step 1b, part 9: sectors of a ring
+
+**Task.** A sector whose section does not reach the axis is a sector of
+a ring: a ring chamber, a gallery, a groove cut out between two planes
+through the axis, or half a ring cut by one. Its sections are closed
+loops, and the blocking of a sector (part 1) took them in its text and
+refused them in practice: "the section at 45.0° does not have the
+corners of the first one in their order". A round section had no layout
+at all.
+
+**Cause.** A slice chains the crossings of the wall's facets with the
+half-plane of a station into a path. A section on the axis starts on the
+axis. A closed one has no such place, and the slice starts it at the
+crossing of the facet edge with the lowest vertex numbers, to start
+every station alike. That holds only while every station crosses the
+same kind of edge: it fails when the file numbers the vertices of one
+facet line from another place than those of the next, and when a station
+falls on a facet line, where rounding decides for each vertex on which
+side of the half-plane it lies. The corners were then asked to rise by
+their place in the loop from its first point, as along a section from
+the axis to the axis, and a loop that starts between other corners than
+the first one has them in the same order round the loop with one step
+back.
+
+**Method.** The corners of a closed section are in order when they come
+once round the loop from the first of them, wherever the loop starts
+(`sector::follow`). A corner the section does not show itself is the
+point of its loop nearest to where the first section has it, between
+its neighbours round the loop, across the loop's start where they lie
+either side of it. The anchors of a station then are arc lengths that
+may step back once, which the layouts read as they are: the stations of
+a sweep have always started anywhere (`propose::Param`).
+
+A closed section without corners (a round one) gets what a round pipe
+gets in a sweep: four anchors, which are no corners, at 45° + 90° m
+about its centroid (`sector::quarters`), and with them the O-grid of
+the catalogue. A sweep carries the directions with a frame that does
+not twist; a sector has its frame in every half-plane, the direction of
+the axis and the direction away from it, so the ring sides of the
+O-grid face along the axis and across it at every station. An anchor is
+where its ray from the centroid meets the loop, as an arc length (a
+point between two points of a coarse loop, not the nearer of them). A
+ray that meets the loop more than once has no anchor and the sector is
+refused with that reason; a ray through a point of the loop meets the
+two pieces that end there and counts once.
+
+**Benchmark 1 (ALG-16): the corners round a closed loop.** The classical
+way is to give every loop the same start: turn each loop so that it
+starts at its point nearest to the start of the first loop, and count
+the corners from there. Tried on 15 ring sectors (quarter, third and
+half rings; square, round, rounded square, D, L, ellipse, a 12-gon and a
+square whose outer side waves round the axis):
+
+| | blocked of 15 |
+|---|---|
+| a common start, corners counted from it | 5 |
+| corners once round the loop from the first of them (kept) | 14 |
+
+The common start fails all ten sections whose loop starts at a corner,
+at the second station: the corner is the first point of one loop and the
+last of the next. A loop starts at a corner as a rule, not by
+accident: the facet edges with the lowest numbers lie on the feature
+lines of the wall, and those are the corners of the section. A start
+moved to the middle of a side would do for sections that keep their
+shape and is one more place that can slide past a corner where they do
+not. The one section neither blocks is the 12-gon (below).
+
+**Benchmark 2 (ALG-16): round the axis, or along the ring as a bent
+pipe.** A ring sector can also be given an inlet and an outlet on its
+two end faces and blocked by the sweep route of step 1a, which is how a
+bent pipe is blocked (for a sector that reaches the axis that route sees
+a junction, part 1). The same STLs, default level, proposal times on the
+cloud machine:
+
+| ring sector | round its axis | as a bent pipe |
+|---|---|---|
+| quarter, square | 2 blocks, 1.00, 0.2 s | 3 blocks, 1.00, 2.4 s |
+| half, square | 4 blocks, 1.00, 0.4 s | 6 blocks, 1.00, 3.6 s |
+| quarter, square, one facet to a side | 2 blocks, 1.00, 0.3 s | not blocked (`block.check`) |
+| quarter, round | 10 blocks, 0.81, 2.1 s | 15 blocks, 0.81, 6.2 s |
+| half, round | 20 blocks, 0.81, 2.7 s | 30 blocks, 0.81, 10.3 s |
+| quarter, square with fillets of 0.15 | 2 blocks, 0.89, 1.7 s | 15 blocks, 0.81, 7.0 s |
+| quarter, D (half round on a flat side) | 8 blocks, 0.84, 0.8 s | 12 blocks, 0.85, 3.7 s |
+| quarter, L | 6 blocks, 1.00, 0.1 s | not blocked (`block.check`) |
+| quarter, ellipse 2:1 | 8 blocks, 0.85, 2.2 s | 15 blocks, 0.74, 5.3 s |
+| quarter, square whose outer side waves | 2 blocks, 0.98, 1.0 s | 4 blocks, 0.97, 4.1 s |
+
+Outcome: the half-plane stations are kept for a ring as for a bowl. The
+quality is the same where both block the part (a round section has the
+pipe template's 0.81 either way), the sector route needs no scaffold and
+is 2 to 12 times faster, takes pairs of segments of up to 90° where the
+sweep breaks a bend into pieces of 30°, and blocks two sections the
+sweep does not. It is also the right reading of the part: the end faces
+of a ring sector are symmetry planes, not openings.
+
+**Rules taken out, one at a time.** Each fails a test.
+
+| change | caught by |
+|---|---|
+| corners counted from the loop's first point | unit (square ring), engine |
+| a lost corner sought between its neighbours without going round the loop's start | unit (a fillet that widens round the axis) |
+| no anchors for a section without corners | unit (torus), engine |
+| anchors at 0° + 90° m | unit (torus, rectangle) |
+| anchors called sharp corners | unit (torus: one block instead of the O-grid) |
+| angles counted from the direction away from the axis towards it | unit, engine |
+| the outermost crossing of a ray taken | unit (a rectangle with a slot) |
+| the two pieces that end at a point on a ray counted as two crossings | unit (square), engine |
+
+A first version took the outermost crossing of a ray and then checked
+the order of the four anchors; no test saw either, because a section
+without corners that a ray meets twice is not one that occurs (a loop
+that folds back that far has corners). One crossing per ray, or a
+refusal, is the simpler rule, and with it the order follows.
+
+**Numbers** (default level, cloud machine). A quarter of a ring of
+radius 2 with a square section of side 1: 2 blocks, one to a segment of
+45°, quality 1.00 (the O-grid, the other layout: 0.70), proposed in
+0.2 s. Half of that ring, a half model whose axis is read from its
+walls: 4 blocks, 1.00, 0.3 s, 512 hexahedra, read back by FoehnCraft
+with no inverted face, a largest non-orthogonality of 1.7° and a largest
+skewness of 0.02 (by hand). A quarter of a torus (section radius 0.5):
+10 blocks, O-grid, 0.81 (the cross-field layout reaches 0.84, inside the
+margin of 0.05), 2.1 s to propose and 0.2 s to grid, 864 hexahedra,
+read back with no inverted face, 8.3°, 0.16 and a largest volume ratio
+of 2.3. The trial grid of the torus is 2.3 % short of the part's volume
+at the default level (few cells on a wall that curves both ways). With a
+wall spacing of 0.01 and a growth of 1.2 the torus has 3,168 hexahedra
+with a median wall cell of 0.0099 (quality 0.82, 2.8 s; FoehnCraft:
+10.8°, 0.26) and the half ring 25,088 with wall cells of 0.0100 (1.00,
+18 s; 2.8°, 0.03).
+
+**Limits.**
+
+- `patch.propose` does not find the cut faces of a ring: they are told
+  from the ends of a bent pipe by nothing a surface shows. It names them
+  openings (round ends) or box sides, and the engineer gives them the
+  role symmetry (recipe 204).
+- A round section of 12 flat pieces is not blocked: its points turn by
+  30°, the corner limit, and rounding makes six of them corners, for
+  which the cross field has no layout; nor is one of 13. With 14 and
+  with 16 pieces it has no corners and is blocked as the torus above
+  (0.81). The ring of a real part is finer.
+- A section without corners that is not convex enough for the four rays
+  (a ray meets it twice) is refused. None was found that has no corner.
+- The anchors of a section with corners still step from point to point
+  of the loop (the corners are points of it); only the four of a round
+  section lie between points.
+
+**Literature.** Nothing new was needed: the O-grid of a round section
+and its four anchors are those of step 1a, and the order of points round
+a closed loop is plain bookkeeping. No source code was opened.
 
 ## 8. Sources also checked
 
