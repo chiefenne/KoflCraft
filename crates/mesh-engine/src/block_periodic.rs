@@ -480,3 +480,147 @@ pub fn quality(grid: &BlockGrid, pairs: &[PairNodes]) -> (GridQuality, Vec<Block
         .collect();
     quality3d::measure_paired(grid, &paired)
 }
+
+/// How far the turn of a pair may be from a whole fraction of a full turn
+/// for the full part (relative to the count of copies).
+pub const WHOLE_TURN_TOLERANCE: f64 = 1e-6;
+
+/// The whole part from a sector whose cut faces are one periodic pair
+/// turned by a whole fraction of a full turn (BS-26): `n` copies of the
+/// written sector, copy `k` turned `k` times by the pair's motion; the
+/// second side of each copy is welded node for node to the first side of
+/// the next (the pair's nodes, `twin`), so the pair's faces become inner
+/// faces and the two patches leave the mesh. A node on both sides (on the
+/// axis) is one node of every copy. Refused with the reason for another
+/// count of pairs, a translation, or a turn that does not divide the full
+/// turn.
+pub fn full_part(
+    sector: &HandoffMesh,
+    paired: &[PairNodes],
+) -> Result<(HandoffMesh, Value), EngineError> {
+    let [p] = paired else {
+        return Err(invalid(format!(
+            "the full part is made from a sector with one periodic pair; this topology has {}",
+            paired.len()
+        )));
+    };
+    let Motion::Rotation {
+        point,
+        axis,
+        angle_deg,
+    } = p.pair.motion
+    else {
+        return Err(invalid(
+            "the full part is made from a sector whose cut faces are a turned pair; a translated pair repeats without end".into(),
+        ));
+    };
+    let share = 360.0 / angle_deg.abs();
+    let n = share.round();
+    if !(share.is_finite() && n >= 2.0 && (share - n).abs() <= WHOLE_TURN_TOLERANCE * n) {
+        return Err(invalid(format!(
+            "the periodic pair turns by {angle_deg}°, which does not divide the full turn: the full part needs 360°/n"
+        )));
+    }
+    let n = n as usize;
+    let count = sector.points.len();
+    if let Some(&bad) = p
+        .twin
+        .iter()
+        .flat_map(|(b, a)| [b, a])
+        .find(|&&v| v >= count)
+    {
+        return Err(invalid(format!(
+            "node {bad} of the pair is no node of the written sector"
+        )));
+    }
+    // weld: node b of copy k is node a of copy k + 1 (b = m(a), so
+    // m^k(b) = m^(k+1)(a)); the smallest index stands for each group
+    let mut parent: Vec<usize> = (0..n * count).collect();
+    fn root(parent: &mut [usize], mut v: usize) -> usize {
+        while parent[v] != v {
+            parent[v] = parent[parent[v]];
+            v = parent[v];
+        }
+        v
+    }
+    for k in 0..n {
+        for (&b, &a) in &p.twin {
+            let (x, y) = (
+                root(&mut parent, k * count + b),
+                root(&mut parent, (k + 1) % n * count + a),
+            );
+            let (lo, hi) = (x.min(y), x.max(y));
+            parent[hi] = lo;
+        }
+    }
+    let mut index = vec![usize::MAX; n * count];
+    let mut points = Vec::new();
+    for v in 0..n * count {
+        let r = root(&mut parent, v);
+        if index[r] == usize::MAX {
+            index[r] = points.len();
+            let turn = Motion::Rotation {
+                point,
+                axis,
+                angle_deg: angle_deg * (r / count) as f64,
+            };
+            points.push(turn.apply(sector.points[r % count]));
+        }
+        index[v] = index[r];
+    }
+    let cut = [p.pair.a, p.pair.b];
+    let names: Vec<&str> = cut
+        .iter()
+        .filter_map(|&c| sector.patches.get(c).map(|q| q.name.as_str()))
+        .collect();
+    let mut patches = Vec::new();
+    let mut new_patch = vec![usize::MAX; sector.patches.len()];
+    for (i, q) in sector.patches.iter().enumerate() {
+        if !cut.contains(&i) {
+            new_patch[i] = patches.len();
+            patches.push(q.clone());
+        }
+    }
+    let cell_faces = sector.cell_faces();
+    let mut cells = Vec::with_capacity(n * cell_faces.len());
+    let mut boundary = Vec::new();
+    for k in 0..n {
+        let at = |v: usize| index[k * count + v];
+        for (c, faces) in cell_faces.iter().enumerate() {
+            let faces = faces
+                .iter()
+                .map(|&(f, out)| {
+                    let mut ring: Vec<usize> = sector.face(f).iter().map(|&v| at(v)).collect();
+                    if !out {
+                        ring.reverse();
+                    }
+                    ring
+                })
+                .collect();
+            cells.push(mesh_io::handoff::CellFaces {
+                faces,
+                zone: sector.cell_zone[c],
+            });
+        }
+        for (i, &np) in new_patch.iter().enumerate() {
+            if np == usize::MAX {
+                continue;
+            }
+            for f in sector.patch_faces(i) {
+                boundary.push((sector.face(f).iter().map(|&v| at(v)).collect(), np));
+            }
+        }
+    }
+    let full = HandoffMesh::from_cells(points, cells, sector.zones.clone(), &boundary, patches)
+        .map_err(|e| invalid(format!("the copies of the sector do not join: {e}")))?;
+    let report = json!({
+        "copies": n,
+        "turn_deg": angle_deg,
+        "axis_point": [point[0], point[1], point[2]],
+        "axis": [axis[0], axis[1], axis[2]],
+        "welded": names,
+        "cells": full.cell_count(),
+        "points": full.points.len(),
+    });
+    Ok((full, report))
+}

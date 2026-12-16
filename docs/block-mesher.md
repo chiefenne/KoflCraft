@@ -415,7 +415,20 @@ the role unspecified (`change.unpaired`). It does not make a pair: give
 `periodic` on both patches in the topology, or pair the two patches in the
 patch map with `patch.set_role` before the proposal: `kofl mesh PART PLAN
 --mesher block --plan` then writes the pair into `blocks.json`, and its
-gate measures the pair's faces as inner faces. A pair of a translation is
+gate measures the pair's faces as inner faces.
+
+The whole part from the sector (`"output": {"full_part": true}` in the
+settings of `kofl mesh`): the written sector is turned `n` times by the
+pair's motion, where the turn is 360°/n, and the second cut face of each
+copy is welded node for node to the first cut face of the next, so the
+cut faces become inner faces and the two periodic patches leave the mesh;
+a node on the axis is one node of every copy. Every copy has the cells
+of the sector, so the whole part repeats exactly. Refused, with the
+reason: a translated pair, a topology with no pair or more than one, a
+turn that does not divide the full turn, a topology with non-conformal
+interfaces, and `output.gmsh` (`mesh.msh` holds one sector). The report's
+`cells`, `blocks` and `edges` are the sector's grid; `summary` and
+`full_part` (copies, turn, axis, cells) the written whole part. A pair of a translation is
 read and paired by FoehnCraft; a turned pair is read as two boundaries
 until FoehnCraft pairs turns (its case keys are agreed: `rotation_origin`,
 `rotation_axis`, `rotation_angle`).

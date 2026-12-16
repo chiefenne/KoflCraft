@@ -3966,6 +3966,71 @@ paired measure are each caught by
 refuse the block route too is caught by
 `a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching`.
 
+### Step 1c, part 4: the whole part from turned copies
+
+Task (maintainer's card of 2026-12-16: full part by rotated copies): BS-26
+asks for both outputs of a blocked sector, the periodic sector and the
+whole part as rotated copies. The whole part is also the only sector mesh
+FoehnCraft can solve before it pairs turned faces.
+
+Method: the written sector (part 2: its second cut face the image of the
+first, node for node) is copied `n = 360°/θ` times, copy `k` turned by
+`kθ` about the pair's axis. The pair's node map (`twin`: each node `b` of
+the second side and the node `a` of the first it is the image of) welds
+node `b` of copy `k` to node `a` of copy `k + 1`, the last copy to the
+first: since `b = m(a)`, `m^k(b) = m^(k+1)(a)`, so the welded nodes lie on
+each other to round-off and no search or tolerance is needed. A node on
+both sides (on the axis) is welded through every copy into one. The
+cells are the sector's cells, renumbered; the two periodic patches drop
+out, as their faces are now shared by two cells; the other patches are
+copied. `HandoffMesh::from_cells` builds the faces, and refuses a face
+shared three ways or a boundary face no cell has, so a wrong weld cannot
+pass. Settings key `output.full_part` (block topology only).
+
+Alternative weighed: grid the whole part as one topology (the sector's
+blocks copied and the grid built over all of them, as the whole-part route
+of part 13 does for a part of revolution). It smooths across the cut
+faces, but the copies then differ by round-off and smoothing order, so the
+whole part no longer repeats exactly, and it costs n times the smoothing.
+Copying the mesh keeps every copy identical and costs no smoothing.
+
+Check (four public 45° sectors, the paired blocks of part 3, FoehnCraft
+`foehn mesh` read-back):
+
+| part | copies | cells | volume / 8 sectors - 1 | FoehnCraft largest angle | skewness |
+| --- | --- | --- | --- | --- | --- |
+| bowl, sharp | 8 | 352 | < 1e-9 | 17.08 | 0.327 |
+| bowl, rounding 0.5 | 8 | 352 | < 1e-9 | 17.38 | 0.331 |
+| ring (rim) | 8 | 312 | < 1e-9 | 18.00 | 0.332 |
+| re-entrant bowl | 8 | 512 | < 1e-9 | 42.19 (wall) | 0.321 |
+
+FoehnCraft's largest angle is the paired measure's inner angle of part 2:
+the 33° at the cut planes is gone, the boundary is the walls and the flat
+end only. The same bowl blocked as a whole part round its axis (part 13
+route, from the whole bowl's surface): 448 cells, smallest scaled
+Jacobian 0.78 (copies 0.61), FoehnCraft 16.59° and skewness 0.17 (copies
+0.33), volume equal to 5e-5. For a part that is itself a body of
+revolution the whole-part route gives the better cells near the axis (no
+kite split); the copies are for parts that repeat but are not revolved
+(a vaned passage) and for a whole part that matches the periodic sector.
+
+Limits: one turned pair only (several pairs, or a translation, are
+refused); mirrored copies are not built; `mesh.msh` is refused with the
+whole part (its writer takes the block grid, which holds one sector); the
+report's `cells`, `blocks` and `edges` stay the sector's.
+
+Rules taken out: welding to the same copy instead of the next, the turn
+that divides the full turn, the Gmsh refusal, the surface's refusal of the
+key and the key in the written settings are each caught by a test (see
+the feature list). Kept with the reason: one pair only (no route makes a
+sector with two pairs; with two, the second pair's patches would stay as
+boundaries), the check for faces turned inside out (the sector's own check
+already holds for every copy, which is the same cells turned), the
+refusal of non-conformal interfaces (no sector with an interface is
+proposed), the check that the pair's nodes are nodes of the written
+sector (they come from the same grid), and `volume.vtu` from the whole
+part (the viewer file; no test reads it).
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
