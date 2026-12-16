@@ -1354,3 +1354,193 @@ fn sector_of(sections: &[Vec<(f64, f64)>], angle: f64) -> Duct {
     }
     d
 }
+
+/// One passage of a made-up vaned wheel (BS-32): an axial passage between
+/// a hub of radius 1 and a shroud of radius 2 about the z axis, from the
+/// inlet at z = -2 to the outlet at z = 2, cut out of the wheel by the
+/// planes at the angles 0 and 45° (eight vanes; role 3), with one vane
+/// half way between them. The vane runs from the hub to the shroud along
+/// the radius; its section at every radius is the same ellipse in angle
+/// and height: a chord of 1.2 along z about z = 0 and a half thickness of
+/// 0.06 rad about 22.5°, in 48 pieces. Hub, shroud and vane are wall
+/// (role 0), the inlet role 1, the outlet role 2. The hub and the shroud
+/// are triangulated round the vane (constrained Delaunay) over a grid of
+/// 40 steps along z and 12 round the axis; the radius has 10 steps.
+pub fn vaned_sector() -> Duct {
+    use std::f64::consts::FRAC_PI_4;
+    let (steps_z, steps_t, steps_r, around) = (40, 12, 10, 48);
+    let zs: Vec<f64> = (0..=steps_z)
+        .map(|k| -2.0 + 4.0 * k as f64 / steps_z as f64)
+        .collect();
+    let ts: Vec<f64> = (0..=steps_t)
+        .map(|j| FRAC_PI_4 * j as f64 / steps_t as f64)
+        .collect();
+    let rs: Vec<f64> = (0..=steps_r)
+        .map(|m| 1.0 + m as f64 / steps_r as f64)
+        .collect();
+    // the vane's section (height, angle), counter-clockwise
+    let vane: Vec<(f64, f64)> = (0..around)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / around as f64;
+            (0.6 * a.cos(), FRAC_PI_4 / 2.0 + 0.06 * a.sin())
+        })
+        .collect();
+    let mut d = Duct::default();
+    let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut point = |d: &mut Duct, r: f64, t: f64, z: f64| -> usize {
+        let p = Vec3::new(r * t.cos(), r * t.sin(), z);
+        *index
+            .entry([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .or_insert_with(|| {
+                d.vertices.push(p);
+                d.vertices.len() - 1
+            })
+    };
+    // a triangle facing `out` (seen from its centroid)
+    let face = |d: &mut Duct, t: [usize; 3], role: usize, out: &dyn Fn(Vec3) -> Vec3| {
+        let [a, b, c] = t.map(|i| d.vertices[i]);
+        let n = (b - a).cross(c - a);
+        let t = if n.dot(out((a + b + c) / 3.0)) < 0.0 {
+            [t[0], t[2], t[1]]
+        } else {
+            t
+        };
+        d.triangles.push(t);
+        d.roles.push(role);
+    };
+    let radial = |p: Vec3| Vec3::new(p.x, p.y, 0.0);
+    // a grid of (u, v) steps: two triangles to a quad
+    let grid = |d: &mut Duct,
+                nu: usize,
+                nv: usize,
+                at: &mut dyn FnMut(&mut Duct, usize, usize) -> usize,
+                role: usize,
+                out: &dyn Fn(Vec3) -> Vec3| {
+        for u in 0..nu {
+            for v in 0..nv {
+                let (a, b, c, e) = (
+                    at(d, u, v),
+                    at(d, u + 1, v),
+                    at(d, u + 1, v + 1),
+                    at(d, u, v + 1),
+                );
+                face(d, [a, b, c], role, out);
+                face(d, [a, c, e], role, out);
+            }
+        }
+    };
+    // the inlet and the outlet: radius by angle
+    for (k, role, sign) in [(0, 1, -1.0), (steps_z, 2, 1.0)] {
+        let z = zs[k];
+        grid(
+            &mut d,
+            steps_r,
+            steps_t,
+            &mut |d, u, v| point(d, rs[u], ts[v], z),
+            role,
+            &move |_| Vec3::new(0.0, 0.0, sign),
+        );
+    }
+    // the two cut planes: radius by height
+    for (j, sign) in [(0, -1.0), (steps_t, 1.0)] {
+        let t = ts[j];
+        grid(
+            &mut d,
+            steps_r,
+            steps_z,
+            &mut |d, u, v| point(d, rs[u], t, zs[v]),
+            3,
+            &move |_| Vec3::new(-t.sin(), t.cos(), 0.0) * sign,
+        );
+    }
+    // the vane: radius by its section
+    grid(
+        &mut d,
+        steps_r,
+        around,
+        &mut |d, u, v| {
+            let (z, t) = vane[v % around];
+            point(d, rs[u], t, z)
+        },
+        0,
+        &|p: Vec3| {
+            let r = radial(p).length();
+            let mid = FRAC_PI_4 / 2.0;
+            Vec3::new(r * mid.cos(), r * mid.sin(), p.z) - p
+        },
+    );
+    // the hub and the shroud: the grid in (z, r t) round the vane
+    let inside = |z: f64, t: f64| -> bool {
+        let mut odd = false;
+        for i in 0..around {
+            let (a, b) = (vane[i], vane[(i + 1) % around]);
+            if (a.1 > t) != (b.1 > t) && z < a.0 + (t - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                odd = !odd;
+            }
+        }
+        odd
+    };
+    for (r, sign) in [(1.0, -1.0), (2.0, 1.0)] {
+        let h = 4.0 / steps_z as f64;
+        let mut cdt = mesh_algorithms::planar::Cdt::new([-2.0, 0.0], [2.0, r * FRAC_PI_4]);
+        let mut param: HashMap<usize, (f64, f64)> = HashMap::new();
+        let mut add = |cdt: &mut mesh_algorithms::planar::Cdt, z: f64, t: f64| -> usize {
+            let id = cdt
+                .insert([z, r * t])
+                .expect("a point of the hub or shroud");
+            param.insert(id, (z, t));
+            id
+        };
+        let mut rim = Vec::new();
+        for &z in &zs {
+            rim.push(add(&mut cdt, z, 0.0));
+        }
+        for &t in &ts[1..] {
+            rim.push(add(&mut cdt, 2.0, t));
+        }
+        for &z in zs.iter().rev().skip(1) {
+            rim.push(add(&mut cdt, z, FRAC_PI_4));
+        }
+        for &t in ts.iter().rev().skip(1).take(steps_t - 1) {
+            rim.push(add(&mut cdt, -2.0, t));
+        }
+        let hole: Vec<usize> = vane.iter().map(|&(z, t)| add(&mut cdt, z, t)).collect();
+        for &z in &zs[1..steps_z] {
+            for &t in &ts[1..steps_t] {
+                // clear of the vane by a third of a step
+                let near = vane
+                    .iter()
+                    .any(|&(vz, vt)| ((vz - z).powi(2) + (r * (vt - t)).powi(2)).sqrt() < h / 3.0);
+                if !inside(z, t) && !near {
+                    add(&mut cdt, z, t);
+                }
+            }
+        }
+        for loop_ in [&rim, &hole] {
+            for i in 0..loop_.len() {
+                cdt.constrain(loop_[i], loop_[(i + 1) % loop_.len()])
+                    .expect("a side of the hub or shroud");
+            }
+        }
+        cdt.label_regions();
+        for t in 0..cdt.tris.len() {
+            if !cdt.alive[t] || cdt.region[t] == 0 {
+                continue;
+            }
+            let ids = cdt.tris[t];
+            let (z, a) = ids.iter().fold((0.0, 0.0), |s, v| {
+                let (z, a) = param[v];
+                (s.0 + z / 3.0, s.1 + a / 3.0)
+            });
+            if inside(z, a) {
+                continue;
+            }
+            let tri = ids.map(|v| {
+                let (z, a) = param[&v];
+                point(&mut d, r, a, z)
+            });
+            face(&mut d, tri, 0, &move |p| radial(p) * sign);
+        }
+    }
+    d
+}

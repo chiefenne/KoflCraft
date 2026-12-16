@@ -877,11 +877,12 @@ tests = [
   "crates/mesh-engine/tests/block_periodic.rs::an_edit_of_one_side_keeps_or_ends_the_pair",
   "crates/mesh-engine/tests/block_periodic.rs::a_half_model_paired_by_half_a_turn_keeps_its_axis_nodes_on_the_axis",
   "crates/mesh-engine/tests/block_periodic.rs::a_pair_whose_faces_do_not_face_each_other_is_refused",
+  "crates/mesh-engine/tests/block_propose.rs::a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left",
   "crates/mesh-engine/src/block.rs::a_block_grid_with_a_periodic_patch_without_partner_is_refused",
   "crates/mesh-engine/src/block.rs::a_periodic_pair_that_does_not_match_in_the_written_mesh_is_refused",
 ]
 commands = ["kofl mesh PART PLAN --mesher block --plan", "kofl mesh TOPOLOGY.json DIR", "kofl call block.check", "kofl call block.set_patch"]
-gaps = "`patch.propose` gives a sector's cut faces the role symmetry: the pair is set with `patch.set_role`; a half model's one cut face cannot be paired in the map (one patch); the other meshers of a surface refuse periodic patches; a pair split across several proposed regions is not tested; the two sides slide on their own and are closed after the smoother (no periodic stencil); a node on both sides is set onto the axis after the smoother; a pair beside a non-conformal interface is checked but not tested; FoehnCraft pairs translated faces only, a turned pair is read as two boundaries (FC-13); the whole part is made of turned copies only (no mirrored copies), from one pair, without the Gmsh file (BS-26)"
+gaps = "`patch.propose` gives a sector's cut faces the role symmetry: the pair is set with `patch.set_role`; a half model's one cut face cannot be paired in the map (one patch); the other meshers of a surface refuse periodic patches; a pair split across several proposed regions is not tested; the two sides slide on their own and are closed after the smoother (no periodic stencil); a node on both sides is set onto the axis after the smoother; a pair beside a non-conformal interface is checked but not tested; FoehnCraft pairs a turn for steady laminar flow and refuses a sector that reaches its axis, whose cell there would be its own neighbour across the pair (FC-13: mesh the whole part instead); a vaned passage is not blocked yet: on the made-up test part its runs have no sweep stations with cut faces at their sides, its channels wait for the O-grid round a body and its split and merge for junction templates (design note step 1c part 6); the whole part is made of turned copies only (no mirrored copies), from one pair, without the Gmsh file (BS-26)"
 
 [[feature]]
 id = "block-rough-blocking-sweeps"

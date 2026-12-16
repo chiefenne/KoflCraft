@@ -4061,6 +4061,58 @@ its own neighbour across the pair. No hexahedral blocking of such a sector
 avoids that cell; told to FoehnCraft. Until it accepts such a cell, those
 sectors are solved as the whole part by turned copies (part 4).
 
+### Step 1c, part 6: the vaned wheel test part, where blocking stops
+
+Maintainer's card of 2026-12-16: vaned wheel test part. The fixture of
+BS-32 for a flow passage, scripted with round numbers
+(`test-fixtures/ducts.rs`, `vaned_sector`): one passage of a made-up
+wheel of eight vanes, an axial passage between a hub of radius 1 and a
+shroud of radius 2 about the z axis, from the inlet at z = -2 to the
+outlet at z = 2, cut out between the planes at 0° and 45°. The vane runs
+from hub to shroud along the radius, half way between the cut planes; its
+section at every radius is an ellipse in angle and height (chord 1.2 along
+z, half thickness 0.06 rad), so it is 0.12 thick at the hub and 0.24 at
+the shroud. 4,960 facets; the surface is closed, every edge is met once
+each way, and its volume is within 0.06 % of the exact 4.5427 (the facets
+are chords of the hub and the shroud). No stagger and no camber: the cut
+faces are planes, the simplest passage that is still a blade passage.
+
+What the tools do with it, as an engineer brings it from the bare surface
+(test `a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left`):
+
+1. `patch.propose` finds no sector: it pairs two cut faces only where they
+   meet on the axis, and here the hub lies between them. One cut face
+   becomes a box side to give a role, the other joins the walls. The way
+   out by hand works: the 45° plane picked out of the walls by
+   `patch.select_plane`, inlet and outlet given their roles, and
+   `patch.set_role` with the role periodic finds the turn of 45° about the
+   z axis from the two planes.
+2. `block.propose` reads no sector, because the vane is no surface of
+   revolution. The region proposal splits the passage along the flow as
+   section 3 of this note expected: the run before the vane and the run
+   after it (31 % of the volume each), the split at the leading edge and
+   the merge at the trailing edge (4 % each), the two channels beside the
+   vane (14 % each, kind obstacle), and two thin pieces between the runs
+   and the split or merge (1 % each). The same comes out with the cut
+   faces as mirror planes.
+3. Nothing is blocked. Each piece says what it waits for:
+   - the runs, 62 % of the volume: no sweep stations. A station is a level
+     set of the flow potential that crosses the region's wall in one
+     closed loop; here it crosses the hub and the shroud in two arcs that
+     the cut faces part, so no level counts. A duct with cut faces at its
+     sides is not swept yet.
+   - the channels, 28 %: the O-grid round a body with H blocks beside it
+     (BS-27, BS-28) is not built.
+   - the split and the merge, 8 %: no junction templates yet.
+   - the thin pieces, 2 %: no product structure; the polyhedral mesher.
+
+So the cheapest next step is in the runs: the loop of a station closed
+across the cut faces (wall and cut face together), which blocks most of
+the volume. The channels need the O-grid round the vane, and the split
+and the merge need it too, since they are the ends of that O-grid's H
+blocks. `patch.propose` pairing cut faces that do not meet is small and
+independent.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
