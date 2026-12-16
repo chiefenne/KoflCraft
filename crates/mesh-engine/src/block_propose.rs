@@ -461,6 +461,7 @@ fn region_file(
             None => out.push(PatchFile {
                 name: name.clone(),
                 role: Some(*role),
+                periodic: None,
                 faces,
             }),
         }
@@ -512,6 +513,7 @@ fn region_file(
         out.push(PatchFile {
             name: def.name.clone(),
             role: Some(def.role),
+            periodic: None,
             faces,
         });
     }
@@ -519,6 +521,7 @@ fn region_file(
         out.push(PatchFile {
             name,
             role: Some(role),
+            periodic: None,
             faces,
         });
     }
@@ -685,6 +688,7 @@ fn append(whole: &mut TopologyFile, part: &TopologyFile) {
             None => whole.patches.push(PatchFile {
                 name: p.name.clone(),
                 role: p.role,
+                periodic: p.periodic.clone(),
                 faces: faces.collect(),
             }),
         }
@@ -3403,6 +3407,7 @@ mod tests {
             f.patches.push(PatchFile {
                 name: name.into(),
                 role: Some(PatchRole::Interface),
+                periodic: None,
                 faces,
             });
         }
@@ -3437,6 +3442,7 @@ mod tests {
             f.patches.push(PatchFile {
                 name: "outside".into(),
                 role: None,
+                periodic: None,
                 faces,
             });
             f

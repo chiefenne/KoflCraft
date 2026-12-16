@@ -933,7 +933,7 @@ pub static TOOLS: &[Tool] = &[
         id: "block.set_patch",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Rename a patch of a block topology and/or set its role (wall, inlet, outlet, symmetry, interface, unspecified); the faces stay. Writes a new checked topology.",
+        summary: "Rename a patch of a block topology and/or set its role (wall, inlet, outlet, symmetry, interface, unspecified); the faces stay. A patch of a periodic pair keeps the pair when renamed, and another role ends the pair: its partner is left with the role unspecified (`change.unpaired`). The role periodic is not set here: a pair is given in the topology (`periodic` on both patches: partner and motion, BS-26). Writes a new checked topology.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: schemas::block_set_patch,

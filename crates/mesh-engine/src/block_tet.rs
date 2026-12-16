@@ -547,6 +547,7 @@ fn split_tet_with(
                 file.patches.push(crate::block::PatchFile {
                     name: name.clone(),
                     role: Some(mesh_io::handoff::PatchRole::Interface),
+                    periodic: None,
                     faces,
                 });
                 change.patches.push(name.clone());
@@ -636,6 +637,7 @@ pub(crate) mod tests {
                 PatchFile {
                     name: "wall".into(),
                     role: None,
+                    periodic: None,
                     faces: (0..6)
                         .filter(|&g| BLOCK_FACES[g].1 == 0)
                         .map(|g| faces[g])
@@ -644,6 +646,7 @@ pub(crate) mod tests {
                 PatchFile {
                     name: "outlet".into(),
                     role: None,
+                    periodic: None,
                     faces: (0..6)
                         .filter(|&g| BLOCK_FACES[g].1 == 1)
                         .map(|g| faces[g])

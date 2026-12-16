@@ -364,6 +364,59 @@ the faces. The descent stalls just above its stopping rule there, so the
 check caps it at 4,000 steps (`mesher.block.max_iterations`, 38 minutes on
 4 cores). Details: `research/engine-head-template.md`.
 
+## Periodic pairs
+
+One sector of a part that repeats round its axis (a bowl, a vaned
+passage), or one piece of a part that repeats along a line, is meshed with
+its two cut faces as a periodic pair (BC-04, BS-26): the solver takes the
+cells behind the one face as the neighbours of the cells behind the other.
+For that the two faces must match node for node under the motion between
+them (FC-13). In a topology the pair is two patches with the role
+`periodic`, each naming the other in `periodic` with the motion that
+carries it there; the partner carries the motion back, and a topology with
+a pair has the version 1.1:
+
+```json
+{"format": "koflcraft.block-topology", "format_version": "1.1", ...
+ "patches": [
+  {"name": "cut_0", "role": "periodic", "faces": [[0, 1, 5, 4], ...],
+   "periodic": {"partner": "cut_1",
+                "motion": {"rotation": {"point": [0, 0, 0], "axis": [0, 0, 1], "angle_deg": 45}}}},
+  {"name": "cut_1", "role": "periodic", "faces": [[2, 3, 7, 6], ...],
+   "periodic": {"partner": "cut_0",
+                "motion": {"rotation": {"point": [0, 0, 0], "axis": [0, 0, 1], "angle_deg": -45}}}}]}
+```
+
+A translation is `{"translation": [x, y, z]}`. The motion of a patch map's
+pair (`patch.set_role` with a `partner`, [periodic pairs](m2-stl.md#periodic-pairs))
+is the same object. The check of the topology refuses a pair whose two
+sides do not repeat block for block: every block face of the first side,
+its corners carried by the motion, must have the corners of a block face of
+the second within a quarter of the first side's shortest block edge (the
+two cut faces of a faceted part lie on different facets, so their corners
+differ by a little), and the partner's motion must bring them back.
+
+The grid makes the match. After TFI each node of the second side is taken
+for the image of the nearest node of the first; the variational smoother
+slides both sides in their planes, as it slides every flat boundary (TFI
+and the elliptic grid hold them); then every node of the second side is
+set to the image of its node of the first, and a node on
+both sides (on the axis of a half turn) onto the axis. The written mesh is
+checked as FoehnCraft pairs it: every face of the first side, carried by
+the motion, must be a face of the second, node for node within 1e-6 of the
+face's size, their area vectors facing each other. A grid that does not
+match is refused. In the report, `smoothing.periodic` gives each pair's
+nodes and the largest move that closed it, and `periodic` the faces, the
+largest node gap and area-vector gap of the written mesh.
+
+`block.set_patch` keeps a pair through a rename (the partner names the new
+name) and ends it when it gives one side another role: the other side gets
+the role unspecified (`change.unpaired`). It does not make a pair: give
+`periodic` on both patches in the topology. A pair of a translation is
+read and paired by FoehnCraft; a turned pair is read as two boundaries
+until FoehnCraft pairs turns (its case keys are agreed: `rotation_origin`,
+`rotation_axis`, `rotation_angle`).
+
 ## Editing a topology
 
 Each edit tool reads a topology and writes a new, checked one, or refuses
@@ -381,7 +434,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.split_triangle` | turn a block with a flat corner into three around a centre |
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
 | `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
-| `block.set_patch` | rename a patch or set its role |
+| `block.set_patch` | rename a patch or set its role (a [periodic pair](#periodic-pairs) is kept by a rename and ended by another role) |
 
 For example, split the core block of a pipe halfway along its axis:
 
