@@ -222,8 +222,11 @@ set on the block edges that leave a wall and holds on every grid line
 between them; the proposal gives what each region reached
 (`gate.wall_spacing`) and the picture says when a wall cell came out more
 than 1.5 times as tall. The proposal also gives the largest skewness of
-a region's trial grid as a flow solver measures it (`gate.max_skewness`)
-and the largest growth from a cell to its neighbour (`gate.max_growth`);
+a region's trial grid as a flow solver measures it (`gate.max_skewness`),
+its largest non-orthogonality (`gate.max_non_orthogonality_deg`, between
+the centroids of the cells' volumes, as FoehnCraft's reader measures it
+over the inner faces) and the largest growth from a cell to its
+neighbour (`gate.max_growth`);
 the picture names the skewness when it is above 0.9, where FoehnCraft's
 reader warns. More cells along the sweep or the turn (a finer
 `size.level`) is the usual way out.
@@ -410,12 +413,16 @@ benchmark](../research/automatic-rough-blocking.md#step-1b-part-17-the-stretchs-
 how its cells across the axis are graded from the inner ones, and how
 that compares with cells as thin as those all the way across: [method
 and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-18-the-stretchs-cells-across-the-axis-graded-from-the-inner-ones).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-18-the-stretchs-cells-across-the-axis-graded-from-the-inner-ones);
+how the gate's non-orthogonality compares with FoehnCraft's on the same
+grids: [method and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-19-the-gates-non-orthogonality-between-volume-centroids).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, the gate's non-orthogonality measured between volume centroids
-(as a finite-volume solver measures it), a revolved region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
+sweeps, the non-orthogonality of the boundary faces in the gate (FoehnCraft
+also measures it from a cell's centroid to a boundary face's), a revolved
+region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
