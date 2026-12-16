@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+block-smoother.workspace = true
 mesh-core.workspace = true
 mesh-geometry.workspace = true
 mesh-step.workspace = true

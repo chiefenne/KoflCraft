@@ -22,6 +22,8 @@ const LAYERS: &[(&str, u8)] = &[
     // optional mesh-step (feature `step`, see ALLOWED)
     ("mesh-features", 0),
     ("mesh-step", 0),
+    // shared with FoehnCraft (pinned by a tag): no dependencies at all
+    ("block-smoother", 0),
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),
