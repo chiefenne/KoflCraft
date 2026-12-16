@@ -130,6 +130,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
+| `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
 | `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above` |
 
 Unknown keys are refused, so a typo never passes silently.
@@ -308,7 +309,9 @@ says why (`mesher.why`) and `settings.json` names TFI; an algorithm that
 `mesher.block` names is never replaced. `--paraview`
 adds `volume.vtu` and `--gmsh` adds `mesh.msh`. A topology without a wall
 patch has no wall spacing to keep: its default grid is variational
-without the wall terms, and the result says so.
+without the wall terms, and the result says so. A sector whose cut faces
+are a periodic pair is written as one sector; `{"output": {"full_part":
+true}}` writes the whole part instead (`full_part` in the report).
 
 A smoother that runs longer than half a minute prints a progress line on
 standard error every 30 seconds (the MCP server does not):

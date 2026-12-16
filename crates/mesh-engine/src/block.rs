@@ -1579,23 +1579,55 @@ pub fn generate(
         algorithm,
         crate::handoff::HandoffFormat::Vtu,
         crate::duct::ExtraFiles::ALL,
+        false,
         dir,
         name,
     )
 }
 
 /// [`generate`] with the solver mesh in `handoff` and the viewer files
-/// (`volume.vtu`, `mesh.msh`) only as `extra` asks (`kofl mesh`).
+/// (`volume.vtu`, `mesh.msh`) only as `extra` asks (`kofl mesh`); with
+/// `full_part`, the files hold the whole part made of turned copies of
+/// the sector whose cut faces are the topology's periodic pair (BS-26).
 pub fn generate_with(
     file: &TopologyFile,
     algorithm: &VolumeAlgorithm,
     handoff_format: crate::handoff::HandoffFormat,
     extra: crate::duct::ExtraFiles,
+    full_part: bool,
     dir: &MeshDirectory,
     name: &OsStr,
 ) -> Result<Value, EngineError> {
     let (grid, smoothing, tfi) = grid_with_tfi(file, algorithm)?;
-    let (mut report, handoff, structure) = validate(file, &grid)?;
+    let (mut report, mut handoff, mut structure) = validate(file, &grid)?;
+    if full_part {
+        if !file.interfaces.is_empty() {
+            return Err(validation(
+                "the full part is made from a sector without non-conformal interfaces",
+            ));
+        }
+        if extra.gmsh {
+            return Err(validation(
+                "the full part is written for FoehnCraft and ParaView; mesh.msh holds one sector only (output.gmsh false)",
+            ));
+        }
+        let paired = crate::block_periodic::nodes(file, &grid)?;
+        let (full, copies) = crate::block_periodic::full_part(&handoff, &paired)?;
+        let summary = full.summary();
+        if summary.inverted_faces > 0 {
+            return Err(validation(format!(
+                "the full part has {} interior faces with S·d ≤ 0",
+                summary.inverted_faces
+            )));
+        }
+        report["full_part"] = copies;
+        report["summary"] = json!(summary);
+        structure["copies"] = report["full_part"]["copies"].clone();
+        structure["cell_order"] = json!(
+            "copy by copy round the axis; inside a copy as in the sector: block by block, inside a block i fastest, then j, then k"
+        );
+        handoff = full;
+    }
     report["volume_algorithm"] = json!(algorithm);
     report["algorithm"] = json!(algorithm_name(algorithm));
     report["smoothing"] = smoothing;
@@ -1610,7 +1642,7 @@ pub fn generate_with(
         .bundle(name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
     if extra.paraview {
-        if file.interfaces.is_empty() {
+        if file.interfaces.is_empty() && !full_part {
             bundle
                 .stream("volume.vtu", |w| mesh_io::block::write_volume(&grid, w))
                 .map_err(fail)?;

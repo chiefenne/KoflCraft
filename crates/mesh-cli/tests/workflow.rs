@@ -1071,9 +1071,12 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
 /// through `kofl mesh PART DIR --mesher block --plan` into blocks that
 /// keep the pair (version 1.1, partner and turn of 45° on both), and
 /// `kofl mesh DIR/blocks.json MESH --confirm` writes a mesh whose second
-/// cut face is the first one turned, node for node.
+/// cut face is the first one turned, node for node; with `output.full_part`
+/// in the settings it writes the whole part, eight turned copies, and
+/// keeps the key in the written settings; a surface refuses the key.
 /// Breaks if: `kofl mesh` refuses a periodic map on the block route as it
-/// does for the other meshers, or the plan drops the pair. The engine
+/// does for the other meshers, the plan drops the pair, or the settings
+/// key does not reach the block mesher (or is taken by a surface). The engine
 /// tests do not go through the tool and the command line.
 #[test]
 fn a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching() {
@@ -1129,6 +1132,41 @@ fn a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching() {
         pair["max_node_gap"].as_f64().unwrap() < 1e-12,
         "{pair} {mesh}"
     );
+    // the whole part: eight turned copies, the cut faces inner faces
+    fs::write(
+        work.path().join("full.json"),
+        r#"{"output": {"full_part": true}}"#,
+    )
+    .unwrap();
+    let args = [
+        "mesh",
+        "plan/blocks.json",
+        "full",
+        "--confirm",
+        "--settings",
+        "full.json",
+    ];
+    work.run(&args);
+    let full = read_json(&work.path().join("full/report.json"));
+    assert_eq!(full["full_part"]["copies"], 8, "{}", full["full_part"]);
+    assert_eq!(
+        full["summary"]["cells"].as_u64().unwrap(),
+        8 * report["summary"]["cells"].as_u64().unwrap()
+    );
+    let written = read_json(&work.path().join("full/settings.json"));
+    assert_eq!(written["output"]["full_part"], true, "{written}");
+    // on a surface the key is refused: it belongs to a blocked sector
+    let args = [
+        "mesh",
+        "pie.stl",
+        "out",
+        "--patches",
+        "p2.json",
+        "--settings",
+        "full.json",
+    ];
+    let error = work.fail(&args);
+    assert!(error.to_string().contains("output.full_part"), "{error}");
 }
 
 /// Keep rule (SW-18). Invariant (BC-03, BS-24, BS-26; UX): a bare STL of

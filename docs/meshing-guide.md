@@ -431,12 +431,13 @@ A sector's two cut faces as a periodic pair in a block topology: how the
 second face gets the turned nodes of the first, and what the pair does to
 the angles at the cut planes: [method and
 benchmark](../research/automatic-rough-blocking.md#step-1c-part-2-periodic-pairs-in-block-grids);
-the pair carried from the patch map through `--plan`: [check](../research/automatic-rough-blocking.md#step-1c-part-3-the-pair-from-the-patch-map).
+the pair carried from the patch map through `--plan`: [check](../research/automatic-rough-blocking.md#step-1c-part-3-the-pair-from-the-patch-map);
+the whole part from turned copies of the sector: [method and comparison](../research/automatic-rough-blocking.md#step-1c-part-4-the-whole-part-from-turned-copies).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved
-region inside a part whose ends have no ring to cut at, a periodic passage (one sector copied into the full part) and a solid sector.
+region inside a part whose ends have no ring to cut at, a periodic passage of a vaned wheel and a solid sector.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -545,7 +546,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
-| one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); the other meshers refuse periodic patches; FoehnCraft pairs translations, not turns yet | mesh the full part; mesh the sector with the role `symmetry` on its cut faces |
+| one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translations, not turns yet | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |

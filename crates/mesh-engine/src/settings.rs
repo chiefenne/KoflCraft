@@ -252,6 +252,11 @@ pub struct OutputSettings {
     /// The Gmsh mesh `mesh.msh` (MSH 4.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gmsh: Option<bool>,
+    /// A block topology whose cut faces are a periodic pair turned by
+    /// 360°/n: write the whole part, n turned copies of the sector welded
+    /// at the cut faces, in place of the sector (BS-26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_part: Option<bool>,
 }
 
 impl OutputSettings {
@@ -359,6 +364,11 @@ pub fn resolve(
     if settings.mesher.default == Some(MesherKind::Block) || settings.mesher.block.is_some() {
         return Err(invalid(
             "mesher.default block grids a block topology, not a surface. For a surface it first proposes the blocking: run kofl mesh PART PLAN_DIR --mesher block --plan, look at PLAN_DIR/blocks.svg, then confirm and grid it with kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm (block.template writes the topology of a standard case)",
+        ));
+    }
+    if settings.output.full_part.is_some() {
+        return Err(invalid(
+            "output.full_part turns copies of a blocked sector whose cut faces are a periodic pair: it goes with the block topology (kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm --settings FILE), not with a surface",
         ));
     }
     if !settings.mesher.layouts.is_empty() {
@@ -651,6 +661,8 @@ pub struct BlockResolved {
     pub defaulted: bool,
     pub handoff: HandoffFormat,
     pub extra: duct::ExtraFiles,
+    /// `output.full_part`.
+    pub full_part: bool,
     pub settings: MeshSettings,
 }
 
@@ -744,6 +756,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
             handoff: Some(handoff),
             paraview: Some(extra.paraview),
             gmsh: Some(extra.gmsh),
+            full_part: s.output.full_part,
         },
         ..MeshSettings::default()
     };
@@ -752,6 +765,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
         defaulted,
         handoff,
         extra,
+        full_part: s.output.full_part == Some(true),
         settings: written,
     })
 }
@@ -1070,6 +1084,7 @@ fn written_out(
             handoff: Some(handoff),
             paraview: Some(extra.paraview),
             gmsh: Some(extra.gmsh),
+            full_part: None,
         },
         advanced: AdvancedSettings {
             tolerance: Some(b.tolerance),

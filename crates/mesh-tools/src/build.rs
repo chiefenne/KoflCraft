@@ -291,7 +291,15 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
             "the topology has no wall patch, so the variational grid has no wall orthogonality or wall spacing terms".to_string(),
         );
     }
-    let report = match block::generate_with(&p.file, &algorithm, r.handoff, r.extra, &dir, &name) {
+    let report = match block::generate_with(
+        &p.file,
+        &algorithm,
+        r.handoff,
+        r.extra,
+        r.full_part,
+        &dir,
+        &name,
+    ) {
         // The default grid cannot be built (a folded cell): TFI, said why, and the settings
         // written with TFI so that they rebuild this mesh. An algorithm
         // the settings name is never replaced.
@@ -303,7 +311,8 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
                 ) =>
         {
             let tfi = VolumeAlgorithm::Tfi;
-            let report = block::generate_with(&p.file, &tfi, r.handoff, r.extra, &dir, &name)?;
+            let report =
+                block::generate_with(&p.file, &tfi, r.handoff, r.extra, r.full_part, &dir, &name)?;
             settings.mesher.block = Some(tfi);
             why = Some(format!(
                 "the default variational grid could not be built ({}), so the grid is TFI",

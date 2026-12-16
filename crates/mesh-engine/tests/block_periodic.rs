@@ -536,3 +536,135 @@ fn a_pair_whose_faces_do_not_face_each_other_is_refused() {
         e.message
     );
 }
+
+/// Write the whole part of `file` (`output.full_part`) and return the
+/// report.
+fn try_full_part(
+    tag: &str,
+    file: &TopologyFile,
+    gmsh: bool,
+) -> Result<Value, mesh_engine::EngineError> {
+    let dir = std::env::temp_dir().join(format!("kofl-full-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = MeshDirectory::open(&dir).unwrap();
+    let report = block::generate_with(
+        file,
+        &default_block_algorithm(),
+        mesh_engine::handoff::HandoffFormat::Vtu,
+        mesh_engine::duct::ExtraFiles {
+            paraview: true,
+            gmsh,
+        },
+        true,
+        &d,
+        OsStr::new("m"),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    report
+}
+
+// Invariant (BS-26): a sector whose cut faces are a pair turned by 45° is
+// written as the whole part, eight turned copies welded node for node at
+// the cut faces: eight times the cells and the volume of the sector, the
+// two cut patches gone (their faces are inner faces), no face turned
+// inside out, the boundary closed. A sector paired by 120° (a third)
+// makes three copies. Breaks if: a copy is turned by the wrong angle or
+// about another line (the welded faces do not meet and the copies do not
+// join), the weld takes the first side of the same copy instead of the
+// next (faces shared three ways), or the cut patches stay in the mesh.
+// The sector tests above write one sector only.
+#[test]
+fn a_sector_copied_round_its_axis_makes_the_whole_part() {
+    let (mut file, motion) = bowl_sector(0.0);
+    pair(&mut file, "symmetry_1", "symmetry_2", motion);
+    let sector = generate("sector-alone", &file, &default_block_algorithm());
+    let report = try_full_part("eighth", &file, false).unwrap();
+    let full = &report["full_part"];
+    assert_eq!(full["copies"], 8, "{full}");
+    let (cells, whole) = (&sector["summary"], &report["summary"]);
+    assert_eq!(num(&whole["cells"]), 8.0 * num(&cells["cells"]));
+    let volume = num(&whole["total_volume"]) / (8.0 * num(&cells["total_volume"]));
+    assert!((volume - 1.0).abs() < 1e-9, "{volume}");
+    assert_eq!(whole["inverted_faces"], 0, "{whole}");
+    assert!(num(&whole["max_relative_closure"]) < 1e-12, "{whole}");
+    let names: Vec<&str> = whole["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"symmetry_1") && !names.contains(&"symmetry_2"));
+    assert_eq!(
+        full["welded"],
+        serde_json::json!(["symmetry_1", "symmetry_2"])
+    );
+    // a third of the bowl: three copies
+    let d = ducts::bowl_third();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmax", PatchRole::Wall).unwrap();
+    let (map, _) = surface
+        .set_periodic(&map, "symmetry_1", "symmetry_2", None)
+        .unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    let report = try_full_part("third", &p.topology.unwrap(), false).unwrap();
+    assert_eq!(report["full_part"]["copies"], 3, "{}", report["full_part"]);
+    assert_eq!(report["summary"]["inverted_faces"], 0);
+}
+
+// Invariant (BS-26): the whole part is only made where it is one: from a
+// sector with one turned pair whose turn divides the full turn, without
+// mesh.msh (which holds one sector). A translated pair, a topology without
+// a pair, a turn of 50° and a Gmsh file asked for are refused with the
+// reason. Breaks if: one of these rules goes, and a mesh is written that
+// is no whole part (a translation copied eight times, a part that
+// overlaps itself or leaves a gap). The test above makes whole parts only.
+#[test]
+fn a_whole_part_that_cannot_be_made_is_refused() {
+    let refused = |tag: &str, file: &TopologyFile, gmsh: bool, says: &str| {
+        let e = try_full_part(tag, file, gmsh).unwrap_err();
+        assert!(e.message.contains(says), "{tag}: {}", e.message);
+    };
+    let (mut pipe_file, motion) = pipe();
+    refused(
+        "no-pair",
+        &pipe_file,
+        false,
+        "with one periodic pair; this topology has 0",
+    );
+    pair(&mut pipe_file, "inlet", "outlet", motion);
+    refused("translated", &pipe_file, false, "repeats without end");
+    let (mut file, motion) = bowl_sector(0.0);
+    pair(&mut file, "symmetry_1", "symmetry_2", motion);
+    refused("gmsh", &file, true, "mesh.msh holds one sector only");
+    // a turn of 50° on the written sector's own pair nodes
+    let (grid, _) = block::grid(&file, &default_block_algorithm()).unwrap();
+    let mut paired = block_periodic::nodes(&file, &grid).unwrap();
+    let Motion::Rotation { point, axis, .. } = paired[0].pair.motion else {
+        panic!()
+    };
+    paired[0].pair.motion = Motion::Rotation {
+        point,
+        axis,
+        angle_deg: 50.0,
+    };
+    let patches = file
+        .patches
+        .iter()
+        .map(|p| mesh_io::handoff::Patch {
+            name: p.name.clone(),
+            source_name: None,
+            role: p.role.unwrap_or(PatchRole::Unspecified),
+        })
+        .collect();
+    let handoff = mesh_io::block::handoff(&grid, patches).unwrap();
+    let e = block_periodic::full_part(&handoff, &paired).unwrap_err();
+    assert!(
+        e.message.contains("does not divide the full turn"),
+        "{}",
+        e.message
+    );
+}
