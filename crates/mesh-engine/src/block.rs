@@ -2172,6 +2172,19 @@ pub(crate) fn validate(
             "cell volumes sum to {total:e} but the boundary encloses {enclosed:e}"
         )));
     }
+    // a periodic patch is only a pair when its faces match its partner's
+    // node for node, which no block grid makes yet (BS-26, FC-13): never
+    // write one that only says so
+    if let Some(p) = file
+        .patches
+        .iter()
+        .find(|p| p.role == Some(PatchRole::Periodic))
+    {
+        return Err(validation(format!(
+            "patch {} has the role periodic, and block grids do not make periodic pairs yet: give it the role symmetry (block.set_patch) to grid the sector with mirror planes",
+            p.name
+        )));
+    }
     let names: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
     let mut patches = patches_from_names(&names);
     for (patch, f) in patches.iter_mut().zip(&file.patches) {
@@ -2497,6 +2510,34 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// Invariant (BS-26, FC-13, AG-08): a block grid is never handed over
+    /// with a patch that says periodic, because no block grid makes the
+    /// faces of a pair match yet; the refusal names the fix. Breaking
+    /// change: the guard taken out, so the mesh says periodic without a
+    /// pair. No other test gives a block patch that role.
+    #[test]
+    fn a_block_grid_with_a_periodic_patch_is_refused() {
+        let mut file = template(&TemplateConfig::PipeOgrid {
+            radius: 0.5,
+            length: 1.0,
+            core_fraction: None,
+            core_cells: 4,
+            radial_cells: 2,
+            axial_cells: 2,
+            wall_spacing: None,
+        })
+        .unwrap();
+        let (grid, _) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        validate(&file, &grid).unwrap();
+        file.patches[0].role = Some(PatchRole::Periodic);
+        let e = validate(&file, &grid).unwrap_err();
+        assert!(
+            e.message.contains("do not make periodic pairs"),
+            "{}",
+            e.message
+        );
     }
 
     /// Invariant (B1, BS-12): `{"kind": "variational"}` parses from the

@@ -180,7 +180,19 @@ pub(crate) fn output_schema(name: &str) -> Value {
 
 /// A patch role (BC-04, FC-04).
 pub(crate) fn role() -> Value {
-    json!({ "enum": ["wall", "inlet", "outlet", "symmetry", "interface", "unspecified"] })
+    json!({ "enum": ["wall", "inlet", "outlet", "symmetry", "interface", "periodic", "unspecified"] })
+}
+
+/// The motion of a periodic pair (BC-04): a translation, or a rotation
+/// about an axis through a point by a right-handed angle.
+pub(crate) fn motion() -> Value {
+    let v3 = json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+    json!({ "oneOf": [
+        object_schema(json!({ "translation": v3 })),
+        object_schema(json!({ "rotation": object_schema(json!({
+            "point": v3, "axis": v3, "angle_deg": {"type": "number"}
+        })) })),
+    ]})
 }
 
 fn name() -> Value {
@@ -260,9 +272,10 @@ pub(crate) fn patch_result() -> Value {
         "format": {"const": "koflcraft.patch-result"}, "format_version": string,
         "output": string,
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": digest })) },
-        "change": object_schema(json!({
-            "facets_changed": {"type": "integer", "minimum": 0}, "created": names(), "removed": names()
-        })),
+        "change": input(json!({
+            "facets_changed": {"type": "integer", "minimum": 0}, "created": names(), "removed": names(),
+            "unpaired": names()
+        }), &["unpaired"]),
         "summary": patch_summary()
     }))
 }
@@ -423,9 +436,10 @@ pub(crate) fn patch_summary() -> Value {
             "source_name": {"type": "string"}, "facets": count, "area": number,
             "normal": {"anyOf": [point, {"type": "null"}]}, "max_normal_deviation_deg": number,
             "bounds": {"anyOf": [{"type": "array", "items": point, "minItems": 2, "maxItems": 2}, {"type": "null"}]},
-            "regions": count, "neighbours": names()
+            "regions": count, "neighbours": names(),
+            "periodic": object_schema(json!({ "partner": name(), "motion": motion() }))
         }),
-        &["source_name"],
+        &["source_name", "periodic"],
     );
     object_schema(json!({
         "format": {"const": "koflcraft.patch-summary"}, "format_version": {"type": "string"},

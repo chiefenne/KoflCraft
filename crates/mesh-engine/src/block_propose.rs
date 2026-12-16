@@ -217,6 +217,9 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
                         name: name(&p["name"], &format!("patch {i}"))?,
                         role: role(&p["role"]),
                         source_name: p["source_name"].as_str().map(str::to_string),
+                        periodic: p
+                            .get("periodic")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok()),
                     })
                 })
                 .collect::<Result<Vec<_>, EngineError>>()?;
@@ -236,6 +239,7 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
                 name: name(&map["default_patch"]["name"], "the default patch")?,
                 role: role(&map["default_patch"]["role"]),
                 source_name: None,
+                periodic: None,
             }];
             let mut facet_patch = vec![0; facets];
             for (i, p) in ports.iter().enumerate() {
@@ -253,6 +257,7 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
                     name: name(&p["name"], &format!("port {i}"))?,
                     role: role(&p["role"]),
                     source_name: None,
+                    periodic: None,
                 });
                 facet_patch[a..b].fill(patches.len() - 1);
             }
@@ -270,7 +275,7 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
     }
     Ok(PatchMap {
         format: PATCH_MAP_FORMAT.into(),
-        format_version: PATCH_MAP_FORMAT_VERSION.into(),
+        format_version: crate::patches::version_of(&patches).into(),
         source_sha256: sha256.into(),
         facet_count: facets,
         patches,
@@ -2217,6 +2222,7 @@ fn propose_stretch(
             name: cap.clone(),
             role: PatchRole::Interface,
             source_name: None,
+            periodic: None,
         });
         let piece_map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),

@@ -97,7 +97,7 @@ What a vaned wheel asks of rough blocking:
 | Need | Why | State |
 |---|---|---|
 | Symmetry | the wheel repeats around its axis; one passage with periodic faces is enough, the rest is a rotated copy | detection is new; copy, rotate and periodic block operations are missing |
-| A periodic patch role | the two cut faces of a sector must be paired | missing: the roles are wall, inlet, outlet, symmetry, interface (BC-04 adds `periodic`) |
+| A periodic patch role | the two cut faces of a sector must be paired | the role `periodic` with its partner and motion is in the patch map and the case skeleton (step 1c part 1); no mesh carries a pair yet |
 | Span stack | hub and shroud are opposite walls; a harmonic field between them gives the stacking direction | new, same solver as the flow potential |
 | Blade as an obstacle | seen from inlet to outlet the blade is a body in the passage: O-grid around it, H blocks around that | the obstacle class exists in `regions.propose`; the layout does not |
 | Feature lines | blade edges and fillets must become block edges | derived by angle when the file has none |
@@ -3568,6 +3568,180 @@ their lengths, the one-dimensional case of transfinite interpolation
 systems and applications to mesh generation*, International Journal for
 Numerical Methods in Engineering 7, 1973). Read: the publications; no
 code.
+
+### Step 1c, part 1: periodic pairs in the patch map
+
+**Task.** BS-26 asks for one sector of a repeating part whose two cut
+faces are a periodic pair that matches node for node under the turn
+between them (FC-13), and BC-04 for a patch role `periodic` that names
+its partner and that motion. The maintainer chose the periodic passage
+on a card (2026-12-16). Part 1 is the pair in the patch map: set, checked
+on every read, carried through the patch tools and written to the case
+skeleton. No mesher makes a pair yet; part 2 makes the block grid of a
+sector match across its cut faces.
+
+**What FoehnCraft reads.** FoehnCraft (its module `periodic`, main of
+2026-12-16) pairs two boundaries named in the case with
+`type = "periodic"`, `partner` and an optional `translation`, and matches
+their faces node for node within 1e-6 of the square root of a face's
+area; a turned pair is named in its decisions (D29) but not built. Its
+mesh reader takes the boundary names, not the roles. So a turn can be
+written to the case only as a note until FoehnCraft pairs turned faces,
+which the open card of 2026-12-16 asks the maintainer to schedule.
+
+**Method** (`patches::PatchSurface::plane_motion`, `set_periodic`,
+`check_pairs`; `handoff::Motion`). A pair is two patches with the role
+periodic, each naming the other in `periodic.partner` with the motion
+that carries it onto the other: a translation t, or a turn by the angle
+θ about the axis through the point p along k, x ↦ p + R(x − p) with R
+from Rodrigues' formula. The partner carries the motion back (−t, or the
+turn by −θ). The two faces of a pair face each other through the domain,
+so the motion carries the outward normal of the one onto the inward
+normal of the other.
+
+*The motion from two planes.* For two plane patches with outward unit
+normals na, nb and area centroids ca, cb: when na = −nb the planes are
+parallel and face apart, and the motion is the translation cb − ca.
+Otherwise they meet in a line along d = na × nb / |na × nb|; the turn
+about d by θ = atan2((na × (−nb)) · d, na · (−nb)) takes na onto −nb,
+and a negative θ is written as −θ about −d, so that the angle named is
+positive about the axis named. The point is the point of the line
+nearest the middle of the two centroids, the solution of na · x =
+na · ca, nb · x = nb · cb and d · x = d · (ca + cb)/2. Two planes that
+face the same way (na = nb) have no such motion, and a patch whose facet
+normals do not all lie within about 0.003° of their mean has no plane:
+for both the motion must be given.
+
+*The checks.* Every read of a map checks each pair: the motion carries
+the patch's area centroid onto the partner's; the partner's motion
+brings it back; the two areas are the same; and the patch's area vector
+(the sum of area times outward normal over its facets) turned by the
+motion is the partner's turned round. Each must hold within 1e-5, the
+centroids of the part's largest extent, the areas and the area vector of
+the larger area. Before that, each patch on its own: the role periodic
+goes with a partner and a partner with the role periodic, a motion has
+finite numbers and a turn an axis, and the partner exists, is another
+patch and names this one back. A map with a pair is version 1.1; a map
+without one stays 1.0, so earlier builds keep reading every map they
+could read before.
+
+*The tools.* `patch.set_role` with the role periodic and a `partner`
+makes the pair (the motion found from two planes, or `motion` given);
+`patch.set_role` refuses the role periodic without a partner, and so do
+the selections and the merge. Another role on a paired patch, a selection
+or merge that changes one of its sides, a split of one, or pairing it
+anew ends the old pair: the other side's role becomes unspecified and
+the result lists it in `change.unpaired`, so that no map is written with
+a side that names a partner it lost. A rename keeps the pair. The case
+skeleton writes `type = "periodic"` and the partner on both patches, and
+the motion on the first of the two in the map only, since FoehnCraft
+refuses a pair whose motion is given on both sides: a translation as
+FoehnCraft reads it, and a turn as a TODO line with the keys agreed with
+FoehnCraft's thread on 2026-12-16 commented out (`rotation_origin`,
+`rotation_axis`, `rotation_angle` in degrees, the motion that carries
+the boundary onto its partner, as `translation`). `kofl mesh` (and with it `--plan` and the motion bundle) and block
+grids refuse periodic patches with the fix (the role symmetry on the cut
+faces meshes the sector with mirror planes): until a mesher matches the
+two faces node for node, a mesh that only names a pair would be a
+partial result presented as a whole one (AG-08). For the distance and
+flow fields of the proposals a periodic face carries no flux and is no
+wall, as a symmetry face.
+
+**Benchmark** (ALG-16). The classical way to find a rigid motion between
+two faces is the best rotation between two point sets: the closed form
+of Kabsch (1976) or Horn (1987, by unit quaternions), and iterated
+closest points (Besl and McKay 1992) when no points are paired. The two
+cut faces of an STL are not triangulated alike (their facets are what
+the export made of each plane), so the closed forms have no pairs to
+work on, and closest points start from a guess and find a local fit. The
+motion from the two planes uses only what any triangulation of the two
+faces gives exactly, the planes' normals and the area centroids, and
+needs no pairing. On the public fixtures:
+
+| fixture (45° sector unless named) | facets per side | motion found | angle off 45° | centroid, back, area, area vector | the same written to 6 digits |
+| --- | --- | --- | --- | --- | --- |
+| bowl, sharp section | 39 | 45° about +z through the axis | 0 | ≤ 1.4e-16 | ≤ 7.6e-9 |
+| bowl, rounding 0.2 | 45 | the same | 0 | ≤ 1.4e-16 | |
+| bowl, rounding 0.5 | 45 | the same | 7e-15 | ≤ 2.8e-16 | |
+| bowl with bumps on its wall | 39 | the same | 1.4e-14 | ≤ 2.1e-16 | |
+| re-entrant bowl | 86 | the same | 0 | ≤ 1.4e-16 | ≤ 3.2e-8 |
+| ring (rim) | 39 | the same | 0 | ≤ 2.6e-16 | ≤ 1.6e-7 |
+| section with a knife edge | 23 | the same | 0 | ≤ 1.7e-16 | |
+| unit box, floor and ceiling | 2 | translation (0, 0, 1) | | 0 | |
+
+The four figures are relative (to the part's size, or to the area), as
+the check takes them, recomputed from the STL apart from the tool. The
+fixtures write their coordinates to the last digit, so the pairs repeat
+to round-off. Written as a CAD export writes an STL, to 6 significant
+digits, three of them reach 4.8e-9 to 1.6e-7, at least 60 times below
+the tolerance, and the turn found stays 45° to the digits shown. A turn
+off by more than 0.0012° to 0.0017° is refused (the cut faces' centroids
+lie 1.0 to 1.7 from the axis on parts of size 3 to 4).
+
+The nodes of the step 1b grids of the same sectors do not match across
+the two cut faces: the nodes of the one face turned by the sector's
+angle lie 1.5e-5 to 7.2e-5 from the nearest node of the other (a part of
+size 4, so 4e-6 to 1.8e-5 of it): close, but not the same. Part 2 gives
+the second face the turned nodes of the first and checks the match with
+FoehnCraft's tolerance.
+
+**Limits.** The checks compare centroids, areas and area vectors, not
+the two faces' shapes facet by facet: two different faces with the same
+three would pass; the node match of part 2 is the full check, on the
+mesh. The motion is found only between two planes: the periodic faces of
+a vaned passage are curved and need the motion given, until the symmetry
+detection of BS-26. A surface file (MurmelCraft) carries roles but no
+partner, so a periodic role read from one is refused with the fix.
+FoehnCraft pairs translated faces only (FC-13). No mesher writes a pair.
+
+**Rules taken out** (50 tries over 41 rules, each
+rule taken out alone and the tests of the patch maps, the regions, the
+block grids, the motion and the command line run): in the first round
+33 were caught (and later the one-sided motion of the skeleton,
+added after reading FoehnCraft's pairing). The six not
+caught were the area check (on flat sides the area vector check holds
+the areas equal too), the merge of a periodic patch alone, the
+selection's refusal of the role periodic and its version, and the two
+halves of the split's rule; the box with ridges (a roof over a flat
+floor 12 % larger, and a floor of two planes that splits) and four lines
+in the first test catch all six now. The pairing read back from a
+proposal's map (`block_propose::patch_map`) is kept with its reason: no
+route hands a pair to a proposal yet, since `kofl mesh` refuses periodic
+patches first; part 2 makes it reachable and tests it.
+
+**Tests.** `handoff.rs`: `a_periodic_motion_turns_about_its_axis_and_back`
+(a quarter turn about a line off the origin, its inverse, a translation).
+`tests/patches.rs`:
+`two_cut_planes_become_a_periodic_pair_with_the_motion_between_them`
+(the 45° bowl sector's cut planes: 45° about +z through the axis, the
+partner the turn back, through JSON, a rename, a selection, a merge, a
+role change and the skeleton; the unit box's floor and ceiling: the
+translation (0, 0, 1); the floor and a side: a quarter turn, and the
+ceiling leaves its pair), `a_periodic_pair_that_does_not_repeat_is_refused`
+(a turn by 40°, a curved partner, a patch its own partner, the partner's
+motion the same way, a half turn that lands the centroid but faces the
+floor the wrong way, a partner that names another patch, a pairing under
+another role, a motion without an axis, periodic without a partner, a
+pair under version 1.0, the role periodic set without a partner),
+`a_flat_face_and_a_roof_over_it_are_no_periodic_pair` (a translation
+that lands the floor's centroid and area vector on a roof 12 % larger)
+and `a_split_ends_the_pair_of_the_patch_it_splits` (a floor of two
+planes paired with a ceiling of the same shape, then split at its
+ridge).
+`regions.rs`: `periodic_faces_carry_no_flux_and_are_no_wall`. `block.rs`:
+`a_block_grid_with_a_periodic_patch_is_refused`. `kofl.rs`:
+`a_periodic_pair_is_set_written_to_the_case_and_refused_by_the_mesher`
+(the registry from `patch.propose` to `bc.skeleton` on the unit box,
+`kofl mesh` refusing the map, and a partner with the role wall refused).
+
+**Literature.** W. Kabsch, *A solution for the best rotation to relate
+two sets of vectors*, Acta Crystallographica A 32, 1976. B. K. P. Horn,
+*Closed-form solution of absolute orientation using unit quaternions*,
+Journal of the Optical Society of America A 4, 1987. P. J. Besl and
+N. D. McKay, *A method for registration of 3-D shapes*, IEEE PAMI 14,
+1992. O. Rodrigues, *Des lois géométriques qui régissent les déplacements
+d'un système solide dans l'espace*, Journal de Mathématiques Pures et
+Appliquées 5, 1840 (the rotation formula). No code read.
 
 ## 8. Sources also checked
 

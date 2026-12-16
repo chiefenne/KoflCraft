@@ -64,7 +64,8 @@ fn bad(code: ErrorCode, m: impl std::fmt::Display) -> EngineError {
 
 /// The role of each facet from a patch map (`facet_patch` + `patches`)
 /// or a port file (`default_patch` + `ports` with `facet_range`). Roles
-/// other than inlet, outlet and symmetry count as walls.
+/// other than inlet, outlet, symmetry and periodic count as walls; a
+/// periodic face carries no flux and is no wall, as a symmetry face.
 pub fn facet_roles(map: &Value, facets: usize, sha256: &str) -> Result<Vec<Role>, EngineError> {
     let invalid = |m: String| bad(ErrorCode::InvalidPatchMap, m);
     if let Some(s) = map["source_sha256"].as_str()
@@ -77,7 +78,7 @@ pub fn facet_roles(map: &Value, facets: usize, sha256: &str) -> Result<Vec<Role>
     let role = |r: &str| match r {
         "inlet" => Role::Inlet,
         "outlet" => Role::Outlet,
-        "symmetry" => Role::Symmetry,
+        "symmetry" | "periodic" => Role::Symmetry,
         _ => Role::Wall,
     };
     if let (Some(patches), Some(fp)) = (map["patches"].as_array(), map["facet_patch"].as_array()) {
@@ -875,4 +876,25 @@ fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Invariant (BC-04): for the fields a periodic face carries no flux
+    /// and is no wall, as a symmetry face; any role the fields do not know
+    /// counts as wall. Breaking change: periodic faces read as walls, which
+    /// would put the heat distance's zero on them. No region test has a
+    /// periodic patch.
+    #[test]
+    fn periodic_faces_carry_no_flux_and_are_no_wall() {
+        let map = serde_json::json!({
+            "patches": [{"name": "walls", "role": "wall"}, {"name": "a", "role": "periodic"},
+                        {"name": "b", "role": "shell"}],
+            "facet_patch": [0, 1, 2]
+        });
+        let roles = facet_roles(&map, 3, "").unwrap();
+        assert_eq!(roles, [Role::Wall, Role::Symmetry, Role::Wall]);
+    }
 }

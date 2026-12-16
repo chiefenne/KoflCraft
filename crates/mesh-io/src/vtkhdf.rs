@@ -331,6 +331,7 @@ fn role_name(role: PatchRole) -> Option<&'static str> {
         PatchRole::Outlet => Some("outlet"),
         PatchRole::Symmetry => Some("symmetry"),
         PatchRole::Interface => Some("interface"),
+        PatchRole::Periodic => Some("periodic"),
         PatchRole::Unspecified => None,
     }
 }

@@ -467,14 +467,15 @@ pub static TOOLS: &[Tool] = &[
         id: "patch.set_role",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Set the role of a patch (wall, inlet, outlet, symmetry, interface, unspecified), which maps to a FoehnCraft boundary-condition type and an OpenFOAM patch type (BC-04).",
+        summary: "Set the role of a patch (wall, inlet, outlet, symmetry, interface, periodic, unspecified), which maps to a FoehnCraft boundary-condition type and an OpenFOAM patch type (BC-04). The role periodic pairs the patch with `partner`: both become periodic, and `motion` (a translation, or a rotation with point, axis and angle_deg) carries the patch onto its partner; without it the motion is found when both are planes (parallel planes facing apart: a translation; else the turn about the line they meet in). The pair is checked: centroids, areas and area vectors must match under the motion. A patch that leaves a pair leaves its partner with the role unspecified.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
                 json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
-                       "name": {"type": "string"}, "role": schemas::role()}),
-                &["patches"],
+                       "name": {"type": "string"}, "role": schemas::role(),
+                       "partner": {"type": "string"}, "motion": schemas::motion()}),
+                &["patches", "partner", "motion"],
             )
         },
         output_schema: schemas::patch_result,

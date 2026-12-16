@@ -43,7 +43,7 @@ The convex STL mesher also had sizes derived from the STL (curvature, gap and fe
 
 ## Boundary patches
 
-The `patch.*` tools (BC-01, BC-02) name the boundary faces after import, so an agent or a person can define the patches of a FoehnCraft case without editing the STL. They work on any closed shell, convex or not. Each call reads the STL and a patch map, applies one operation and writes a **new** patch map (`koflcraft.patch-map` 1.0): the STL's SHA-256, the facet count, the patches with `name`, `role` and an optional `source_name`, and `facet_patch`, the patch index of every facet in file order. Every read checks that the map belongs to the STL and gives every facet exactly one patch with a unique name (BC-06). Names are FoehnCraft boundary names (1 to 64 ASCII letters, digits, `_`, `-`), so MSH 4.1, the FoehnCraft VTU and OpenFOAM carry the same names.
+The `patch.*` tools (BC-01, BC-02) name the boundary faces after import, so an agent or a person can define the patches of a FoehnCraft case without editing the STL. They work on any closed shell, convex or not. Each call reads the STL and a patch map, applies one operation and writes a **new** patch map (`koflcraft.patch-map` 1.0, or 1.1 when it holds a [periodic pair](#periodic-pairs)): the STL's SHA-256, the facet count, the patches with `name`, `role`, an optional `source_name` and, for a periodic patch, `periodic`, and `facet_patch`, the patch index of every facet in file order. Every read checks that the map belongs to the STL and gives every facet exactly one patch with a unique name (BC-06). Names are FoehnCraft boundary names (1 to 64 ASCII letters, digits, `_`, `-`), so MSH 4.1, the FoehnCraft VTU and OpenFOAM carry the same names.
 
 | Tool | What it does |
 |---|---|
@@ -55,7 +55,7 @@ The `patch.*` tools (BC-01, BC-02) name the boundary faces after import, so an a
 | `patch.grow` | Feature-angle region growing from `seed_facet` or the facet nearest to `seed_point`, across edges with a dihedral angle up to `feature_angle_deg` |
 | `patch.split` | A patch into its regions (separated by edges sharper than `feature_angle_deg`, or by connectivity), named `names` or `<patch>_1`, … |
 | `patch.merge` | The patches in `merge` into `name` |
-| `patch.rename`, `patch.set_role` | Rename (the new name must be free); set the role: wall, inlet, outlet, symmetry, interface or unspecified ([mapping](foehncraft.md#patch-names-and-roles-fc-04)) |
+| `patch.rename`, `patch.set_role` | Rename (the new name must be free); set the role: wall, inlet, outlet, symmetry, interface or unspecified ([mapping](foehncraft.md#patch-names-and-roles-fc-04)), or periodic with its `partner` ([periodic pairs](#periodic-pairs)) |
 
 A selection moves the facets it picks into the patch `name` (created when new, with `role` or the role its name suggests), from any patch or only from the patches in `within`. Patches it empties are dropped; the result lists `change.created`, `change.removed` and `change.facets_changed` with the new summary. An operation that selects or changes nothing writes no file and fails with PATCH004. A rename keeps the role.
 
@@ -80,6 +80,24 @@ target/debug/kofl mesh test-fixtures/unit-box.stl mesh-output/patched --patches 
 ```
 
 `kofl run --script mesh-output/patches.jsonl` replays the steps. With `--patches` (tool `mesh.build`: `patches`), `kofl mesh` takes the names and roles from the map instead of the solids, and every file it writes carries them; every patch needs a role. Over MCP the patch tools accept up to 200,000 facets (`max_patch_facets`). The method and its checks are in [research/m2-patch-tools.md](../research/m2-patch-tools.md).
+
+### Periodic pairs
+
+A sector of a revolved part repeats round its axis, and its two cut faces are a periodic pair (BC-04). `patch.set_role` with `"role": "periodic"` and `"partner"` makes the patch `name` and its partner a pair: both get the role periodic, `name` gets the `motion` that carries it onto the partner, and the partner gets the motion back. For two plane patches the motion is found from the planes: a translation between two parallel planes that face apart, else a turn about the line the two planes meet in, by a positive angle about the axis it names. For any other pair, give `motion` as `{"translation": [x, y, z]}` or `{"rotation": {"point": [x, y, z], "axis": [x, y, z], "angle_deg": a}}`.
+
+```sh
+cat > pair.json <<'JSON'
+{"surface": "test-fixtures/unit-box.stl", "patches": "mesh-output/p1.json", "output": "mesh-output/paired.json",
+ "name": "floor", "role": "periodic", "partner": "ceiling"}
+JSON
+target/debug/kofl call patch.set_role --input pair.json
+```
+
+The floor gets `"periodic": {"partner": "ceiling", "motion": {"translation": [0, 0, 1]}}`, the ceiling the translation back. Every read of the map checks that a pair repeats: the motion carries the patch's centroid onto the partner's and its area vector onto the partner's turned round (one faces out where the other faces in), the two areas are the same, and the partner's motion brings it back, each within 1e-5 of the part's size or of the area. A pair that does not repeat is refused with what is off, and so is a periodic patch without a partner or a partner that does not name it back. A map with a pair is version 1.1; a map without one stays 1.0, which earlier builds read.
+
+Setting another role on a paired patch ends the pair, and so does a selection or merge that changes one of its patches or a split of one: the other side, and the pieces of a split, get the role unspecified, and the result lists them in `change.unpaired`. A rename keeps the pair.
+
+`bc.skeleton` writes `type = "periodic"` with the partner on both patches and the motion on the first of the two in the map only, as FoehnCraft takes it from one side: a translation as `translation = [...]`, which FoehnCraft reads, and a turn as a TODO line with the keys FoehnCraft will read commented out (`rotation_origin`, `rotation_axis`, `rotation_angle` in degrees), because FoehnCraft pairs translated faces only so far (FC-13). `kofl mesh`, block grids and the motion bundle refuse periodic patches for now, because no mesher makes faces that match node for node across the pair yet. Give the cut faces the role symmetry to mesh the sector with mirror planes.
 
 ## MCP
 

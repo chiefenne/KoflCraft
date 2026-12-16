@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use crate::patches::{PatchMap, PatchRole, PatchSurface};
+use crate::patches::{Motion, PatchMap, PatchRole, PatchSurface};
 use crate::{EngineError, ErrorCode};
 
 pub const SKELETON_FORMAT: &str = "koflcraft.bc-skeleton";
@@ -110,7 +110,7 @@ impl PatchSurface {
         let _ = writeln!(t, "# TODO [fluid]: density (kg/m³) and viscosity (Pa s).");
         let mut patches = Vec::with_capacity(summary.patches.len());
         let mut needs_role = Vec::new();
-        for p in &summary.patches {
+        for (i, p) in summary.patches.iter().enumerate() {
             let _ = writeln!(t);
             let mut evidence = format!("# {}: {} facets, area {:.6e}", p.name, p.facets, p.area);
             if let Some(n) = p.normal
@@ -130,6 +130,48 @@ impl PatchSurface {
             match kind {
                 Some(k) => {
                     let _ = writeln!(t, "type = {}", quoted(k));
+                    // a periodic patch: its partner, and on the first of the
+                    // two in the map the motion onto it, which FoehnCraft
+                    // takes from one side only: a translation, or a turn as a
+                    // note with the keys it will read (FC-13)
+                    if let Some(pairing) = &p.periodic {
+                        let _ = writeln!(t, "partner = {}", quoted(&pairing.partner));
+                        let first = summary
+                            .patches
+                            .iter()
+                            .position(|q| q.name == pairing.partner)
+                            .is_none_or(|o| o > i);
+                        match pairing.motion {
+                            _ if !first => {
+                                let _ = writeln!(
+                                    t,
+                                    "# the motion of the pair is given on {}",
+                                    pairing.partner
+                                );
+                            }
+                            Motion::Translation(v) => {
+                                let _ = writeln!(t, "translation = {}", fmt3(v));
+                            }
+                            Motion::Rotation {
+                                point,
+                                axis,
+                                angle_deg,
+                            } => {
+                                let _ = writeln!(
+                                    t,
+                                    "# TODO rotation: {} turns onto {} by {angle_deg:.6}° about the axis through {} along {}; FoehnCraft pairs translated faces only so far (FC-13). The keys it will read:",
+                                    p.name,
+                                    pairing.partner,
+                                    fmt3(point),
+                                    fmt3(axis)
+                                );
+                                let _ = writeln!(t, "# rotation_origin = {}", fmt3(point));
+                                let _ = writeln!(t, "# rotation_axis = {}", fmt3(axis));
+                                let _ = writeln!(t, "# rotation_angle = {angle_deg:.6}");
+                                open.push("rotation");
+                            }
+                        }
+                    }
                     for (key, note) in todo(p.role) {
                         let _ = writeln!(t, "# TODO {key} = …  ({note})");
                         open.push(*key);
@@ -139,7 +181,7 @@ impl PatchSurface {
                     let _ = writeln!(
                         t,
                         "# TODO type: the role is {}; give the patch a role (wall, inlet, outlet, \
-                         symmetry) with patch.set_role and write the skeleton again.",
+                         symmetry, periodic) with patch.set_role and write the skeleton again.",
                         format!("{:?}", p.role).to_lowercase()
                     );
                     open.push("type");

@@ -134,6 +134,7 @@ pub fn patch_map_of(file: &SurfaceFile) -> PatchMap {
                 name: p.name.clone(),
                 role: p.role,
                 source_name: p.source_name.clone(),
+                periodic: None,
             })
             .collect(),
         facet_patch: file.facet_patch.clone(),

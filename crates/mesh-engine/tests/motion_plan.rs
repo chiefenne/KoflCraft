@@ -39,6 +39,7 @@ fn stl(facets: &[([[f64; 3]; 3], usize)], names: &[&str]) -> (Vec<u8>, PatchMap)
                 name: (*n).into(),
                 role: PatchRole::Wall,
                 source_name: None,
+                periodic: None,
             })
             .collect(),
         facet_patch: facets.iter().map(|(_, p)| *p).collect(),

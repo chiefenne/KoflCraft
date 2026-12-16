@@ -781,6 +781,7 @@ impl PatchSurface {
                         name,
                         role,
                         source_name: None,
+                        periodic: None,
                     });
                     patches.len() - 1
                 }

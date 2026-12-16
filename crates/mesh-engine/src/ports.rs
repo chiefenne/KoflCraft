@@ -272,6 +272,7 @@ impl PatchSurface {
             name: name.into(),
             role,
             source_name: None,
+            periodic: None,
         };
         let map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
