@@ -3918,6 +3918,54 @@ graded differently), `an_edit_of_one_side_keeps_or_ends_the_pair`,
 structured grids, as general background; not reread for this part).
 Rodrigues 1840 for the turn (part 1). No code read.
 
+### Step 1c, part 3: the pair from the patch map
+
+Task (maintainer's card of 2026-12-16: sector with matching cut faces): a
+sector whose cut faces are paired in the patch map comes out of
+`kofl mesh --mesher block --plan` and `--confirm` with the pair, without
+editing `blocks.json` by hand.
+
+Where the gap came from: the proposal wrote each patch of the map into the
+blocks with its role but without its pairing (`periodic: None` where the
+block faces are put on patches), and `kofl mesh` refused a map with
+periodic patches before any mesher was chosen.
+
+Method: where the proposal puts block faces on patches, a patch with the
+role periodic takes the partner and the motion of the map's patch of that
+name, unchanged (the blocks lie in the coordinates of the part), and the
+topology then has the version 1.1; joining regions keeps that version. The
+gate measures the trial grid with the pair's faces as inner faces
+(`block_periodic::quality`, part 2), so its angle is the one the solver
+sees. `kofl mesh` refuses periodic patches only when the map goes to a
+mesher other than the block proposal.
+
+Check on the four public 45° sectors (`patch.propose`, the flat ends
+walls, `patch.set_role` with role periodic and partner, then the two
+`kofl mesh` steps):
+
+| part | gate angle, mirror planes | gate angle, pair (inner / boundary) | written node gap | FoehnCraft cells |
+| --- | --- | --- | --- | --- |
+| bowl, sharp | 33.16 | 17.08 / 15.50 | 0 | 44 |
+| bowl, rounding 0.5 | 33.47 | 17.38 / 15.38 | 0 | 44 |
+| ring (rim) | 33.61 | 18.00 / 5.76 | 0 | 39 |
+| re-entrant bowl | 42.19 (wall) | 16.00 / 42.19 (wall) | 0 | 64 |
+
+The nodes are those of part 2's grids with the pair given by hand, to
+round-off (6e-16), in another order. No other method was weighed: the
+pair is data the engineer gave, carried as it is.
+
+Limits: `patch.propose` still gives the cut faces the role symmetry, so the
+pair is one `patch.set_role` call; a half model has one cut patch and
+cannot be paired in the map; a pair split across several proposed regions
+is not tested (each region's trial grid would hold one side only and go to
+the next route); the other meshers of a surface refuse periodic patches.
+
+Rules taken out: carrying the pairing, the version 1.1 and the gate's
+paired measure are each caught by
+`a_sector_proposed_from_a_paired_map_keeps_the_pair`; letting `kofl mesh`
+refuse the block route too is caught by
+`a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching`.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

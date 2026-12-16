@@ -1066,6 +1066,71 @@ fn a_bare_sector_is_proposed_patched_and_blocked() {
     assert!(svg.contains("sector blocked round its axis"));
 }
 
+/// Keep rule (SW-18). Invariant (BS-26, FC-13; UX): the cut faces of a
+/// bare sector paired with `patch.set_role` (role periodic, partner) go
+/// through `kofl mesh PART DIR --mesher block --plan` into blocks that
+/// keep the pair (version 1.1, partner and turn of 45° on both), and
+/// `kofl mesh DIR/blocks.json MESH --confirm` writes a mesh whose second
+/// cut face is the first one turned, node for node.
+/// Breaks if: `kofl mesh` refuses a periodic map on the block route as it
+/// does for the other meshers, or the plan drops the pair. The engine
+/// tests do not go through the tool and the command line.
+#[test]
+fn a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching() {
+    let work = WorkDirectory::new();
+    fs::write(work.path().join("pie.stl"), pie_sector_stl()).unwrap();
+    let call = |tool: &str, input: Value| {
+        fs::write(work.path().join("in.json"), input.to_string()).unwrap();
+        let envelope = work.envelope(&["call", tool, "--input", "in.json"]);
+        assert_eq!(envelope["status"], "finished", "{envelope}");
+    };
+    call(
+        "patch.propose",
+        serde_json::json!({"surface": "pie.stl", "output": "p0.json"}),
+    );
+    for (from, to, name) in [
+        ("p0.json", "p1.json", "zmin"),
+        ("p1.json", "p2.json", "zmax"),
+    ] {
+        call(
+            "patch.set_role",
+            serde_json::json!({"surface": "pie.stl", "patches": from, "output": to,
+                "name": name, "role": "wall"}),
+        );
+    }
+    call(
+        "patch.set_role",
+        serde_json::json!({"surface": "pie.stl", "patches": "p2.json",
+            "output": "pie.patches.json", "name": "symmetry_1", "role": "periodic",
+            "partner": "symmetry_2"}),
+    );
+    let plan = work.run(&["mesh", "pie.stl", "plan", "--mesher", "block", "--plan"]);
+    assert_eq!(plan["plan"]["complete"], true, "{}", plan["plan"]);
+    let blocks = read_json(&work.path().join("plan/blocks.json"));
+    assert_eq!(blocks["format_version"], "1.1");
+    for (name, partner) in [("symmetry_1", "symmetry_2"), ("symmetry_2", "symmetry_1")] {
+        let patch = blocks["patches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap();
+        assert_eq!(patch["role"], "periodic", "{patch}");
+        assert_eq!(patch["periodic"]["partner"], partner, "{patch}");
+        let angle = patch["periodic"]["motion"]["rotation"]["angle_deg"]
+            .as_f64()
+            .unwrap();
+        assert!((angle.abs() - 45.0).abs() < 1e-6, "{patch}");
+    }
+    let mesh = work.run(&["mesh", "plan/blocks.json", "mesh", "--confirm"]);
+    let report = read_json(&work.path().join("mesh/report.json"));
+    let pair = &report["periodic"][0];
+    assert!(
+        pair["max_node_gap"].as_f64().unwrap() < 1e-12,
+        "{pair} {mesh}"
+    );
+}
+
 /// Keep rule (SW-18). Invariant (BC-03, BS-24, BS-26; UX): a bare STL of
 /// a half model, half a disc cut through its axis, is blocked with the
 /// same three kinds of command as a sector and no axis typed in:

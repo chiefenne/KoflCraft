@@ -31,7 +31,7 @@ use mesh_algorithms::block::propose::{
 };
 use mesh_algorithms::block::sector::{self, PlaneFace, Sector};
 use mesh_algorithms::block::stretch::{self, Source};
-use mesh_algorithms::block::{attach, cross_field, grade, quality3d};
+use mesh_algorithms::block::{attach, cross_field, grade};
 use mesh_algorithms::fields::Role;
 use mesh_algorithms::fields::regions::{self, Kind};
 use mesh_algorithms::fields::sweep::{self, End, Skeleton, SweepOptions};
@@ -525,6 +525,22 @@ fn region_file(
             faces,
         });
     }
+    // a periodic pair of the map stays a pair: both sides keep the
+    // partner and the motion, which carry over to the blocks unchanged
+    // (BS-26)
+    for p in &mut out {
+        if p.role == Some(PatchRole::Periodic) {
+            p.periodic = patches
+                .map
+                .patches
+                .iter()
+                .find(|d| d.name == p.name)
+                .and_then(|d| d.periodic.clone());
+        }
+    }
+    if out.iter().any(|p| p.periodic.is_some()) {
+        file.format_version = block::TOPOLOGY_PAIR_VERSION.into();
+    }
     file.patches = out;
     file.surfaces = vec![SurfaceFile {
         name: WALL_SURFACE.into(),
@@ -594,7 +610,11 @@ fn gate_file(
         Ok(g) => g,
         Err(e) => return failed("variational smoother", e),
     };
-    let (q, _) = quality3d::measure(&grid);
+    // the faces of a periodic pair are inner faces, measured across it
+    let (q, _) = match crate::block_periodic::nodes(file, &grid) {
+        Ok(paired) => crate::block_periodic::quality(&grid, &paired),
+        Err(e) => return failed("periodic pairs", e),
+    };
     let verdict = verdict(q.folded_corners, q.min_scaled_jacobian);
     let volume: f64 = grid.volumes().iter().sum();
     let mut numbers = json!({
@@ -668,6 +688,9 @@ fn wall_spacing(file: &TopologyFile, ends: &[String], grid: &BlockGrid, asked: f
 /// Add the topology `part` to `whole`: its vertices after the others, its
 /// patches joined by name.
 fn append(whole: &mut TopologyFile, part: &TopologyFile) {
+    if part.format_version == block::TOPOLOGY_PAIR_VERSION {
+        whole.format_version = part.format_version.clone();
+    }
     let base = whole.vertices.len();
     let face = |f: &[usize; 4]| f.map(|v| v + base);
     whole.vertices.extend(part.vertices.iter().copied());

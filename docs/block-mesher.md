@@ -412,7 +412,10 @@ largest node gap and area-vector gap of the written mesh.
 `block.set_patch` keeps a pair through a rename (the partner names the new
 name) and ends it when it gives one side another role: the other side gets
 the role unspecified (`change.unpaired`). It does not make a pair: give
-`periodic` on both patches in the topology. A pair of a translation is
+`periodic` on both patches in the topology, or pair the two patches in the
+patch map with `patch.set_role` before the proposal: `kofl mesh PART PLAN
+--mesher block --plan` then writes the pair into `blocks.json`, and its
+gate measures the pair's faces as inner faces. A pair of a translation is
 read and paired by FoehnCraft; a turned pair is read as two boundaries
 until FoehnCraft pairs turns (its case keys are agreed: `rotation_origin`,
 `rotation_axis`, `rotation_angle`).
