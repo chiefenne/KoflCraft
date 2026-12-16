@@ -114,7 +114,7 @@ pub(crate) fn prepare(
         .with_path(surface));
     }
     let stl = ctx.read(surface)?;
-    let (patches_from, map) = build::find_map(ctx, surface, patches, &stl)?;
+    let (patches_from, map) = build::find_map(ctx, surface, patches, &stl, true)?;
     let map = serde_json::to_value(&map).map_err(|e| Diagnostic::new("serialization_failed", e))?;
     let mut s: MeshSettings = match settings_path {
         Some(path) => json_file(ctx, path)?,

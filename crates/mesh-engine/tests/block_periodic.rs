@@ -142,6 +142,53 @@ fn sector_pair(round: f64) {
     );
 }
 
+// Invariant (BS-26, FC-13): a patch map whose two cut faces are a
+// periodic pair is proposed into blocks that keep the pair: both cut
+// patches keep the role periodic, the partner and the map's motion, the
+// topology has the version of a topology with pairs, and the gate
+// measures the cut faces across the pair (under 25°, where it reads
+// 33° with mirror planes, `the_gate_measures_the_angle_at_boundary_faces_too`).
+// Breaks if: the proposal drops the pairing (the topology's check then
+// refuses a periodic patch without a partner and the region goes to the
+// next route), keeps the version 1.0 (refused), or the gate measures the
+// pair as boundary faces. The tests above pair the blocks by hand.
+#[test]
+fn a_sector_proposed_from_a_paired_map_keeps_the_pair() {
+    let d = ducts::bowl_sector(0.0, 0.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmax", PatchRole::Wall).unwrap();
+    let (map, _) = surface
+        .set_periodic(&map, "symmetry_1", "symmetry_2", None)
+        .unwrap();
+    let motion = |name: &str| {
+        let p = map.patches.iter().find(|p| p.name == name).unwrap();
+        p.periodic.clone().unwrap()
+    };
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    assert_eq!(p.report["complete"], true, "{}", p.report);
+    let file = p.topology.unwrap();
+    assert_eq!(file.format_version, block::TOPOLOGY_PAIR_VERSION);
+    for name in ["symmetry_1", "symmetry_2"] {
+        let patch = file.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(PatchRole::Periodic));
+        assert_eq!(patch.periodic.as_ref(), Some(&motion(name)), "{name}");
+    }
+    let gate = &p.report["regions"][0]["gate"];
+    assert_eq!(gate["verdict"], "good", "{gate}");
+    assert!(
+        num(&gate["max_boundary_non_orthogonality_deg"]) < 25.0,
+        "{gate}"
+    );
+    let report = generate("proposed", &file, &default_block_algorithm());
+    assert!(
+        num(&report["periodic"][0]["max_node_gap"]) < 1e-12,
+        "{report}"
+    );
+}
+
 /// The O-grid pipe template, its inlet and outlet a periodic pair.
 fn pipe() -> (TopologyFile, Motion) {
     let file = block::template(&TemplateConfig::PipeOgrid {

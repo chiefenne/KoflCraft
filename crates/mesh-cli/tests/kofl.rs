@@ -855,7 +855,8 @@ fn tri_center_tools_split_blocks_and_build_meshes() {
 /// them (found, not given), the summary shows the pair, `bc.skeleton`
 /// writes the FoehnCraft periodic boundary with its partner and
 /// translation, and `kofl mesh` refuses the map with the fix, writing
-/// nothing, because no mesher makes the faces of a pair match yet.
+/// nothing, because only block grids make the faces of a pair match
+/// (the block route is `a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching`).
 /// Breaking change: the tool dropping `partner` or `motion`, the schema
 /// refusing the role, a skeleton without the partner or the translation,
 /// or a mesh written with an unmatched pair. The engine tests do not go
@@ -941,7 +942,8 @@ fn a_periodic_pair_is_set_written_to_the_case_and_refused_by_the_mesher() {
     assert_eq!(error["error"]["code"], "invalid_patch_map", "{error:#}");
     let message = error["error"]["message"].as_str().unwrap();
     assert!(
-        message.contains("does not mesh periodic pairs yet"),
+        message.contains("only block grids mesh periodic pairs")
+            && message.contains("--mesher block --plan"),
         "{message}"
     );
     assert!(message.contains("zmin, zmax"), "{message}");

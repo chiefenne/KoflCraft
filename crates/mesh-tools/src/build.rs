@@ -368,24 +368,26 @@ pub(crate) fn sibling_map(
     None
 }
 
-/// Patches whose role a duct cannot mesh yet, refused with the fix.
-fn check_roles(map: &PatchMap, from: &str) -> Result<(), Diagnostic> {
+/// Patches whose role the mesher cannot mesh yet, refused with the fix.
+/// `block`: the map goes to the block proposal, whose grid repeats node
+/// for node across a periodic pair.
+fn check_roles(map: &PatchMap, from: &str, block: bool) -> Result<(), Diagnostic> {
     let PatchMap::Map(m) = map else {
         return Ok(());
     };
     // a periodic pair needs faces that match node for node under its
-    // motion, which no mesher makes yet (BS-26, FC-13)
+    // motion, which only block grids make (BS-26, FC-13)
     let paired: Vec<&str> = m
         .patches
         .iter()
         .filter(|p| p.role == PatchRole::Periodic)
         .map(|p| p.name.as_str())
         .collect();
-    if !paired.is_empty() {
+    if !block && !paired.is_empty() {
         return Err(Diagnostic::new(
             "invalid_patch_map",
             format!(
-                "{} from {from} {} the role periodic, and kofl mesh does not mesh periodic pairs yet: give {} the role symmetry with `kofl call patch.set_role` to mesh the sector with mirror planes",
+                "{} from {from} {} the role periodic, and only block grids mesh periodic pairs: propose the blocks with --mesher block --plan, or give {} the role symmetry with `kofl call patch.set_role` to mesh with mirror planes",
                 paired.join(", "),
                 if paired.len() == 1 { "has" } else { "have" },
                 if paired.len() == 1 { "it" } else { "them" }
@@ -414,12 +416,14 @@ fn check_roles(map: &PatchMap, from: &str) -> Result<(), Diagnostic> {
 /// The patch map of a surface and where it came from: `patches`, else the
 /// map beside the geometry that belongs to it, else the patches of the
 /// surface file or the STL solid names. Every patch needs a role, and the
-/// facets keep to the limit.
+/// facets keep to the limit; a periodic pair only for the block proposal
+/// (`block`).
 pub(crate) fn find_map(
     ctx: &Context,
     geometry: &str,
     patches: Option<&str>,
     stl: &[u8],
+    block: bool,
 ) -> Result<(String, PatchMap), Diagnostic> {
     let digest = settings::source_digest(stl)?;
     let (patches_from, map) = match patches {
@@ -441,7 +445,7 @@ pub(crate) fn find_map(
             },
         },
     };
-    check_roles(&map, &patches_from)?;
+    check_roles(&map, &patches_from, block)?;
     ctx.limit("source facets", map.facet_count(), |l| l.max_duct_facets)?;
     Ok((patches_from, map))
 }
@@ -458,7 +462,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         .with_path(&i.geometry));
     }
     let stl = ctx.read(&i.geometry)?;
-    let (patches_from, map) = find_map(ctx, &i.geometry, i.patches.as_deref(), &stl)?;
+    let (patches_from, map) = find_map(ctx, &i.geometry, i.patches.as_deref(), &stl, false)?;
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
