@@ -14,6 +14,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+block-smoother = { path = "crates/block-smoother" }
 mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
 mesh-step = { path = "crates/mesh-step" }

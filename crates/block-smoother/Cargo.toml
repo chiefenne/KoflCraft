@@ -1,0 +1,10 @@
+[package]
+name = "block-smoother"
+description = "Block topologies of plane sections, transfinite interpolation and the fold-free variational smoother (Garanzha et al. 2021) with L-BFGS, sliding walls and a warm start; shared by KoflCraft and FoehnCraft"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# No dependencies: FoehnCraft pins this crate by a KoflCraft tag and
+# builds it in its own workspace.
+[dependencies]

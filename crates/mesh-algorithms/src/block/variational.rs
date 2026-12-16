@@ -49,6 +49,7 @@
 
 use std::collections::HashMap;
 
+use block_smoother::lbfgs::{Limits, Objective, minimise};
 use mesh_core::geometry::Vec3;
 
 use super::attach::{AttachOptions, Attachment, NodeHints, Revolution, attach, only_planes, unit};
@@ -280,14 +281,6 @@ const CORNERS_PER_THREAD: usize = 20_000;
 /// starting.
 const CURVED_PER_THREAD: usize = 2_000;
 
-/// Steps in a row that lower the energy by less than 1e-10 of it end the
-/// L-BFGS run of one ε.
-const STALL_STEPS: usize = 5;
-
-/// ε of a valid grid relative to its smallest corner det J: the barrier at
-/// det J = 0 without changing the energy of the valid corners.
-const BARRIER: f64 = 1e-3;
-
 /// Wall nodes whose wall quads meet at a larger angle are corners: they get
 /// no wall terms and are not measured.
 const SHARP_WALL_DEG: f64 = 30.0;
@@ -422,31 +415,12 @@ fn wall_normals(
     normal
 }
 
-/// χ(D, ε) and dχ/dD.
-fn chi(d: f64, eps: f64) -> (f64, f64) {
-    let s = (eps * eps + d * d).sqrt();
-    let c = 0.5 * (d + s);
-    (c, if s > 0.0 { c / s } else { 0.5 })
-}
-
-/// Energy of one corner and its derivative by the three edges.
+/// Energy of one corner and its derivative by the three edges (the
+/// corner energy of the shared crate `block-smoother`).
 fn corner_energy(e: [Vec3; 3], inv_h: [f64; 3], lambda: f64, eps: f64) -> (f64, [Vec3; 3], f64) {
-    let m = [e[0] * inv_h[0], e[1] * inv_h[1], e[2] * inv_h[2]];
-    let t = m[0].dot(m[0]) + m[1].dot(m[1]) + m[2].dot(m[2]);
-    let dd = [m[1].cross(m[2]), m[2].cross(m[0]), m[0].cross(m[1])];
-    let d = m[0].dot(dd[0]);
-    let (c, dc) = chi(d, eps);
-    let c23 = c.powf(2.0 / 3.0);
-    let f = t / c23;
-    let g = (d * d + 1.0) / c;
-    let energy = f + lambda * g;
-    let de_dt = 1.0 / c23;
-    let de_dd = -(2.0 / 3.0) * f / c * dc + lambda * (2.0 * d / c - g / c * dc);
-    let mut grad = [Vec3::ZERO; 3];
-    for i in 0..3 {
-        grad[i] = (m[i] * (2.0 * de_dt) + dd[i] * de_dd) * inv_h[i];
-    }
-    (energy, grad, d)
+    let a = e.map(|v| [v.x, v.y, v.z]);
+    let (energy, g, d) = block_smoother::energy::corner3(a, inv_h, lambda, eps);
+    (energy, g.map(|v| Vec3::new(v[0], v[1], v[2])), d)
 }
 
 /// Nodes that move together: one ring of a revolution, every node in its
@@ -757,8 +731,16 @@ impl Problem<'_> {
     }
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+impl Objective for Problem<'_> {
+    fn evaluate(&self, u: &[f64], eps: f64) -> (f64, Vec<f64>, f64) {
+        Problem::evaluate(self, u, eps)
+    }
+    fn rebase(&mut self, u: &[f64]) -> Vec<f64> {
+        Problem::rebase(self, u)
+    }
+    fn stale_tangents(&self) -> bool {
+        !self.curved.is_empty()
+    }
 }
 
 /// Smooth the grid in place.
@@ -769,18 +751,9 @@ pub fn smooth_variational(
     smooth_variational_with(grid, options, &mut |_| {})
 }
 
-/// Where the smoother is, after each descent step.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SmootherStep {
-    /// Descent steps done, and the most it may take.
-    pub iterations: usize,
-    pub max_iterations: usize,
-    /// Outer steps begun (values of ε).
-    pub outer_steps: usize,
-    /// Smallest det J of a corner against its target; not above zero
-    /// while a corner is folded.
-    pub min_det: f64,
-}
+/// Where the smoother is, after each descent step (the step of the shared
+/// minimiser).
+pub use block_smoother::lbfgs::Step as SmootherStep;
 
 /// [`smooth_variational`], calling `progress` after each descent step (a
 /// front end shows how far the smoother is; the grid is the same).
@@ -870,160 +843,25 @@ pub fn smooth_variational_with(
         .iter()
         .map(|&n| if n > 0.0 { 1.0 / n } else { 1.0 })
         .collect();
-    let mut u = vec![0.0; dofs];
-    let (_, _, d0) = problem.evaluate(&u, 0.0);
-    // A valid start needs no regularisation beyond a thin barrier; a
-    // folded start begins with ε = 1 (eq. 6 of the paper).
-    let mut eps = if d0 > 0.0 { BARRIER * d0.min(1.0) } else { 1.0 };
-    let (mut energy, mut g, mut dmin) = problem.evaluate(&u, eps);
-    let energy_before = energy;
-    let mut iterations = 0;
-    let mut outer = 0;
-    let mut converged = false;
-    const MEMORY: usize = 8;
-    while iterations < options.max_iterations && dofs > 0 {
-        outer += 1;
-        let start_energy = energy;
-        let mut s_hist: Vec<Vec<f64>> = Vec::new();
-        let mut y_hist: Vec<Vec<f64>> = Vec::new();
-        let mut inner = 0;
-        let mut stalled = 0;
-        while inner < options.inner_iterations && iterations < options.max_iterations {
-            // two-loop recursion
-            let mut q = g.clone();
-            let mut alpha = vec![0.0; s_hist.len()];
-            for k in (0..s_hist.len()).rev() {
-                let rho = 1.0 / dot(&y_hist[k], &s_hist[k]);
-                alpha[k] = rho * dot(&s_hist[k], &q);
-                for (qi, yi) in q.iter_mut().zip(&y_hist[k]) {
-                    *qi -= alpha[k] * yi;
-                }
-            }
-            let gamma = match (s_hist.last(), y_hist.last()) {
-                (Some(s), Some(y)) => {
-                    let ydy: f64 = y.iter().zip(&weight).map(|(a, w)| a * a * w).sum();
-                    dot(s, y) / ydy
-                }
-                _ => {
-                    // first step: move the worst node by about 1 % of its
-                    // shortest edge scale
-                    let gmax = g
-                        .iter()
-                        .zip(&weight)
-                        .fold(0.0f64, |a, (b, w)| a.max((b * w).abs()));
-                    let hmin = corners
-                        .iter()
-                        .flat_map(|c| c.inv_h)
-                        .fold(0.0f64, f64::max)
-                        .recip();
-                    if gmax > 0.0 { 0.01 * hmin / gmax } else { 0.0 }
-                }
-            };
-            q.iter_mut().zip(&weight).for_each(|(v, w)| *v *= gamma * w);
-            for k in 0..s_hist.len() {
-                let rho = 1.0 / dot(&y_hist[k], &s_hist[k]);
-                let beta = rho * dot(&y_hist[k], &q);
-                for (qi, si) in q.iter_mut().zip(&s_hist[k]) {
-                    *qi += (alpha[k] - beta) * si;
-                }
-            }
-            let mut dir: Vec<f64> = q.iter().map(|v| -v).collect();
-            let mut slope = dot(&g, &dir);
-            if slope.is_nan() || slope >= 0.0 {
-                dir = g
-                    .iter()
-                    .zip(&weight)
-                    .map(|(v, w)| -v * w * gamma.abs().max(1e-30))
-                    .collect();
-                slope = dot(&g, &dir);
-                s_hist.clear();
-                y_hist.clear();
-            }
-            if slope.is_nan() || slope >= 0.0 {
-                break;
-            }
-            let mut step = 1.0;
-            let mut accepted = None;
-            for _ in 0..40 {
-                let trial: Vec<f64> = u.iter().zip(&dir).map(|(a, d)| a + step * d).collect();
-                let (e, gt, dt) = problem.evaluate(&trial, eps);
-                if e.is_finite() && e <= energy + 1e-4 * step * slope {
-                    accepted = Some((trial, e, gt, dt));
-                    break;
-                }
-                step *= 0.5;
-            }
-            iterations += 1;
-            inner += 1;
-            progress(&SmootherStep {
-                iterations,
-                max_iterations: options.max_iterations,
-                outer_steps: outer,
-                min_det: accepted.as_ref().map_or(dmin, |a| a.3),
-            });
-            let Some((trial, e, gt, dt)) = accepted else {
-                // a stale curvature model: restart from steepest descent
-                // once before giving up on this ε
-                if s_hist.is_empty() {
-                    break;
-                }
-                s_hist.clear();
-                y_hist.clear();
-                if !problem.curved.is_empty() {
-                    // the tangents of curved entities may be stale too
-                    u = problem.rebase(&u);
-                    (energy, g, dmin) = problem.evaluate(&u, eps);
-                }
-                continue;
-            };
-            let s: Vec<f64> = trial.iter().zip(&u).map(|(a, b)| a - b).collect();
-            let y: Vec<f64> = gt.iter().zip(&g).map(|(a, b)| a - b).collect();
-            let sy = dot(&s, &y);
-            let small = energy - e <= 1e-10 * energy.abs();
-            u = trial;
-            g = gt;
-            energy = e;
-            dmin = dt;
-            if sy > 1e-16 * dot(&y, &y).sqrt() * dot(&s, &s).sqrt() {
-                s_hist.push(s);
-                y_hist.push(y);
-                if s_hist.len() > MEMORY {
-                    s_hist.remove(0);
-                    y_hist.remove(0);
-                }
-            }
-            stalled = if small { stalled + 1 } else { 0 };
-            if stalled >= STALL_STEPS {
-                break;
-            }
-        }
-        // ε update (eq. 6 of the paper)
-        let sigma = (1.0 - energy / start_energy).max(0.1);
-        let decrease = (start_energy - energy) / start_energy.abs().max(f64::MIN_POSITIVE);
-        let barrier = BARRIER * dmin.min(1.0);
-        // done once valid, behind a thin barrier, and settled
-        if dmin > 0.0 && eps <= barrier * (1.0 + 1e-9) && decrease < options.tolerance {
-            converged = true;
-            break;
-        }
-        let new_eps = if dmin < 0.0 {
-            let r = (dmin * dmin + eps * eps).sqrt();
-            (1.0 - sigma * r / (dmin.abs() + r)) * eps
-        } else {
-            (1.0 - sigma) * eps
-        };
-        // a valid grid keeps a thin barrier
-        eps = if dmin > 0.0 {
-            new_eps.max(barrier)
-        } else {
-            new_eps
-        };
-        u = problem.rebase(&u);
-        let (e, gn, dn) = problem.evaluate(&u, eps);
-        energy = e;
-        g = gn;
-        dmin = dn;
-    }
+    // the shortest target edge sizes the first step
+    let hmin = corners
+        .iter()
+        .flat_map(|c| c.inv_h)
+        .fold(0.0f64, f64::max)
+        .recip();
+    let limits = Limits {
+        max_iterations: options.max_iterations,
+        inner_iterations: options.inner_iterations,
+        tolerance: options.tolerance,
+    };
+    let out = minimise(&mut problem, dofs, &weight, hmin, &limits, progress);
+    let (u, energy, eps, d0) = (out.u, out.energy_after, out.epsilon, out.min_det_before);
+    let (iterations, outer, converged, energy_before) = (
+        out.iterations,
+        out.outer_steps,
+        out.converged,
+        out.energy_before,
+    );
     if !energy.is_finite() {
         return Err("the variational energy is not finite".into());
     }

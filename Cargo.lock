@@ -52,6 +52,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-smoother"
+version = "0.1.0"
+
+[[package]]
 name = "cap-primitives"
 version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -318,6 +322,7 @@ dependencies = [
 name = "mesh-algorithms"
 version = "0.6.0"
 dependencies = [
+ "block-smoother",
  "mesh-core",
  "mesh-geometry",
  "mesh-step",
