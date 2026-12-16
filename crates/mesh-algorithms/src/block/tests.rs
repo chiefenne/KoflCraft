@@ -97,9 +97,9 @@ fn channel_measures_orthogonal_in_3d() {
 /// the thick end (at 2.33 of the length, the faces between the layers have
 /// theirs at 2), and the centroids of two layers are 0.022 apart: a
 /// skewness of 15, where corner averages see none (they stay at 2). A
-/// measure from corner averages, as the non-orthogonality here is, would
-/// pass a grid whose thin cells the solver's reader marks as skewed; no
-/// other test has thin cells of uneven thickness.
+/// measure from corner averages would pass a grid whose thin cells the
+/// solver's reader marks as skewed; no other test has a stack of thin
+/// cells of uneven thickness.
 #[test]
 fn skewness_is_measured_between_the_centroids_of_volumes_and_faces() {
     let t = channel([2.0, 1.0, 0.5], [6, 4, 3], None).unwrap();
@@ -115,6 +115,36 @@ fn skewness_is_measured_between_the_centroids_of_volumes_and_faces() {
     let (q, _) = quality3d::measure(&g);
     assert!(q.max_deg < 10.0, "{q:?}");
     assert!((q.max_skewness - 15.4).abs() < 0.5, "{q:?}");
+}
+
+/// Invariant (BS-20): the non-orthogonality of an inner face is measured
+/// between the centroids of its two cells' volumes, as a finite-volume
+/// solver measures it. Two long cells on either side of a flat face that
+/// taper opposite ways (4 long, one 0.3 thick at one end and 0.1 at the
+/// other, the other 0.1 and 0.3) have their centroids at 1.67 and 2.33
+/// along the face and 0.22 apart across it: 72.0°, where their corner
+/// averages (both at 2 along the face) see none. Breaking change: the
+/// angle taken between corner averages (the gate passes such cells at
+/// 0°, where a solver's reader measures 72°). No other test has
+/// neighbours that taper opposite ways.
+#[test]
+fn non_orthogonality_is_measured_between_the_centroids_of_volumes() {
+    let t = channel([4.0, 0.4, 1.0], [1, 2, 1], None).unwrap();
+    let mut g = build(&t.topology).unwrap();
+    let (q, _) = quality3d::measure(&g);
+    assert!(q.max_deg < 1e-9, "{q:?}");
+    // the walls tilted by 0.05 per unit of length, the face between the
+    // two cells left flat at y = 0.2
+    for p in &mut g.points {
+        if p.y < 0.1 {
+            p.y = -0.1 + 0.05 * p.x;
+        } else if p.y > 0.3 {
+            p.y = 0.3 + 0.05 * p.x;
+        }
+    }
+    let (q, _) = quality3d::measure(&g);
+    assert!((q.max_deg - 72.0).abs() < 0.05, "{q:?}");
+    assert_eq!(q.cells_over_70, 2, "{q:?}");
 }
 
 /// Invariant: two-sided clustering keeps a tensor grid (TFI of straight

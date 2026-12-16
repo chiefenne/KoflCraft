@@ -15,7 +15,11 @@ use super::grid::{BlockGrid, HEX_FACES};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GridQuality {
     /// Largest and mean angle (degrees) between an inner face's normal and
-    /// the line through its two cell centroids.
+    /// the line through the centroids of its two cells' volumes, as a
+    /// finite-volume solver measures it: the corner average of a long cell
+    /// that tapers lies off its centroid, so two cells beside each other
+    /// that taper opposite ways have their centroids shifted apart along
+    /// the face, which their corner averages do not show.
     pub max_deg: f64,
     pub mean_deg: f64,
     /// Cells with an inner face above 70°.
@@ -128,7 +132,7 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
                 }
                 Some((o, fo, no)) => {
                     let co = centroid(&grid.hexes[o]);
-                    let d = cc - co;
+                    let d = centroids[c] - centroids[o];
                     let deg = (no.dot(d) / (no.length() * d.length()))
                         .clamp(-1.0, 1.0)
                         .acos()

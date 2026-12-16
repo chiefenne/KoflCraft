@@ -3247,10 +3247,10 @@ a step that keeps a ring at the pipe's radius, the next one with that
 ring further in), the cells beside the ring change their thickness along
 the axis, and graded thinner cells beside them turn the line between two
 cell centroids further from the normal of the face they share. The gate
-measures non-orthogonality between the cells' corner averages, a
+measured non-orthogonality between the cells' corner averages, a
 finite-volume solver such as FoehnCraft between their volume centroids:
-on long cells that taper along the axis the gate's figure is the lower.
-The grading runs with the join: a stretch whose cuts all stay interfaces
+on long cells that taper along the axis the gate's figure was the lower
+(part 19 measures it as the solver does). The grading runs with the join: a stretch whose cuts all stay interfaces
 keeps its rings one cell across. The pipes keep their cells.
 
 **Rules taken out** (each alone, 12 tries; the test that fails):
@@ -3285,6 +3285,79 @@ beside of 1e-300: refused with the reason).
 Engine: `a_stepped_chamber_between_bends_is_cut_off_and_blocked_round_its_axis`
 (now also: sheets graded across the axis and raised, the gate's largest
 growth below 2.5).
+
+### Step 1b, part 19: the gate's non-orthogonality between volume centroids
+
+**Task.** The gate measured the non-orthogonality of an inner face
+between the corner averages of its two cells; FoehnCraft's reader, like a
+finite-volume solver, measures it between the centroids of the cells'
+volumes. For a long cell that tapers along its length the corner average
+lies off the centroid, so two neighbours that taper opposite ways have
+their centroids shifted apart along the face they share, which their
+corner averages do not show (part 18, limits). The maintainer chose on a
+card (2026-12-16) to measure the gate's angles from volume centroids.
+
+**Method.** The angle between the face's area vector and the line
+through the centroids of the two cells' volumes: the centroids the
+skewness has used since v1.20 (pyramids from the cell's corner average
+to its faces, each face fanned from its own average, as the FoehnCraft
+hand-off splits them). The growth stays between corner averages and
+face averages. Everything that reads `quality3d::measure` takes the new
+angle: the gate of every proposal (`max_non_orthogonality_deg`), the 3D
+trigger of a split and the check of an inserted piece (both compare two
+grids measured the same way). No verdict reads the angle (BS-31), so no
+proposal changes; all fast tests pass unchanged.
+
+**Benchmark** (ALG-16): the gate's largest angle before and after,
+against FoehnCraft's read-back of the same grid (default level): its
+largest over all faces, and the largest over the inner faces measured on
+its read-back by the definition below (a short script, not FoehnCraft's
+code):
+
+| part | cells | before | now | read-back, inner faces | FoehnCraft, all faces |
+| --- | --- | --- | --- | --- | --- |
+| stepped chamber, two bends, 48 facets round | 5,688 | 8.09° | 8.77° | 8.77° | 8.77° |
+| stepped chamber, one bend, 48 facets round | 3,384 | 8.09° | 8.77° | 8.77° | 8.77° |
+| half tank | 72 | 8.52° | 10.00° | 10.0° | 22.5° |
+| half model, rounding 0.5 | 310 | 18.41° | 18.90° | 18.9° | 19.5° |
+| half dome | 384 | 13.59° | 14.30° | 14.3° | 14.3° |
+| bowl sector, sharp | 44 | 16.91° | 17.09° | 17.1° | 33.2° |
+| bowl sector, rounding 0.5 | 44 | 17.31° | 17.37° | 17.4° | 33.5° |
+| bowl sector with a thin rim | 39 | 16.94° | 18.00° | 18.0° | 33.6° |
+| re-entrant bowl sector | 64 | 15.32° | 16.00° | 16.0° | 42.2° |
+
+The gate now gives FoehnCraft's figure over the inner faces on every
+part (to six digits where FoehnCraft's largest is an inner face: the two
+chambers and the dome); before, it was up to 1.5° low here. The cells
+of part 18's limit, which taper opposite ways beside a ring, are where
+the two measures part most: the unit test has two such cells at 72°
+that corner averages put at 0°.
+
+*The literature*: the non-orthogonality of a face is the angle between
+its normal and the vector that joins the centres of its two cells, the
+cell centres being the centroids of their volumes (H. Jasak, *Error
+analysis and estimation for the finite volume method with applications
+to fluid flows*, PhD thesis, Imperial College London, 1996; J. H.
+Ferziger, M. Perić and R. L. Street, *Computational methods for fluid
+dynamics*, 4th edition, Springer, 2020). Read: the definitions; no
+source code opened.
+
+**Limits.** FoehnCraft's largest figure also takes the boundary faces,
+between a cell's centroid and the face's: on the coarse sectors and half
+models above (39 to 72 cells) they are the largest, 22° to 42° against
+10° to 18° inside. The gate measures inner faces only. Its growth is
+still the ratio of the distances from the face's average to the two
+cells' corner averages.
+
+**Rules taken out** (1 try): the angle taken between corner averages
+again fails the new unit test.
+
+**Tests.** `tests.rs`:
+`non_orthogonality_is_measured_between_the_centroids_of_volumes` (a
+channel of two cells, 4 long, on either side of a flat face, the walls
+tilted so that one cell is 0.3 thick at one end and 0.1 at the other and
+the other the other way round: 72.0° and both cells over 70°, where the
+straight channel had none).
 
 ## 8. Sources also checked
 
