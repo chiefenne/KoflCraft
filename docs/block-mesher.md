@@ -428,10 +428,16 @@ reason: a translated pair, a topology with no pair or more than one, a
 turn that does not divide the full turn, a topology with non-conformal
 interfaces, and `output.gmsh` (`mesh.msh` holds one sector). The report's
 `cells`, `blocks` and `edges` are the sector's grid; `summary` and
-`full_part` (copies, turn, axis, cells) the written whole part. A pair of a translation is
-read and paired by FoehnCraft; a turned pair is read as two boundaries
-until FoehnCraft pairs turns (its case keys are agreed: `rotation_origin`,
-`rotation_axis`, `rotation_angle`).
+`full_part` (copies, turn, axis, cells) the written whole part.
+
+FoehnCraft pairs both kinds of pair: a translation (`translation`) and a
+turn (`rotation_origin`, `rotation_axis`, `rotation_angle`, given on one
+side only, as `bc.skeleton` writes them). It pairs a turn for steady
+laminar flow and passive scalars so far, and names what else it refuses.
+It refuses a sector that reaches its axis (a bowl cut to one eighth): the
+cell at the axis corner has a face on each cut plane and would be its own
+neighbour across the pair. Mesh such a sector as the whole part
+(`output.full_part`).
 
 ## Editing a topology
 
