@@ -152,6 +152,10 @@ pub struct Change {
     /// non-conformally instead (`join` `auto`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// Partners of periodic patches whose pair the edit ended: left
+    /// without a role (BC-04).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unpaired: Vec<String>,
 }
 
 pub(crate) fn refused(message: impl std::fmt::Display) -> EngineError {
@@ -308,6 +312,7 @@ fn list_faces(
         None => file.patches.push(PatchFile {
             name: name.into(),
             role,
+            periodic: None,
             faces,
         }),
     }
@@ -1091,14 +1096,37 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
                     format!("no patch `{name}` (patches: {})", known.join(", ")),
                 ));
             };
+            if *role == Some(PatchRole::Periodic) && out.patches[i].periodic.is_none() {
+                return Err(refused(format!(
+                    "block.set_patch does not pair patches: give `{name}` and its partner `periodic` (partner and motion) in the topology file"
+                )));
+            }
+            let partner = out.patches[i]
+                .periodic
+                .as_ref()
+                .and_then(|q| out.patches.iter().position(|p| p.name == q.partner));
             if let Some(new) = rename {
                 if new != name && out.patches.iter().any(|p| &p.name == new) {
                     return Err(refused(format!("a patch `{new}` exists already")));
                 }
                 out.patches[i].name = new.clone();
+                // the partner names the pair's patch by its new name
+                if let Some(q) = partner.and_then(|j| out.patches[j].periodic.as_mut()) {
+                    q.partner = new.clone();
+                }
             }
             if let Some(r) = role {
                 out.patches[i].role = Some(*r);
+                // a patch that is no longer periodic ends its pair: the
+                // partner is left without a role
+                if *r != PatchRole::Periodic
+                    && let Some(j) = partner
+                {
+                    out.patches[i].periodic = None;
+                    out.patches[j].periodic = None;
+                    out.patches[j].role = Some(PatchRole::Unspecified);
+                    change.unpaired.push(out.patches[j].name.clone());
+                }
             }
             change.patches.push(out.patches[i].name.clone());
         }

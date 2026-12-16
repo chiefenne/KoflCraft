@@ -19,7 +19,7 @@ use mesh_core::block::{
     JunctionSpec, MeshSurface, PatchSpec, Surface, SurfaceSpec,
 };
 use mesh_core::geometry::Vec3;
-use mesh_io::handoff::{PatchRole, patches_from_names};
+use mesh_io::handoff::{Pairing, PatchRole, patches_from_names};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,6 +27,9 @@ use crate::{EngineError, ErrorCode, MeshDirectory};
 
 pub const TOPOLOGY_FORMAT: &str = "koflcraft.block-topology";
 pub const TOPOLOGY_FORMAT_VERSION: &str = "1.0";
+/// The version of a topology with periodic pairs (BS-26): a reader of
+/// version 1.0 would take the pair's patches for plain boundaries.
+pub const TOPOLOGY_PAIR_VERSION: &str = "1.1";
 pub const ALGORITHM: &str = "block_tfi_v1";
 pub const ELLIPTIC_ALGORITHM: &str = "block_elliptic_v1";
 pub const VARIATIONAL_ALGORITHM: &str = "block_variational_v1";
@@ -173,6 +176,11 @@ pub struct PatchFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<PatchRole>,
     pub faces: Vec<[usize; 4]>,
+    /// The partner and the motion that carries this patch onto it, for
+    /// the role periodic (BC-04, BS-26): the partner names this patch back
+    /// with the motion back, and the two sides repeat block for block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<Pairing>,
 }
 
 /// A surface in the file: analytic, the facets of STL patches, or the
@@ -655,16 +663,29 @@ impl TopologyFile {
         if self.format != TOPOLOGY_FORMAT {
             return Err(invalid(format!("the file is not a {TOPOLOGY_FORMAT}")));
         }
-        if self.format_version != TOPOLOGY_FORMAT_VERSION {
+        let paired = self.patches.iter().any(|p| p.periodic.is_some());
+        if self.format_version != TOPOLOGY_FORMAT_VERSION
+            && self.format_version != TOPOLOGY_PAIR_VERSION
+        {
             return Err(EngineError::new(
                 ErrorCode::UnsupportedSchema,
                 format!(
-                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION})",
+                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION}, or {TOPOLOGY_PAIR_VERSION} with periodic pairs)",
+                    self.format_version
+                ),
+            ));
+        }
+        if paired && self.format_version != TOPOLOGY_PAIR_VERSION {
+            return Err(EngineError::new(
+                ErrorCode::UnsupportedSchema,
+                format!(
+                    "a {TOPOLOGY_FORMAT} with periodic pairs has the version {TOPOLOGY_PAIR_VERSION}, not {}",
                     self.format_version
                 ),
             ));
         }
         self.check_revolutions()?;
+        crate::block_periodic::pairs(self)?;
         let edges = self
             .edges
             .iter()
@@ -1007,6 +1028,7 @@ impl TopologyFile {
                 .map(|p| PatchFile {
                     name: p.name.clone(),
                     role: Some(PatchRole::from_name(&p.name)),
+                    periodic: None,
                     faces: p.faces.clone(),
                 })
                 .collect(),
@@ -1681,6 +1703,32 @@ fn role_patches(file: &TopologyFile, role: PatchRole) -> Vec<usize> {
         .collect()
 }
 
+/// Set the second side of every periodic pair to the image of the first
+/// and say so in the smoother's report: the pair, its nodes and the
+/// largest move.
+fn close_pairs(
+    file: &TopologyFile,
+    grid: &mut BlockGrid,
+    paired: &[crate::block_periodic::PairNodes],
+    report: &mut Value,
+) {
+    if paired.is_empty() {
+        return;
+    }
+    let moves = crate::block_periodic::close(grid, paired);
+    report["periodic"] = paired
+        .iter()
+        .zip(moves)
+        .map(|(p, m)| {
+            json!({
+                "patches": [file.patches[p.pair.a].name, file.patches[p.pair.b].name],
+                "nodes": p.twin.len(),
+                "largest_move": m,
+            })
+        })
+        .collect();
+}
+
 /// The grid of a topology with the chosen volume algorithm, and what the
 /// smoother did (for TFI: the wall angles of the TFI grid).
 /// The grid nodes of `blocks`, each once, in order.
@@ -1785,6 +1833,8 @@ pub fn grid_with_tfi(
 ) -> Result<(BlockGrid, Value, Vec<Vec3>), EngineError> {
     let t = file.topology()?;
     let mut grid = algo::build(&t).map_err(issues_error)?;
+    // the nodes of each pair's two sides, before the smoother moves them
+    let paired = crate::block_periodic::nodes(file, &grid)?;
     let tfi = if file.revolutions.is_empty() {
         Vec::new()
     } else {
@@ -1792,7 +1842,9 @@ pub fn grid_with_tfi(
     };
     let walls = wall_patches(file);
     if let VolumeAlgorithm::Variational { .. } = algorithm {
-        return variational_grid(file, grid, walls, algorithm).map(|(g, s)| (g, s, tfi));
+        let (mut grid, mut report) = variational_grid(file, grid, walls, algorithm)?;
+        close_pairs(file, &mut grid, &paired, &mut report);
+        return Ok((grid, report, tfi));
     }
     if matches!(algorithm, VolumeAlgorithm::Elliptic { .. }) && !file.revolutions.is_empty() {
         // BS-12: a request the algorithm cannot honour is refused
@@ -1863,7 +1915,7 @@ pub fn grid_with_tfi(
             ),
         ));
     }
-    let report = json!({
+    let mut report = json!({
         "iterations": s.iterations, "converged": s.converged, "last_change": s.last_change,
         "moved_block_nodes": if options.max_iterations > 0 { s.block_nodes } else { 0 },
         "moved_face_nodes": if options.max_iterations > 0 { s.face_nodes } else { 0 },
@@ -1878,6 +1930,7 @@ pub fn grid_with_tfi(
         "contour_nodes": s.contour_nodes,
         "contour_slide_max": s.contour_slide_max,
     });
+    close_pairs(file, &mut grid, &paired, &mut report);
     Ok((grid, report, tfi))
 }
 
@@ -2173,18 +2226,8 @@ pub(crate) fn validate(
         )));
     }
     // a periodic patch is only a pair when its faces match its partner's
-    // node for node, which no block grid makes yet (BS-26, FC-13): never
-    // write one that only says so
-    if let Some(p) = file
-        .patches
-        .iter()
-        .find(|p| p.role == Some(PatchRole::Periodic))
-    {
-        return Err(validation(format!(
-            "patch {} has the role periodic, and block grids do not make periodic pairs yet: give it the role symmetry (block.set_patch) to grid the sector with mirror planes",
-            p.name
-        )));
-    }
+    // node for node (BS-26, FC-13): never write one that only says so
+    let pairs = crate::block_periodic::pairs(file)?;
     let names: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
     let mut patches = patches_from_names(&names);
     for (patch, f) in patches.iter_mut().zip(&file.patches) {
@@ -2216,6 +2259,7 @@ pub(crate) fn validate(
         mesh_io::block_join::handoff_joined(grid, patches, &interfaces, INTERFACE_SNAP)
             .map_err(|e| EngineError::new(ErrorCode::InvalidConnectivity, e))?
     };
+    let periodic = crate::block_periodic::check(file, &handoff, &pairs)?;
     let summary = handoff.summary();
     if summary.inverted_faces > 0 {
         return Err(validation(format!(
@@ -2283,13 +2327,15 @@ pub(crate) fn validate(
         }).collect::<Vec<_>>(),
         "summary": summary,
         "interfaces": joins,
+        "periodic": periodic,
         "polyhedra": mesh_io::block_join::polyhedral_cells(&handoff).iter().filter(|&&p| p).count(),
         "checks": [
             "topology: indices, right-handed blocks, count chains, faces, patches",
             "every hexahedron corner Jacobian positive",
             "sum of cell volumes equals the volume the boundary encloses",
             "conforming faces, closed cells, positive volumes (hand-off mesh)",
-            "no interior face with S·d ≤ 0"
+            "no interior face with S·d ≤ 0",
+            "each periodic pair's second side the image of its first, face for face and node for node (FC-13)"
         ],
     });
     Ok((report, handoff, structure))
@@ -2513,12 +2559,12 @@ mod tests {
     }
 
     /// Invariant (BS-26, FC-13, AG-08): a block grid is never handed over
-    /// with a patch that says periodic, because no block grid makes the
-    /// faces of a pair match yet; the refusal names the fix. Breaking
-    /// change: the guard taken out, so the mesh says periodic without a
-    /// pair. No other test gives a block patch that role.
+    /// with a patch that says periodic without a partner; the refusal
+    /// names the fix. Breaking change: the guard taken out, so the mesh
+    /// says periodic without a pair. No other test gives a block patch
+    /// that role without `periodic`.
     #[test]
-    fn a_block_grid_with_a_periodic_patch_is_refused() {
+    fn a_block_grid_with_a_periodic_patch_without_partner_is_refused() {
         let mut file = template(&TemplateConfig::PipeOgrid {
             radius: 0.5,
             length: 1.0,
@@ -2533,8 +2579,68 @@ mod tests {
         validate(&file, &grid).unwrap();
         file.patches[0].role = Some(PatchRole::Periodic);
         let e = validate(&file, &grid).unwrap_err();
+        assert!(e.message.contains("but no partner"), "{}", e.message);
+    }
+
+    /// Invariant (FC-13, AG-08): the hand-off is checked as FoehnCraft
+    /// pairs it, so a grid whose second side does not lie at the image of
+    /// the first is refused, whatever made it: a node of the outlet of a
+    /// pipe whose two ends are a pair moved by 1e-4 is caught. Breaking
+    /// change: the check taken out, or its tolerance, so the mesh is
+    /// written and FoehnCraft refuses it. The grids of the other tests are
+    /// closed before the check and never reach it.
+    #[test]
+    fn a_periodic_pair_that_does_not_match_in_the_written_mesh_is_refused() {
+        let mut file = template(&TemplateConfig::PipeOgrid {
+            radius: 0.5,
+            length: 1.0,
+            core_fraction: None,
+            core_cells: 4,
+            radial_cells: 2,
+            axial_cells: 2,
+            wall_spacing: None,
+        })
+        .unwrap();
+        // the centres of the two ends: the pipe runs from the one to the other
+        let centre = |name: &str| {
+            let p = file.patches.iter().find(|p| p.name == name).unwrap();
+            let all: Vec<usize> = p.faces.iter().flatten().copied().collect();
+            all.iter()
+                .fold(Vec3::ZERO, |c, &v| c + v3(file.vertices[v]))
+                / all.len() as f64
+        };
+        let t = centre("outlet") - centre("inlet");
+        file.format_version = TOPOLOGY_PAIR_VERSION.into();
+        let motion = mesh_io::handoff::Motion::Translation([t.x, t.y, t.z]);
+        for (name, partner, m) in [
+            ("inlet", "outlet", motion),
+            ("outlet", "inlet", motion.inverse()),
+        ] {
+            let p = file.patches.iter_mut().find(|p| p.name == name).unwrap();
+            p.role = Some(PatchRole::Periodic);
+            p.periodic = Some(Pairing {
+                partner: partner.into(),
+                motion: m,
+            });
+        }
+        let (mut grid, _) = super::grid(&file, &VolumeAlgorithm::Tfi).unwrap();
+        let (report, ..) = validate(&file, &grid).unwrap();
         assert!(
-            e.message.contains("do not make periodic pairs"),
+            report["periodic"][0]["max_node_gap"].as_f64().unwrap() < 1e-12,
+            "{report}"
+        );
+        let outlet = file
+            .patches
+            .iter()
+            .position(|p| p.name == "outlet")
+            .unwrap();
+        let (q, ..) = grid.boundary.iter().find(|(_, p, _)| *p == outlet).unwrap();
+        // across the pipe, in the outlet's plane
+        let across = Vec3::new(t.y, t.z, t.x) / t.length();
+        grid.points[q[0]] = grid.points[q[0]] + across * 1e-4;
+        let e = validate(&file, &grid).unwrap_err();
+        assert!(
+            e.message.contains("does not match node for node"),
             "{}",
             e.message
         );

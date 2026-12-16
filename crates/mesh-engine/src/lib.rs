@@ -3,6 +3,7 @@ mod assembly;
 pub mod block;
 pub mod block_edit;
 pub mod block_insert;
+pub mod block_periodic;
 pub mod block_propose;
 pub mod block_tet;
 pub mod block_triangle;

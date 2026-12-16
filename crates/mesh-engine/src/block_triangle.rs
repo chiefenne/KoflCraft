@@ -1495,16 +1495,19 @@ pub(crate) mod tests {
             PatchFile {
                 name: "wall".into(),
                 role: None,
+                periodic: None,
                 faces: vec![side(0, 1), side(1, 2), side(3, 0)],
             },
             PatchFile {
                 name: "outlet".into(),
                 role: None,
+                periodic: None,
                 faces: vec![side(2, 4), side(4, 5), side(5, 3)],
             },
             PatchFile {
                 name: "symmetry".into(),
                 role: None,
+                periodic: None,
                 faces: blocks
                     .iter()
                     .flat_map(|x| {

@@ -3743,6 +3743,181 @@ N. D. McKay, *A method for registration of 3-D shapes*, IEEE PAMI 14,
 d'un système solide dans l'espace*, Journal de Mathématiques Pures et
 Appliquées 5, 1840 (the rotation formula). No code read.
 
+### Step 1c, part 2: periodic pairs in block grids
+
+**Task.** Part 1 set the pair in the patch map; part 2 makes the block
+grid of a topology whose two cut faces are a pair match across them node
+for node (BS-26, FC-13), checks that in the written mesh as FoehnCraft
+pairs it, and measures the pair's faces as the inner faces they are.
+Proposals still give a sector's cut faces the role symmetry; writing the
+pair from a patch map's pair is the next part.
+
+**Where the gap came from.** Two causes, both small. The variational
+smoother slides every flat piece of the boundary in its plane, each on
+its own: the two cut planes of a sector are two pieces, and their nodes
+drift apart by 1.5e-5 to 7.2e-5 (part 1). And the cut faces of a rounded
+section lie on other facets than their images: the proposal takes the
+section at each cut plane from the facets there, so the block corners of
+the two cut faces of the rounded bowl differ by up to 7.2e-5 (1.8e-5 of
+the part) in the topology already.
+
+**Method** (`block_periodic`: `pairs`, `nodes`, `close`, `check`,
+`quality`; `quality3d::measure_paired`).
+
+*The topology.* A pair is two patches with the role periodic, each with
+`periodic`: the partner and the motion that carries the patch onto it,
+the object of the patch map (part 1). A topology with a pair has the
+version 1.1; 1.0 stays readable. The check, on every read: the role and
+the partner go together, the motion has finite numbers and a turn an
+axis, the partner exists, is another patch and names this one back, its
+motion brings the first side's corners back (within 1e-5 of the part),
+the two sides have as many block faces, and every block face of the
+first side, its corners carried by the motion, has the corners of a block
+face of the second within a quarter of the first side's shortest block
+edge: the corners of a faceted part's two cut faces differ by a little,
+the corners of two block faces by a block edge.
+
+*The grid.* After TFI every node of the second side is matched to the
+image of a node of the first: the images go into a hash grid whose cell
+is a quarter of the first side's shortest grid edge, each node of the
+second side takes the nearest image in the 27 cells around it, within
+that quarter, one for one; a node without one, or two on one, are
+refused with the node. Then the grid algorithm runs as before. At its
+end every node of the second side is set to the image of its node of the
+first, x_b = m(x_a); a node on both sides (on the axis of a half model,
+whose two cut halves are one plane) is first set onto the axis, the
+nearest point of the line the turn leaves in place, since the smoother
+lets it drift in the plane. The report gives each pair's nodes and the
+largest move (`smoothing.periodic`).
+
+*The written mesh.* The check takes the pair as FoehnCraft does: every
+face of the first side, its nodes carried by the motion, must be a face
+of the second whose nodes lie within 1e-6 of the square root of the
+face's area (a hash grid on the faces' node averages finds it), and the
+first face's area vector turned by the motion must be the second's
+turned round within 1e-6 of the area: the two faces face each other
+through the domain. Anything else is refused, whatever made the grid;
+the report gives each pair's faces and largest node and area gaps
+(`periodic`), and `checks` says that it ran.
+
+*The measure.* `measure_paired` takes a face of the second side whose
+nodes are all matched as its partner face of the first, with the cell
+behind it carried back by the motion's inverse: the angle, the growth
+and the skewness of the face are those between the first side's cell
+and the carried cell, as for any inner face. The gate of the proposals
+keeps the plain measure until proposals write pairs.
+
+*Edits.* `block.set_patch` keeps a pair through a rename (the partner
+names the new name) and ends it when it gives one side another role: the
+partner's role becomes unspecified and `change.unpaired` names it. It
+does not set the role periodic: a pair is given with both sides in the
+topology. Other edits that break the repeat are refused by the check.
+
+**Benchmark** (ALG-16). The usual practice of structured grid generators
+is to copy the grid of a periodic face onto its partner under the
+transform and then to hold the copy, or to smooth both with the cells
+across the pair as neighbours (a periodic stencil). Compared here on the
+seven public parts of revolution: TFI alone (the faces match by
+construction, but nothing is smoothed), the chosen variational grid with
+each side sliding and then closed, and the mirror-plane grid of step 1b
+for reference. The angles and skewness are the measure with the pair's
+faces as inner faces (inner, the largest at an inner or pair face;
+boundary, the largest at the other boundary faces; pair, the largest at
+a pair face, from the written mesh by a script apart from the engine).
+
+| part (turn) | cells | closed by | written gap | TFI: inner / boundary / skew | chosen: inner / boundary / skew | pair faces | mirror planes: inner / boundary / skew |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| bowl, sharp (45°) | 44 | 3.5e-5 | 0 | 31.18 / 21.32 / 0.411 | 17.08 / 15.50 / 0.327 | 0.0015° | 17.09 / 33.16 / 0.149 |
+| bowl, rounding 0.5 (45°) | 44 | 7.2e-5 | 0 | 31.84 / 20.38 / 0.423 | 17.38 / 15.38 / 0.331 | 0.0025° | 17.37 / 33.47 / 0.148 |
+| ring (rim, 45°) | 39 | 1.5e-5 | 0 | 34.56 / 7.73 / 0.428 | 18.01 / 5.76 / 0.332 | 0.0001° | 18.00 / 33.61 / 0.162 |
+| re-entrant bowl (45°) | 64 | 1.7e-5 | ≤ 3.7e-16 | 28.00 / 43.08 / 0.390 | 16.00 / 42.19 / 0.321 | 0.0004° | 16.00 / 42.19 / 0.231 |
+| half tank (180°) | 72 | 2.3e-8 | 0 | 11.10 / 10.83 / 0.292 | 10.00 / 8.43 / 0.248 | 0.0000° | 10.00 / 22.52 / 0.248 |
+| half bowl, rounding 0.5 (180°) | 310 | 1.5e-4 | 0 | 26.28 / 24.25 / 0.245 | 18.90 / 19.54 / 0.159 | 0.029° | 18.90 / 19.54 / 0.159 |
+| dome (180°) | 384 | 1.8e-5 | 0 | 23.22 / 5.19 / 0.261 | 14.30 / 6.79 / 0.195 | 0.0012° | 14.30 / 6.79 / 0.195 |
+
+The parts are of size 2 to 4; the gaps are relative to the face size,
+the moves in the part's units (at most 3.8e-5 of it). The chosen grid is
+the mirror-plane grid to four digits away from the pair, and across the
+pair the angle is gone: the 33° to 34° FoehnCraft reads at the mirror
+planes of the 45° sectors were the cut faces measured as boundaries. TFI
+matches as well but leaves 28° to 35° inside. What the pair shows
+instead is skewness: across the cut faces of a 45° sector the cells are
+wedges, thin in angle, whose centroids lie further out than their
+faces', so the line between the two cells crosses the face beside its
+centre (0.32 to 0.33, now the largest skewness of these sectors; the
+script measures the same to six digits). The re-entrant bowl keeps its
+42° at a wall. FoehnCraft reads all seven meshes with the same cells and
+takes the turned pairs as two boundaries (its angles are the mirror
+planes' figures) until it pairs turns. A translated pair it pairs: the
+O-grid pipe (radius 0.5, length 2, 1,056 cells) with its two ends paired
+by the translation (2, 0, 0) is read with 132 face pairs, and the
+periodic flow at a mass flow for a mean velocity of 0.1 (Re = 1)
+converges in 66 iterations to a driving gradient of 0.3252 Pa/m against
+0.32 of Hagen and Poiseuille (1.6 %, the polygon of the wall included),
+the wall force 0.505 N against 0.503.
+
+A smoother that held the second side as the copy of the first would
+make the same grid here, since the variational smoother slides every
+flat piece and the moves that close the pair are at most 3.8e-5 of the
+part. The periodic stencil, which would let the cells across a pair pull
+on each other, is not built: on these parts nothing is left for it at
+the pair (0.03° at most), but on a vaned passage with curved periodic
+faces it may be.
+
+**Limits.** The two sides slide on their own and are closed after the
+smoother (no periodic stencil). A node on both sides is set onto the
+axis after the smoother, which let it drift by up to 1.5e-4. Proposals
+do not write the pair yet, and `kofl mesh` on a surface refuses periodic
+patches; the pair is given in the topology. A pair beside a
+non-conformal interface is checked in the written mesh but not tested.
+FoehnCraft pairs translated faces only (FC-13).
+
+**Rules taken out** (32 tries over 32 rules, each taken out alone and
+the tests of the block topologies and grids run): in the first round 9
+were caught; the refusal test then got the cases each other guard needs
+(a motion back that is not the inverse, a motion without an axis, a
+partner that does not exist, the patch itself, a third patch, a pairing
+under another role, a block face more, the topology's check without a
+grid), and the written mesh two tests (a node moved by 1e-4, and half a
+turn across the pipe that carries the inlet onto the outlet node for
+node, its cells on the same side). Now 24 are caught. Kept with their
+reasons: the equal node counts (the counts of both sides come from
+shared chains in every topology tested; a side with other counts is
+refused by the node match as well, with a less precise message), one
+node of the first side to one of the second (two nodes on one leave a
+node of the first alone, which the written mesh's check refuses), the
+equal face counts of the written mesh (the topology's check and the node
+match give both sides the same faces in every block grid; the count
+guards meshes joined non-conformally), and a proposal piece's pair kept
+when pieces are joined (no piece has a pair until proposals write them).
+Taken out of the code: the one-for-one bookkeeping of block faces and of
+written faces (the topology's check refuses a face listed twice, and two
+faces have two images), the refusal of a node on both sides of a
+translation (no translation leaves a node where it is), and the periodic
+patches as sliding planes of the smoother: the variational smoother
+slides every flat piece anyway, and in the set-up of TFI and the
+elliptic grid the two planes through the axis of a sector left a node
+without a stencil (TFI refused the 45° sectors until it was taken out).
+
+**Tests.** `tests/block_periodic.rs`:
+`a_sector_whose_cut_faces_are_a_pair_repeats_node_for_node` (the sharp
+and the rounded bowl sector: closed, written gap below 1e-12, the same
+cells as with mirror planes, the cut-plane angle gone),
+`a_translated_pair_is_written_matching_with_every_volume_algorithm`
+(the pipe with TFI and the variational grid),
+`a_pair_that_does_not_repeat_is_refused` (the cases above and two sides
+graded differently), `an_edit_of_one_side_keeps_or_ends_the_pair`,
+`a_half_model_paired_by_half_a_turn_keeps_its_axis_nodes_on_the_axis`,
+`a_pair_whose_faces_do_not_face_each_other_is_refused`. `block.rs`:
+`a_block_grid_with_a_periodic_patch_without_partner_is_refused` (was
+`a_block_grid_with_a_periodic_patch_is_refused`),
+`a_periodic_pair_that_does_not_match_in_the_written_mesh_is_refused`.
+
+**Literature.** J. F. Thompson, B. K. Soni and N. P. Weatherill (eds.),
+*Handbook of Grid Generation*, CRC Press 1999 (periodic boundaries of
+structured grids, as general background; not reread for this part).
+Rodrigues 1840 for the turn (part 1). No code read.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

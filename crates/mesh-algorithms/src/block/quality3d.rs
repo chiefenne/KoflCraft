@@ -57,9 +57,28 @@ pub struct BlockStats {
     pub min_scaled_jacobian: f64,
 }
 
+/// The second side of a periodic pair of patches: its nodes and the
+/// nodes of the first side they are the images of (`twin`, second side's
+/// node to first side's), and the motion that carries a point of the
+/// second side's cells back to the first side (`back`). A face of the
+/// second side is then an inner face with its partner face of the first:
+/// the cell behind it stands, carried back, beyond the first side.
+pub struct Paired<'a> {
+    pub twin: &'a HashMap<usize, usize>,
+    pub back: &'a dyn Fn(Vec3) -> Vec3,
+}
+
 /// Measure a grid: the whole and every block, in the order of
 /// `grid.blocks`.
 pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
+    measure_paired(grid, &[])
+}
+
+/// [`measure`], with the faces of periodic pairs measured as the inner
+/// faces they are (BS-26): each face of a pair's second side meets its
+/// partner face of the first side, its cell carried back by the pair's
+/// motion.
+pub fn measure_paired(grid: &BlockGrid, pairs: &[Paired]) -> (GridQuality, Vec<BlockStats>) {
     let x = &grid.points;
     let mut block_of = vec![0usize; grid.hexes.len()];
     for (b, r) in grid.blocks.iter().enumerate() {
@@ -116,7 +135,22 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
         if volume != 0.0 { moment / volume } else { m }
     };
     let centroids: Vec<Vec3> = grid.hexes.iter().map(volume_centroid).collect();
-    let mut faces: HashMap<[usize; 4], (usize, Vec3, Vec3, [usize; 4])> = HashMap::new();
+    // a face of a pair's second side, as its partner face of the first
+    // side (its nodes the first side's) and the motion back
+    let partner = |ring: &[usize; 4]| {
+        pairs.iter().find_map(|p| {
+            let mut twin = [0; 4];
+            for (t, v) in twin.iter_mut().zip(ring) {
+                *t = *p.twin.get(v)?;
+            }
+            Some((twin, p.back))
+        })
+    };
+    // per face: its cell, the corner average and the volume centroid of
+    // the cell (carried back for a second side), the face's average, its
+    // normal and its ring
+    type Side = (usize, Vec3, Vec3, Vec3, Vec3, [usize; 4]);
+    let mut faces: HashMap<[usize; 4], Side> = HashMap::new();
     let mut over = vec![false; grid.hexes.len()];
     let (mut sum, mut inner) = (0.0, 0usize);
     for (c, h) in grid.hexes.iter().enumerate() {
@@ -133,20 +167,24 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
             let s = &mut per[block_of[c]];
             s.min_scaled_jacobian = s.min_scaled_jacobian.min(sj);
         }
-        let cc = centroid(h);
         for f in HEX_FACES {
             let ring = f.map(|s| h[s]);
+            // on a pair's second side the face is its partner's, wound as
+            // this cell sees it, and the cell stands carried back beyond it
+            let (ring, cc, vc) = match partner(&ring) {
+                Some((twin, back)) => (twin, back(centroid(h)), back(centroids[c])),
+                None => (ring, centroid(h), centroids[c]),
+            };
             let mut key = ring;
             key.sort_unstable();
             let fc = ring.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 4.0;
             let n = (x[ring[2]] - x[ring[0]]).cross(x[ring[3]] - x[ring[1]]);
             match faces.remove(&key) {
                 None => {
-                    faces.insert(key, (c, fc, n, ring));
+                    faces.insert(key, (c, cc, vc, fc, n, ring));
                 }
-                Some((o, fo, no, _)) => {
-                    let co = centroid(&grid.hexes[o]);
-                    let d = centroids[c] - centroids[o];
+                Some((o, co, vo, fo, no, _)) => {
+                    let d = vc - vo;
                     let deg = (no.dot(d) / (no.length() * d.length()))
                         .clamp(-1.0, 1.0)
                         .acos()
@@ -158,7 +196,7 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
                     q.max_deg = q.max_deg.max(deg);
                     q.max_growth = q.max_growth.max(growth);
                     let (area, at) = face_area(&ring);
-                    let (line, to_face) = (centroids[c] - centroids[o], at - centroids[o]);
+                    let (line, to_face) = (vc - vo, at - vo);
                     let across = line.dot(area);
                     if across != 0.0 && line.length() > 0.0 {
                         let crossing = line * (to_face.dot(area) / across);
@@ -180,9 +218,9 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
     }
     // the faces left unpaired are on the boundary: from the cell's volume
     // centroid to the face's area centroid, along its outward normal
-    for (c, _, _, ring) in faces.into_values() {
+    for (_, _, vc, _, _, ring) in faces.into_values() {
         let (area, at) = face_area(&ring);
-        let d = at - centroids[c];
+        let d = at - vc;
         let deg = (area.dot(d) / (area.length() * d.length()))
             .clamp(-1.0, 1.0)
             .acos()
