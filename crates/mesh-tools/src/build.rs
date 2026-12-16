@@ -373,6 +373,25 @@ fn check_roles(map: &PatchMap, from: &str) -> Result<(), Diagnostic> {
     let PatchMap::Map(m) = map else {
         return Ok(());
     };
+    // a periodic pair needs faces that match node for node under its
+    // motion, which no mesher makes yet (BS-26, FC-13)
+    let paired: Vec<&str> = m
+        .patches
+        .iter()
+        .filter(|p| p.role == PatchRole::Periodic)
+        .map(|p| p.name.as_str())
+        .collect();
+    if !paired.is_empty() {
+        return Err(Diagnostic::new(
+            "invalid_patch_map",
+            format!(
+                "{} from {from} {} the role periodic, and kofl mesh does not mesh periodic pairs yet: give {} the role symmetry with `kofl call patch.set_role` to mesh the sector with mirror planes",
+                paired.join(", "),
+                if paired.len() == 1 { "has" } else { "have" },
+                if paired.len() == 1 { "it" } else { "them" }
+            ),
+        ));
+    }
     let open: Vec<&str> = m
         .patches
         .iter()

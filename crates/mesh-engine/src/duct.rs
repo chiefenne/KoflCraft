@@ -2661,7 +2661,7 @@ fn map_tags(
     use crate::patches::PatchRole;
     let bad = |s: String| EngineError::new(ErrorCode::InvalidPatchMap, s);
     if map.format != crate::patches::PATCH_MAP_FORMAT
-        || map.format_version != crate::patches::PATCH_MAP_FORMAT_VERSION
+        || !crate::patches::known_version(&map.format_version)
         || map.facet_patch.len() != map.facet_count
     {
         return Err(bad(format!(
@@ -2703,6 +2703,7 @@ fn map_tags(
             other => {
                 let role = match other {
                     PatchRole::Interface => "interface",
+                    PatchRole::Periodic => "periodic",
                     _ => "unspecified",
                 };
                 return Err(bad(format!(

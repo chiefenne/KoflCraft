@@ -849,6 +849,126 @@ fn tri_center_tools_split_blocks_and_build_meshes() {
     }
 }
 
+/// Keep rule (SW-18). Invariant (BC-04, BC-05, FC-13): through the
+/// registry, `patch.set_role` with the role periodic and a partner pairs
+/// the floor and the ceiling of the unit box by the translation between
+/// them (found, not given), the summary shows the pair, `bc.skeleton`
+/// writes the FoehnCraft periodic boundary with its partner and
+/// translation, and `kofl mesh` refuses the map with the fix, writing
+/// nothing, because no mesher makes the faces of a pair match yet.
+/// Breaking change: the tool dropping `partner` or `motion`, the schema
+/// refusing the role, a skeleton without the partner or the translation,
+/// or a mesh written with an unmatched pair. The engine tests do not go
+/// through the command line.
+#[test]
+fn a_periodic_pair_is_set_written_to_the_case_and_refused_by_the_mesher() {
+    let rec = fresh("periodic");
+    let stl = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-fixtures/unit-box.stl"
+    );
+    let calls = [
+        (
+            "patch.propose",
+            serde_json::json!({"surface": stl, "output": "p0.json"}),
+        ),
+        (
+            "patch.set_role",
+            serde_json::json!({"surface": stl, "patches": "p0.json", "output": "p1.json",
+                "name": "xmin", "role": "inlet"}),
+        ),
+        (
+            "patch.set_role",
+            serde_json::json!({"surface": stl, "patches": "p1.json", "output": "p2.json",
+                "name": "xmax", "role": "outlet"}),
+        ),
+        (
+            "patch.merge",
+            serde_json::json!({"surface": stl, "patches": "p2.json", "output": "p3.json",
+                "merge": ["ymin", "ymax"], "name": "walls", "role": "wall"}),
+        ),
+        (
+            "patch.set_role",
+            serde_json::json!({"surface": stl, "patches": "p3.json", "output": "p4.json",
+                "name": "zmin", "role": "periodic", "partner": "zmax"}),
+        ),
+        (
+            "bc.skeleton",
+            serde_json::json!({"surface": stl, "patches": "p4.json", "output": "case.toml"}),
+        ),
+    ];
+    let mut results = Vec::new();
+    for (k, (id, input)) in calls.iter().enumerate() {
+        let file = rec.join(format!("in{k}.json"));
+        std::fs::write(&file, input.to_string()).unwrap();
+        let (ok, envelope) = kofl_in(&rec, &["call", id, "--input", file.to_str().unwrap()]);
+        assert!(ok, "{id}: {envelope:#}");
+        results.push(envelope);
+    }
+    let summary = &results[4]["result"]["summary"]["patches"];
+    let zmin = summary
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "zmin")
+        .unwrap();
+    assert_eq!(zmin["role"], "periodic");
+    assert_eq!(zmin["periodic"]["partner"], "zmax");
+    let t = &zmin["periodic"]["motion"]["translation"];
+    assert_eq!(t.as_array().map(Vec::len), Some(3), "{zmin}");
+    assert!((t[2].as_f64().unwrap() - 1.0).abs() < 1e-9, "{zmin}");
+    let case = std::fs::read_to_string(rec.join("case.toml")).unwrap();
+    let far = case.split("[boundary.zmax]\n").nth(1).unwrap();
+    assert!(
+        far.starts_with(
+            "type = \"periodic\"\npartner = \"zmin\"\n# the motion of the pair is given on zmin\n"
+        ),
+        "{case}"
+    );
+    let block = case.split("[boundary.zmin]\n").nth(1).unwrap();
+    assert!(
+        block.starts_with("type = \"periodic\"\npartner = \"zmax\"\ntranslation = [0.000000e0, 0.000000e0, 1.000000e0]"),
+        "{case}"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+        .current_dir(&rec)
+        .env_remove("KOFL_JOURNAL")
+        .args(["mesh", stl, "out", "--patches", "p4.json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "invalid_patch_map", "{error:#}");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not mesh periodic pairs yet"),
+        "{message}"
+    );
+    assert!(message.contains("zmin, zmax"), "{message}");
+    assert!(!rec.join("out").exists());
+    // a partner goes with the role periodic only
+    let file = rec.join("wall-with-partner.json");
+    let input = serde_json::json!({"surface": stl, "patches": "p3.json", "output": "p5.json",
+        "name": "zmin", "role": "wall", "partner": "zmax"});
+    std::fs::write(&file, input.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+        .current_dir(&rec)
+        .env_remove("KOFL_JOURNAL")
+        .args(["call", "patch.set_role", "--input", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "error", "{result:#}");
+    let message = result["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("go with the role periodic only"),
+        "{message}"
+    );
+    assert!(!rec.join("p5.json").exists());
+    let _ = std::fs::remove_dir_all(rec);
+}
+
 /// Keep rule (SW-18). Invariant (BC-03, BC-05, AG-13): an agent goes from a
 /// bare STL to a FoehnCraft boundary skeleton with registry calls only:
 /// `patch.propose` names the six box sides and asks for their roles,

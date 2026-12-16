@@ -441,7 +441,12 @@ written with a periodic pair) and a solid sector.
 with one boundary section per patch. `patch.propose` gives a role to
 walls and to the cut faces of a sector or a half model (symmetry); openings and
 planes on the bounding box wait for yours; `regions.propose` shows where sweeps
-and blocks fit.
+and blocks fit. `patch.set_role` with the role `periodic` and a `partner`
+makes two patches a periodic pair, with the motion between them found from
+two planes or given; the map checks that the pair repeats under it, and
+`bc.skeleton` writes the pair (a turn as a TODO until FoehnCraft pairs
+turned faces). The meshers refuse periodic patches until they match the
+faces node for node ([periodic pairs](m2-stl.md#periodic-pairs)).
 
 ### Feature line tools ([reference](feature-lines.md))
 
@@ -531,7 +536,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
-| one periodic sector of a repeating part (patch role `periodic`) | decided, not built (BS-26, FC-13) | mesh the full part; a mirror-symmetric half with the role `symmetry` |
+| one periodic sector of a repeating part (patch role `periodic`) | the pair is set and checked in the patch map and written to the case skeleton; meshing it is in work (BS-26, FC-13): `kofl mesh` and block grids refuse periodic patches | mesh the full part; mesh the sector with the role `symmetry` on its cut faces |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use mesh_core::geometry::Vec3;
 use mesh_geometry::{ClosedSurface, FacetGeometry};
-pub use mesh_io::handoff::PatchRole;
+pub use mesh_io::handoff::{Motion, Pairing, PatchRole};
 use mesh_io::handoff::{handoff_name, patches_from_names};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,13 @@ use crate::{EngineError, ErrorCode};
 
 pub const PATCH_MAP_FORMAT: &str = "koflcraft.patch-map";
 pub const PATCH_MAP_FORMAT_VERSION: &str = "1.0";
+/// The version of a map with periodic pairs (BC-04): 1.0 with the field
+/// `periodic` of a patch.
+pub const PATCH_MAP_FORMAT_VERSION_PAIRED: &str = "1.1";
+/// How closely the two sides of a periodic pair must match under their
+/// motion: the centroids relative to the longest extent of the surface,
+/// the areas and the area vectors relative to the side's area.
+pub const PAIR_TOLERANCE: f64 = 1e-5;
 pub const PATCH_SUMMARY_FORMAT: &str = "koflcraft.patch-summary";
 /// Longest patch name.
 pub const MAX_NAME_LEN: usize = 64;
@@ -51,6 +58,25 @@ pub struct PatchDef {
     /// The STL solid name the patch came from, when it differs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_name: Option<String>,
+    /// The partner and the motion of a periodic patch (BC-04): only a
+    /// patch with the role periodic has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<Pairing>,
+}
+
+/// Whether `version` is a patch map version this build reads.
+pub fn known_version(version: &str) -> bool {
+    version == PATCH_MAP_FORMAT_VERSION || version == PATCH_MAP_FORMAT_VERSION_PAIRED
+}
+
+/// The version a map with these patches is written in: 1.1 with a
+/// periodic pair, else 1.0, which every earlier build reads.
+pub fn version_of(patches: &[PatchDef]) -> &'static str {
+    if patches.iter().any(|p| p.periodic.is_some()) {
+        PATCH_MAP_FORMAT_VERSION_PAIRED
+    } else {
+        PATCH_MAP_FORMAT_VERSION
+    }
 }
 
 /// A surface the patch tools work on: the closed shell (convex or not),
@@ -98,6 +124,7 @@ impl PatchSurface {
                 name: p.name,
                 role: p.role,
                 source_name: p.source_name,
+                periodic: None,
             })
             .collect();
         PatchMap {
@@ -119,10 +146,17 @@ impl PatchSurface {
     /// to exactly one valid patch (BC-06).
     pub fn check(&self, map: &PatchMap) -> Result<(), EngineError> {
         let bad = |m: String| Err(err(ErrorCode::InvalidPatchMap, m));
-        if map.format != PATCH_MAP_FORMAT || map.format_version != PATCH_MAP_FORMAT_VERSION {
+        if map.format != PATCH_MAP_FORMAT || !known_version(&map.format_version) {
             return bad(format!(
-                "expected format {PATCH_MAP_FORMAT} {PATCH_MAP_FORMAT_VERSION}, got {} {}",
+                "expected format {PATCH_MAP_FORMAT} {PATCH_MAP_FORMAT_VERSION} or {PATCH_MAP_FORMAT_VERSION_PAIRED}, got {} {}",
                 map.format, map.format_version
+            ));
+        }
+        if map.format_version == PATCH_MAP_FORMAT_VERSION
+            && map.patches.iter().any(|p| p.periodic.is_some())
+        {
+            return bad(format!(
+                "a map with periodic pairs has format_version {PATCH_MAP_FORMAT_VERSION_PAIRED}"
             ));
         }
         if map.source_sha256 != self.sha256 {
@@ -158,7 +192,254 @@ impl PatchSurface {
         if let Some(p) = used.iter().position(|&n| n == 0) {
             return bad(format!("patch {} has no facets", map.patches[p].name));
         }
+        self.check_pairs(map)
+    }
+
+    /// The area-weighted centroid, the area vector (outward) and the area
+    /// of a patch.
+    fn side(&self, map: &PatchMap, id: usize) -> (Vec3, Vec3, f64) {
+        let g = &self.geometry;
+        let (mut at, mut vector, mut area) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+        for (f, _) in map
+            .facet_patch
+            .iter()
+            .enumerate()
+            .filter(|&(_, &q)| q == id)
+        {
+            at = at + g.centroids[f] * g.areas[f];
+            vector = vector + g.normals[f] * g.areas[f];
+            area += g.areas[f];
+        }
+        (at / area, vector, area)
+    }
+
+    /// BC-04: a patch has a partner exactly when its role is periodic; the
+    /// partner names it back with the motion back; and the motion carries
+    /// the patch onto its partner: its centroid onto the partner's, its
+    /// area vector onto the partner's turned round (one faces out where the
+    /// other faces in), the two areas the same, each within
+    /// [`PAIR_TOLERANCE`].
+    fn check_pairs(&self, map: &PatchMap) -> Result<(), EngineError> {
+        let bad = |m: String| Err(err(ErrorCode::InvalidPatchMap, m));
+        let size = self.surface.bounds().extent().max_abs_component();
+        // first each patch on its own, so that a pair is measured only
+        // with two motions that can be used
+        for p in &map.patches {
+            match (p.role, &p.periodic) {
+                (PatchRole::Periodic, Some(pairing)) => {
+                    if !pairing.motion.is_valid() {
+                        return bad(format!(
+                            "patch {}: the periodic motion needs finite numbers and a rotation an axis",
+                            p.name
+                        ));
+                    }
+                }
+                (PatchRole::Periodic, None) => {
+                    return bad(format!(
+                        "patch {} has the role periodic but no partner: pair it with patch.set_role (role periodic, partner)",
+                        p.name
+                    ));
+                }
+                (_, Some(_)) => {
+                    return bad(format!(
+                        "patch {} has a periodic partner but the role {}",
+                        p.name,
+                        format!("{:?}", p.role).to_lowercase()
+                    ));
+                }
+                (_, None) => {}
+            }
+        }
+        for (a, p) in map.patches.iter().enumerate() {
+            let Some(pairing) = &p.periodic else {
+                continue;
+            };
+            let Some(b) = map.patches.iter().position(|q| q.name == pairing.partner) else {
+                return bad(format!(
+                    "patch {} names the periodic partner {}, which the map does not have",
+                    p.name, pairing.partner
+                ));
+            };
+            if b == a {
+                return bad(format!(
+                    "patch {} cannot be its own periodic partner",
+                    p.name
+                ));
+            }
+            let back = match &map.patches[b].periodic {
+                Some(q) if q.partner == p.name => q.motion,
+                _ => {
+                    return bad(format!(
+                        "patch {} names {} as its periodic partner, but {} does not name it back",
+                        p.name, pairing.partner, pairing.partner
+                    ));
+                }
+            };
+            if b < a {
+                continue;
+            }
+            let ((ca, sa, aa), (cb, sb, ab)) = (self.side(map, a), self.side(map, b));
+            let m = pairing.motion;
+            let checks = [
+                ("its centroid", (m.apply(ca) - cb).length() / size),
+                (
+                    "the motion back",
+                    (back.apply(m.apply(ca)) - ca).length() / size,
+                ),
+                ("its area", (aa - ab).abs() / aa.max(ab)),
+                ("its area vector", (m.turn(sa) + sb).length() / aa.max(ab)),
+            ];
+            if let Some((what, off)) = checks
+                .iter()
+                .find(|(_, off)| off.is_nan() || *off > PAIR_TOLERANCE)
+            {
+                return bad(format!(
+                    "patch {} does not repeat on its periodic partner {}: {what} is {off:.3e} off (relative; at most {PAIR_TOLERANCE:e})",
+                    p.name, pairing.partner
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// The motion that carries the planar patch `a` onto the planar patch
+    /// `b`: a translation between two parallel planes that face apart,
+    /// else the turn about the line the two planes meet in that brings the
+    /// outward normal of `a` onto the inward normal of `b` (by a positive
+    /// angle about the axis it names). Patches that are not planes, or
+    /// planes that face the same way, need the motion given.
+    pub fn plane_motion(&self, map: &PatchMap, a: usize, b: usize) -> Result<Motion, EngineError> {
+        let g = &self.geometry;
+        let plane = |id: usize| -> Option<(Vec3, Vec3)> {
+            let (at, vector, area) = self.side(map, id);
+            let n = vector / area;
+            let flat = map
+                .facet_patch
+                .iter()
+                .enumerate()
+                .filter(|&(_, &q)| q == id)
+                .all(|(f, _)| g.normals[f].dot(n) > 1.0 - 1e-9);
+            flat.then_some((n / n.length(), at))
+        };
+        let (Some((na, ca)), Some((nb, cb))) = (plane(a), plane(b)) else {
+            return Err(err(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "patches {} and {} are not both planes: give the motion (a translation, or a rotation with its point, axis and angle_deg)",
+                    map.patches[a].name, map.patches[b].name
+                ),
+            ));
+        };
+        if na.dot(nb) < -1.0 + 1e-9 {
+            return Ok(Motion::Translation(point(cb - ca)));
+        }
+        let along = na.cross(nb);
+        if along.length() < 1e-6 {
+            return Err(err(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "patches {} and {} lie in planes that face the same way: give the motion",
+                    map.patches[a].name, map.patches[b].name
+                ),
+            ));
+        }
+        let d = along / along.length();
+        let to = nb * -1.0;
+        let mut angle = na.cross(to).dot(d).atan2(na.dot(to)).to_degrees();
+        let mut axis = d;
+        if angle < 0.0 {
+            angle = -angle;
+            axis = d * -1.0;
+        }
+        // the point of the line the planes meet in nearest the middle of
+        // the two centroids: na.x = na.ca, nb.x = nb.cb, d.x = d.mid
+        let mid = (ca + cb) * 0.5;
+        let rhs = [na.dot(ca), nb.dot(cb), d.dot(mid)];
+        let rows = [na, nb, d];
+        let det = rows[0].dot(rows[1].cross(rows[2]));
+        // Cramer's rule, column by column
+        let solve = |k: usize| -> f64 {
+            let r: Vec<Vec3> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let mut v = point(*r);
+                    v[k] = rhs[i];
+                    vector(v)
+                })
+                .collect();
+            r[0].dot(r[1].cross(r[2])) / det
+        };
+        let at = Vec3::new(solve(0), solve(1), solve(2));
+        Ok(Motion::Rotation {
+            point: point(at),
+            axis: point(axis),
+            angle_deg: angle,
+        })
+    }
+
+    /// Make the patches `name` and `partner` a periodic pair (BC-04): both
+    /// get the role periodic, `name` the motion that carries it onto
+    /// `partner` (given, or [`Self::plane_motion`] for two planes) and
+    /// `partner` the motion back. A patch that was paired with a third one
+    /// leaves that pair, and the third patch's role becomes unspecified.
+    pub fn set_periodic(
+        &self,
+        map: &PatchMap,
+        name: &str,
+        partner: &str,
+        motion: Option<Motion>,
+    ) -> Result<(PatchMap, Change), EngineError> {
+        self.check(map)?;
+        let (a, b) = (patch_index(map, name)?, patch_index(map, partner)?);
+        if a == b {
+            return Err(err(
+                ErrorCode::InvalidArguments,
+                format!("patch {name} cannot be its own periodic partner"),
+            ));
+        }
+        let motion = match motion {
+            Some(m) if m.is_valid() => m,
+            Some(_) => {
+                return Err(err(
+                    ErrorCode::InvalidArguments,
+                    "the motion needs finite numbers and a rotation an axis",
+                ));
+            }
+            None => self.plane_motion(map, a, b)?,
+        };
+        let mut new = map.clone();
+        let mut unpaired = Vec::new();
+        for id in [a, b] {
+            if let Some(old) = new.patches[id].periodic.take()
+                && old.partner != name
+                && old.partner != partner
+                && let Ok(o) = patch_index(&new, &old.partner)
+            {
+                new.patches[o].periodic = None;
+                new.patches[o].role = PatchRole::Unspecified;
+                unpaired.push(old.partner);
+            }
+        }
+        new.patches[a].role = PatchRole::Periodic;
+        new.patches[a].periodic = Some(Pairing {
+            partner: partner.to_string(),
+            motion,
+        });
+        new.patches[b].role = PatchRole::Periodic;
+        new.patches[b].periodic = Some(Pairing {
+            partner: name.to_string(),
+            motion: motion.inverse(),
+        });
+        new.format_version = version_of(&new.patches).into();
+        self.check(&new)?;
+        Ok((
+            new,
+            Change {
+                unpaired,
+                ..Change::default()
+            },
+        ))
     }
 
     /// The patch name of every facet, for meshing with this map.
@@ -184,6 +465,7 @@ impl PatchSurface {
                 role: p.role,
                 foehncraft_type: p.role.foehncraft_type(),
                 source_name: p.source_name.clone(),
+                periodic: p.periodic.clone(),
                 facets: 0,
                 area: 0.0,
                 normal: None,
@@ -405,6 +687,15 @@ impl PatchSurface {
             }
         }
         let old = &map.patches[id];
+        // a split ends the periodic pair of the patch it splits (BC-04): the
+        // pieces and the partner become unspecified, to be set again
+        let mut unpaired = Vec::new();
+        let role = if old.role == PatchRole::Periodic {
+            unpaired.extend(names.iter().cloned());
+            PatchRole::Unspecified
+        } else {
+            old.role
+        };
         let mut patches: Vec<PatchDef> = Vec::new();
         let mut index = Vec::with_capacity(map.patches.len());
         for (q, p) in map.patches.iter().enumerate() {
@@ -413,12 +704,22 @@ impl PatchSurface {
                 for name in &names {
                     patches.push(PatchDef {
                         name: name.clone(),
-                        role: old.role,
+                        role,
                         source_name: old.source_name.clone(),
+                        periodic: None,
                     });
                 }
             } else {
-                patches.push(p.clone());
+                let mut p = p.clone();
+                if p.periodic
+                    .as_ref()
+                    .is_some_and(|pairing| pairing.partner == patch)
+                {
+                    p.periodic = None;
+                    p.role = PatchRole::Unspecified;
+                    unpaired.push(p.name.clone());
+                }
+                patches.push(p);
             }
         }
         let mut facet_patch: Vec<usize> = map.facet_patch.iter().map(|&q| index[q]).collect();
@@ -429,6 +730,7 @@ impl PatchSurface {
         }
         let changed = regions[1..].iter().map(Vec::len).sum();
         let new = PatchMap {
+            format_version: version_of(&patches).into(),
             patches,
             facet_patch,
             ..map.clone()
@@ -439,6 +741,7 @@ impl PatchSurface {
                 facets_changed: changed,
                 created: names,
                 removed: vec![patch.to_string()],
+                unpaired,
             },
         ))
     }
@@ -477,11 +780,30 @@ pub fn merge(
             ),
         ));
     }
+    if role == Some(PatchRole::Periodic) {
+        return Err(err(
+            ErrorCode::InvalidArguments,
+            format!(
+                "patch {name}: a periodic patch needs its partner (patch.set_role with role periodic and partner)"
+            ),
+        ));
+    }
     let first = patch_index(map, &patches[0])?;
     let chosen: Vec<usize> = (0..map.facet_patch.len())
         .filter(|&f| ids.contains(&map.facet_patch[f]))
         .collect();
-    let role = role.unwrap_or(map.patches[first].role);
+    // a merge ends the periodic pairs of the patches it takes in (BC-04):
+    // their partners, and a merged patch that would keep the role periodic
+    // without a partner, become unspecified, to be set again
+    let mut unpaired = Vec::new();
+    let role = match role {
+        Some(r) => r,
+        None if map.patches[first].role == PatchRole::Periodic => {
+            unpaired.push(name.to_string());
+            PatchRole::Unspecified
+        }
+        None => map.patches[first].role,
+    };
     // rebuild: the merged patch sits where the first one was
     let mut defs = Vec::new();
     let mut index = vec![usize::MAX; map.patches.len()];
@@ -498,11 +820,21 @@ pub fn merge(
                     } else {
                         None
                     },
+                    periodic: None,
                 });
             }
         } else {
             index[q] = defs.len();
-            defs.push(p.clone());
+            let mut p = p.clone();
+            if p.periodic
+                .as_ref()
+                .is_some_and(|pairing| ids.iter().any(|&m| map.patches[m].name == pairing.partner))
+            {
+                p.periodic = None;
+                p.role = PatchRole::Unspecified;
+                unpaired.push(p.name.clone());
+            }
+            defs.push(p);
         }
     }
     let facet_patch = map
@@ -529,8 +861,10 @@ pub fn merge(
     if facets_changed == 0 && map.patches[first].role == role {
         return Err(err(ErrorCode::EmptySelection, "the merge changes nothing"));
     }
+    let format_version = version_of(&defs).into();
     Ok((
         PatchMap {
+            format_version,
             patches: defs,
             facet_patch,
             ..map.clone()
@@ -539,6 +873,7 @@ pub fn merge(
             facets_changed,
             created,
             removed,
+            unpaired,
         },
     ))
 }
@@ -555,12 +890,21 @@ pub fn rename(map: &PatchMap, from: &str, to: &str) -> Result<(PatchMap, Change)
     }
     let mut new = map.clone();
     new.patches[id].name = to.to_string();
+    // the partner of a periodic patch names it by its new name
+    for p in &mut new.patches {
+        if let Some(pairing) = &mut p.periodic
+            && pairing.partner == from
+        {
+            pairing.partner = to.to_string();
+        }
+    }
     Ok((
         new,
         Change {
             facets_changed: 0,
             created: vec![to.to_string()],
             removed: vec![from.to_string()],
+            unpaired: Vec::new(),
         },
     ))
 }
@@ -572,6 +916,14 @@ pub fn set_role(
     role: PatchRole,
 ) -> Result<(PatchMap, Change), EngineError> {
     let id = patch_index(map, name)?;
+    if role == PatchRole::Periodic {
+        return Err(err(
+            ErrorCode::InvalidArguments,
+            format!(
+                "patch {name}: a periodic patch needs its partner (patch.set_role with role periodic and partner)"
+            ),
+        ));
+    }
     if map.patches[id].role == role {
         return Err(err(
             ErrorCode::EmptySelection,
@@ -580,7 +932,24 @@ pub fn set_role(
     }
     let mut new = map.clone();
     new.patches[id].role = role;
-    Ok((new, Change::default()))
+    // a patch that leaves a periodic pair leaves its partner without one:
+    // the partner's role becomes unspecified, to be set again
+    let mut unpaired = Vec::new();
+    if let Some(old) = new.patches[id].periodic.take()
+        && let Ok(o) = patch_index(&new, &old.partner)
+    {
+        new.patches[o].periodic = None;
+        new.patches[o].role = PatchRole::Unspecified;
+        unpaired.push(old.partner);
+    }
+    new.format_version = version_of(&new.patches).into();
+    Ok((
+        new,
+        Change {
+            unpaired,
+            ..Change::default()
+        },
+    ))
 }
 
 /// What a selection picks.
@@ -641,6 +1010,10 @@ pub struct Change {
     pub created: Vec<String>,
     /// Patches that no longer exist (emptied, merged, split or renamed).
     pub removed: Vec<String>,
+    /// Patches that lost their periodic partner and whose role is now
+    /// unspecified.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unpaired: Vec<String>,
 }
 
 /// The evidence of a patch map (`koflcraft.patch-summary`, BC-03 evidence
@@ -666,6 +1039,9 @@ pub struct PatchStats {
     pub foehncraft_type: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_name: Option<String>,
+    /// The partner and the motion of a periodic patch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic: Option<Pairing>,
     pub facets: usize,
     pub area: f64,
     /// Area-weighted mean outward normal; `null` when the normals cancel.
@@ -715,6 +1091,14 @@ fn assign(
     role: Option<PatchRole>,
 ) -> Result<(PatchMap, Change), EngineError> {
     check_name(name)?;
+    if role == Some(PatchRole::Periodic) {
+        return Err(err(
+            ErrorCode::InvalidArguments,
+            format!(
+                "patch {name}: a periodic patch needs its partner (patch.set_role with role periodic and partner)"
+            ),
+        ));
+    }
     let mut patches = map.patches.clone();
     let mut created = Vec::new();
     let target = match patches.iter().position(|p| p.name == name) {
@@ -724,6 +1108,7 @@ fn assign(
                 name: name.to_string(),
                 role: role.unwrap_or_else(|| PatchRole::from_name(name)),
                 source_name: None,
+                periodic: None,
             });
             created.push(name.to_string());
             patches.len() - 1
@@ -735,11 +1120,16 @@ fn assign(
     }
     let mut facet_patch = map.facet_patch.clone();
     let mut changed = 0;
+    let mut touched = BTreeSet::new();
     for &f in chosen {
         if facet_patch[f] != target {
+            touched.insert(facet_patch[f]);
             facet_patch[f] = target;
             changed += 1;
         }
+    }
+    if changed > 0 || role_changed {
+        touched.insert(target);
     }
     if changed == 0 && !role_changed {
         return Err(err(
@@ -764,8 +1154,31 @@ fn assign(
         }
     }
     let facet_patch = facet_patch.into_iter().map(|q| index[q]).collect();
+    // a move that changes the facets or the role of a periodic patch ends
+    // its pair (BC-04): both sides lose their partner, and a side whose
+    // role the move did not set becomes unspecified, to be set again
+    let touched: BTreeSet<&str> = touched
+        .iter()
+        .map(|&q| map.patches.get(q).map_or(name, |p| p.name.as_str()))
+        .collect();
+    let mut unpaired = Vec::new();
+    for p in &mut kept {
+        let ends = p.periodic.as_ref().is_some_and(|pairing| {
+            touched.contains(p.name.as_str()) || touched.contains(pairing.partner.as_str())
+        });
+        if ends {
+            p.periodic = None;
+            if p.name == name && role.is_some() {
+                continue;
+            }
+            p.role = PatchRole::Unspecified;
+            unpaired.push(p.name.clone());
+        }
+    }
+    let format_version = version_of(&kept).into();
     Ok((
         PatchMap {
+            format_version,
             patches: kept,
             facet_patch,
             ..map.clone()
@@ -774,6 +1187,7 @@ fn assign(
             facets_changed: changed,
             created,
             removed,
+            unpaired,
         },
     ))
 }

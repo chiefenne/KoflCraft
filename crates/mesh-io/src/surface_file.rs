@@ -314,6 +314,7 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
             "outlet" => PatchRole::Outlet,
             "symmetry" => PatchRole::Symmetry,
             "interface" => PatchRole::Interface,
+            "periodic" => PatchRole::Periodic,
             other => {
                 return fail(format!(
                     "patch {name} has the role {other:?}, which KoflCraft does not know. Set wall, inlet, outlet, symmetry or interface in MurmelCraft."
@@ -511,6 +512,7 @@ pub fn write(
             PatchRole::Outlet => "outlet".into(),
             PatchRole::Symmetry => "symmetry".into(),
             PatchRole::Interface => "interface".into(),
+            PatchRole::Periodic => "periodic".into(),
         })
         .collect();
     let sources: Vec<String> = file

@@ -4,7 +4,9 @@
 //! agent defines the boundary of a FoehnCraft case step by step and the
 //! journal replays every step (AG-13). `patch.list` only reads.
 
-use mesh_engine::patches::{self, Contain, PatchMap, PatchRole, PatchSurface, Selection, Target};
+use mesh_engine::patches::{
+    self, Contain, Motion, PatchMap, PatchRole, PatchSurface, Selection, Target,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,6 +93,7 @@ pub(crate) fn init(input: Value, ctx: &Context) -> Run {
                 facets_changed: s.facet_count(),
                 created,
                 removed: Vec::new(),
+                unpaired: Vec::new(),
             },
         ),
     )
@@ -308,6 +311,13 @@ pub struct SetRoleInput {
     pub output: String,
     pub name: String,
     pub role: PatchRole,
+    /// With the role periodic: the patch it repeats on (BC-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner: Option<String>,
+    /// With the role periodic: the motion that carries `name` onto
+    /// `partner`; found from the two patches when both are planes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
 }
 
 pub(crate) fn set_role(input: Value, ctx: &Context) -> Run {
@@ -315,7 +325,25 @@ pub(crate) fn set_role(input: Value, ctx: &Context) -> Run {
     let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
     s.check(&map)?;
-    let result = patches::set_role(&map, &i.name, i.role)?;
+    let result = match (i.role, &i.partner) {
+        (PatchRole::Periodic, Some(partner)) => s.set_periodic(&map, &i.name, partner, i.motion)?,
+        (PatchRole::Periodic, None) => {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!(
+                    "the role periodic needs `partner`, the patch {} repeats on",
+                    i.name
+                ),
+            ));
+        }
+        (_, None) if i.motion.is_none() => patches::set_role(&map, &i.name, i.role)?,
+        _ => {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                "`partner` and `motion` go with the role periodic only",
+            ));
+        }
+    };
     write(ctx, &s, &i.output, result)
 }
 
@@ -352,6 +380,7 @@ pub(crate) fn detect_ports(input: Value, ctx: &Context) -> Run {
         facets_changed: s.facet_count(),
         created: vec!["walls".into(), "inlet".into(), "outlet".into()],
         removed: Vec::new(),
+        unpaired: Vec::new(),
     };
     let mut result = write(ctx, &s, &i.output, (map, change))?;
     let strength = |c: &mesh_engine::ports::PortCandidate| c.score;
@@ -409,6 +438,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         facets_changed: s.facet_count(),
         created,
         removed: Vec::new(),
+        unpaired: Vec::new(),
     };
     let mut result = write(ctx, &s, &i.output, (proposal.map.clone(), change))?;
     let mut next = if proposal.needs_role.is_empty() {
