@@ -421,7 +421,11 @@ how the gate's non-orthogonality compares with FoehnCraft's on the same
 grids: [method and
 benchmark](../research/automatic-rough-blocking.md#step-1b-part-19-the-gates-non-orthogonality-between-volume-centroids),
 and at the boundary faces: [method and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-20-the-gates-angle-at-boundary-faces).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-20-the-gates-angle-at-boundary-faces);
+how the ring between two steps of different radius runs from the one
+step's corner to the other's, and what the line kept before did to the
+angles: [method and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-21-the-ring-between-two-steps-of-different-radius).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in

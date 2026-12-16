@@ -1619,6 +1619,37 @@ fn patch_areas(file: &TopologyFile) -> BTreeMap<String, f64> {
     out
 }
 
+// Invariant (BS-25, BS-31): where the pipe after a stepped chamber is
+// narrower than the pipe before it, the line along the first pipe's wall
+// and the line along the second's are one line of the section's layout,
+// which runs from the first step's corner to the second's, so the ring at
+// the pipes' radius narrows along the chamber. With the outlet pipe 0.4
+// against 0.5 the joined grid keeps the angles of a chamber between alike
+// pipes (8.7°, its skewness 0.21). Breaking change: the line kept at the
+// narrower pipe's radius across the chamber, rising to the step's corner
+// only in its first cells, where the cells on either side taper opposite
+// ways along 0.4 of length and 0.1 across (40° and skewness 0.65, as a
+// solver reads them). The other stepped chambers have pipes alike.
+#[test]
+fn a_ring_runs_from_step_to_step_where_the_outlet_pipe_is_narrower() {
+    let name = "stepped-chamber-narrower-outlet";
+    let p = run(name, &ducts::stepped_chamber_to(false, 36, 0.4));
+    let s = &p.report["revolved_stretch"];
+    assert_eq!(
+        p.report["complete"], true,
+        "{name}: {}",
+        p.report["regions"]
+    );
+    assert_eq!(s["ends"][1]["join"], "conformal", "{name}: {s}");
+    let gate = &s["joined_gate"];
+    assert_eq!(gate["verdict"], "good", "{name}: {gate}");
+    assert!(
+        num(&gate["max_non_orthogonality_deg"]) < 12.0,
+        "{name}: {gate}"
+    );
+    assert!(num(&gate["max_skewness"]) < 0.3, "{name}: {gate}");
+}
+
 // Invariant (BS-24, BS-25): a part with openings whose walls turn about an
 // axis over a stretch with steps, a stepped chamber between two bends, is
 // blocked complete: the stretch is cut off at the rings where the bends

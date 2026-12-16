@@ -418,6 +418,12 @@ pub fn stepped_tube(rings: &[(Vec3, Vec3, Vec3, f64)], sides: usize) -> Duct {
 /// xz plane) after a leg of 1.5 down from the inlet; without, the inlet is
 /// the end of the pipe at x = 0, square to the axis.
 pub fn stepped_chamber(low_bend: bool, sides: usize) -> Duct {
+    stepped_chamber_to(low_bend, sides, 0.5)
+}
+
+/// [`stepped_chamber`] with the pipe after the collector, its bend and its
+/// leg of radius `outlet` in place of 0.5.
+pub fn stepped_chamber_to(low_bend: bool, sides: usize, outlet: f64) -> Duct {
     let (x, y, z) = (
         Vec3::new(1.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
@@ -453,7 +459,7 @@ pub fn stepped_chamber(low_bend: bool, sides: usize) -> Duct {
     run(&mut profile, 0.0, 1.5, 0.5);
     run(&mut profile, 1.5, 4.5, 1.2);
     run(&mut profile, 4.5, 5.5, 1.8);
-    run(&mut profile, 5.5, 7.0, 0.5);
+    run(&mut profile, 5.5, 7.0, outlet);
     for (a, r) in profile {
         rings.push((x * a, y, z, r));
     }
@@ -463,7 +469,7 @@ pub fn stepped_chamber(low_bend: bool, sides: usize) -> Duct {
             Vec3::new(7.0 + 1.5 * phi.sin(), 1.5 - 1.5 * phi.cos(), 0.0),
             Vec3::new(-phi.sin(), phi.cos(), 0.0),
             z,
-            0.5,
+            outlet,
         ));
     }
     for j in 1..=15 {
@@ -471,7 +477,7 @@ pub fn stepped_chamber(low_bend: bool, sides: usize) -> Duct {
             Vec3::new(8.5, 1.5 + 0.1 * j as f64, 0.0),
             Vec3::new(-1.0, 0.0, 0.0),
             z,
-            0.5,
+            outlet,
         ));
     }
     stepped_tube(&rings, sides)

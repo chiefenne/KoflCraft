@@ -1314,6 +1314,46 @@ fn apart(a: &[P2], b: &[P2]) -> f64 {
     one_way(a, b).max(one_way(b, a))
 }
 
+/// One line from two lines of the field that join the same two nodes from
+/// opposite ends. Each follows the field where it leaves its node and
+/// meets the other node only at its last step, after running a little
+/// beside the other's way: from two corners at different distances from
+/// the axis, each keeps its own corner's distance and jumps at the other
+/// end. The line is the first where it starts and the second where it
+/// ends, each point weighed by its share of the way: the two corners'
+/// difference spreads along the whole line. The points are the first's,
+/// the second's taken at the same share of its length.
+fn blend(first: &[P2], second: &[P2]) -> Vec<P2> {
+    let lengths = |p: &[P2]| -> Vec<f64> {
+        let mut s = vec![0.0];
+        for w in p.windows(2) {
+            s.push(s[s.len() - 1] + norm(sub(w[1], w[0])));
+        }
+        s
+    };
+    let back: Vec<P2> = second.iter().rev().copied().collect();
+    let (la, lb) = (lengths(first), lengths(&back));
+    let (total_a, total_b) = (la[la.len() - 1], lb[lb.len() - 1]);
+    let end = back[back.len() - 1];
+    first
+        .iter()
+        .zip(&la)
+        .map(|(&p, &s)| {
+            let t = s / total_a;
+            let want = t * total_b;
+            // the piece of the second that holds that length (none at its end)
+            let q = lb
+                .windows(2)
+                .zip(back.windows(2))
+                .find(|(l, _)| want < l[1])
+                .map_or(end, |(l, q)| {
+                    add(q[0], mul(sub(q[1], q[0]), (want - l[0]) / (l[1] - l[0])))
+                });
+            add(mul(p, 1.0 - t), mul(q, t))
+        })
+        .collect()
+}
+
 fn arrange(field: &Field, mut lines: Vec<Separatrix>) -> Result<Layout, String> {
     let m = &field.mesh;
     let perimeter = field.perimeter();
@@ -1437,7 +1477,8 @@ fn arrange(field: &Field, mut lines: Vec<Separatrix>) -> Result<Layout, String> 
     // each other are one line: the lines from two re-entrant corners on
     // one line run into each other head on, or side by side when the
     // corners are a little apart and the end of each was merged into the
-    // other corner; the first is kept
+    // other corner; the first is kept, and where the two left from
+    // opposite nodes it takes the second's way near the second's node
     let ends = |e: &[(f64, usize)]| (e[0].1.min(e[1].1), e[0].1.max(e[1].1));
     let mut one = vec![true; lines.len()];
     for a in 0..lines.len() {
@@ -1448,6 +1489,9 @@ fn arrange(field: &Field, mut lines: Vec<Separatrix>) -> Result<Layout, String> 
                 && apart(&lines[a].points, &lines[b].points) <= m.h
             {
                 one[b] = false;
+                if along[a][0].1 == along[b][1].1 && along[a][1].1 == along[b][0].1 {
+                    lines[a].points = blend(&lines[a].points, &lines[b].points);
+                }
             }
         }
     }
@@ -1707,6 +1751,21 @@ mod tests {
                     [10.0, 0.0],
                     [10.0, 1.0],
                     [8.0, 1.0],
+                    [8.0, 3.0],
+                    [2.0, 3.0],
+                    [2.0, 1.0],
+                    [0.0, 1.0],
+                ],
+                (0..8).collect(),
+            ),
+            // "stepped" with the second pipe 0.1 narrower: the lines along
+            // the two pipes' walls are 0.1 apart
+            "stepped_narrow" => (
+                vec![
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 0.9],
+                    [8.0, 0.9],
                     [8.0, 3.0],
                     [2.0, 3.0],
                     [2.0, 1.0],
@@ -2021,6 +2080,46 @@ mod tests {
             assert_eq!(layout.singular.len(), 0, "{name}");
             assert_eq!(layout.quads.len(), quads, "{name}");
         }
+    }
+
+    /// Invariant (BS-25): two lines of the field that join the same two
+    /// corners from opposite ends become one line that runs from the one
+    /// corner's place to the other's, each followed near the corner it
+    /// left. The meridional section of a pipe of radius 1 that widens into
+    /// a chamber and narrows to a pipe of radius 0.9: the line along each
+    /// pipe's wall keeps its own pipe's radius across the chamber and
+    /// jumps by 0.1 within a step of the other corner. The line of the
+    /// layout stays within 0.02 of the straight line between the corners.
+    /// Breaking change: the first line kept as it was traced (0.1 off by
+    /// the other corner: on a revolved part, the first cells after a step
+    /// taper opposite ways on either side of it, 40° on a twin with an
+    /// outlet pipe a fifth narrower); the second's points taken in the
+    /// wrong order or the weights the wrong way round (0.1 off at both
+    /// ends). The pipes of the other stepped sections are alike or 0.05
+    /// apart.
+    #[test]
+    fn a_line_merged_from_two_corners_runs_from_the_one_to_the_other() {
+        let (outline, corners) = section("stepped_narrow");
+        let layout = layout(&outline, &corners, &Options::default()).unwrap();
+        check("stepped_narrow", &layout);
+        assert_eq!(layout.quads.len(), 4);
+        let node = |p: P2| {
+            (0..layout.nodes.len())
+                .find(|&n| norm(sub(layout.nodes[n].at, p)) < 1e-6)
+                .unwrap()
+        };
+        let (a, b) = (node([2.0, 1.0]), node([8.0, 0.9]));
+        let line = layout
+            .lines
+            .iter()
+            .find(|l| l.nodes == [a, b] || l.nodes == [b, a])
+            .unwrap();
+        let off = line
+            .points
+            .iter()
+            .map(|p| (p[1] - (1.0 - 0.1 * (p[0] - 2.0) / 6.0)).abs())
+            .fold(0.0, f64::max);
+        assert!(off < 0.02, "{off} {:?}", line.points);
     }
 
     /// Keep: the field lies along the wall: a little inside the wall one
