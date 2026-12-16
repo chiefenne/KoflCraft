@@ -287,6 +287,21 @@ pub fn smooth_with(
         offset[v] = dofs;
         dofs += f.dofs();
     }
+    // A diagonal preconditioner: the energy of a corner is invariant under
+    // scaling, so its curvature at a node goes as 1/h² of the node's
+    // shortest target edge h; steps scaled by h² see one curvature from the
+    // 0.2 mm cells of a gap to the 0.3 m cells far away.
+    let mut h_node = vec![f64::INFINITY; grid.nodes];
+    for c in &corners {
+        let h = c.inv_h[0].max(c.inv_h[1]).recip();
+        h_node[c.node] = h_node[c.node].min(h);
+    }
+    let mut weight = vec![1.0; dofs];
+    for (v, f) in freedom.iter().enumerate() {
+        for k in 0..f.dofs() {
+            weight[offset[v] + k] = h_node[v] * h_node[v];
+        }
+    }
     let count = |k: usize| freedom.iter().filter(|f| f.dofs() == k).count();
     let hmin = corners
         .iter()
@@ -301,7 +316,6 @@ pub fn smooth_with(
         corners: &corners,
         lambda: options.lambda,
     };
-    let weight = vec![1.0; dofs];
     let limits = Limits {
         max_iterations: options.max_iterations,
         inner_iterations: options.inner_iterations,

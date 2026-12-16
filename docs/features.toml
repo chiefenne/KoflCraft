@@ -1432,7 +1432,7 @@ id = "block-smoother-plane"
 title = "Shared crate block-smoother: plane block topologies with two-sided spacing laws, TFI at moving vertices, the variational smoother with sliding walls, held lines and a warm start (FoehnCraft moving meshes)"
 requirements = ["BS-01"]
 grade = "partial"
-how = "Corner energies of Garanzha et al. 2021 for quadrilaterals and hexahedra match central differences, and an orthogonal corner with its target lengths is stationary; KoflCraft's hexahedral smoother runs the moved energy and L-BFGS loop of the crate and gives bitwise the same grids on all 18 smoother runs of the block tests (hash of every node compared before and after the move); edge spacing hits both given end cells with one growth ratio; the plane grid is point-matched (each interior face used twice in opposite directions, patch lengths exact) and its TFI of a rectangle is the tensor grid; a folded start is unfolded with the sliding wall's nodes on the wall and its corners fixed; a tensor grid is a minimum and a disturbed warm start returns to it"
+how = "Corner energies of Garanzha et al. 2021 for quadrilaterals and hexahedra match central differences, and an orthogonal corner with its target lengths is stationary; KoflCraft's hexahedral smoother runs the moved energy and L-BFGS loop of the crate and gives bitwise the same grids on all 18 smoother runs of the block tests (hash of every node compared before and after the move); edge spacing hits both given end cells with one growth ratio; the plane grid is point-matched (each interior face used twice in opposite directions, patch lengths exact) and its TFI of a rectangle is the tensor grid; a folded start is unfolded with the sliding wall's nodes on the wall and its corners fixed; a tensor grid is a minimum and a disturbed warm start returns to it; the relief valve section (BV1, 9,672 cells, 0.5 mm at the four gap corners) stays unfolded from the seat to a lift of 15 cm with warm starts (smallest corner sine 0.50 to 0.53, TFI alone 0.17), sliding nodes on their walls, seal line held"
 tests = [
   "crates/block-smoother/src/energy.rs::gradients_match_differences",
   "crates/block-smoother/src/energy.rs::the_target_corner_is_stationary",
@@ -1441,6 +1441,8 @@ tests = [
   "crates/block-smoother/src/topology.rs::opposite_counts_must_match",
   "crates/block-smoother/src/plane.rs::unfolds_and_keeps_walls",
   "crates/block-smoother/src/plane.rs::keeps_a_tensor_grid_and_returns_to_it",
+  "crates/block-smoother/src/valve.rs::container_section_lifts_without_folding",
+  "crates/block-smoother/src/valve.rs::misfit_parts_are_refused",
 ]
 commands = []
 gaps = "Plane sections only (the hexahedral smoother keeps its own topology and attachment code in mesh-algorithms); straight block edges; no wall orthogonality or first-spacing terms in the plane smoother (the spacing laws of the target grid set the sizes); single thread"

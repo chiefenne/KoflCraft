@@ -166,6 +166,39 @@ sliding interface (`[[sliding]]`). The report's `zones.interface.frame_flux`
 is how far the faces are from a surface of revolution; FoehnCraft's MRF003
 warns about the same thing.
 
+## Moving relief valve grids: the shared crate `block-smoother`
+
+FoehnCraft's relief valve case (a plate on a spring that lifts off a vent in
+a container roof) can take its grid from the crate `crates/block-smoother`,
+which FoehnCraft pins by a KoflCraft tag (`block-smoother-v*`). The crate has
+no dependencies and holds:
+
+- the block topology of the valve section (`valve::ValveSection`, default
+  the 20 ft container: 6.0 m x 2.4 m, roof 10 cm, vent 1.0 m, plate
+  1.4 m x 3 cm on a gap of 3 mm sealed 1.2 m apart, air up to 5.5 m): 20
+  blocks, 9,672 cells, cells of 0.5 mm at the four gap corners (the roof's
+  corners at the vent and the plate's lower corners) and 0.25 mm across the
+  gap at its walls, rows and columns that fan out away from the valve so
+  that the thin rows of the gap do not run along the whole roof;
+- the TFI of the topology at any lift (the plate's vertices move);
+- the variational smoother with sliding walls (roof top, vent side walls,
+  plate underside), a held seal line and a warm start.
+
+The relief valve grid at rest, the valve region at rest and at the 15 cm
+stop (`cargo run --release -p block-smoother --example valve_section -- DIR`,
+which also prints what the smoother did per lift):
+
+![Container section at rest](figures/block-smoother/whole_lift_000.0mm.png)
+![Valve at rest](figures/block-smoother/valve_lift_000.0mm.png)
+![Valve at 15 cm](figures/block-smoother/valve_lift_150.0mm.png)
+
+From the seat to 15 cm with warm starts at 0.5, 1, 5, 20, 50, 100 and
+150 mm the smallest sine of a cell corner stays between 0.50 and 0.53
+(TFI alone: 0.17); the cold start takes 3.2 s, a warm start 0.6 to 1.8 s on
+one core. The test `valve.rs::container_section_lifts_without_folding`
+checks the lift sweep, the corner cells, the sliding walls and the held
+seal line.
+
 ## What FoehnCraft must reproduce (FC-06)
 
 The summary in `mesh-evidence.json` has the counts of cells, faces,
