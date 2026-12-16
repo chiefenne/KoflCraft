@@ -450,8 +450,9 @@ planes on the bounding box wait for yours; `regions.propose` shows where sweeps
 and blocks fit. `patch.set_role` with the role `periodic` and a `partner`
 makes two patches a periodic pair, with the motion between them found from
 two planes or given; the map checks that the pair repeats under it, and
-`bc.skeleton` writes the pair (a turn as a TODO until FoehnCraft pairs
-turned faces). `kofl mesh --mesher block --plan` carries a pair of the map
+`bc.skeleton` writes the pair with the keys FoehnCraft reads (a
+translation, or a turn as `rotation_origin`, `rotation_axis`,
+`rotation_angle`). `kofl mesh --mesher block --plan` carries a pair of the map
 into the proposed blocks; the other meshers of a surface refuse periodic
 patches ([periodic pairs](m2-stl.md#periodic-pairs)); a block topology carries a pair (`periodic` on its two patches, version
 1.1) and its grid matches the two sides node for node, checked in the
@@ -546,7 +547,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
-| one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translations, not turns yet | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
+| one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translated and turned pairs (a turn for steady laminar flow so far, and not in a sector that reaches its axis: write the whole part there) | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
 | several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |

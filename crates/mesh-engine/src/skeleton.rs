@@ -74,6 +74,11 @@ fn fmt3(v: [f64; 3]) -> String {
     format!("[{:.6e}, {:.6e}, {:.6e}]", v[0], v[1], v[2])
 }
 
+/// A vector as TOML, every number to the last digit it has.
+fn exact3(v: [f64; 3]) -> String {
+    format!("[{:?}, {:?}, {:?}]", v[0], v[1], v[2])
+}
+
 impl PatchSurface {
     /// The skeleton of the boundary conditions of `map`, for a mesh file
     /// `mesh` (the path written into `[mesh] file`).
@@ -132,8 +137,8 @@ impl PatchSurface {
                     let _ = writeln!(t, "type = {}", quoted(k));
                     // a periodic patch: its partner, and on the first of the
                     // two in the map the motion onto it, which FoehnCraft
-                    // takes from one side only: a translation, or a turn as a
-                    // note with the keys it will read (FC-13)
+                    // takes from one side only: a translation, or a turn
+                    // (FC-13; FoehnCraft's keys since its PR 425)
                     if let Some(pairing) = &p.periodic {
                         let _ = writeln!(t, "partner = {}", quoted(&pairing.partner));
                         let first = summary
@@ -157,18 +162,15 @@ impl PatchSurface {
                                 axis,
                                 angle_deg,
                             } => {
+                                // full precision: FoehnCraft matches the
+                                // turned faces within 1e-6 of their size
+                                let _ = writeln!(t, "rotation_origin = {}", exact3(point));
+                                let _ = writeln!(t, "rotation_axis = {}", exact3(axis));
+                                let _ = writeln!(t, "rotation_angle = {angle_deg:?}");
                                 let _ = writeln!(
                                     t,
-                                    "# TODO rotation: {} turns onto {} by {angle_deg:.6}° about the axis through {} along {}; FoehnCraft pairs translated faces only so far (FC-13). The keys it will read:",
-                                    p.name,
-                                    pairing.partner,
-                                    fmt3(point),
-                                    fmt3(axis)
+                                    "# FoehnCraft pairs turned faces for steady laminar flow and passive scalars (it names what else it refuses)"
                                 );
-                                let _ = writeln!(t, "# rotation_origin = {}", fmt3(point));
-                                let _ = writeln!(t, "# rotation_axis = {}", fmt3(axis));
-                                let _ = writeln!(t, "# rotation_angle = {angle_deg:.6}");
-                                open.push("rotation");
                             }
                         }
                     }

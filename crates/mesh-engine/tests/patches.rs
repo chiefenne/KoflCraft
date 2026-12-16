@@ -506,26 +506,51 @@ fn two_cut_planes_become_a_periodic_pair_with_the_motion_between_them() {
     to.role = Some(PatchRole::Periodic);
     let e = s.select(&map, &plane, &to).unwrap_err();
     assert!(e.message.contains("needs its partner"), "{}", e.message);
-    // the case skeleton names the turn, which FoehnCraft cannot pair yet
+    // the case skeleton gives the turn with FoehnCraft's keys, to the
+    // last digit, on the first side only
     let skeleton = s.bc_skeleton(&paired, "mesh.vtkhdf").unwrap();
     assert!(
-        skeleton.text.contains("[boundary.cut_0]\ntype = \"periodic\"\npartner = \"cut_45\"\n# TODO rotation: cut_0 turns onto cut_45 by 45.000000°"),
+        skeleton.text.contains(
+            "[boundary.cut_0]\ntype = \"periodic\"\npartner = \"cut_45\"\nrotation_origin = ["
+        ),
         "{}",
         skeleton.text
     );
-    assert!(
-        [
-            "# rotation_origin = [",
-            "# rotation_axis = [",
-            "# rotation_angle = 45.000000\n"
-        ]
+    let table: toml::Value = toml::from_str(&skeleton.text).unwrap();
+    let cut_0 = &table["boundary"]["cut_0"];
+    let angle = cut_0["rotation_angle"].as_float().unwrap();
+    assert!((angle - 45.0).abs() < 1e-9, "{angle}");
+    let Motion::Rotation {
+        point,
+        axis,
+        angle_deg,
+    } = paired
+        .patches
         .iter()
-        .all(|key| skeleton.text.contains(key)),
-        "{}",
-        skeleton.text
-    );
+        .find(|p| p.name == "cut_0")
+        .unwrap()
+        .periodic
+        .as_ref()
+        .unwrap()
+        .motion
+    else {
+        panic!()
+    };
+    assert_eq!(angle, angle_deg);
+    // every digit, as a TOML float (not 45.000000 rounded to six places)
+    let line = format!("rotation_angle = {angle_deg:?}\n");
+    assert!(skeleton.text.contains(&line), "{}", skeleton.text);
+    for (key, v) in [("rotation_origin", point), ("rotation_axis", axis)] {
+        let read: Vec<f64> = cut_0[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_float().unwrap())
+            .collect();
+        assert_eq!(read, v, "{key}");
+    }
     let cut = skeleton.patches.iter().find(|p| p.name == "cut_0").unwrap();
-    assert_eq!(cut.todo, ["rotation"]);
+    assert!(cut.todo.is_empty(), "{:?}", cut.todo);
     // FoehnCraft takes the motion of a pair from one side only
     assert!(
         skeleton.text.contains("[boundary.cut_45]\ntype = \"periodic\"\npartner = \"cut_0\"\n# the motion of the pair is given on cut_0\n"),

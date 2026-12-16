@@ -4031,6 +4031,36 @@ proposed), the check that the pair's nodes are nodes of the written
 sector (they come from the same grid), and `volume.vtu` from the whole
 part (the viewer file; no test reads it).
 
+### Step 1c, part 5: the turn in the case skeleton, checked in FoehnCraft
+
+FoehnCraft pairs turned faces since its PR 425, with the keys agreed in
+part 1 (`rotation_origin`, `rotation_axis`, `rotation_angle`, on one side
+of the pair). `bc.skeleton` now writes them in place of the TODO note, on
+the first side of the pair in map order, every number to its last digit
+(`{:?}` of the double): FoehnCraft matches a turned face within 1e-6 of
+the face's size, and seven significant digits of a point four units from
+the axis would use most of that. The test reads the TOML back and finds
+the map's motion to the bit.
+
+Check with FoehnCraft's main: laminar flow between a turning inner
+cylinder (radius 0.05, 10 rad/s, about z) and a fixed outer one (0.10),
+ν = 5e-4, a 45° sector one cell layer thick with mirror planes at top and
+bottom, KoflCraft block mesh of 192 cells (8 across the gap, 12 across
+the angle), the cut faces a turned pair; and the whole ring as 8 turned
+copies (part 4, 1,536 cells, no pair). Both converge (820 and 773
+iterations); the sector's velocity equals the ring's in its first copy to
+2.4e-11 and every copy is the sector's velocity turned to 2.6e-11, the
+solver's tolerance. The azimuthal velocity is within 2.2 % of the wall
+speed of the exact u = A r + B / r on this coarse grid.
+
+Finding: FoehnCraft refuses the bowl sectors and the rim sector of parts
+2 to 4 (`BC030`, a cell touches both sides): a sector that reaches its
+axis has a cell at the axis corner of the wedge with a face on each cut
+plane, and the turn carries the one onto the other, so the cell would be
+its own neighbour across the pair. No hexahedral blocking of such a sector
+avoids that cell; told to FoehnCraft. Until it accepts such a cell, those
+sectors are solved as the whole part by turned copies (part 4).
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
