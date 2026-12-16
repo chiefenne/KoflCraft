@@ -147,6 +147,55 @@ fn non_orthogonality_is_measured_between_the_centroids_of_volumes() {
     assert_eq!(q.cells_over_70, 2, "{q:?}");
 }
 
+/// Invariant (BS-31): the non-orthogonality of a boundary face is measured
+/// from the centroid of its cell's volume to the centroid of the face's
+/// area, along its outward normal, as a finite-volume solver measures it;
+/// a warped face's fan triangles weigh with their area along its normal.
+/// One cell, 1 by 0.1 by 1, with its top cut back to half its length (a
+/// trapezoid in x and z, the same through its thin y): its volume centroid
+/// is at x = 7/18, z = 4/9, so the leaning face is 17.82° off (26.57°
+/// lean, the line to its centre 8.75° up), the bottom and top 14.04°, the
+/// upright end 8.13° and the two trapezoid sides 0°. A unit cube with one
+/// top corner raised by 0.5 warps its top: 18.1349° there, the reading of
+/// an independent script of the same definition, which gives FoehnCraft's
+/// figure to 4 digits on a public half model (19.5409°). Breaking changes:
+/// boundary faces left out (0°, as no inner face exists); the cell's
+/// corner average (0.375, 0.05, 0.5) in place of its volume centroid, or
+/// a trapezoid side's corner average (0.375, 0.5) in place of its area
+/// centroid: the line to the side then runs 0.057 off it over 0.05,
+/// 48.9°; the fan triangles weighed by their plain area (the warped top
+/// 18.0676°). An inward normal reads 180°. No other test measures a
+/// boundary face.
+#[test]
+fn boundary_faces_are_measured_from_the_volume_centroid_to_the_face_centroid() {
+    let t = channel([1.0, 0.1, 1.0], [1, 1, 1], None).unwrap();
+    let mut g = build(&t.topology).unwrap();
+    let (q, _) = quality3d::measure(&g);
+    assert!(q.max_boundary_deg < 1e-9, "{q:?}");
+    for p in &mut g.points {
+        if p.z > 0.5 && p.x > 0.5 {
+            p.x = 0.5;
+        }
+    }
+    let (q, _) = quality3d::measure(&g);
+    let lean = 0.5f64.atan() - (2.0f64 / 13.0).atan();
+    assert!(
+        (q.max_boundary_deg - lean.to_degrees()).abs() < 1e-9,
+        "{q:?} {}",
+        lean.to_degrees()
+    );
+    assert_eq!(q.max_deg, 0.0, "{q:?}");
+    let t = channel([1.0, 1.0, 1.0], [1, 1, 1], None).unwrap();
+    let mut g = build(&t.topology).unwrap();
+    for p in &mut g.points {
+        if p.x > 0.5 && p.y > 0.5 && p.z > 0.5 {
+            p.z = 1.5;
+        }
+    }
+    let (q, _) = quality3d::measure(&g);
+    assert!((q.max_boundary_deg - 18.134911).abs() < 1e-6, "{q:?}");
+}
+
 /// Invariant: two-sided clustering keeps a tensor grid (TFI of straight
 /// edges with equal laws) and reaches the requested wall spacing (the
 /// two-sided law makes its end cells as long as asked).

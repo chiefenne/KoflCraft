@@ -1,8 +1,9 @@
 //! Finite-volume quality of a block grid in 3D (BS-13, BS-20): the
 //! non-orthogonality, growth and skewness across every inner face of the
-//! hexahedra and the scaled Jacobian of every corner, for the whole grid
-//! and per block. The 2D layout model of MB1g measures extruded topologies
-//! only; this works on any grid, so the 3D trigger can judge a split.
+//! hexahedra, the non-orthogonality at every boundary face and the scaled
+//! Jacobian of every corner, for the whole grid and per block. The 2D
+//! layout model of MB1g measures extruded topologies only; this works on
+//! any grid, so the 3D trigger can judge a split.
 
 use std::collections::HashMap;
 
@@ -24,6 +25,13 @@ pub struct GridQuality {
     pub mean_deg: f64,
     /// Cells with an inner face above 70°.
     pub cells_over_70: usize,
+    /// Largest angle (degrees) at a boundary face: between its normal and
+    /// the line from the centroid of its cell's volume to the centroid of
+    /// its area, as a finite-volume solver measures it where a face has no
+    /// cell beyond it. A wall that leans against the cell's rows or a cell
+    /// that tapers towards the wall shows here, not in [`Self::max_deg`],
+    /// which the 3D trigger compares across a split.
+    pub max_boundary_deg: f64,
     /// Largest ratio of the two centroid distances from an inner face.
     pub max_growth: f64,
     /// Largest skewness of an inner face, as a finite-volume solver
@@ -31,7 +39,8 @@ pub struct GridQuality {
     /// where the line through its two cell centroids crosses the face,
     /// over the distance of the two centroids. The centroids are those of
     /// the volumes and of the face's area (the faces split as the
-    /// FoehnCraft hand-off splits them, a fan from the face average), not
+    /// FoehnCraft hand-off splits them, a fan from the face average, each
+    /// triangle weighed by its area along the face's normal), not
     /// corner averages: a thin cell that is thicker on one side has its
     /// centroid on that side and its corner average in the middle.
     pub max_skewness: f64,
@@ -72,16 +81,21 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
         ..GridQuality::default()
     };
     let centroid = |h: &[usize; 8]| h.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 8.0;
-    // the area vector and the centroid of a face, a fan from its average
+    // the area vector and the centroid of a face, a fan from its average;
+    // each triangle weighs with its area along the face's area vector, so
+    // a warped face has its centroid where a solver puts it
     let face_area = |ring: &[usize; 4]| -> (Vec3, Vec3) {
         let m = ring.iter().fold(Vec3::ZERO, |a, &v| a + x[v]) / 4.0;
-        let (mut area, mut moment, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
-        for i in 0..4 {
+        let fan = [0, 1, 2, 3].map(|i| {
             let (a, b) = (x[ring[i]], x[ring[(i + 1) % 4]]);
-            let n = (a - m).cross(b - m) * 0.5;
-            area = area + n;
-            moment = moment + (a + b + m) * (n.length() / 3.0);
-            total += n.length();
+            ((a - m).cross(b - m) * 0.5, (a + b + m) / 3.0)
+        });
+        let area = fan.iter().fold(Vec3::ZERO, |s, t| s + t.0);
+        let (mut moment, mut total) = (Vec3::ZERO, 0.0);
+        for (n, at) in fan {
+            let w = n.dot(area);
+            moment = moment + at * w;
+            total += w;
         }
         (area, if total > 0.0 { moment / total } else { m })
     };
@@ -102,7 +116,7 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
         if volume != 0.0 { moment / volume } else { m }
     };
     let centroids: Vec<Vec3> = grid.hexes.iter().map(volume_centroid).collect();
-    let mut faces: HashMap<[usize; 4], (usize, Vec3, Vec3)> = HashMap::new();
+    let mut faces: HashMap<[usize; 4], (usize, Vec3, Vec3, [usize; 4])> = HashMap::new();
     let mut over = vec![false; grid.hexes.len()];
     let (mut sum, mut inner) = (0.0, 0usize);
     for (c, h) in grid.hexes.iter().enumerate() {
@@ -128,9 +142,9 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
             let n = (x[ring[2]] - x[ring[0]]).cross(x[ring[3]] - x[ring[1]]);
             match faces.remove(&key) {
                 None => {
-                    faces.insert(key, (c, fc, n));
+                    faces.insert(key, (c, fc, n, ring));
                 }
-                Some((o, fo, no)) => {
+                Some((o, fo, no, _)) => {
                     let co = centroid(&grid.hexes[o]);
                     let d = centroids[c] - centroids[o];
                     let deg = (no.dot(d) / (no.length() * d.length()))
@@ -163,6 +177,18 @@ pub fn measure(grid: &BlockGrid) -> (GridQuality, Vec<BlockStats>) {
                 }
             }
         }
+    }
+    // the faces left unpaired are on the boundary: from the cell's volume
+    // centroid to the face's area centroid, along its outward normal
+    for (c, _, _, ring) in faces.into_values() {
+        let (area, at) = face_area(&ring);
+        let d = at - centroids[c];
+        let deg = (area.dot(d) / (area.length() * d.length()))
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        // a face without area (NaN) leaves the largest angle as it was
+        q.max_boundary_deg = q.max_boundary_deg.max(deg);
     }
     q.mean_deg = if inner > 0 { sum / inner as f64 } else { 0.0 };
     q.cells_over_70 = over.iter().filter(|&&o| o).count();

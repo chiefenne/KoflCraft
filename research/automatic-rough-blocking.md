@@ -3345,9 +3345,9 @@ source code opened.
 **Limits.** FoehnCraft's largest figure also takes the boundary faces,
 between a cell's centroid and the face's: on the coarse sectors and half
 models above (39 to 72 cells) they are the largest, 22° to 42° against
-10° to 18° inside. The gate measures inner faces only. Its growth is
-still the ratio of the distances from the face's average to the two
-cells' corner averages.
+10° to 18° inside. The gate measured inner faces only (part 20 adds the
+boundary faces). Its growth is still the ratio of the distances from the
+face's average to the two cells' corner averages.
 
 **Rules taken out** (1 try): the angle taken between corner averages
 again fails the new unit test.
@@ -3358,6 +3358,105 @@ channel of two cells, 4 long, on either side of a flat face, the walls
 tilted so that one cell is 0.3 thick at one end and 0.1 at the other and
 the other the other way round: 72.0° and both cells over 70°, where the
 straight channel had none).
+
+### Step 1b, part 20: the gate's angle at boundary faces
+
+**Task.** Since part 19 the gate measures the non-orthogonality of an
+inner face as FoehnCraft's reader does, but FoehnCraft's largest figure
+also takes the boundary faces: the angle between a boundary face's
+normal and the line from its cell's centroid to the face's centroid. On
+coarse sectors and half models these are the largest (22° to 42°
+against 10° to 18° inside, part 19), so a gate that reads 17° handed the
+solver a grid it reads at 33°. The maintainer chose on a card
+(2026-12-16) to measure the boundary faces in the gate too.
+
+**Method.** Every face of the trial grid that has no cell on its other
+side is a boundary face (a wall, an opening, a symmetry plane, a cut
+that stays an interface). Its angle is taken between its area vector,
+out of its cell, and the line from the centroid of its cell's volume to
+the centroid of its area: the definition FoehnCraft's reader uses
+where a face has no neighbour. The face's centroid comes from the fan of
+four triangles from its average, as before, but each triangle now
+weighs with its area along the face's area vector (its area vector dotted
+with the face's) instead of its plain area: on a flat face the two are
+the same; on a warped one the plain areas give the triangles that lean
+away from the face's normal more weight than their share of its area
+vector, and FoehnCraft's figure differed from the gate's in the fourth
+digit (19.549° against 19.541° on the rounded
+half model, whose largest angle is at a warped wall face). The skewness
+uses the same face centroid. `quality3d::measure` gives the boundary
+faces' largest angle as its own figure (`max_boundary_deg`); the inner
+faces' largest stays as it was, because the 3D trigger of a split
+compares two grids by it (whether it should weigh the boundary too is
+left open, see the limits). The gate reports the largest over all faces as `max_non_orthogonality_deg`,
+FoehnCraft's figure, and the boundary's largest as
+`max_boundary_non_orthogonality_deg`. No verdict reads either (BS-31),
+so no proposal changes.
+
+**Benchmark** (ALG-16): the gate's largest angle before (inner faces,
+part 19) and now (all faces), the boundary faces' largest, and
+FoehnCraft's read-back of the same grid (default level; the grid the
+proposal confirms):
+
+| part | cells | gate before | gate now | boundary faces | FoehnCraft |
+| --- | --- | --- | --- | --- | --- |
+| stepped chamber, two bends, 48 facets round | 5,688 | 8.77° | 8.7692° | 1.74° | 8.7692° |
+| stepped chamber, one bend, 48 facets round | 3,384 | 8.77° | 8.7703° | 1.74° | 8.7703° |
+| half tank | 72 | 10.00° | 22.5156° | 22.52° | 22.5156° |
+| half model, rounding 0.5 | 310 | 18.90° | 19.5409° | 19.54° | 19.5409° |
+| half dome | 384 | 14.30° | 14.2978° | 6.79° | 14.2978° |
+| bowl sector, sharp | 44 | 17.09° | 33.1600° | 33.16° | 33.1600° |
+| bowl sector, rounding 0.5 | 44 | 17.37° | 33.4724° | 33.47° | 33.4724° |
+| bowl sector with a thin rim | 39 | 18.00° | 33.6135° | 33.61° | 33.6135° |
+| re-entrant bowl sector | 64 | 16.00° | 42.1874° | 42.19° | 42.1874° |
+
+The gate now gives FoehnCraft's figure on every part, to the four digits
+FoehnCraft's report shows; the largest skewness agrees to six digits
+(two parts moved in the sixth digit with the new face weights). Where
+the largest is: at a cut plane on the half tank and the three bowl
+sectors (a cell that spans a wedge round the axis has its centroid off
+the normal through its face's centre on the plane, by about half its
+turn and more beside the axis, where the kites are), at a wall on the
+rounded half model and the re-entrant bowl, and inside on the chambers
+and the dome. A finer level, with more cells round the axis, is the way
+down at a cut plane.
+
+*The literature*: for a boundary face the vector from the cell's centre
+to the face's centre takes the place of the one between two cell
+centres (H. Jasak, PhD thesis, Imperial College London, 1996; J. H.
+Ferziger, M. Perić and R. L. Street, *Computational methods for fluid
+dynamics*, 4th edition, Springer, 2020); the centroid of a polygon from
+a fan of triangles with signed areas is the textbook formula, which a
+warped face generalises by taking each triangle's area along the face's
+normal. The face geometry was compared with the companion solver's
+documented definition (FoehnCraft decision D23: face area vectors and
+centroids from a triangle fan about the node average) and checked
+against its reader on the grids above. Read: the definitions; no
+source code of a third party opened.
+
+**Limits.** The 3D trigger of a split and the check of an inserted
+piece still compare the inner faces only (`max_deg`): a split that
+turned the cells at a boundary face would not be seen there. The fan
+weights differ from FoehnCraft's only on a face twisted so far that one
+of its triangles turns against its normal and its centroid leaves the
+box of its corners, where FoehnCraft takes plain areas; such a face is
+nearly folded. The growth is still taken between corner averages.
+
+**Rules taken out** (6 tries, all caught): boundary faces left out,
+the cell's corner average in place of its volume centroid, the face's
+corner average in place of its area centroid and the fan's plain areas
+each fail the new unit test; the gate reporting the inner faces' largest
+alone, or leaving out the boundary's figure, fails the new engine test.
+
+**Tests.** `tests.rs`:
+`boundary_faces_are_measured_from_the_volume_centroid_to_the_face_centroid`
+(one cell, 1 by 0.1 by 1, its top cut back to half its length: the
+leaning face 17.82° off, worked out by hand, with no inner face at all;
+then a unit cube with one top corner raised by 0.5: 18.1349° at its
+warped top, 18.0676° with plain areas). `tests/block_propose.rs`:
+`the_gate_measures_the_angle_at_boundary_faces_too` (the sharp bowl
+sector at the default level: its worst angle is at a boundary face,
+above 25°, where the inner faces stay below 20°).
 
 ## 8. Sources also checked
 

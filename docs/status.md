@@ -673,6 +673,8 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `a_round_section_off_the_axis_gets_the_four_anchors_of_a_round_pipe` in [crates/mesh-algorithms/src/block/sector.rs](../crates/mesh-algorithms/src/block/sector.rs)
 - `a_section_without_corners_has_anchors_when_its_rays_meet_it_once` in [crates/mesh-algorithms/src/block/sector.rs](../crates/mesh-algorithms/src/block/sector.rs)
 - `a_sector_of_a_ring_is_blocked_round_its_axis` in [crates/mesh-engine/tests/block_propose.rs](../crates/mesh-engine/tests/block_propose.rs)
+- `boundary_faces_are_measured_from_the_volume_centroid_to_the_face_centroid` in [crates/mesh-algorithms/src/block/tests.rs](../crates/mesh-algorithms/src/block/tests.rs)
+- `the_gate_measures_the_angle_at_boundary_faces_too` in [crates/mesh-engine/tests/block_propose.rs](../crates/mesh-engine/tests/block_propose.rs)
 - `kofl mesh --mesher block --plan` (CI)
 - `kofl mesh --confirm` (CI)
 - `kofl call block.propose` (CI)

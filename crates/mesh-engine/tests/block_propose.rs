@@ -63,12 +63,13 @@ fn num(v: &Value) -> f64 {
 }
 
 /// Smallest scaled Jacobian and largest non-orthogonality of a topology's
-/// default grid (the variational smoother), as the gate measures them.
+/// default grid (the variational smoother), as the gate measures them:
+/// the angle over the inner and the boundary faces.
 fn quality(file: &TopologyFile) -> (f64, f64) {
     let (g, _) = block::grid(file, &default_block_algorithm()).unwrap();
     let (q, _) = quality3d::measure(&g);
     assert_eq!(q.folded_corners, 0);
-    (q.min_scaled_jacobian, q.max_deg)
+    (q.min_scaled_jacobian, q.max_deg.max(q.max_boundary_deg))
 }
 
 /// The one region of a proposal that is one sweep, checked as complete.
@@ -983,6 +984,27 @@ fn the_patches_proposed_for_a_bare_sector_block_it() {
         p.report["sector"]["angle_deg"],
         by_hand.report["sector"]["angle_deg"]
     );
+}
+
+// Invariant (BS-31): the gate's non-orthogonality covers the boundary
+// faces too, each measured from its cell's volume centroid to its own
+// area centroid along its normal, as FoehnCraft's reader measures it, and
+// the gate gives the boundary's share apart. The sharp bowl sector at the
+// default level has its worst angle at a boundary face: 33.2° there, 17.1°
+// between two cells (FoehnCraft reads 33.16° on the same grid). A gate
+// that reported the inner faces alone passes it at 17° where the solver
+// reads 33°; the unit test of the measure sees no gate, and no other test
+// reads the boundary figure.
+#[test]
+fn the_gate_measures_the_angle_at_boundary_faces_too() {
+    let p = run("bowl-sector-angles", &ducts::bowl_sector(0.0, 0.0));
+    let gate = &p.report["regions"][0]["gate"];
+    let all = num(&gate["max_non_orthogonality_deg"]);
+    let boundary = num(&gate["max_boundary_non_orthogonality_deg"]);
+    let (g, _) = block::grid(p.topology.as_ref().unwrap(), &default_block_algorithm()).unwrap();
+    let (q, _) = quality3d::measure(&g);
+    assert!(boundary > 25.0 && q.max_deg < 20.0, "{gate} {q:?}");
+    assert_eq!(all, boundary, "{gate}");
 }
 
 // Invariant (BS-24): a sector of a ring, a part of revolution that does
