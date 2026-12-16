@@ -223,10 +223,13 @@ between them; the proposal gives what each region reached
 (`gate.wall_spacing`) and the picture says when a wall cell came out more
 than 1.5 times as tall. The proposal also gives the largest skewness of
 a region's trial grid as a flow solver measures it (`gate.max_skewness`),
-its largest non-orthogonality (`gate.max_non_orthogonality_deg`, between
-the centroids of the cells' volumes, as FoehnCraft's reader measures it
-over the inner faces) and the largest growth from a cell to its
-neighbour (`gate.max_growth`);
+its largest non-orthogonality (`gate.max_non_orthogonality_deg`, over
+the inner faces between the centroids of the cells' volumes and over the
+boundary faces from a cell's centroid to the face's, the figure
+FoehnCraft's reader gives; `gate.max_boundary_non_orthogonality_deg` is
+the boundary faces' share, often the larger on a coarse sector, at its
+cut planes) and the largest growth from a cell to its neighbour
+(`gate.max_growth`);
 the picture names the skewness when it is above 0.9, where FoehnCraft's
 reader warns. More cells along the sweep or the turn (a finer
 `size.level`) is the usual way out.
@@ -416,12 +419,13 @@ and
 benchmark](../research/automatic-rough-blocking.md#step-1b-part-18-the-stretchs-cells-across-the-axis-graded-from-the-inner-ones);
 how the gate's non-orthogonality compares with FoehnCraft's on the same
 grids: [method and
-benchmark](../research/automatic-rough-blocking.md#step-1b-part-19-the-gates-non-orthogonality-between-volume-centroids).
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-19-the-gates-non-orthogonality-between-volume-centroids),
+and at the boundary faces: [method and
+benchmark](../research/automatic-rough-blocking.md#step-1b-part-20-the-gates-angle-at-boundary-faces).
 
 Next steps: a faster gate where a wall spacing far below the ring's
 thickness is set on a section with several roundings, the wall ring in
-sweeps, the non-orthogonality of the boundary faces in the gate (FoehnCraft
-also measures it from a cell's centroid to a boundary face's), a revolved
+sweeps, a revolved
 region inside a part whose ends have no ring to cut at, a periodic passage (one sector blocked and copied, or
 written with a periodic pair) and a solid sector.
 
