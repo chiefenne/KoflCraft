@@ -2558,7 +2558,8 @@ line down from the step, was "a patch with 3 corners".
    changes no test.
 2. *Two lines that join the same two nodes and run within a mesh size
    of each other are one* (`arrange`; the distance is the largest of a
-   point of either from the other). The first is kept. The distance
+   point of either from the other). The first is kept (since part 21,
+   where the two left from opposite nodes, a blend of the two). The distance
    matters: without it, two lines that join the same two singular
    points on either side of a patch (in the layout of an ellipse) were
    merged and the layout broke.
@@ -3457,6 +3458,116 @@ warped top, 18.0676° with plain areas). `tests/block_propose.rs`:
 `the_gate_measures_the_angle_at_boundary_faces_too` (the sharp bowl
 sector at the default level: its worst angle is at a boundary face,
 above 25°, where the inner faces stay below 20°).
+
+### Step 1b, part 21: the ring between two steps of different radius
+
+**Task.** A stepped chamber whose outlet pipe is a fifth narrower than
+its inlet pipe (0.4 against 0.5, the twin of part 15 with one bend) was
+read at 39.7° of non-orthogonality and a skewness of 0.65, where the
+twin with alike pipes reads 8.8° and 0.21. The angle sits in the first
+cells of the chamber after the inlet step. The maintainer chose on a
+card (2026-12-16) to keep the ring's radius across a step.
+
+**Finding.** In the meridional section the line of the cross field
+along the inlet pipe's wall leaves the inlet step's corner at the
+inlet's radius and crosses the chamber; the line along the outlet
+pipe's wall leaves the outlet step's corner at the outlet's radius and
+crosses it the other way. Each ends on the wall beside the other's
+corner and is merged into that corner (part 14), so the two join the
+same two nodes 0.1 apart, within a mesh size, and rule 2 of part 14
+made them one by keeping the first. The line kept was the one from the
+outlet's corner: it runs at the outlet's radius over the whole chamber
+and rises to the inlet step's corner only at its end. Carried round the
+axis it is the outer side of the ring at the pipes' radius, so in the
+first cells after the inlet step the ring cell widens by 0.1 along its
+0.4 of length while the cell of the outer ring beside it narrows by as
+much: the two taper opposite ways and the line between their centroids
+leans off the face between them. The stations round the axis carry the
+layout as it is; the jump is in the section's layout, not between
+stations.
+
+**Method** (`block::cross_field`, `blend`). Where the two lines that
+rule 2 merges left from opposite nodes (each runs from its own corner to
+the other's), the line of the layout is a blend of the two: each point
+of the first, at the share t of its length, moves towards the point of
+the second (taken backwards) at the same share of its length, weighed by
+t. The line leaves each corner along that corner's own line, and the
+difference of the two corners' radii spreads over the whole chamber: on
+the twin the line stays within 0.02 of the straight line from corner to
+corner, and the ring narrows evenly from the one pipe's radius to the
+other's. Two lines that leave the same node are merged as before, the
+first kept. With alike pipes the two lines lie on one another and the
+blend changes the grid in the fourth digit of the angle.
+
+**Benchmark** (ALG-16): the first line kept (main) against the blend,
+on the twins of part 15 at 48 facets round with the outlet pipe, its
+bend and its leg narrower (fixture `ducts::stepped_chamber_to`), default
+level, the joined grid's gate (the angle and the skewness equal to
+FoehnCraft's read-back of the confirmed grid to the four digits its
+report shows; the growth is the gate's, the larger ratio of the
+distances from a face's centre to its two cells' centres):
+
+| twin, outlet radius | cells | main: angle, skewness, growth | blend: angle, skewness, growth |
+| --- | --- | --- | --- |
+| two bends, 0.5 | 5,688 | 8.7692°, 0.209, 1.69 | 8.7690°, 0.209, 1.69 |
+| two bends, 0.45 | 5,832 | 10.7903°, 0.215, 1.77 | 8.7739°, 0.209, 1.98 |
+| two bends, 0.435 | 6,000 | 15.1574°, 0.237, 1.70 | 8.7740°, 0.209, 1.98 |
+| two bends, 0.4 | 6,252 | 25.8902°, 0.441, 1.69 | 8.7614°, 0.209, 1.97 |
+| one bend, 0.5 | 3,384 | 8.7703°, 0.209, 1.69 | 8.7695°, 0.209, 1.69 |
+| one bend, 0.45 | 3,144 | 19.9422°, 0.260, 1.80 | 8.7263°, 0.209, 1.97 |
+| one bend, 0.435 | 3,672 | 26.3210°, 0.365, 1.74 | 8.7396°, 0.209, 1.96 |
+| one bend, 0.4 | 4,092 | 39.6655°, 0.650, 1.61 | 8.6911°, 0.209, 1.94 |
+
+The cells are the same; the smallest scaled Jacobian is 0.793 on every
+twin (0.786 on main with two bends and the outlet at 0.4), and
+FoehnCraft's largest volume ratio 1.91 (1.97 on main with one bend and
+the outlet at 0.4). The other parts of part 20 (the half tank, the
+rounded half model, the half dome, the three bowl sectors and the
+re-entrant bowl sector) give the same figures to the four digits: their
+sections have no two lines that join the same nodes from opposite ends.
+A straight line between the two corners was not tried as a third: on
+these sections the blend lies within 0.02 of it, and near a corner on a
+curved wall a chord would leave the field's direction.
+
+**Limits.** The gate's largest growth on the twins with a narrower
+outlet rose from 1.61 to 1.80 on main to 1.94 to 1.98: it is across the
+ring's outer line beside the inlet step, between a ring cell and the
+first cell of the outer ring. The ring is now thicker there than towards
+the outlet, and the grading across the axis (part 18) gives one size for
+each distance from the axis, so the outer ring's first cell there is
+sized from the ring's thinner cells further along. A grading across that
+follows the ring's line, in place of the distance from the axis, would
+take this out. Only two lines that join the same two nodes are blended:
+two lines between different corners that run side by side over a
+chamber stay a thin strip of patches, which no chord collapse takes out
+yet (part 14).
+
+**Rules taken out** (4 tries): the blend left out, the second line taken
+in its own order, and the weights the wrong way round each fail the new
+unit test; the blend left out also fails the new engine test (40°).
+Blending whatever nodes the two lines leave from fails nothing and is
+kept as a guard: no section of the tests has two lines that leave the
+same node and stay within a mesh size of each other, and blending such a
+pair would turn the line back to its own start at its end.
+
+**Tests.** `cross_field.rs`:
+`a_line_merged_from_two_corners_runs_from_the_one_to_the_other` (the
+meridional section of a pipe of radius 1 into a chamber of 3 and out
+into a pipe of 0.9: four patches, and the merged line within 0.02 of
+the straight line between the corners). `tests/block_propose.rs`:
+`a_ring_runs_from_step_to_step_where_the_outlet_pipe_is_narrower` (the
+twin with one bend and the outlet pipe at 0.4, 36 facets round:
+complete, joined at its cut, the gate good, the largest angle below 12°
+and the skewness below 0.3).
+
+**Literature.** Part 14 read the merge of two lines as the narrowest
+case of the chord collapse of Viertel, Osting and Staten (2019). The
+blend is the linear interpolation between two curves by the share of
+their lengths, the one-dimensional case of transfinite interpolation
+(W. J. Gordon and C. A. Hall, *Construction of curvilinear co-ordinate
+systems and applications to mesh generation*, International Journal for
+Numerical Methods in Engineering 7, 1973). Read: the publications; no
+code.
 
 ## 8. Sources also checked
 
