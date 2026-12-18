@@ -885,6 +885,20 @@ commands = ["kofl mesh PART PLAN --mesher block --plan", "kofl mesh TOPOLOGY.jso
 gaps = "`patch.propose` gives a sector's cut faces the role symmetry: the pair is set with `patch.set_role`; a half model's one cut face cannot be paired in the map (one patch); the other meshers of a surface refuse periodic patches; a pair split across several proposed regions is not tested; the two sides slide on their own and are closed after the smoother (no periodic stencil); a node on both sides is set onto the axis after the smoother; a pair beside a non-conformal interface is checked but not tested; FoehnCraft pairs a turn for steady laminar flow and refuses a sector that reaches its axis, whose cell there would be its own neighbour across the pair (FC-13: mesh the whole part instead); a vaned passage is not blocked yet: on the made-up test part its runs have no sweep stations with cut faces at their sides, its channels wait for the O-grid round a body and its split and merge for junction templates (design note step 1c part 6); the whole part is made of turned copies only (no mirrored copies), from one pair, without the Gmsh file (BS-26)"
 
 [[feature]]
+id = "block-passage-stack"
+title = "A blade passage blocked as a stack from hub to shroud: a ring round the vane, H blocks out to the inlet, the outlet and the cut faces, which match when turned (BS-24, BS-26)"
+requirements = ["BS-24", "BS-26"]
+grade = "partial"
+how = "`mesh_algorithms::block::passage::stack` takes the axis, the pitch, the meridional curves of hub and shroud and the vane's triangles. Its stations between hub and shroud are read in their conformal plane (m' and the angle); the vane's section at each is the level line of its span share on the vane's triangles; each gets a ring round the section, cut where the wall has turned by 45° either side of the leading and the trailing edge, and ten H blocks out to the inlet, the outlet and the cut lines, the lines to the cut lines at the same m' on both; the stations are stacked as one block layer, its span edges splines through them. On the made-up vaned test passage (hub radius 1, shroud 2, a 45° sector, a radial vane of elliptic section): 16 blocks, 2,112 cells, every node of one cut face turned by 45° a node of the other within 1e-9, faces leaning at most 31.9° (32.3° at walls), growth 2.75, scaled Jacobian at least 0.80; a round section gets its corners every 45°. Benchmark of six variants of the ring and the cell rules in design note step 1c part 7. Every rule kept is checked by taking it out"
+tests = [
+  "crates/mesh-algorithms/src/block/passage.rs::a_round_section_gets_its_corners_every_45_degrees",
+  "crates/mesh-algorithms/src/block/passage.rs::the_test_passage_stacks_into_blocks_whose_cut_faces_match_when_turned",
+  "crates/mesh-algorithms/src/block/passage.rs::the_test_passage_has_fair_cells_with_its_sides_graded_from_the_ring",
+]
+commands = []
+gaps = "The proposal (`--plan`) does not use it yet: hub, shroud, vane, axis and pitch are given by hand; the hub and shroud faces need surfaces to lie on (the test gives cylinders); the cut faces are planes through the axis, the vane runs from hub to shroud with one section at every station, one block layer across the span, no wall layers"
+
+[[feature]]
 id = "block-rough-blocking-sweeps"
 title = "Automatic rough blocking, first step: blocks proposed for swept ducts and closed coils with the gate, the command, the picture and the confirm (BS-22, BS-23, BS-25, BS-30, BS-31, BS-34)"
 requirements = ["BS-22", "BS-23", "BS-25", "BS-30", "BS-31", "BS-34"]
