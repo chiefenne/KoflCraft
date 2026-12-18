@@ -4078,7 +4078,9 @@ are chords of the hub and the shroud). No stagger and no camber: the cut
 faces are planes, the simplest passage that is still a blade passage.
 
 What the tools do with it, as an engineer brings it from the bare surface
-(test `a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left`):
+(test `a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left`,
+since part 8 `a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud`,
+which expects the passage blocked):
 
 1. `patch.propose` finds no sector: it pairs two cut faces only where they
    meet on the axis, and here the hub lies between them. One cut face
@@ -4205,6 +4207,93 @@ rounding).
 Limits: the cut faces are planes through the axis; the vane runs from hub
 to shroud with one section at every station; one block layer across the
 span; no wall layers yet.
+
+### Step 1c, part 8: the proposal reads the passage
+
+The second half of plan step 1: `kofl mesh --mesher block --plan` blocks
+the test passage of part 6 whole, from the bare surface and the patch map
+an engineer makes for it (part 6, steps 1 and 2: the second cut face
+picked by its plane, the two paired by their turn). Module
+`mesh_engine::block_propose::passage`.
+
+**Method.** The route is tried before the region route on a part with an
+inlet, an outlet and a pair of cut faces:
+
+1. *The turn.* A periodic pair of the map whose motion is a turn gives the
+   axis and the pitch. Both sides carry the turn, one the inverse of the
+   other; the side whose angle is positive is the first cut face, at the
+   angle 0, so the pitch runs through the passage.
+2. *Hub and shroud.* The edges of the first cut face that it shares with
+   walls make two chains from the inlet to the outlet, each started at its
+   end on an inlet facet: the meridional curves (position along the axis,
+   radius). A cut face that meets anything but walls, the inlet and the
+   outlet, walls that branch along it, or more or fewer than two chains is
+   no passage, with the reason.
+3. *The vane.* The walls are split into pieces at their sharp edges (30°,
+   as the wall surface of the grid splits them); every piece that touches
+   neither cut face is the vane. On the test part the hub, the shroud and
+   the vane meet at right angles, and the vane's nose and tail split it
+   further (its facets turn 66° at the nose), which changes nothing: all
+   its pieces are clear of the cut faces. A part without such a wall is no
+   blade passage and keeps the region route without a note.
+4. *Stack.* `passage::stack` of part 7 with the proposal's cells around
+   and growth.
+5. *Onto the wall.* The stations of hub and shroud are surfaces of
+   revolution through the meridians, between the facets' corners; the
+   vane's sections lie on its flat facets. The grid reads the wall as its
+   facets each curved by its normals, and `block.check` wants every block
+   vertex of a wall face on it within 1e-4 of the surface's diagonal.
+   Every such vertex is moved to its closest point there.
+6. *Patches.* The wall, inlet and outlet faces of the stack take the
+   nearest patch of the map with their role; the two cut faces take the
+   pair's patches, with partner and motion (topology version 1.1). The
+   gate measures the trial grid as for every region; a stack that does not
+   pass it, or a part that is no passage the stack reads, falls back to
+   the region route with the reason in the report (`blade_passage`).
+
+**Check.** The test passage through `--plan` (test
+`a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud`):
+the passage read with the turn of 45° about z and its 960 vane facets, one
+region `blade_passage`, route `stack_blocks`, layout `ring_h`, 16 blocks,
+gate good, the cut faces `ymin` and `cut_45` still the pair.
+
+| | Trial grid (gate) | Written mesh, FoehnCraft's reader |
+|---|---|---|
+| Cells | 2,464 hexahedra | 2,464 |
+| Non-orthogonality, max | 22.8° | 22.8° |
+| Skewness, max | 0.16 | 0.16 |
+| Scaled Jacobian, min | 0.68 | 0.68 (KoflCraft's report) |
+| Growth / volume ratio, max | 2.77 | 4.71 |
+| Periodic pair | matched | 203 faces each, node gap 0 |
+
+`--plan` takes 1.5 s, `--confirm` 2 s. The volume of the grid is within
+0.03 % of the surface's.
+
+Two faults were found on the way and fixed before the numbers above:
+
+- The vane of the fixture is faceted coarsely at its nose (48 points even
+  in the ellipse's parameter). At the hub, read 1e-6 inside the vane, the
+  level crosses two edges from each vertex 1e-7 apart, and the nose
+  corner fell on the point next to the leading edge: a hub face with two
+  corners on one point (scaled Jacobian blind to it, aspect ratio 1.5e6
+  in the grid's report). Points of a section closer than 1/1000 of its
+  mean spacing are now one (in part 7's algorithm, with its own test).
+- Left on the stations, a ring corner at the hub lay 4.5e-4 off the wall
+  as the grid reads it (the facets are chords, 5.4e-4 deep between their
+  corners), over the check's 4.4e-4: step 5.
+
+Rules taken out to see a test fail: the move onto the wall and the split
+at sharp edges are caught. Holding the vertices of the cut lines in their
+planes while they move, and naming the chain nearer the axis the hub,
+changed nothing (the stack reads hub and shroud alike) and were removed.
+The first side by the positive angle is kept untested: the test's map
+lists that side first, and the other side's negative angle would be
+refused by the stack.
+
+Limits: a vane that runs into the hub or the shroud without a sharp edge
+(a fillet) is not told from them; one vane; the cut faces planes through
+the axis; `patch.propose` does not pair cut faces that do not meet, so
+the engineer picks the second by its plane (plan step 2).
 
 ## 8. Sources also checked
 
