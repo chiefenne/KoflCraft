@@ -2407,27 +2407,24 @@ fn a_re_entrant_bowl_is_blocked_at_the_default_level() {
     assert!(q > 0.6, "{q}");
 }
 
-// Invariant (BS-32): the made-up vaned wheel passage, as an engineer
-// brings it from the bare surface, is read as the structure of a blade
-// passage, and each piece that is not blocked yet says which step it
-// waits for. The patch proposal finds no sector in it (its two cut faces
-// do not meet: the hub lies between them), so one cut face is a box side
-// and the other joins the walls; picked out of the walls by its plane,
-// the two cut faces pair with the turn of 45° about the z axis. The block
-// proposal then reads no sector (the vane is no surface of revolution)
-// and splits the passage along the flow: the run before the vane and the
-// run after it (a third of the volume each), the split at its leading
-// edge and the merge at its trailing edge, and the two channels beside
-// it, one on either side; none is blocked. The runs have no sweep
-// stations because a level set of the flow potential crosses their wall
-// in two arcs (hub and shroud) that the cut faces part; the channels wait
-// for the O-grid round a body with H blocks beside it, the split and the
-// merge for the junction templates. Breaks if a later step blocks a piece
-// (then this test says what that step reached) or if the region proposal
-// loses the structure of the passage. The sector tests have no vane and
-// no test before this one has a body inside a sector.
+// Invariant (BS-32, BS-24, BS-26): the made-up vaned wheel passage, as an
+// engineer brings it from the bare surface, is blocked whole as a stack
+// from hub to shroud, its cut faces a periodic pair. The patch proposal
+// finds no sector in it (its two cut faces do not meet: the hub lies
+// between them), so one cut face is a box side and the other joins the
+// walls; picked out of the walls by its plane, the two cut faces pair
+// with the turn of 45° about the z axis. The block proposal reads the
+// passage from that pair and its walls (the hub and the shroud along the
+// first cut face, the vane the wall clear of both cut faces), stacks 16
+// blocks (a ring round the vane and ten H blocks) and passes the gate as
+// good, both cut faces kept as the pair. Breaks if the passage is not read
+// (the wall split at its sharp edges, the chains along the cut face), if
+// the block vertices are left on the stations instead of the wall (a ring
+// corner at the hub is then 4.5e-4 off the wall as the grid reads it and
+// block.check refuses the topology), or if the pair is lost. No other test
+// proposes a part with a body inside a sector.
 #[test]
-fn a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left() {
+fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
     use mesh_engine::patches::{PatchRole, PatchSurface, Selection, Target, set_role};
     use std::f64::consts::FRAC_PI_4;
     let d = ducts::vaned_sector();
@@ -2467,61 +2464,48 @@ fn a_vaned_wheel_passage_is_read_as_a_blade_passage_and_said_what_is_left() {
     let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
     dump("vaned-wheel", &stl, &p);
     let r = &p.report;
-    assert_eq!(r["complete"], false);
-    assert!(r["sector"].is_null(), "{}", r["sector"]);
-    assert_eq!(r["blocked"]["regions"], 0, "{}", r["blocked"]);
-    assert!(p.topology.is_none());
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    // the passage as read: the turn of the pair, its first cut face, the
+    // vane's facets (48 round, 10 steps from hub to shroud, 2 a quad)
+    let passage = &r["passage"];
+    assert_eq!(passage["pitch_deg"], 45.0);
+    assert_eq!(
+        passage["axis_direction"],
+        serde_json::json!([0.0, 0.0, 1.0])
+    );
+    assert_eq!(passage["cut_faces"], serde_json::json!(["ymin", "cut_45"]));
+    assert_eq!(passage["vane_facets"], 960);
     let regions = r["regions"].as_array().unwrap();
-    let of = |kind: &str| -> Vec<&Value> { regions.iter().filter(|g| g["kind"] == kind).collect() };
-    let at = |g: &Value, i: usize| num(&g["centroid"][i]);
-    let reason = |g: &Value| g["reason"].as_str().unwrap().to_string();
-    for g in regions {
-        assert_eq!(g["route"], "not_blocked", "{g}");
-    }
-    // the runs before and after the vane
-    let runs = of("sweep");
-    assert_eq!(runs.len(), 2);
-    let mut ends: Vec<f64> = runs.iter().map(|g| at(g, 2)).collect();
-    ends.sort_by(f64::total_cmp);
-    assert!(ends[0] < -1.0 && ends[1] > 1.0, "{ends:?}");
-    for g in &runs {
-        assert!((num(&g["volume_share"]) - 0.31).abs() < 0.02, "{g}");
-        assert!(
-            reason(g)
-                .contains("no level set of the potential crosses the region in one closed loop")
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["layout"], "ring_h");
+    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    assert!(
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 30.0,
+        "{}",
+        g["gate"]
+    );
+    // the cut faces stay the pair, the walls, the inlet and the outlet
+    // keep their patches
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.format_version, "1.1");
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("zmax", PatchRole::Outlet),
+        ("ymin", PatchRole::Periodic),
+        ("cut_45", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+        assert_eq!(
+            patch.periodic.is_some(),
+            role == PatchRole::Periodic,
+            "{name}"
         );
     }
-    // the channels on either side of the vane (at 22.5°)
-    let channels = of("obstacle");
-    assert_eq!(channels.len(), 2);
-    let mut sides: Vec<f64> = channels.iter().map(|g| at(g, 1).atan2(at(g, 0))).collect();
-    sides.sort_by(f64::total_cmp);
-    assert!(
-        sides[0] < FRAC_PI_4 / 2.0 && sides[1] > FRAC_PI_4 / 2.0,
-        "{sides:?}"
-    );
-    for g in &channels {
-        assert!(at(g, 2).abs() < 0.1, "{g}");
-        assert!(reason(g).contains("O-grid around the body, H blocks beside it"));
-    }
-    // the split and the merge, just beyond the vane's edges at z = ±0.6
-    let joins = of("junction");
-    assert_eq!(joins.len(), 2);
-    let mut edges: Vec<f64> = joins.iter().map(|g| at(g, 2)).collect();
-    edges.sort_by(f64::total_cmp);
-    assert!(
-        edges[0] < -0.6 && edges[0] > -0.9 && edges[1] > 0.6 && edges[1] < 0.9,
-        "{edges:?}"
-    );
-    for g in &joins {
-        assert!(reason(g).contains("junction templates"));
-    }
-    // what is left between the runs and the split and the merge: thin
-    let rest: f64 = of("remainder")
-        .iter()
-        .map(|g| num(&g["volume_share"]))
-        .sum();
-    assert!(rest < 0.05, "{rest}");
-    let all: f64 = regions.iter().map(|g| num(&g["volume_share"])).sum();
-    assert!((all - 1.0).abs() < 1e-3, "{all}");
 }

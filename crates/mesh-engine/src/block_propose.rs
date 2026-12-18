@@ -50,6 +50,8 @@ use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, Patch
 use crate::regions::{Analysis, RegionOptions, analyse_surface};
 use crate::{EngineError, ErrorCode};
 
+mod passage;
+
 pub const PROPOSAL_FORMAT: &str = "koflcraft.block-proposal";
 pub const PROPOSAL_FORMAT_VERSION: &str = "1.0";
 pub const PROPOSAL_ALGORITHM: &str = "skeleton_sections_sweep_v1";
@@ -2592,6 +2594,19 @@ pub fn propose(
             Cut::Other => {}
         }
     }
+    // one passage of a vaned wheel, its cut faces a turned pair: blocked
+    // as a stack from hub to shroud (BS-24, BS-26)
+    let mut passage_note = Value::Null;
+    if [Role::Inlet, Role::Outlet, Role::Symmetry]
+        .iter()
+        .all(|r| roles.contains(r))
+    {
+        match passage::propose_passage(&surface, &sha, &roles, map, opts, choice, start)? {
+            passage::Bladed::Blocked(p) => return Ok(*p),
+            passage::Bladed::Not(note) => passage_note = note,
+            passage::Bladed::None => {}
+        }
+    }
     // a part with openings whose walls turn about an axis over a stretch
     // with steps: that stretch cut off and blocked round the axis, the
     // pieces beyond by their pipes (BS-24, BS-25)
@@ -2664,6 +2679,7 @@ pub fn propose(
         },
         "regions": region_json,
         "revolved_stretch": stretch_note,
+        "blade_passage": passage_note,
         "blocked": {
             "regions": blocked_regions,
             "of_regions": count,
@@ -3216,6 +3232,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
             "revolved_stretch" => "stretch along the axis cut off and blocked round it",
+            passage::KIND => "blade passage stacked from hub to shroud",
             other => other,
         };
         let text = if blocked {

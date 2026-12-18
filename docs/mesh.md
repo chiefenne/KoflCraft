@@ -373,8 +373,10 @@ the layout is not kept). Today pipes are blocked: straight pipes, bends,
 reducers, square to round transitions and square ducts with a mitre,
 pipes with any other section that keeps its sharp corners along the way
 (a half round, a quarter round, an L-shape, a slot), a tube that
-closes on itself (a ring, a coil), which has no inlet and no outlet, and
-a sector of a part of revolution between two symmetry planes.
+closes on itself (a ring, a coil), which has no inlet and no outlet,
+a sector of a part of revolution between two symmetry planes, and one
+passage of a vaned wheel whose two cut faces are a turned periodic pair
+(a ring round the vane, H blocks beside it, stacked from hub to shroud).
 
 A region's section layouts are:
 
