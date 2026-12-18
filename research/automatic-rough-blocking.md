@@ -4255,7 +4255,9 @@ inlet, an outlet and a pair of cut faces:
 `a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud`):
 the passage read with the turn of 45° about z and its 960 vane facets, one
 region `blade_passage`, route `stack_blocks`, layout `ring_h`, 16 blocks,
-gate good, the cut faces `ymin` and `cut_45` still the pair.
+gate good, the cut faces `ymin` and `cut_45` still the pair (since part 9
+the test starts from the pair the patch proposal makes, `periodic_1` and
+`periodic_2`).
 
 | | Trial grid (gate) | Written mesh, FoehnCraft's reader |
 |---|---|---|
@@ -4292,8 +4294,112 @@ refused by the stack.
 
 Limits: a vane that runs into the hub or the shroud without a sharp edge
 (a fillet) is not told from them; one vane; the cut faces planes through
-the axis; `patch.propose` does not pair cut faces that do not meet, so
-the engineer picks the second by its plane (plan step 2).
+the axis; `patch.propose` did not pair cut faces that do not meet, so
+the engineer picked the second by its plane (part 9 does it).
+
+### Step 1c, part 9: the patch proposal pairs the passage, and FoehnCraft solves it
+
+Plan step 2 (maintainer's card of 2026-12-18: one command and FoehnCraft):
+from the bare surface of the test passage to the passage and the whole
+wheel, with no hand step on the cut faces, and the same flow in FoehnCraft
+on both. Module `mesh_engine::proposals`, step 4 of its method.
+
+**Method.** The sector test of the patch proposal (BC-03) asked of two
+plane faces, among other signs, that they meet: the faces of a sector
+through its axis share an edge there. The cut faces of a passage do not
+(the hub lies between them), and two such faces are the two ends of a bent
+duct as much as two cut faces: same plane faces at 360°/n, the part behind
+both, the same walls ending on both. What a passage has and a bend has not
+is a wall inside, the vane, that touches neither face and joins two of the
+walls that end on both (hub and shroud). So faces that do not meet now pass
+when such a wall is there: the regions clear of both faces and of those
+walls are taken together where they meet (the vane is split at its nose
+and tail by the feature angle), and one group of them has to touch at
+least two of the walls that end on both. The two faces are proposed as
+`periodic_1` and `periodic_2` and paired by `set_periodic` (the turn about
+the line their planes meet in, part 2 of step 1c), because a passage with
+a vane repeats round the wheel and is no mirror image of itself;
+`proposal.sector.paired` says so and the note in `next` says how to undo
+it. Faces that meet keep the symmetry planes they had.
+
+**Benchmark.** Three rules for faces that do not meet, on twelve parts:
+the test passage, the sectors that meet (bowl, quarter round), two ring
+sectors without a vane (square and round section, 45°), the square bend of
+the proposal tests, three pipes (bent, hook, tee), the elbow, the cooling
+jacket and the unit box. The general symmetry search (Mitra, Guibas and
+Pauly 2006) is left out for the reason in the module (the cut faces are
+faces of the part, so the candidates are few and exact).
+
+| Rule for faces that do not meet | Passage | Sectors that meet | Square ring sector | Round ring sector | Square bend | Other 7 |
+|---|---|---|---|---|---|---|
+| Never a sector (before) | not found | found | none | none | none | none |
+| Always, when the other signs hold | pair | found | **pair** (wrong) | none | **pair** (wrong) | none |
+| When a vane joins two walls between them (kept) | pair | found | none | none | none | none |
+
+The round ring sector is taken by none of the three: another of the signs
+fails for it (not looked into further). Without a vane a ring is still not told from a bend, as
+before; the engineer names its faces (meshing guide). The proposal runs in
+0.01 s on the passage.
+
+**Check.** From the bare STL of the passage (test
+`the_cut_faces_of_a_vaned_wheel_passage_are_proposed_as_a_periodic_pair`):
+`zmin`, `zmax` without a role, `periodic_1` and `periodic_2` the pair (45°
+about z through the origin), `walls`; only the inlet and the outlet are
+left for the engineer. The block test of part 8 starts from that map, and
+the whole-part test of part 4 now also writes the wheel of eight from the
+proposed passage (cells eight times, no face turned inside out, closed).
+Through the command line, in the cloud:
+
+```sh
+kofl call patch.propose --input p.json          # surface vaned.stl
+kofl call patch.set_role --input r1.json        # zmin inlet
+kofl call patch.set_role --input r2.json        # zmax outlet
+kofl mesh part.stl plan --mesher block --plan
+kofl mesh plan/blocks.json sector --confirm
+kofl mesh plan/blocks.json wheel --confirm --settings full.json   # output.full_part
+kofl call bc.skeleton --input sk.json
+```
+
+The passage: 2,464 cells, the pair of 203 faces; the wheel: 19,712 cells,
+eight copies, volume eight times the passage's to 1e-14. The skeleton
+writes the pair's keys (`rotation_origin`, `rotation_axis`,
+`rotation_angle` on `periodic_1`).
+
+**FoehnCraft.** FoehnCraft main 0a17078 (with the turned pairs of its PR
+425), steady laminar, density 1, viscosity 0.01, an inflow that turns
+about the axis, velocity (−0.4 y, 0.4 x, 1) at `zmin` (the vane meets it
+at 22° to 39° from hub to shroud), pressure 0 at `zmax`, the Reynolds
+number 120 on the chord. The same case on the passage with its pair and on
+the wheel without one:
+
+| | Passage, pair | Wheel of 8 | Passage, cut faces as symmetry planes |
+|---|---|---|---|
+| Iterations to 1e-8 | 80 | 84 | 87 |
+| Mean pressure at the inlet | 1.241111 | 1.241111 | 1.308985 (+5.5 %) |
+| Axial force on the walls, per passage | 1.205746 | 1.205746 | 1.233666 |
+| Mass flow across the pair | 0.945 | (inner faces) | 0 |
+| Velocity, largest difference to the wheel, every copy turned | 5.1e-8 | | 1.36 (60 % of the largest speed) |
+| Pressure, largest difference to the wheel | 2.1e-8 | | 1.39 |
+
+The passage and the wheel give the same flow to the solver's tolerance;
+the symmetry planes of the old proposal stop the turning flow at the cut faces.
+On the passage with its pair FoehnCraft warns (BAL003) that its schemes
+add energy, 2.3 % of the largest term of the kinetic energy balance, on
+this coarse grid; the wheel and the passage with symmetry planes pass that
+check.
+
+Rules taken out to see a test fail: the vane asked for (the square bend
+gets a pair), the pairing and the names are caught. Giving the cut faces
+of a passage no role before pairing changed nothing (`set_periodic` sets
+it) and was removed. Asking the vane to touch two walls rather than one is
+kept untested: no part has a fin on one wall only between such faces, and
+a fin on the floor of a bend is no passage.
+
+Limits: a bent duct whose turning vane joins its floor and ceiling between
+ends at a whole fraction of a turn would be read as a passage (the note
+says so); an open wheel whose vanes stop short of the shroud (a tip gap)
+is not; one vane; the flow check runs by hand (FoehnCraft is not in the
+fast CI).
 
 ## 8. Sources also checked
 

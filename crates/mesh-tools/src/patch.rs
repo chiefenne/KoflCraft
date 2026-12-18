@@ -494,6 +494,17 @@ fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
             triple(s.axis),
         );
     }
+    if s.paired {
+        // the cut faces do not meet: a passage of a vaned wheel
+        return format!(
+            "The part looks like one passage of a wheel of {} vanes ({}\u{b0} each) about the line through {} along {}: its cut faces {} are proposed as a periodic pair, the first turned onto the second. If they are the two ends of a bent duct after all, change their roles with patch.set_role.",
+            s.count,
+            digits(s.angle_deg),
+            triple(s.axis_point),
+            triple(s.axis),
+            s.patches.join(" and "),
+        );
+    }
     format!(
         "The part looks like one of {} sectors of {}\u{b0} of a {} about the line through {} along {}: its cut faces {} are proposed as symmetry planes, one patch each. If they are walls after all, change them with patch.set_role.",
         s.count,
