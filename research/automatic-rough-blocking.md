@@ -4136,8 +4136,10 @@ part. Module `mesh_algorithms::block::passage`, function `stack`.
    `θ = pitch`.
 3. *Vane section.* Every vane vertex gets its station `(u, t)` by Newton's
    method; the section at `t` is the level line of `t` on the vane's
-   triangles, one closed loop (a level through a vertex gives one point,
-   not one per edge).
+   triangles, one closed loop. A level through a vertex gives one point,
+   not one per edge, and so does a level just beside a row of vertices
+   (the hub's and the shroud's are read 1e-6 inside the vane): points
+   closer than 1/1000 of the loop's mean spacing are one.
 4. *Layout.* Sixteen blocks: a ring one block thick round the section, cut
    at the leading edge, at the two nose corners where the wall has turned
    by 45° and at the same three at the trailing edge, and ten H blocks out
@@ -4162,7 +4164,12 @@ ellipse, 64 points spread by the turn of their normal) stacks into 16
 blocks without a folded cell, and every node of the first cut face,
 turned by 45°, is a node of the second within 1e-9; its cells lean less
 than 35° at inner and wall faces, grow less than 3 times and keep the
-scaled Jacobian above 0.7. The hub and the shroud faces lie on their
+scaled Jacobian above 0.7. The vane of the part 6 fixture itself (48
+points even in the ellipse's parameter, its wall turning 66° at the nose
+point) keeps its six corners apart at hub and shroud; before the near
+points were merged, the nose corner fell on a point 1e-7 from the leading
+edge there, a hub face with two corners on one point (found when the
+proposal ran on the fixture). The hub and the shroud faces lie on their
 cylinders here; in the proposal the STL holds them.
 
 **Benchmark** (ALG-16): six variants of the ring and the cell rules on the
@@ -4171,12 +4178,16 @@ cells across the span).
 
 | Variant | Inner face, max | Wall face, max | Growth | Skewness | Scaled Jacobian, min | Cells |
 |---|---|---|---|---|---|---|
-| **As built** | 31.9° | 32.3° | 2.75 | 0.22 | 0.80 | 2,112 |
+| **As built** | 31.0° | 31.3° | 2.75 | 0.22 | 0.83 | 2,112 |
 | Sides with even cells | 24.6° | 26.1° | 3.69 | 0.22 | 0.85 | 2,112 |
 | As built, lines from the ring graded too | 31.9° | 32.3° | 2.44 | 0.23 | 0.80 | 2,112 |
 | As built, ring as thin as its thinnest station | 31.5° | 31.8° | 5.15 | 0.22 | 0.82 | 2,472 |
 | As built, ring no thicker than the nose is long | 36.8° | 67.9° | 23.8 | 0.69 | 0.74 | 3,480 |
 | The same, lines from the ring graded | 39.1° | 67.9° | 2.35 | 1.02 | 0.74 | 3,480 |
+
+The other rows were measured before the near points of the hub's and the
+shroud's sections were merged, which moved the as-built row by 1° and
+0.03 (from 31.9°, 32.3° and 0.80); the comparison stands.
 
 The hub's section is sharp: in the plane it is an ellipse ten times as
 long as it is thick, so the turn of 45° comes 0.007 behind its leading
@@ -4188,7 +4199,8 @@ ring thickens from hub to shroud the centroid of a cell's volume moves
 off its wall (68° at wall faces). Grading the lines from the ring outwards
 lowers the growth a little more (2.44) and was left out to keep the rules
 few; every rule kept is caught by a test when taken out (the even sides,
-the merged section points, the 45° corners within rounding).
+the merged section points, near ones too, the 45° corners within
+rounding).
 
 Limits: the cut faces are planes through the axis; the vane runs from hub
 to shroud with one section at every station; one block layer across the

@@ -69,6 +69,9 @@ const RING_GAP_SHARE: f64 = 0.3;
 /// The nose and tail corners: where the wall has turned this far from the
 /// leading or the trailing edge (radians).
 const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_4;
+/// Points of a vane's section closer than this share of its mean spacing
+/// are one.
+const SECTION_MERGE: f64 = 1e-3;
 /// Samples of a station's meridional curve for `m′`.
 const MERIDIAN_SAMPLES: usize = 400;
 /// Points of a straight line of the plane on its curve in space.
@@ -547,21 +550,22 @@ fn section(
             }
         ));
     }
-    // a level through a vertex crosses all its edges at that vertex: one
-    // point for them
-    let mut out: Vec<P2> = Vec::with_capacity(loop_.len());
-    for k in &loop_ {
-        let q = point[k];
-        if out
-            .last()
-            .is_none_or(|&l| dist(l, q) > 1e-12 * (1.0 + q[0].abs() + q[1].abs()))
-        {
+    // a level through a vertex crosses all its edges at that vertex, and a
+    // level just beside a row of vertices crosses the edges from each
+    // vertex next to it: one point for them, those closer than a small
+    // share of the loop's mean spacing
+    let raw: Vec<P2> = loop_.iter().map(|k| point[k]).collect();
+    let length: f64 = (0..raw.len())
+        .map(|i| dist(raw[i], raw[(i + 1) % raw.len()]))
+        .sum();
+    let near = SECTION_MERGE * length / raw.len().max(1) as f64;
+    let mut out: Vec<P2> = Vec::with_capacity(raw.len());
+    for &q in &raw {
+        if out.last().is_none_or(|&l| dist(l, q) > near) {
             out.push(q);
         }
     }
-    while out.len() > 1
-        && dist(out[0], out[out.len() - 1]) <= 1e-12 * (1.0 + out[0][0].abs() + out[0][1].abs())
-    {
+    while out.len() > 1 && dist(out[0], out[out.len() - 1]) <= near {
         out.pop();
     }
     Ok(out)
@@ -1144,14 +1148,20 @@ mod tests {
     /// 22.5°) from z −0.6 to 0.6, its points spread by the turn of their
     /// normal at the mid radius.
     fn test_vane() -> (Vec<Vec3>, Vec<[usize; 3]>) {
-        let (around, steps) = (64, 10);
         let (a, b) = (0.6, 1.5 * 0.06);
+        vane(64, |phi| (b * phi.sin()).atan2(a * phi.cos()))
+    }
+
+    /// A radial vane of elliptic section (chord 1.2 along the axis, half
+    /// thickness 0.06 rad) from radius 1 to 2 in ten steps, its section
+    /// `around` points at the parameters `at(2π i / around)`.
+    fn vane(around: usize, at: impl Fn(f64) -> f64) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+        let steps = 10;
         let mut points = Vec::new();
         for m in 0..=steps {
             let r = 1.0 + m as f64 / steps as f64;
             for i in 0..around {
-                let phi = std::f64::consts::TAU * i as f64 / around as f64;
-                let psi = (b * phi.sin()).atan2(a * phi.cos());
+                let psi = at(std::f64::consts::TAU * i as f64 / around as f64);
                 let theta = std::f64::consts::FRAC_PI_8 + 0.06 * psi.sin();
                 points.push(Vec3::new(r * theta.cos(), r * theta.sin(), 0.6 * psi.cos()));
             }
@@ -1169,6 +1179,10 @@ mod tests {
 
     fn test_stack() -> Stacked {
         let (points, triangles) = test_vane();
+        stack_of(&points, &triangles)
+    }
+
+    fn stack_of(points: &[Vec3], triangles: &[[usize; 3]]) -> Stacked {
         let passage = Passage {
             origin: Vec3::ZERO,
             axis: Vec3::new(0.0, 0.0, 1.0),
@@ -1176,8 +1190,8 @@ mod tests {
             pitch: std::f64::consts::FRAC_PI_4,
             hub: &[[-2.0, 1.0], [2.0, 1.0]],
             shroud: &[[-2.0, 2.0], [2.0, 2.0]],
-            vane_points: &points,
-            vane_triangles: &triangles,
+            vane_points: points,
+            vane_triangles: triangles,
         };
         let mut s = stack(&passage, &StackOptions::default()).unwrap();
         // the hub and the shroud are cylinders: their faces on them
@@ -1266,5 +1280,32 @@ mod tests {
         assert!(q.max_growth < 3.0, "{q:?}");
         assert!(q.min_scaled_jacobian > 0.7, "{q:?}");
         assert_eq!(s.span_cells, 6);
+    }
+
+    // Invariant: a vane faceted coarsely at its nose and tail (48 points
+    // even in its parameter, the wall turning 66° at the nose point) keeps
+    // its six corners apart at the hub and the shroud, where the section is
+    // read just beside a row of the vane's vertices and the level crosses
+    // two edges from each vertex 1e-7 apart. Breaks if those two points
+    // stay two: the nose corner then lands on the next point, a block edge
+    // of length 1e-7 and a hub face with two corners on one point. The
+    // other tests use a vane spaced by the turn of its wall, whose nose
+    // turns less from point to point.
+    #[test]
+    fn a_coarse_vane_keeps_the_corners_of_its_section_apart_at_hub_and_shroud() {
+        let (points, triangles) = vane(48, |phi| phi);
+        let s = stack_of(&points, &triangles);
+        for plane in &s.planes {
+            let chord = dist(plane.vertices[LE], plane.vertices[TE]);
+            for a in 0..6 {
+                for b in a + 1..6 {
+                    let d = dist(plane.vertices[a], plane.vertices[b]);
+                    assert!(d > 1e-3 * chord, "t {}: corners {a} {b} {d:e}", plane.t);
+                }
+            }
+        }
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0);
     }
 }

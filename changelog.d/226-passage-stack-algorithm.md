@@ -4,5 +4,5 @@
   H blocks out to the inlet, the outlet and the two cut faces, which then
   match node for node when turned by the pitch; one block layer across
   the span. On the made-up vaned test passage, fed by hand: 16 blocks,
-  2,112 cells, faces leaning at most 32°, scaled Jacobian at least 0.80.
+  2,112 cells, faces leaning at most 31°, scaled Jacobian at least 0.83.
   `--plan` does not use it yet. Design note step 1c part 7.
