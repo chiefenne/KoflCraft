@@ -439,6 +439,7 @@ thickness is set on a section with several roundings, the wall ring in
 sweeps, a revolved
 region inside a part whose ends have no ring to cut at, a periodic passage of a vaned wheel and a solid sector.
 A vaned passage is not blocked yet: the proposal reads it as the runs before and after the vane, the split and the merge at its edges and the channels beside it, and says what each waits for ([test part and where it stops](../research/automatic-rough-blocking.md#step-1c-part-6-the-vaned-wheel-test-part-where-blocking-stops)).
+The algorithm that blocks such a passage as one stack from hub to shroud (a ring round the vane, H blocks out to the inlet, the outlet and the cut faces, the cut faces matching when turned) is in place but not yet used by `--plan` ([method and comparison](../research/automatic-rough-blocking.md#step-1c-part-7-the-vaned-passage-as-a-stack-the-algorithm)).
 `patch.propose` does not pair cut faces that do not meet on the axis (a hub between them): pick the second one with `patch.select_plane` and pair them with `patch.set_role`.
 
 ### Patch and BC tools ([reference](tools.md))

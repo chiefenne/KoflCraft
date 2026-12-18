@@ -4113,6 +4113,99 @@ and the merge need it too, since they are the ends of that O-grid's H
 blocks. `patch.propose` pairing cut faces that do not meet is small and
 independent.
 
+### Step 1c, part 7: the vaned passage as a stack, the algorithm
+
+Maintainer's cards of 2026-12-16: overview and plan first, then the route
+for the vaned passage, stack from hub to shroud. The plan (one document,
+three larger steps with visible results) asks first for the test passage
+of part 6 blocked whole by `--plan`. This part is its algorithm, fed the
+vane, the hub and the shroud by hand; the proposal finds them in the next
+part. Module `mesh_algorithms::block::passage`, function `stack`.
+
+**Method**, as turbomachinery meshers block a passage:
+
+1. *Stations.* The meridional curves of hub and shroud (position `a` along
+   the axis, radius `r`), each read by its share `u` of its length, give
+   the station of span share `t` as `(1 - t)·hub(u) + t·shroud(u)` turned
+   about the axis: a blade-to-blade surface of revolution, the S1 surface
+   of [Wu 1952](https://ntrs.nasa.gov/citations/19930083325) (NACA TN 2604).
+   Nine stations from hub to shroud.
+2. *Plane.* On a station `m' = ∫ dm / r` and the angle `θ` are conformal
+   coordinates (`ds² = r² (dm'² + dθ²)`): an angle in the plane is the
+   angle on the surface, and the cut faces are the lines `θ = 0` and
+   `θ = pitch`.
+3. *Vane section.* Every vane vertex gets its station `(u, t)` by Newton's
+   method; the section at `t` is the level line of `t` on the vane's
+   triangles, one closed loop. A level through a vertex gives one point,
+   not one per edge, and so does a level just beside a row of vertices
+   (the hub's and the shroud's are read 1e-6 inside the vane): points
+   closer than 1/1000 of the loop's mean spacing are one.
+4. *Layout.* Sixteen blocks: a ring one block thick round the section, cut
+   at the leading edge, at the two nose corners where the wall has turned
+   by 45° and at the same three at the trailing edge, and ten H blocks out
+   to the inlet, the outlet and the two cut lines. This is the classic
+   blocking of a blade passage, C and H grids stacked from hub to tip
+   ([Chen and Schwab 1988](https://ntrs.nasa.gov/api/citations/19880020694/downloads/19880020694.pdf),
+   NASA TM 101330), with the ring of this crate's multi-element template
+   (5 % of the chord thick, at most 30 % of a gap). The lines from the
+   ring to the cut lines meet both cut lines at the same `m'`. The two cut
+   sides then carry the same corners, one the other turned by the pitch.
+5. *Stack.* One block layer from the hub station to the shroud station,
+   its edges along the span splines through the stations between.
+6. *Cells.* Even cells of one size (the vane's perimeter at the middle
+   station over 16), but along the vane's sides, the ring's outer sides
+   and the cut lines beside them: those start at both ends from the cell
+   across the ring grown once (two-sided law), so the cells round the ring
+   do not jump where the short nose and tail meet the long sides.
+
+**Check** (unit tests in the module): a round section gets its corners
+every 45°; the test passage of part 6 (its vane rebuilt from the same
+ellipse, 64 points spread by the turn of their normal) stacks into 16
+blocks without a folded cell, and every node of the first cut face,
+turned by 45°, is a node of the second within 1e-9; its cells lean less
+than 35° at inner and wall faces, grow less than 3 times and keep the
+scaled Jacobian above 0.7. The vane of the part 6 fixture itself (48
+points even in the ellipse's parameter, its wall turning 66° at the nose
+point) keeps its six corners apart at hub and shroud; before the near
+points were merged, the nose corner fell on a point 1e-7 from the leading
+edge there, a hub face with two corners on one point (found when the
+proposal ran on the fixture). The hub and the shroud faces lie on their
+cylinders here; in the proposal the STL holds them.
+
+**Benchmark** (ALG-16): six variants of the ring and the cell rules on the
+test passage, measured as the gate measures (`quality3d`, 9 stations, 6
+cells across the span).
+
+| Variant | Inner face, max | Wall face, max | Growth | Skewness | Scaled Jacobian, min | Cells |
+|---|---|---|---|---|---|---|
+| **As built** | 31.0° | 31.3° | 2.75 | 0.22 | 0.83 | 2,112 |
+| Sides with even cells | 24.6° | 26.1° | 3.69 | 0.22 | 0.85 | 2,112 |
+| As built, lines from the ring graded too | 31.9° | 32.3° | 2.44 | 0.23 | 0.80 | 2,112 |
+| As built, ring as thin as its thinnest station | 31.5° | 31.8° | 5.15 | 0.22 | 0.82 | 2,472 |
+| As built, ring no thicker than the nose is long | 36.8° | 67.9° | 23.8 | 0.69 | 0.74 | 3,480 |
+| The same, lines from the ring graded | 39.1° | 67.9° | 2.35 | 1.02 | 0.74 | 3,480 |
+
+The other rows were measured before the near points of the hub's and the
+shroud's sections were merged, which moved the as-built row by 1° and
+0.03 (from 31.9°, 32.3° and 0.80); the comparison stands.
+
+The hub's section is sharp: in the plane it is an ellipse ten times as
+long as it is thick, so the turn of 45° comes 0.007 behind its leading
+edge. Even cells along the sides then jump by 3.7 where they meet the
+nose; the two-sided law keeps that below 3. A ring thinner than the
+nose looked like the cure for the wedge-shaped nose block, but its cells
+are then much thinner than they are high across the span, and as the
+ring thickens from hub to shroud the centroid of a cell's volume moves
+off its wall (68° at wall faces). Grading the lines from the ring outwards
+lowers the growth a little more (2.44) and was left out to keep the rules
+few; every rule kept is caught by a test when taken out (the even sides,
+the merged section points, near ones too, the 45° corners within
+rounding).
+
+Limits: the cut faces are planes through the axis; the vane runs from hub
+to shroud with one section at every station; one block layer across the
+span; no wall layers yet.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
