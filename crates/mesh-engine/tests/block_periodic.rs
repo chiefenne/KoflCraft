@@ -569,11 +569,13 @@ fn try_full_part(
 // the cut faces: eight times the cells and the volume of the sector, the
 // two cut patches gone (their faces are inner faces), no face turned
 // inside out, the boundary closed. A sector paired by 120° (a third)
-// makes three copies. Breaks if: a copy is turned by the wrong angle or
-// about another line (the welded faces do not meet and the copies do not
-// join), the weld takes the first side of the same copy instead of the
-// next (faces shared three ways), or the cut patches stay in the mesh.
-// The sector tests above write one sector only.
+// makes three copies, and the passage of the vaned wheel, whose cut faces
+// do not reach the axis, makes the wheel of eight. Breaks if: a copy is
+// turned by the wrong angle or about another line (the welded faces do
+// not meet and the copies do not join), the weld takes the first side
+// of the same copy instead of the next (faces shared three ways), or the
+// cut patches stay in the mesh. The sector tests above write one sector
+// only.
 #[test]
 fn a_sector_copied_round_its_axis_makes_the_whole_part() {
     let (mut file, motion) = bowl_sector(0.0);
@@ -613,6 +615,27 @@ fn a_sector_copied_round_its_axis_makes_the_whole_part() {
     let report = try_full_part("third", &p.topology.unwrap(), false).unwrap();
     assert_eq!(report["full_part"]["copies"], 3, "{}", report["full_part"]);
     assert_eq!(report["summary"]["inverted_faces"], 0);
+    // the vaned wheel from one passage, its cut faces clear of the axis
+    // and paired by the patch proposal: eight passages, closed
+    let (stl, _) = ducts::files(&ducts::vaned_sector());
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "zmax", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    let file = p.topology.unwrap();
+    let passage = generate("passage-alone", &file, &default_block_algorithm());
+    let report = try_full_part("wheel", &file, false).unwrap();
+    assert_eq!(report["full_part"]["copies"], 8, "{}", report["full_part"]);
+    let (cells, whole) = (&passage["summary"], &report["summary"]);
+    assert_eq!(num(&whole["cells"]), 8.0 * num(&cells["cells"]));
+    assert_eq!(whole["inverted_faces"], 0, "{whole}");
+    assert!(num(&whole["max_relative_closure"]) < 1e-12, "{whole}");
+    assert_eq!(
+        report["full_part"]["welded"],
+        serde_json::json!(["periodic_1", "periodic_2"])
+    );
 }
 
 // Invariant (BS-26): the whole part is only made where it is one: from a

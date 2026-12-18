@@ -267,6 +267,57 @@ fn the_cut_faces_of_a_sector_are_proposed_as_symmetry_planes() {
     assert!((sector.axis_point[1] + 0.4).abs() < 1e-9 && (sector.axis_point[2] + 0.4).abs() < 1e-9);
 }
 
+/// Keep rule (SW-18). Invariant (BC-03, BC-04, BS-32): the two cut faces
+/// of one passage of a vaned wheel, which do not meet (the hub lies
+/// between them), are found as cut faces because a wall inside the part,
+/// the vane, touches neither and joins the hub and the shroud; they are
+/// proposed as `periodic_1` and `periodic_2`, a periodic pair, the first
+/// turned onto the second by 45° about the z axis, and the report says the
+/// passage is one of eight. Only the inlet and the outlet are left for the
+/// engineer. Breaks if faces that do not meet are left alone again (the
+/// state before this test: one face a box side, the other in `walls`), if
+/// the vane is not asked for (the square bend below then gets a pair), or
+/// if the pair is proposed as two symmetry planes, which do not repeat a
+/// passage with a vane in it. No other test has a sector whose cut faces
+/// do not meet.
+#[test]
+fn the_cut_faces_of_a_vaned_wheel_passage_are_proposed_as_a_periodic_pair() {
+    let p = proposal_of(&ducts::vaned_sector());
+    assert_eq!(
+        names(&p),
+        [
+            ("zmin", PatchRole::Unspecified),
+            ("zmax", PatchRole::Unspecified),
+            ("periodic_1", PatchRole::Periodic),
+            ("periodic_2", PatchRole::Periodic),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["zmin", "zmax"]);
+    let sector = p.sector.as_ref().expect("a passage");
+    assert!(sector.paired);
+    assert!((sector.angle_deg - 45.0).abs() < 1e-9 && sector.count == 8);
+    assert_eq!(sector.axis, [0.0, 0.0, 1.0]);
+    assert_eq!(sector.patches, ["periodic_1", "periodic_2"]);
+    let first = &p.map.patches[2].periodic.as_ref().expect("the pair");
+    assert_eq!(first.partner, "periodic_2");
+    match first.motion {
+        mesh_io::handoff::Motion::Rotation {
+            point,
+            axis,
+            angle_deg,
+        } => {
+            assert!((angle_deg - 45.0).abs() < 1e-9, "{angle_deg}");
+            assert!(axis[2] > 1.0 - 1e-12, "{axis:?}");
+            assert!(point[0].hypot(point[1]) < 1e-9, "{point:?}");
+        }
+        ref m => panic!("not a turn: {m:?}"),
+    }
+    // a sector whose cut faces meet keeps its symmetry planes
+    let p = proposal_of(&ducts::bowl_sector(0.0, 0.0));
+    assert!(!p.sector.as_ref().unwrap().paired);
+}
+
 /// A square duct of side 1 with a 90° bend of radius 1.5 between two legs
 /// of length 2, from the plane x = 0 to the plane y = 3.5.
 fn square_bend() -> ducts::Duct {

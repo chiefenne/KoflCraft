@@ -394,13 +394,15 @@ pub(crate) fn patch_propose() -> Value {
         "needs_role": names(), "next": {"type": "string"}
     }));
     // only when the part is a sector between two cut faces, or a half
-    // model (180 degrees, two to the whole part, one cut face)
+    // model (180 degrees, two to the whole part, one cut face); `paired`
+    // for a passage of a vaned wheel, whose cut faces are a periodic pair
     schema["properties"]["proposal"]["properties"]["sector"] = object_schema(json!({
         "axis_point": point(), "axis": point(),
         "angle_deg": {"type": "number", "exclusiveMinimum": 0, "maximum": 180},
         "count": {"type": "integer", "minimum": 2},
         "patches": {"type": "array", "items": name(), "minItems": 1, "maxItems": 2},
-        "revolved": {"type": "number", "minimum": 0, "maximum": 1}
+        "revolved": {"type": "number", "minimum": 0, "maximum": 1},
+        "paired": {"type": "boolean"}
     }));
     schema["required"]
         .as_array_mut()

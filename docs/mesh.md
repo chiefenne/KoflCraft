@@ -376,7 +376,8 @@ pipes with any other section that keeps its sharp corners along the way
 closes on itself (a ring, a coil), which has no inlet and no outlet,
 a sector of a part of revolution between two symmetry planes, and one
 passage of a vaned wheel whose two cut faces are a turned periodic pair
-(a ring round the vane, H blocks beside it, stacked from hub to shroud).
+(a ring round the vane, H blocks beside it, stacked from hub to shroud;
+`patch.propose` pairs its cut faces from the bare surface).
 
 A region's section layouts are:
 

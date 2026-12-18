@@ -42,11 +42,17 @@
 //!    other. The part is taken as a sector when exactly one pair of its
 //!    faces is like that. Pipe ends are never cut faces, so the two ends
 //!    of a bend stay openings; the outer walls of a mitred elbow fail the
-//!    last test (each ends on its own pipe end); a part that does not
-//!    reach its axis (a ring) is not told from a bend and gets no
-//!    proposal. The two faces are proposed as `symmetry_1` and
-//!    `symmetry_2` with the role symmetry, one patch per plane because a
-//!    flow solver wants a symmetry patch flat. A general symmetry search
+//!    last test (each ends on its own pipe end). The two faces are
+//!    proposed as `symmetry_1` and `symmetry_2` with the role symmetry,
+//!    one patch per plane because a flow solver wants a symmetry patch
+//!    flat. Two such faces that do not meet (a hub between them) are told
+//!    from the two ends of a bent duct by a wall inside the part that
+//!    touches neither of them and joins two of the faces that end on both:
+//!    the vane of one passage of a vaned wheel, between its hub and its
+//!    shroud. They are proposed as `periodic_1` and `periodic_2`, a
+//!    periodic pair turned about the axis (BC-04), as a wheel's passage
+//!    repeats; without such a wall the part (a ring, a bend) gets no
+//!    proposal. A general symmetry search
 //!    (Mitra, Guibas and Pauly 2006, "Partial and approximate symmetry
 //!    detection for 3D geometry") is not needed for this: the cut planes
 //!    are faces of the part, so the candidates are few and exact.
@@ -213,6 +219,10 @@ pub struct SectorCuts {
     /// The share of the other faces' area that is a surface of revolution
     /// about the axis: 1 for a body of revolution.
     pub revolved: f64,
+    /// The cut faces do not meet and a wall inside the part joins two of
+    /// the faces that end on both (a vane between hub and shroud): one
+    /// passage of a vaned wheel, its cut faces a periodic pair.
+    pub paired: bool,
 }
 
 /// The proposal: the regions and the map built from them.
@@ -386,16 +396,48 @@ fn revolved_share(g: &FacetGeometry, facets: impl Iterator<Item = usize>, s: &Se
     if all > 0.0 { round / all } else { 1.0 }
 }
 
+/// Whether a wall inside the part touches neither of two cut faces (their
+/// regions `a` and `b`) and joins two of the faces that end on both
+/// (`rim`): the vane of a passage between its hub and its shroud. The
+/// regions clear of the cut faces are taken together where they meet (a
+/// vane is split at its sharp nose and tail).
+fn vane_between(regions: &[Region], a: &[usize], b: &[usize], rim: &BTreeSet<usize>) -> bool {
+    let inside = |r: usize| !a.contains(&r) && !b.contains(&r) && !rim.contains(&r);
+    let mut seen = vec![false; regions.len()];
+    for start in (0..regions.len()).filter(|&r| inside(r)) {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut stack, mut joined) = (vec![start], BTreeSet::new());
+        while let Some(r) = stack.pop() {
+            for &q in &regions[r].around {
+                if rim.contains(&q) {
+                    joined.insert(q);
+                } else if inside(q) && !seen[q] {
+                    seen[q] = true;
+                    stack.push(q);
+                }
+            }
+        }
+        if joined.len() >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
 /// The two cut faces of a sector (step 4 of the module's method): the
-/// sector and the regions of its first and its second face. `None` when
-/// no pair of plane faces is like the cut faces of a sector, or more than
-/// one is.
+/// sector, the regions of its first and its second face, and whether they
+/// are the cut faces of a passage of a vaned wheel, which do not meet.
+/// `None` when no pair of plane faces is like the cut faces of a sector,
+/// or more than one is.
 fn sector_cuts(
     g: &FacetGeometry,
     regions: &[Region],
     tol: f64,
     fit: f64,
-) -> Option<(Sector, [Vec<usize>; 2])> {
+) -> Option<(Sector, [Vec<usize>; 2], bool)> {
     // the plane faces the whole part lies behind, the regions of one plane
     // together: unit normal, a point, Σ area × centroid, area, regions
     let mut planes: Vec<(Vec3, Vec3, Vec3, f64, Vec<usize>)> = Vec::new();
@@ -442,7 +484,10 @@ fn sector_cuts(
             let meet = planes[b].4.iter().any(|r| at_a.contains(r));
             at_a.retain(|r| !planes[b].4.contains(r));
             at_b.retain(|r| !planes[a].4.contains(r));
-            if !meet || at_a != at_b {
+            // faces that do not meet: the cut faces of a passage when a
+            // wall inside joins two of the faces that end on both (a vane
+            // from hub to shroud); else a ring or the two ends of a bend
+            if at_a != at_b || !(meet || vane_between(regions, &planes[a].4, &planes[b].4, &at_a)) {
                 continue;
             }
             let face = |p: usize| PlaneFace {
@@ -473,7 +518,7 @@ fn sector_cuts(
             if found.is_some() {
                 return None;
             }
-            found = Some((sector, [planes[a].4.clone(), planes[b].4.clone()]));
+            found = Some((sector, [planes[a].4.clone(), planes[b].4.clone()], !meet));
         }
     }
     found
@@ -720,8 +765,9 @@ impl PatchSurface {
             Some(_) => None,
             None => half_cut(g, &regions, 10.0 * tol),
         };
+        let paired = matches!(sector, Some((.., true)));
         let cuts: Option<(Sector, Vec<Vec<usize>>)> = match (sector, half) {
-            (Some((s, faces)), _) => Some((s, faces.to_vec())),
+            (Some((s, faces, _)), _) => Some((s, faces.to_vec())),
             (None, Some((s, face, _))) => Some((s, vec![vec![face]])),
             (None, None) => None,
         };
@@ -734,9 +780,11 @@ impl PatchSurface {
                 }
             }
         }
-        // a half model has one cut face, `symmetry`; a sector two
+        // a half model has one cut face, `symmetry`; a sector two, and a
+        // passage of a vaned wheel two that are a periodic pair
         let cut_name = |k: usize| match half {
             Some(_) => "symmetry".to_string(),
+            None if paired => format!("periodic_{}", k + 1),
             None => format!("symmetry_{}", k + 1),
         };
         for r in &mut regions {
@@ -759,6 +807,7 @@ impl PatchSurface {
                 Some((.., share)) => share,
                 None => revolved_share(g, (0..n).filter(|&f| cut_of[region_of[f]].is_none()), &s),
             },
+            paired,
         });
 
         // names: openings by area, box sides by side, the cut faces of a
@@ -827,12 +876,7 @@ impl PatchSurface {
                 facet_patch[f] = patch_of[r];
             }
         }
-        let needs_role = patches
-            .iter()
-            .filter(|p| p.role == PatchRole::Unspecified)
-            .map(|p| p.name.clone())
-            .collect();
-        let map = PatchMap {
+        let mut map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
             format_version: PATCH_MAP_FORMAT_VERSION.into(),
             source_sha256: self.sha256.clone(),
@@ -841,6 +885,18 @@ impl PatchSurface {
             facet_patch,
         };
         self.check(&map)?;
+        // the cut faces of a passage: from symmetry planes to the pair,
+        // the first turned onto the second about the line their planes
+        // meet in
+        if paired {
+            map = self.set_periodic(&map, &cut_name(0), &cut_name(1), None)?.0;
+        }
+        let needs_role = map
+            .patches
+            .iter()
+            .filter(|p| p.role == PatchRole::Unspecified)
+            .map(|p| p.name.clone())
+            .collect();
         Ok(Proposal {
             format: PROPOSAL_FORMAT,
             feature_angle_deg,

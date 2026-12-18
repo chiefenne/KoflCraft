@@ -2407,59 +2407,32 @@ fn a_re_entrant_bowl_is_blocked_at_the_default_level() {
     assert!(q > 0.6, "{q}");
 }
 
-// Invariant (BS-32, BS-24, BS-26): the made-up vaned wheel passage, as an
-// engineer brings it from the bare surface, is blocked whole as a stack
-// from hub to shroud, its cut faces a periodic pair. The patch proposal
-// finds no sector in it (its two cut faces do not meet: the hub lies
-// between them), so one cut face is a box side and the other joins the
-// walls; picked out of the walls by its plane, the two cut faces pair
-// with the turn of 45° about the z axis. The block proposal reads the
-// passage from that pair and its walls (the hub and the shroud along the
-// first cut face, the vane the wall clear of both cut faces), stacks 16
-// blocks (a ring round the vane and ten H blocks) and passes the gate as
-// good, both cut faces kept as the pair. Breaks if the passage is not read
-// (the wall split at its sharp edges, the chains along the cut face), if
-// the block vertices are left on the stations instead of the wall (a ring
-// corner at the hub is then 4.5e-4 off the wall as the grid reads it and
-// block.check refuses the topology), or if the pair is lost. No other test
-// proposes a part with a body inside a sector.
+// Invariant (BS-32, BS-24, BS-26, BC-04): the made-up vaned wheel
+// passage, from the bare surface with only its inlet and outlet named by
+// the engineer, is blocked whole as a stack from hub to shroud, its cut
+// faces a periodic pair. The patch proposal pairs the two cut faces (they
+// do not meet, the vane joins hub and shroud between them) with the turn
+// of 45° about the z axis. The block proposal reads the passage from that
+// pair and its walls (the hub and the shroud along the first cut face, the
+// vane the wall clear of both cut faces), stacks 16 blocks (a ring round
+// the vane and ten H blocks) and passes the gate as good, both cut faces
+// kept as the pair. Breaks if the passage is not read (the wall split at
+// its sharp edges, the chains along the cut face), if the block vertices
+// are left on the stations instead of the wall (a ring corner at the hub
+// is then 4.5e-4 off the wall as the grid reads it and block.check
+// refuses the topology), or if the pair is lost. No other test proposes a
+// part with a body inside a sector.
 #[test]
 fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
-    use mesh_engine::patches::{PatchRole, PatchSurface, Selection, Target, set_role};
-    use std::f64::consts::FRAC_PI_4;
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
     let d = ducts::vaned_sector();
     let (stl, _) = ducts::files(&d);
     let surface = PatchSurface::import(&stl, None).unwrap();
     let patches = surface.propose_patches(Default::default()).unwrap();
-    assert!(patches.sector.is_none());
-    assert_eq!(patches.needs_role, ["ymin", "zmin", "zmax"]);
-    let plane = Selection::Plane {
-        point: [0.0; 3],
-        normal: [-FRAC_PI_4.sin(), FRAC_PI_4.cos(), 0.0],
-        tolerance: Some(1e-6),
-    };
-    let target = Target {
-        name: "cut_45".into(),
-        role: None,
-        within: Some(vec!["walls".into()]),
-    };
-    let (map, _) = surface.select(&patches.map, &plane, &target).unwrap();
-    let (map, _) = set_role(&map, "zmin", PatchRole::Inlet).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["zmin", "zmax"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
     let (map, _) = set_role(&map, "zmax", PatchRole::Outlet).unwrap();
-    let (map, _) = surface.set_periodic(&map, "ymin", "cut_45", None).unwrap();
-    let pairing = map.patches.iter().find(|p| p.name == "ymin").unwrap();
-    match pairing.periodic.as_ref().unwrap().motion {
-        mesh_io::handoff::Motion::Rotation {
-            point,
-            axis,
-            angle_deg,
-        } => {
-            assert!((angle_deg - 45.0).abs() < 1e-9, "{angle_deg}");
-            assert!(axis[2] > 1.0 - 1e-12, "{axis:?}");
-            assert!(point[0].hypot(point[1]) < 1e-9, "{point:?}");
-        }
-        m => panic!("not a turn: {m:?}"),
-    }
     let json = serde_json::to_value(&map).unwrap();
     let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
     dump("vaned-wheel", &stl, &p);
@@ -2473,7 +2446,10 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
         passage["axis_direction"],
         serde_json::json!([0.0, 0.0, 1.0])
     );
-    assert_eq!(passage["cut_faces"], serde_json::json!(["ymin", "cut_45"]));
+    assert_eq!(
+        passage["cut_faces"],
+        serde_json::json!(["periodic_1", "periodic_2"])
+    );
     assert_eq!(passage["vane_facets"], 960);
     let regions = r["regions"].as_array().unwrap();
     assert_eq!(regions.len(), 1);
@@ -2497,8 +2473,8 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
         ("walls", PatchRole::Wall),
         ("zmin", PatchRole::Inlet),
         ("zmax", PatchRole::Outlet),
-        ("ymin", PatchRole::Periodic),
-        ("cut_45", PatchRole::Periodic),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
     ] {
         let patch = t.patches.iter().find(|q| q.name == name).unwrap();
         assert_eq!(patch.role, Some(role), "{name}");
