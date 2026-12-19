@@ -78,6 +78,40 @@ pub(crate) fn template(input: Value, ctx: &Context) -> Run {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct IcemImportInput {
+    /// The ICEM CFD blocking (`.blk`).
+    pub blocking: String,
+    /// Its geometry (`.tin`): the families of the boundary faces.
+    #[serde(default)]
+    pub geometry: Option<String>,
+    /// Factor on coordinates and cell sizes (ICEM CFD files carry no unit).
+    #[serde(default = "one")]
+    pub scale: f64,
+    pub output: String,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// Read an ICEM CFD blocking into a checked block topology.
+pub(crate) fn icem_import(input: Value, ctx: &Context) -> Run {
+    let i: IcemImportInput = decode(input)?;
+    let text = |path: &str| -> Result<String, Diagnostic> {
+        let bytes = ctx.read(path)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let blk = text(&i.blocking)?;
+    let tin = i.geometry.as_deref().map(text).transpose()?;
+    let (file, report) = mesh_engine::icem::import(&blk, tin.as_deref(), i.scale)
+        .map_err(|e| Diagnostic::from(e).with_path(&i.blocking))?;
+    let mut result = write_topology(ctx, &i.output, &file)?;
+    result["import"] = report;
+    Ok(result)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepInspectInput {
     pub file: String,
 }

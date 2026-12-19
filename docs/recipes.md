@@ -14,7 +14,7 @@ its gallery entry.
 
 | Page | What it covers | Recipes |
 |---|---|---|
-| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them | 37, 44b, 48, 71, 76, 176 |
+| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, STEP |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
@@ -55,3 +55,4 @@ its gallery entry.
 | 212 | [See that the cuts of a revolved stretch are joined, or keep one as an interface](recipes/block.md#propose-joined-cuts) | [Block-structured meshes](recipes/block.md) |
 | 213 | [See how the cells of a revolved stretch were graded along its axis](recipes/block.md#propose-graded-stretch) | [Block-structured meshes](recipes/block.md) |
 | 214 | [See how the cells of a revolved stretch were graded across its axis](recipes/block.md#propose-graded-across) | [Block-structured meshes](recipes/block.md) |
+| 232 | [Take over an ICEM CFD blocking](recipes/block.md#icem-import) | [Block-structured meshes](recipes/block.md) |

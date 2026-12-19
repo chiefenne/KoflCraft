@@ -11,6 +11,7 @@ mod export;
 pub mod features;
 pub mod fill;
 pub mod handoff;
+pub mod icem;
 mod join;
 pub mod motion;
 pub mod patches;

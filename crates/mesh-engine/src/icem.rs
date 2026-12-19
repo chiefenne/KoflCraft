@@ -1,0 +1,879 @@
+//! Import of an ICEM CFD hexa blocking (`.blk`, text, ICEM CFD 14) into a
+//! block topology (`koflcraft.block-topology`), with the families of the
+//! surfaces, curves and points of its geometry file (`.tin`) for the
+//! patches.
+//!
+//! ICEM CFD publishes no description of the `.blk` layout. The rules used
+//! here were read from the maintainer's own blocking files (Francis-99
+//! workshop: draft tube, runner, cone, distributor) and are written down
+//! with their evidence in `research/icem-blk-format.md`; no ICEM CFD code
+//! or program was used (maintainer's card of 2026-12-19). Everything that
+//! is specific to ICEM CFD stays in this module; the topology it writes
+//! uses only KoflCraft's own laws (`growth`, BS-06).
+//!
+//! What is read:
+//!
+//! - `FAMILIES`: the family names, numbered from 1 in the order listed.
+//! - `GRID d n { coordinate count }`: the index planes of index direction
+//!   `d`; `count` is the number of nodes of the interval that starts at
+//!   that plane, so the interval has `count − 1` cells.
+//! - `NODES`: one vertex per line, `x y z type entity id x 0 { i j k … }`
+//!   then for a node on a surface `- surface:u,v`. `type` 0 is a node on a
+//!   prescribed point (`entity` its number in `PREPOINTS`), 1 on a curve
+//!   (`entity` the number of a composite curve), 2 on a surface (its
+//!   number in `SURFACE_PARAMS` after the `-`), 3 a free node.
+//! - `SUPERBLOCKS`: `{ id n₁ n₂ n₃ family d:k:o … { nodes } … }`. A super
+//!   block spans `n₁ × n₂ × n₃` vertices along its three local axes; each
+//!   `d:k:o` names one interval `k` of index direction `d` (consecutive
+//!   entries of one direction belong to one axis), and the vertices are
+//!   listed with the first axis fastest. `family` −1 is a dead block
+//!   (outside the domain), else the family's number.
+//! - `EDGE_RATIOS`: per edge `a b sp₁ r₁ sp₂ r₂ c₇ c₈ max`: the first
+//!   cell (0: free) and ratio at `a`, the same at `b`, two numbers whose
+//!   meaning is not known (reported, not used), and the largest cell
+//!   (0 or ≥ 1e9: none). An edge listed as `a b spline n` is followed by
+//!   `n` table rows whose meaning is not known; it is imported with even
+//!   cells and named in the report (maintainer's card: growth for now).
+
+use std::collections::{BTreeMap, HashMap};
+
+use mesh_io::handoff::PatchRole;
+use serde_json::{Value, json};
+
+use crate::block::{
+    BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TOPOLOGY_FORMAT,
+    TOPOLOGY_FORMAT_VERSION, TopologyFile,
+};
+use crate::{EngineError, ErrorCode};
+
+/// Format name of the import report.
+pub const IMPORT_FORMAT: &str = "koflcraft.icem-import";
+
+fn bad(message: impl std::fmt::Display) -> EngineError {
+    EngineError::new(ErrorCode::UnsupportedFormat, message)
+}
+
+/// The body between the braces that follow the line starting with `name`.
+fn section<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let t = line.trim_end();
+        if t == name || t.starts_with(&format!("{name} ")) {
+            let rest = &text[at..];
+            let open = rest.find('{')?;
+            if !rest[..open].trim().is_empty() {
+                return None;
+            }
+            let body_start = at + open + 1;
+            let mut depth = 1usize;
+            for (k, c) in text[body_start..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((
+                                &text[start..start + t.len()],
+                                &text[body_start..body_start + k],
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    p: [f64; 3],
+    kind: u8,
+    entity: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Ratio {
+    sp: [f64; 2],
+    r: [f64; 2],
+    unknown: [f64; 2],
+    max: f64,
+}
+
+/// What the `.tin` says: the family of each surface, curve and point by
+/// name, and how many surfaces each family has.
+#[derive(Default)]
+struct Geometry {
+    surfaces: HashMap<String, String>,
+    curves: HashMap<String, String>,
+    points: HashMap<String, String>,
+}
+
+fn key_after<'a>(tokens: &[&'a str], key: &str) -> Option<&'a str> {
+    tokens
+        .iter()
+        .position(|t| *t == key)
+        .and_then(|i| tokens.get(i + 1).copied())
+}
+
+fn read_tin(text: &str) -> Geometry {
+    let mut g = Geometry::default();
+    for line in text.lines() {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let (Some(name), Some(family)) = (key_after(&t, "name"), key_after(&t, "family")) else {
+            continue;
+        };
+        let map = match t.first() {
+            Some(&"define_surface") => &mut g.surfaces,
+            Some(&"define_curve") => &mut g.curves,
+            Some(&"prescribed_point") => &mut g.points,
+            _ => continue,
+        };
+        map.insert(name.to_string(), family.to_string());
+    }
+    g
+}
+
+fn number<T: std::str::FromStr>(t: &str, what: &str) -> Result<T, EngineError> {
+    t.parse()
+        .map_err(|_| bad(format!("{what}: `{t}` is not a number")))
+}
+
+/// Read an ICEM CFD blocking and the families of its geometry into a
+/// block topology, with the report of what was read and decided.
+/// Coordinates and cell sizes are multiplied by `scale` (ICEM CFD files
+/// carry no unit).
+pub fn import(
+    blk: &str,
+    tin: Option<&str>,
+    scale: f64,
+) -> Result<(TopologyFile, Value), EngineError> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(EngineError::new(
+            ErrorCode::InvalidArguments,
+            "scale must be positive",
+        ));
+    }
+    let blk = blk.replace('\r', "");
+    if !blk.starts_with("# blocking file written by ICEM CFD") {
+        return Err(bad(
+            "not an ICEM CFD blocking file (the first line names none)",
+        ));
+    }
+    let version = blk
+        .lines()
+        .next()
+        .and_then(|l| l.rsplit("version ").next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let geometry = tin
+        .map(|t| read_tin(&t.replace('\r', "")))
+        .unwrap_or_default();
+
+    // families, numbered from 1
+    let families: Vec<String> = section(&blk, "FAMILIES")
+        .ok_or_else(|| bad("no FAMILIES section"))?
+        .1
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+
+    // index planes: count of nodes of the interval starting at each plane
+    let mut grids: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let lines: Vec<&str> = blk.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if t.len() == 3 && t[0] == "GRID" {
+            let d: usize = number(t[1], "GRID direction")?;
+            let n: usize = number(t[2], "GRID planes")?;
+            if lines.get(i + 1).map(|s| s.trim()) != Some("{") || i + 2 + n > lines.len() {
+                return Err(bad(format!("GRID {d}: {n} planes are not in the file")));
+            }
+            let mut counts = Vec::with_capacity(n);
+            for row in &lines[i + 2..i + 2 + n] {
+                let r: Vec<&str> = row.split_whitespace().collect();
+                if r.len() != 2 {
+                    return Err(bad(format!(
+                        "GRID {d}: the row `{row}` is not `coordinate count`"
+                    )));
+                }
+                counts.push(number(r[1], "GRID count")?);
+            }
+            grids.insert(d, counts);
+        }
+    }
+    let cells_of = |d: usize, k: usize| -> Result<usize, EngineError> {
+        let c = grids
+            .get(&d)
+            .and_then(|g| g.get(k))
+            .ok_or_else(|| bad(format!("interval {d}:{k} is not in the GRID sections")))?;
+        if *c < 2 {
+            return Err(bad(format!("interval {d}:{k} has {c} nodes")));
+        }
+        Ok(c - 1)
+    };
+
+    // vertices
+    let mut nodes: HashMap<usize, Node> = HashMap::new();
+    for l in section(&blk, "NODES")
+        .ok_or_else(|| bad("no NODES section"))?
+        .1
+        .lines()
+    {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if t.len() < 6 {
+            continue;
+        }
+        let p = [number(t[0], "x")?, number(t[1], "y")?, number(t[2], "z")?];
+        let kind: u8 = number(t[3], "node type")?;
+        let id: usize = number(t[5], "node number")?;
+        let mut entity: usize = number(t[4], "node entity")?;
+        if kind == 2 {
+            // a node on a surface names it after the index tuple
+            let after = l.rsplit('}').next().unwrap_or("");
+            let s = after
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.split(':').next());
+            entity = match s {
+                Some(s) => number(s, "node surface")?,
+                None => return Err(bad(format!("node {id} on a surface names none"))),
+            };
+        }
+        if nodes.insert(id, Node { p, kind, entity }).is_some() {
+            return Err(bad(format!("node {id} is listed twice")));
+        }
+    }
+
+    // blocks
+    let sb = section(&blk, "SUPERBLOCKS")
+        .ok_or_else(|| bad("no SUPERBLOCKS section"))?
+        .1;
+    let spaced = sb.replace('{', " { ").replace('}', " } ");
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    struct Block {
+        corners: [usize; 8],
+        cells: [usize; 3],
+        family: String,
+    }
+    let mut blocks: Vec<Block> = Vec::new();
+    let (mut dead, mut supers) = (0usize, 0usize);
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] != "{" {
+            return Err(bad(format!(
+                "SUPERBLOCKS: `{}` where a block starts",
+                tokens[i]
+            )));
+        }
+        i += 1;
+        let mut head = Vec::new();
+        while i < tokens.len() && tokens[i] != "{" {
+            head.push(tokens[i]);
+            i += 1;
+        }
+        i += 1;
+        let mut list = Vec::new();
+        while i < tokens.len() && tokens[i] != "}" {
+            list.push(number::<usize>(tokens[i], "block vertex")?);
+            i += 1;
+        }
+        i += 1;
+        while i < tokens.len() && tokens[i] != "}" {
+            i += 1;
+        }
+        i += 1;
+        supers += 1;
+        if head.len() < 8 {
+            return Err(bad(format!(
+                "SUPERBLOCKS: the block `{}` is too short",
+                head.join(" ")
+            )));
+        }
+        let id = head[0];
+        let dims = [
+            number::<usize>(head[1], "block size")?,
+            number(head[2], "block size")?,
+            number(head[3], "block size")?,
+        ];
+        let family: i64 = number(head[4], "block family")?;
+        let mut axes: Vec<Vec<(usize, usize)>> = Vec::new();
+        for r in &head[5..] {
+            let p: Vec<&str> = r.split(':').collect();
+            if p.len() != 3 {
+                return Err(bad(format!("block {id}: `{r}` is not d:k:o")));
+            }
+            let (d, k): (usize, usize) = (number(p[0], "direction")?, number(p[1], "interval")?);
+            match axes.last_mut() {
+                Some(a) if a[0].0 == d => a.push((d, k)),
+                _ => axes.push(vec![(d, k)]),
+            }
+        }
+        if axes.len() != 3 || (0..3).any(|a| axes[a].len() + 1 != dims[a]) {
+            return Err(bad(format!(
+                "block {id}: its intervals do not span {dims:?} vertices"
+            )));
+        }
+        if list.len() != dims[0] * dims[1] * dims[2] {
+            return Err(bad(format!(
+                "block {id}: {} vertices listed, {} expected",
+                list.len(),
+                dims[0] * dims[1] * dims[2]
+            )));
+        }
+        if family < 0 {
+            dead += 1;
+            continue;
+        }
+        let name = usize::try_from(family)
+            .ok()
+            .and_then(|f| f.checked_sub(1))
+            .and_then(|f| families.get(f))
+            .ok_or_else(|| bad(format!("block {id}: family {family} is not listed")))?
+            .clone();
+        let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
+        for c in 0..dims[2] - 1 {
+            for b in 0..dims[1] - 1 {
+                for a in 0..dims[0] - 1 {
+                    let corners = [
+                        at(a, b, c),
+                        at(a + 1, b, c),
+                        at(a + 1, b + 1, c),
+                        at(a, b + 1, c),
+                        at(a, b, c + 1),
+                        at(a + 1, b, c + 1),
+                        at(a + 1, b + 1, c + 1),
+                        at(a, b + 1, c + 1),
+                    ];
+                    let (da, ka) = axes[0][a];
+                    let (db, kb) = axes[1][b];
+                    let (dc, kc) = axes[2][c];
+                    let cells = [cells_of(da, ka)?, cells_of(db, kb)?, cells_of(dc, kc)?];
+                    blocks.push(Block {
+                        corners,
+                        cells,
+                        family: name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if blocks.is_empty() {
+        return Err(bad("the blocking has no live blocks"));
+    }
+
+    // vertices of the live blocks, in node order
+    let mut index: BTreeMap<usize, usize> = BTreeMap::new();
+    for b in &blocks {
+        for &n in &b.corners {
+            if !nodes.contains_key(&n) {
+                return Err(bad(format!(
+                    "a block names the vertex {n}, which NODES does not list"
+                )));
+            }
+            index.insert(n, 0);
+        }
+    }
+    for (k, v) in index.values_mut().enumerate() {
+        *v = k;
+    }
+    let vertices: Vec<[f64; 3]> = index
+        .keys()
+        .map(|n| nodes[n].p.map(|x| x * scale))
+        .collect();
+
+    // right-handed blocks: a left-handed one swaps its first two axes
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let det = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0])
+    };
+    let mut flipped = 0;
+    for b in &mut blocks {
+        let p = b.corners.map(|n| nodes[&n].p);
+        if det(sub(p[1], p[0]), sub(p[3], p[0]), sub(p[4], p[0])) < 0.0 {
+            let c = b.corners;
+            b.corners = [c[0], c[3], c[2], c[1], c[4], c[7], c[6], c[5]];
+            b.cells = [b.cells[1], b.cells[0], b.cells[2]];
+            flipped += 1;
+        }
+        if (0..8).any(|i| (i + 1..8).any(|j| b.corners[i] == b.corners[j])) {
+            return Err(bad(
+                "a live block has two corners at one vertex (collapsed blocks are not imported yet)",
+            ));
+        }
+    }
+
+    // edge laws
+    let mut ratios: HashMap<(usize, usize), Ratio> = HashMap::new();
+    let mut spline_edges: Vec<[usize; 2]> = Vec::new();
+    if let Some((_, body)) = section(&blk, "EDGE_RATIOS") {
+        let rows: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+        let mut r = 0;
+        while r < rows.len() {
+            let t: Vec<&str> = rows[r].split_whitespace().collect();
+            r += 1;
+            if t.len() == 4 && t[2] == "spline" {
+                let n: usize = number(t[3], "spline rows")?;
+                spline_edges.push([number(t[0], "edge vertex")?, number(t[1], "edge vertex")?]);
+                r += n;
+                continue;
+            }
+            if t.len() != 9 {
+                return Err(bad(format!(
+                    "EDGE_RATIOS: the row `{}` has {} numbers, not 9",
+                    rows[r - 1],
+                    t.len()
+                )));
+            }
+            let v: Vec<f64> = t
+                .iter()
+                .map(|s| number(s, "edge ratio"))
+                .collect::<Result<_, _>>()?;
+            ratios.insert(
+                (v[0] as usize, v[1] as usize),
+                Ratio {
+                    sp: [v[2], v[4]],
+                    r: [v[3], v[5]],
+                    unknown: [v[6], v[7]],
+                    max: v[8],
+                },
+            );
+        }
+    }
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1),
+        (3, 2),
+        (4, 5),
+        (7, 6),
+        (0, 3),
+        (1, 2),
+        (4, 7),
+        (5, 6),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    let mut edges: BTreeMap<(usize, usize), EdgeFile> = BTreeMap::new();
+    let (mut lowered, mut with_unknown) = (0usize, 0usize);
+    for b in &blocks {
+        for (p, q) in EDGES {
+            let (a, z) = (b.corners[p], b.corners[q]);
+            let key = (a.min(z), a.max(z));
+            if edges.contains_key(&key) {
+                continue;
+            }
+            let (from, to, ratio) = match (ratios.get(&(a, z)), ratios.get(&(z, a))) {
+                (Some(r), _) => (a, z, r),
+                (None, Some(r)) => (z, a, r),
+                (None, None) => continue,
+            };
+            if ratio.unknown != [0.0, 0.0] {
+                with_unknown += 1;
+            }
+            let mut end = |k: usize| -> (Option<f64>, Option<f64>) {
+                if ratio.sp[k] > 0.0 {
+                    let r = if ratio.r[k] < 1.0 {
+                        lowered += 1;
+                        1.0
+                    } else {
+                        ratio.r[k]
+                    };
+                    (Some(ratio.sp[k] * scale), Some(r))
+                } else {
+                    (None, None)
+                }
+            };
+            let (first, first_ratio) = end(0);
+            let (last, last_ratio) = end(1);
+            let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
+            if first.is_none() && last.is_none() && largest.is_none() {
+                continue;
+            }
+            edges.insert(
+                key,
+                EdgeFile {
+                    vertices: [index[&from], index[&to]],
+                    curve: CurveFile::Line,
+                    distribution: DistributionFile::Growth {
+                        first,
+                        first_ratio,
+                        last,
+                        last_ratio,
+                        largest,
+                    },
+                },
+            );
+        }
+    }
+    let live_spline: Vec<[usize; 2]> = spline_edges
+        .iter()
+        .filter(|[a, z]| index.contains_key(a) && index.contains_key(z))
+        .map(|[a, z]| [index[a], index[z]])
+        .collect();
+
+    // boundary faces and their families
+    const FACES: [[usize; 4]; 6] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [0, 4, 7, 3],
+        [1, 2, 6, 5],
+    ];
+    let mut seen: HashMap<[usize; 4], (usize, [usize; 4])> = HashMap::new();
+    for b in &blocks {
+        for f in FACES {
+            let face = f.map(|k| b.corners[k]);
+            let mut key = face;
+            key.sort_unstable();
+            seen.entry(key).or_insert((0, face)).0 += 1;
+        }
+    }
+    let surfaces: Vec<String> = section(&blk, "SURFACE_PARAMS")
+        .map(|(_, b)| {
+            b.lines()
+                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let points: Vec<String> = section(&blk, "PREPOINTS")
+        .map(|(_, b)| {
+            b.lines()
+                .filter_map(|l| l.split_whitespace().last().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
+        let mut current: Option<usize> = None;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.last() == Some(&"{") && t.len() >= 3 {
+                current = t[0].parse().ok();
+            } else if t.first() == Some(&"}") {
+                current = None;
+            } else if let (Some(c), Some(name)) = (current, t.first()) {
+                composite.entry(c).or_default().push(name.to_string());
+            }
+        }
+    }
+    // families that hold surfaces: only those name a patch
+    let surface_families: std::collections::BTreeSet<&String> =
+        geometry.surfaces.values().collect();
+    let mut by_count: BTreeMap<&String, usize> = BTreeMap::new();
+    for f in geometry.surfaces.values() {
+        *by_count.entry(f).or_default() += 1;
+    }
+    let fallback = by_count
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(f, _)| (*f).clone());
+    let mut patches: BTreeMap<String, Vec<[usize; 4]>> = BTreeMap::new();
+    let (mut from_surfaces, mut from_edges, mut guessed) = (0usize, 0usize, 0usize);
+    let mut faces: Vec<&(usize, [usize; 4])> = seen.values().filter(|(n, _)| *n == 1).collect();
+    faces.sort_by_key(|(_, f)| *f);
+    for (_, face) in faces {
+        let mut votes: BTreeMap<String, usize> = BTreeMap::new();
+        for n in face {
+            let node = &nodes[n];
+            if node.kind == 2
+                && let Some(f) = surfaces
+                    .get(node.entity)
+                    .and_then(|s| geometry.surfaces.get(s))
+            {
+                *votes.entry(f.clone()).or_default() += 1;
+            }
+        }
+        let decided = if votes.is_empty() {
+            // no corner on a surface: the families of its curves and points
+            for n in face {
+                let node = &nodes[n];
+                let mut mine: std::collections::BTreeSet<String> = Default::default();
+                match node.kind {
+                    1 => {
+                        for c in composite.get(&node.entity).into_iter().flatten() {
+                            if let Some(f) = geometry.curves.get(c) {
+                                mine.insert(f.clone());
+                            }
+                        }
+                    }
+                    0 => {
+                        if let Some(f) =
+                            points.get(node.entity).and_then(|p| geometry.points.get(p))
+                        {
+                            mine.insert(f.clone());
+                        }
+                    }
+                    _ => {}
+                }
+                for f in mine {
+                    if surface_families.contains(&f) {
+                        *votes.entry(f).or_default() += 1;
+                    }
+                }
+            }
+            "edges"
+        } else {
+            "surfaces"
+        };
+        let best = votes.values().copied().max().unwrap_or(0);
+        let leaders: Vec<&String> = votes
+            .iter()
+            .filter(|(_, n)| **n == best && best > 0)
+            .map(|(f, _)| f)
+            .collect();
+        let family = match (leaders.as_slice(), decided) {
+            ([one], "surfaces") => {
+                from_surfaces += 1;
+                (*one).clone()
+            }
+            ([one], _) => {
+                from_edges += 1;
+                (*one).clone()
+            }
+            _ => {
+                guessed += 1;
+                fallback
+                    .clone()
+                    .unwrap_or_else(|| "icem_boundary".to_string())
+            }
+        };
+        patches
+            .entry(family)
+            .or_default()
+            .push(face.map(|n| index[&n]));
+    }
+    let patch_files: Vec<PatchFile> = patches
+        .into_iter()
+        .map(|(name, faces)| {
+            let role = match PatchRole::from_name(&name) {
+                PatchRole::Unspecified => PatchRole::Wall,
+                r => r,
+            };
+            PatchFile {
+                name,
+                role: Some(role),
+                faces,
+                periodic: None,
+            }
+        })
+        .collect();
+
+    let cells: usize = blocks
+        .iter()
+        .map(|b| b.cells.iter().product::<usize>())
+        .sum();
+    let mut domains: BTreeMap<String, usize> = BTreeMap::new();
+    for b in &blocks {
+        *domains.entry(b.family.clone()).or_default() += 1;
+    }
+    let file = TopologyFile {
+        format: TOPOLOGY_FORMAT.into(),
+        format_version: TOPOLOGY_FORMAT_VERSION.into(),
+        vertices,
+        edges: edges.into_values().collect(),
+        blocks: blocks
+            .iter()
+            .map(|b| BlockFile {
+                vertices: b.corners.map(|n| index[&n]),
+                cells: b.cells,
+                domain: b.family.to_lowercase(),
+            })
+            .collect(),
+        patches: patch_files,
+        surfaces: Vec::new(),
+        junctions: Vec::new(),
+        interfaces: Vec::new(),
+        revolutions: Vec::new(),
+        reference: None,
+        proposal: None,
+        meshes: Vec::new(),
+        exact: Vec::new(),
+    };
+    let mut notes = vec![
+        "block edges are straight lines between their vertices: the geometry of the .tin is not projected onto yet".to_string(),
+    ];
+    if tin.is_none() {
+        notes.push("no .tin given: every boundary face is in one patch".into());
+    }
+    if guessed > 0 {
+        notes.push(format!(
+            "{guessed} boundary faces had no clear family from their corners and went to {}; check them with block.list and move them with block.set_patch",
+            fallback.as_deref().unwrap_or("icem_boundary")
+        ));
+    }
+    if !live_spline.is_empty() {
+        notes.push(format!(
+            "{} edges use the ICEM spline law, whose table is not understood: they have even cells (maintainer's card: growth for now)",
+            live_spline.len()
+        ));
+    }
+    if lowered > 0 {
+        notes.push(format!(
+            "{lowered} edge ends had a ratio below 1, imported as 1"
+        ));
+    }
+    if flipped > 0 {
+        notes.push(format!(
+            "{flipped} left-handed blocks had their first two axes swapped"
+        ));
+    }
+    let report = json!({
+        "format": IMPORT_FORMAT,
+        "format_version": "1.0",
+        "icem_version": version,
+        "scale": scale,
+        "super_blocks": supers,
+        "dead_super_blocks": dead,
+        "blocks": blocks.len(),
+        "domains": domains,
+        "cells": cells,
+        "vertices": file.vertices.len(),
+        "edges_with_laws": file.edges.len(),
+        "edge_rows_with_unknown_numbers": with_unknown,
+        "spline_edges": live_spline,
+        "patches": file.patches.iter().map(|p| json!({"name": p.name, "role": p.role, "faces": p.faces.len()})).collect::<Vec<_>>(),
+        "face_families": {"from_surfaces": from_surfaces, "from_curves_and_points": from_edges, "fallback": guessed},
+        "notes": notes,
+    });
+    Ok((file, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A made-up blocking in the layout read from the sample files: one
+    /// live block of 4 × 3 × 2 cells between x 0..2, y 0..1, z 0..1 and one
+    /// dead block beside it; the inlet face at x = 0 on a surface of the
+    /// family INLET_A, the face at x = 2 on a wall surface.
+    const BLK: &str = "# blocking file written by ICEM CFD - version 14.0\r
+\r
+SURFACE_PARAMS 2\r
+{\r
+srf.in 10 1 1.2 1\r
+srf.wall 10 1 1.2 1\r
+}\r
+FAMILIES\r
+{\r
+INLET_A 1\r
+WALLS 1\r
+FLUID 1\r
+}\r
+PREPOINTS 0 internal_ids\r
+{\r
+}\r
+GRID 0 3\r
+{\r
+0 5\r
+2 2\r
+3 2\r
+}\r
+GRID 1 2\r
+{\r
+0 4\r
+1 2\r
+}\r
+GRID 2 2\r
+{\r
+0 3\r
+1 2\r
+}\r
+NODES new_numbering\r
+{\r
+0 0 0 2 0 0 x 0 { 0 0 0 } - 0:0,0\r
+2 0 0 2 0 1 x 0 { 1 0 0 } - 1:0,0\r
+0 1 0 2 0 2 x 0 { 0 1 0 } - 0:0,1\r
+2 1 0 2 0 3 x 0 { 1 1 0 } - 1:0,1\r
+0 0 1 2 0 4 x 0 { 0 0 1 } - 0:1,0\r
+2 0 1 2 0 5 x 0 { 1 0 1 } - 1:1,0\r
+0 1 1 2 0 6 x 0 { 0 1 1 } - 0:1,1\r
+2 1 1 2 0 7 x 0 { 1 1 1 } - 1:1,1\r
+3 0 0 3 0 8 x 0 { 2 0 0 }\r
+3 1 0 3 0 9 x 0 { 2 1 0 }\r
+3 0 1 3 0 10 x 0 { 2 0 1 }\r
+3 1 1 3 0 11 x 0 { 2 1 1 }\r
+}\r
+SUPERBLOCKS\r
+{\r
+{ 0 2 2 2 3 0:0:0 1:0:0 2:0:0 { 0\r
+ 1 2 3 4 5 6 7 } 0 0 0 }\r
+{ 1 2 2 2 -1 0:1:0 1:0:0 2:0:0 { 1\r
+ 8 3 9 5 10 7 11 } 1 0 0 }\r
+}\r
+DEFAULT_BUNCHING_LAW default 2\r
+EDGE_RATIOS node_nums\r
+{\r
+1 0 0 2 0.05 1.2 0 0 0.6\r
+0 2 0 2 0 2 0 0 10\r
+}\r
+";
+
+    const TIN: &str = "define_family INLET_A color 1\r
+define_family WALLS color 2\r
+define_surface height 1 name srf.in family INLET_A tetra_size 10\r
+define_surface height 1 name srf.wall family WALLS tetra_size 10\r
+define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
+";
+
+    /// Invariant: live blocks with their interval counts, dead blocks
+    /// left out, an edge's bunching as a growth law read from its listed
+    /// end, and one patch per family with its role, decided from the
+    /// surface corners or else by the family of most surfaces. Breaking
+    /// change: counts read as cells instead of nodes (5 nodes = 4 cells),
+    /// a dead block imported, ends swapped. No other test reads `.blk`.
+    #[test]
+    fn imports_a_made_up_blocking() {
+        let (file, report) = import(BLK, Some(TIN), 0.5).unwrap();
+        crate::block::check(&file).unwrap();
+        assert_eq!(file.blocks.len(), 1);
+        assert_eq!(file.blocks[0].cells, [4, 3, 2]);
+        assert_eq!(file.blocks[0].domain, "fluid");
+        assert_eq!(report["dead_super_blocks"], 1);
+        assert_eq!(report["cells"], 24);
+        assert_eq!(file.vertices[1], [1.0, 0.0, 0.0]);
+        // edge 1 → 0: the cell 0.05 at node 0, scaled, largest 0.6 scaled
+        // an edge with only a largest cell keeps it; the other has a cell
+        assert_eq!(file.edges.len(), 2);
+        let e = file.edges.iter().find(|e| e.vertices == [1, 0]).unwrap();
+        assert_eq!(
+            e.distribution,
+            DistributionFile::Growth {
+                first: None,
+                first_ratio: None,
+                last: Some(0.025),
+                last_ratio: Some(1.2),
+                largest: Some(0.3),
+            }
+        );
+        let names: Vec<(&str, usize)> = file
+            .patches
+            .iter()
+            .map(|p| (p.name.as_str(), p.faces.len()))
+            .collect();
+        assert_eq!(names, vec![("INLET_A", 1), ("WALLS", 5)]);
+        assert_eq!(file.patches[0].role, Some(PatchRole::Inlet));
+        assert_eq!(file.patches[1].role, Some(PatchRole::Wall));
+        // the four sides have two corners on each surface: a tie, so the
+        // family of most surfaces, named in the report
+        assert_eq!(report["face_families"]["fallback"], 4);
+        assert_eq!(report["face_families"]["from_surfaces"], 2);
+    }
+
+    /// Invariant: a file that is not a blocking, and a block that lists
+    /// fewer vertices than it spans, are refused with the reason.
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        assert!(import("hello", None, 1.0).is_err());
+        let short = BLK.replace(" 1 2 3 4 5 6 7 }", " 1 2 3 4 5 6 }");
+        let why = import(&short, None, 1.0).unwrap_err();
+        assert!(why.to_string().contains("vertices listed"), "{why}");
+    }
+}

@@ -729,6 +729,23 @@ pub static TOOLS: &[Tool] = &[
         run: block::template,
     },
     Tool {
+        id: "icem.import",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Read an ICEM CFD hexa blocking (`blocking`, a text `.blk`) into a block topology (`koflcraft.block-topology`) and check it before it is written to `output`. The live blocks become the topology's blocks (dead blocks are left out), with the cell counts of their index intervals; each edge's bunching (first cell and ratio at each end, largest cell) becomes a `growth` law; the boundary faces are put in one patch per family, read from the families of the surfaces, curves and points of `geometry` (the `.tin`) that their corners lie on, with the role from the family name (inlet, outlet, symmetry, else wall). `scale` multiplies coordinates and cell sizes (ICEM CFD files carry no unit; 0.001 for millimetres to metres). Block edges are straight; the geometry is not projected onto yet. The result's `import` lists what was read and every guess (faces whose family was not clear, edges with the ICEM spline law, which get even cells). The .blk layout is not published; the rules read from sample files are in research/icem-blk-format.md.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"blocking": schemas::path(), "geometry": schemas::path(),
+                       "scale": {"type": "number", "exclusiveMinimum": 0}, "output": schemas::path()}),
+                &["geometry", "scale"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file, its check and `import` (`koflcraft.icem-import`)"}),
+        run: block::icem_import,
+    },
+    Tool {
         id: "block.propose",
         version: 1,
         action: Action::WriteFiles,
