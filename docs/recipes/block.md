@@ -860,3 +860,39 @@ The growth is the one of recipe 213: with `layers.first_height` and
 A stretch whose cuts all stay interfaces (recipe 212) is not graded, and
 when an edge cannot hold its graded law, `across_axis` has a `reason`
 and the joined grid keeps its cells.
+
+<a id="icem-import"></a>
+## 232. Take over an ICEM CFD blocking
+
+An ICEM CFD blocking (the text `.blk` file) can be read into a KoflCraft
+block topology, with its geometry file (`.tin`) for the patch names.
+Write `import.json`:
+
+```json
+{
+  "blocking": "draft_tube.blk",
+  "geometry": "draft_tube.tin",
+  "scale": 0.001,
+  "output": "draft_tube.json"
+}
+```
+
+and run `kofl call icem.import --input import.json`. `scale` turns the
+blocking's length unit into metres (0.001 for millimetres); `geometry` can
+be left out, and the patches are then named after the blocking's families
+without checking which ones hold surfaces.
+
+What is taken over: the vertices, the live blocks (dead ones are left
+out), the node counts of each block, the edge spacings as `growth` laws
+(first and last cell, their ratios, the largest cell) and one patch per
+family on the boundary faces. The result says what it read under
+`import`: blocks, cells, edges with laws, faces whose family was a guess,
+and edges whose bunching rows hold numbers whose meaning is not known.
+What is not taken over yet: the projection of block edges and faces onto
+the geometry (the edges are straight), and ICEM's spline bunching (those
+edges are read as `growth` laws and named in `spline_edges`). The layout
+of the `.blk` file was read from sample files, not from a published
+format; `research/icem-blk-format.md` lists every rule with its evidence.
+
+Then mesh it like any topology (recipe 37), or look at it first with
+`block.check`.
