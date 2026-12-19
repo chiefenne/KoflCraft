@@ -105,7 +105,20 @@ pub(crate) fn icem_import(input: Value, ctx: &Context) -> Run {
     let tin = i.geometry.as_deref().map(text).transpose()?;
     let (file, report) = mesh_engine::icem::import(&blk, tin.as_deref(), i.scale)
         .map_err(|e| Diagnostic::from(e).with_path(&i.blocking))?;
-    let mut result = write_topology(ctx, &i.output, &file)?;
+    // Straight edges cannot follow a curved part: many blocks of a real
+    // blocking fail the check's corner test. The file is written anyway
+    // (the import is a translation) and the failure is part of the result.
+    let mut result = match block::check(&file) {
+        Ok(check) => write_checked(ctx, &i.output, &file, check)?,
+        Err(d) => {
+            let check = json!({
+                "passed": false,
+                "diagnostic": d.message,
+                "note": "the topology as read fails block.check; the file is written as read (straight edges, no projection onto the geometry yet)",
+            });
+            write_checked(ctx, &i.output, &file, check)?
+        }
+    };
     result["import"] = report;
     Ok(result)
 }
@@ -152,6 +165,16 @@ pub(crate) fn write_topology(
     file: &TopologyFile,
 ) -> Result<Value, Diagnostic> {
     let check = block::check(file)?;
+    write_checked(ctx, output, file, check)
+}
+
+/// Write a topology with the result of its check (or of the check's failure).
+fn write_checked(
+    ctx: &Context,
+    output: &str,
+    file: &TopologyFile,
+    check: Value,
+) -> Result<Value, Diagnostic> {
     let mut bytes =
         serde_json::to_vec_pretty(file).map_err(|e| Diagnostic::new("serialization_failed", e))?;
     bytes.push(b'\n');

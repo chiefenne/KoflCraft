@@ -54,3 +54,17 @@ surface (the `POINTS` family names no patch). The family with most votes
 wins; a tie goes to the family of most surfaces and is counted in the
 report. On the draft tube this gives inlet 5, outlet 5 and wall 24 faces,
 10 from surface vertices and 24 from curves and points, none by the tie.
+
+## Found on the cone, blade and distributor files (2026-12-20)
+
+| Observation | Evidence | Handling |
+|---|---|---|
+| The entity field of a node on a surface can be negative (`-1`, `-2`) | `Runner_…-A.blk`, `Distributer_….blk` | ignored on surfaces; the surface comes from the `- s:u,v` suffix |
+| Some surface nodes have no `- s:u,v` suffix | distributor | the node votes for no surface |
+| The intervals of a superblock are listed axis after axis, `n-1` for an axis of `n` vertices; their direction numbers differ within one axis (`10:5 1:14`); blank lines are not reliable | blade, distributor | read by count |
+| A block can carry a second `{ … }` list after its vertex list (a number per interval; meaning unknown) | blade block 15, distributor block 54 | skipped |
+| A spacing of `1e+010` means "not set" (as for the largest cell) | cone | first or last cell of 1e9 or more is not a cell |
+| A superblock lists vertices that `NODES` does not (blade: 41 % of the listed vertices of live superblocks, distributor: 68 %) | blade, distributor | **guess:** these are the vertices of split blocks; each gets a position from the trilinear map fitted to the listed vertices of its superblock; counted as `vertices_placed_by_interpolation` |
+
+With straight edges, the corner test of `block.check` fails for many blocks of the blade (about 500 issues of 525 blocks) and the
+distributor: the blocks wrap around curved parts. `icem.import` still writes the topology and reports the failed check.
