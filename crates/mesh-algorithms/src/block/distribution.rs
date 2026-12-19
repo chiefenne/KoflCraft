@@ -816,7 +816,10 @@ mod tests {
         assert!(even >= 3, "an even middle: {c:?}");
         for k in 1..n {
             let r = c[k] / c[k - 1];
-            assert!((1.0 / 1.1 - 1e-9..=1.2 + 1e-9).contains(&r), "cell {k}: {r}");
+            assert!(
+                (1.0 / 1.1 - 1e-9..=1.2 + 1e-9).contains(&r),
+                "cell {k}: {r}"
+            );
         }
         // reading the law from the other end gives the mirrored nodes
         let back = fractions(&law.reversed(), n, length).unwrap();
