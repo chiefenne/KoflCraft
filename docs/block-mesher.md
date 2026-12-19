@@ -398,16 +398,21 @@ differ by a little), and the partner's motion must bring them back.
 
 The grid makes the match. After TFI each node of the second side is taken
 for the image of the nearest node of the first; the variational smoother
-slides both sides in their planes, as it slides every flat boundary (TFI
-and the elliptic grid hold them); then every node of the second side is
-set to the image of its node of the first, and a node on
+moves the two sides as one: each node of the second side shares the free
+coordinates of its node of the first, its directions those of that node
+carried by the motion, so a move is weighed with the cells on both sides
+(TFI and the elliptic grid hold the sides); then every node of the second
+side is set to the image of its node of the first, and a node on
 both sides (on the axis of a half turn) onto the axis. The written mesh is
 checked as FoehnCraft pairs it: every face of the first side, carried by
 the motion, must be a face of the second, node for node within 1e-6 of the
 face's size, their area vectors facing each other. A grid that does not
 match is refused. In the report, `smoothing.periodic` gives each pair's
-nodes and the largest move that closed it, and `periodic` the faces, the
-largest node gap and area-vector gap of the written mesh.
+nodes and the largest move that closed it, `smoothing.periodic_nodes` how
+many node pairs the variational smoother moved as one and how many it left
+apart (their freedoms differ: a node on a wall line on one side only), and
+`periodic` the faces, the largest node gap and area-vector gap of the
+written mesh.
 
 `block.set_patch` keeps a pair through a rename (the partner names the new
 name) and ends it when it gives one side another role: the other side gets

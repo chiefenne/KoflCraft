@@ -22,14 +22,20 @@
 //!    on its triangles, one closed loop.
 //! 4. *Layout.* A ring one block thick round the section (six blocks: the
 //!    leading edge, the two corners of the nose where the wall has turned
-//!    by 45°, and the same three at the trailing edge), and ten H blocks
-//!    from the ring to the inlet, the outlet and the two cut lines: the
-//!    standard blocking of a blade passage (C- and H-grids stacked from hub
-//!    to tip, Chen and Schwab 1988), with the ring of the multi-element
-//!    template of this crate (its thickness 5 % of the chord, at most 30 %
-//!    of a gap). The lines from the ring to the cut lines reach both cut
-//!    lines at the same `m′`, so the two cut sides carry the same block
-//!    corners, one the other shifted by the pitch.
+//!    by 45° from the nose's direction, and the same three at the trailing
+//!    edge), and ten H blocks from the ring to the inlet, the outlet and
+//!    the two cut lines: the standard blocking of a blade passage (C- and
+//!    H-grids stacked from hub to tip, Chen and Schwab 1988), with the ring
+//!    of the multi-element template of this crate (its thickness 5 % of the
+//!    chord, at most 30 % of a gap). The nose's direction is the wall's
+//!    mean normal over two ring thicknesses either side of the leading
+//!    edge; the lines from the ring leave it along that direction (or
+//!    square to it) and bend, as cubic curves, to run along the passage
+//!    into the inlet and across it into the cut lines, so a staggered,
+//!    cambered vane gets the layout of a vane in line with the passage
+//!    turned with its nose and tail. The lines from the ring to the cut
+//!    lines reach both cut lines at the same `m′`, so the two cut sides
+//!    carry the same block corners, one the other shifted by the pitch.
 //! 5. *Stack.* Every station has the same blocks; the blocks run from the
 //!    hub station to the shroud station, and their edges along the span are
 //!    splines through the stations between.
@@ -42,7 +48,9 @@
 //! Limits: the cut faces are planes through the axis; the vane reaches
 //! from the hub to the shroud and has one section at every station; the
 //! nose and the tail are where the wall turns by 45° either side of the
-//! point farthest up and down the passage.
+//! point farthest up and down the passage. A vane staggered so far that
+//! its nose comes near a cut line (a made-up vane of camber 50° and more)
+//! leaves the lines to the inlet too little room to bend in.
 
 use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeSpec, PatchSpec};
 use mesh_core::geometry::Vec3;
@@ -76,6 +84,9 @@ const SECTION_MERGE: f64 = 1e-3;
 const MERIDIAN_SAMPLES: usize = 400;
 /// Points of a straight line of the plane on its curve in space.
 const LINE_POINTS: usize = 8;
+/// Points of a line of the plane that bends from the ring to the inlet,
+/// the outlet or a cut line.
+const BENT_POINTS: usize = 16;
 
 /// One passage as the stack reads it.
 pub struct Passage<'a> {
@@ -613,22 +624,6 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
         .unwrap_or(0);
     s.rotate_left(le0);
     let te = (te0 + n - le0) % n;
-    let turned = |i: usize, from: usize| {
-        let (a, b) = (normal(&s, i), normal(&s, from));
-        (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos() >= CORNER_TURN - 1e-9
-    };
-    let low = (1..te).find(|&i| turned(i, 0));
-    let tel = (1..te).rev().find(|&i| turned(i, te));
-    let teu = (te + 1..n).find(|&i| turned(i, te));
-    let up = (te + 1..n).rev().find(|&i| turned(i, 0));
-    let idx = match (low, tel, teu, up) {
-        (Some(a), Some(b), Some(c), Some(d)) if a < b && c < d => [0, a, b, te, c, d],
-        _ => {
-            return Err(format!(
-                "the vane's section at span share {t:.3} has no nose and tail where its wall turns by 45° on either side"
-            ));
-        }
-    };
     // the ring: 5 % of the chord, at most 30 % of the gaps round the vane
     let chord = dist(s[0], s[te]);
     let (lo, hi) = s
@@ -646,8 +641,59 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
         ));
     }
     let mut ring = (RING * chord).min(RING_GAP_SHARE * gap);
+    // the nose's direction: the wall's mean normal over twice the ring's
+    // thickness either side of the leading edge, square to the chord
+    // between the two ends of that stretch; steadier than the normal at
+    // one point of a faceted section, read between rows of the vane's
+    // points, and the same as that normal where the nose is round and
+    // even. The tail's the same.
+    let mut along = vec![0.0; n + 1];
+    for i in 0..n {
+        along[i + 1] = along[i] + dist(s[i], s[(i + 1) % n]);
+    }
+    let perimeter = along[n];
+    let at_arc = |x: f64| -> P2 {
+        let x = x.rem_euclid(perimeter);
+        let i = along.partition_point(|&a| a <= x).clamp(1, n) - 1;
+        let piece = along[i + 1] - along[i];
+        let f = if piece > 0.0 {
+            (x - along[i]) / piece
+        } else {
+            0.0
+        };
+        lerp(s[i], s[(i + 1) % n], f)
+    };
+    let mean_normal = |i: usize, reach: f64| -> P2 {
+        let d = sub(at_arc(along[i] + reach), at_arc(along[i] - reach));
+        let l = d[0].hypot(d[1]);
+        [d[1] / l, -d[0] / l]
+    };
+    let (n_le, n_te) = (mean_normal(0, 2.0 * ring), mean_normal(te, 2.0 * ring));
+    // the ring leaves the leading (trailing) edge along the nose's (tail's)
+    // direction, and the corners beside it lie where the wall has turned
+    // by 45° from that direction: a nose leaning to one side of its edge,
+    // as where a cambered vane's thickness is laid on across the passage,
+    // gets its corners as far round on either side
+    let mut normals: Vec<P2> = (0..n).map(|i| normal(&s, i)).collect();
+    normals[0] = n_le;
+    normals[te] = n_te;
+    let turned = |i: usize, from: usize| {
+        let (a, b) = (normals[i], normals[from]);
+        (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos() >= CORNER_TURN - 1e-9
+    };
+    let low = (1..te).find(|&i| turned(i, 0));
+    let tel = (1..te).rev().find(|&i| turned(i, te));
+    let teu = (te + 1..n).find(|&i| turned(i, te));
+    let up = (te + 1..n).rev().find(|&i| turned(i, 0));
+    let idx = match (low, tel, teu, up) {
+        (Some(a), Some(b), Some(c), Some(d)) if a < b && c < d => [0, a, b, te, c, d],
+        _ => {
+            return Err(format!(
+                "the vane's section at span share {t:.3} has no nose and tail where its wall turns by 45° on either side"
+            ));
+        }
+    };
     // the ring's outer side may not fold where the wall is concave
-    let normals: Vec<P2> = (0..n).map(|i| normal(&s, i)).collect();
     let offset = |d: f64| -> Vec<P2> {
         (0..n)
             .map(|i| [s[i][0] + d * normals[i][0], s[i][1] + d * normals[i][1]])
@@ -680,12 +726,34 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
     v[IT] = [inlet, pitch];
     v[EB] = [outlet, 0.0];
     v[ET] = [outlet, pitch];
-    v[I_LO] = [inlet, v[O + LOW][1]];
-    v[I_MID] = [inlet, v[O + LE][1]];
-    v[I_UP] = [inlet, v[O + UP][1]];
-    v[E_LO] = [outlet, v[O + TEL][1]];
-    v[E_MID] = [outlet, v[O + TE][1]];
-    v[E_UP] = [outlet, v[O + TEU][1]];
+    // the lines from the ring to the inlet, the outlet and the cut lines
+    // leave it as they would round a vane in line with the passage, turned
+    // with the nose (or the tail): along the wall's normal at the leading
+    // (trailing) edge, and square to it from the corners beside it; then
+    // they bend to run along the passage into the inlet (outlet) and
+    // across it into the cut lines. The three lines to the inlet end at
+    // the leading edge's θ, the outer two as far from the middle one as
+    // their corners lie across the nose's direction, so they keep their
+    // order however the vane is staggered. (Ends moved further, with the
+    // nose, leave the gap to one cut line thin at the inlet, its cells
+    // much smaller than those across the pair: part 10 of the design note.)
+    let turn = |d: P2, quarter: f64| -> P2 { [-quarter * d[1], quarter * d[0]] };
+    let ends = |mid: usize, sides: [usize; 2], across: P2| -> [f64; 3] {
+        let b = sides.map(|k| {
+            let d = sub(v[O + k], v[O + mid]);
+            d[0] * across[0] + d[1] * across[1]
+        });
+        let at = v[O + mid][1];
+        [at + b[0], at, at + b[1]]
+    };
+    let at_inlet = ends(LE, [LOW, UP], turn(n_le, -1.0));
+    let at_outlet = ends(TE, [TEL, TEU], turn(n_te, 1.0));
+    v[I_LO] = [inlet, at_inlet[0]];
+    v[I_MID] = [inlet, at_inlet[1]];
+    v[I_UP] = [inlet, at_inlet[2]];
+    v[E_LO] = [outlet, at_outlet[0]];
+    v[E_MID] = [outlet, at_outlet[1]];
+    v[E_UP] = [outlet, at_outlet[2]];
     // the lines to the cut lines reach both at the same m′
     let front = 0.5 * (v[O + LOW][0] + v[O + UP][0]);
     let back = 0.5 * (v[O + TEL][0] + v[O + TEU][0]);
@@ -693,6 +761,52 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
     v[T_F] = [front, pitch];
     v[B_B] = [back, 0.0];
     v[T_B] = [back, pitch];
+    // each line: from its corner, the direction it leaves in, its end and
+    // the direction it arrives in
+    let (up_passage, down_passage, down_cut, up_cut) =
+        ([-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]);
+    let lines: [(usize, P2, usize, P2); 10] = [
+        (O + LOW, n_le, I_LO, up_passage),
+        (O + LE, n_le, I_MID, up_passage),
+        (O + UP, n_le, I_UP, up_passage),
+        (O + LOW, turn(n_le, 1.0), B_F, down_cut),
+        (O + UP, turn(n_le, -1.0), T_F, up_cut),
+        (O + TEL, n_te, E_LO, down_passage),
+        (O + TE, n_te, E_MID, down_passage),
+        (O + TEU, n_te, E_UP, down_passage),
+        (O + TEL, turn(n_te, -1.0), B_B, down_cut),
+        (O + TEU, turn(n_te, 1.0), T_B, up_cut),
+    ];
+    let bent = |from: usize, leave: P2, to: usize, arrive: P2| -> Vec<P2> {
+        let (a, b) = (v[from], v[to]);
+        let chord = sub(b, a);
+        let length = chord[0].hypot(chord[1]);
+        let off = |d: P2| (d[0] * chord[1] - d[1] * chord[0]).abs() / length;
+        // in line with the passage: a straight line, as before
+        if length == 0.0 || (off(leave) < 1e-9 && off(arrive) < 1e-9) {
+            return vec![a, b];
+        }
+        let h = length / 3.0;
+        let (c1, c2) = (
+            [a[0] + h * leave[0], a[1] + h * leave[1]],
+            [b[0] - h * arrive[0], b[1] - h * arrive[1]],
+        );
+        (0..=BENT_POINTS)
+            .map(|i| {
+                let t = i as f64 / BENT_POINTS as f64;
+                let w = [
+                    (1.0 - t).powi(3),
+                    3.0 * t * (1.0 - t).powi(2),
+                    3.0 * t * t * (1.0 - t),
+                    t.powi(3),
+                ];
+                [
+                    w[0] * a[0] + w[1] * c1[0] + w[2] * c2[0] + w[3] * b[0],
+                    w[0] * a[1] + w[1] * c1[1] + w[2] * c2[1] + w[3] * b[1],
+                ]
+            })
+            .collect()
+    };
     let order_ok = inlet < front
         && front < back
         && back < outlet
@@ -722,7 +836,18 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
             let pts = match shape {
                 Shape::Vane(k) => between(&s, k),
                 Shape::Outer(k) => between(&outer, k),
-                Shape::Straight => vec![v[e[0]], v[e[1]]],
+                Shape::Straight => {
+                    match lines.iter().find(|l| [l.0, l.2] == e || [l.2, l.0] == e) {
+                        Some(&(from, leave, to, arrive)) => {
+                            let mut pts = bent(from, leave, to, arrive);
+                            if e[0] != from {
+                                pts.reverse();
+                            }
+                            pts
+                        }
+                        None => vec![v[e[0]], v[e[1]]],
+                    }
+                }
             };
             (e, pts)
         })
@@ -1156,14 +1281,24 @@ mod tests {
     /// thickness 0.06 rad) from radius 1 to 2 in ten steps, its section
     /// `around` points at the parameters `at(2π i / around)`.
     fn vane(around: usize, at: impl Fn(f64) -> f64) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+        bent_vane(around, at, |_| 0.0)
+    }
+
+    /// The vane of [`vane`] bent across the passage by `bend(z)` (rad).
+    fn bent_vane(
+        around: usize,
+        at: impl Fn(f64) -> f64,
+        bend: impl Fn(f64) -> f64,
+    ) -> (Vec<Vec3>, Vec<[usize; 3]>) {
         let steps = 10;
         let mut points = Vec::new();
         for m in 0..=steps {
             let r = 1.0 + m as f64 / steps as f64;
             for i in 0..around {
                 let psi = at(std::f64::consts::TAU * i as f64 / around as f64);
-                let theta = std::f64::consts::FRAC_PI_8 + 0.06 * psi.sin();
-                points.push(Vec3::new(r * theta.cos(), r * theta.sin(), 0.6 * psi.cos()));
+                let z = 0.6 * psi.cos();
+                let theta = std::f64::consts::FRAC_PI_8 + bend(z) + 0.06 * psi.sin();
+                points.push(Vec3::new(r * theta.cos(), r * theta.sin(), z));
             }
         }
         let mut triangles = Vec::new();
@@ -1307,5 +1442,57 @@ mod tests {
         let g = crate::block::grid::build(&s.topology).unwrap();
         let (q, _) = crate::block::quality3d::measure(&g);
         assert_eq!(q.folded_corners, 0);
+    }
+
+    // Invariant (BS-32, plan step 3): a cambered, staggered vane (the
+    // test vane bent along the camber line of the cambered test part,
+    // camber 40° at the mid radius, its nose 29° off the axis at the hub
+    // and 48° at the shroud; 48 points round) is stacked into the 16
+    // blocks of a vane in line with the passage, turned with its nose and
+    // tail: the TFI grid folds no corner and its worst scaled Jacobian is
+    // above 0.3, and at every station the corners of the nose lie as far
+    // round on either side of the leading edge (arcs within a factor of
+    // two). Its thickness is laid on across the passage, so its leading
+    // edge (farthest from the trailing edge) is the corner of a nose that
+    // leans to one side. Breaks if the corners turn from the normal at
+    // the leading edge alone (one nose block then four times the other at
+    // the hub, the grid folds), if the lines from the ring run straight
+    // to the inlet (their ends cross at the shroud and the layout is
+    // refused) or if the lines to the inlet end at the θ of their corners
+    // (the same). The other tests have vanes in line with the passage.
+    #[test]
+    fn a_cambered_staggered_vane_is_stacked_as_one_in_line_turned_with_its_nose() {
+        let k = 40f64.to_radians().tan() / 1.5;
+        let (points, triangles) = bent_vane(
+            48,
+            |phi| phi,
+            |z| {
+                let x = z + 0.6;
+                k * (x - x * x / 2.4) - k * 0.3
+            },
+        );
+        let s = stack_of(&points, &triangles);
+        for plane in &s.planes {
+            let n = plane.section.len();
+            let at = |v: usize| {
+                plane
+                    .section
+                    .iter()
+                    .position(|&q| q == plane.vertices[v])
+                    .unwrap()
+            };
+            let arc = |from: usize, to: usize| -> f64 {
+                (from..to)
+                    .map(|i| dist(plane.section[i % n], plane.section[(i + 1) % n]))
+                    .sum()
+            };
+            assert_eq!(at(LE), 0);
+            let (low, up) = (arc(0, at(LOW)), arc(at(UP), n));
+            assert!(low.max(up) < 2.0 * low.min(up), "t {}: {low} {up}", plane.t);
+        }
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0, "{q:?}");
+        assert!(q.min_scaled_jacobian > 0.3, "{q:?}");
     }
 }

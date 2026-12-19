@@ -35,7 +35,11 @@
 //! wall, far-field arc) stay: sliding on curved walls is stage B2. The motion is
 //! a linear map of the free coordinates, so no projection is needed. The
 //! nodes of block faces at a T-junction stay (the fine side must stay on
-//! the coarse face).
+//! the coarse face). The two sides of a periodic pair move as one: each
+//! node of the second side shares the free coordinates of its twin on the
+//! first, its directions those of the twin carried by the pair's motion,
+//! so a move that suits the cells on one side is weighed with the cells
+//! on the other and the sides stay one another's copies.
 //!
 //! **Solver.** L-BFGS (Liu and Nocedal 1989) with a backtracking Armijo line
 //! search over the free coordinates; ε follows the update of the paper
@@ -86,6 +90,9 @@ pub struct VariationalOptions {
     pub max_iterations: usize,
     /// Nodes held on meridian planes of an axis (a valve's grid).
     pub revolutions: Vec<Revolution>,
+    /// The nodes of periodic pairs (BS-26): each second side's node moves
+    /// as its twin on the first side does.
+    pub twins: Vec<Twins>,
     /// L-BFGS iterations per outer step (one value of ε).
     pub inner_iterations: usize,
     /// Stop when an outer step lowers the energy by less than this
@@ -108,11 +115,22 @@ impl Default for VariationalOptions {
             spacing_weight: 10.0,
             max_iterations: 20_000,
             revolutions: Vec::new(),
+            twins: Vec::new(),
             inner_iterations: 200,
             tolerance: 1e-5,
             threads: 0,
         }
     }
+}
+
+/// The nodes of a periodic pair's two sides (BS-26): each `(lead, twin)`,
+/// `twin` where the pair's motion carries `lead`; `turn` is the motion's
+/// linear part, the images of the three unit vectors (the identity for a
+/// shift).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Twins {
+    pub turn: [Vec3; 3],
+    pub nodes: Vec<(usize, usize)>,
 }
 
 /// What the variational smoother did.
@@ -151,6 +169,10 @@ pub struct Variational {
     pub tied_rings: usize,
     pub tied_nodes: usize,
     pub untied_rings: usize,
+    /// The node pairs of periodic pairs that move as one, and those left
+    /// to move apart (their freedoms differ, or a node is tied already).
+    pub tied_twins: usize,
+    pub untied_twins: usize,
     pub wall_lines: usize,
     pub threads: usize,
 }
@@ -431,6 +453,10 @@ struct Tie {
     nodes: Vec<usize>,
     point: Vec3,
     axis: Vec3,
+    /// For the two nodes of a periodic pair (lead, twin): the linear part
+    /// of the pair's motion, which turns the lead's directions into the
+    /// twin's.
+    turn: Option<[Vec3; 3]>,
 }
 
 /// The freedom of a tied node in its meridian frame: radial and axial for
@@ -480,6 +506,7 @@ fn tie_rings(freedom: &mut [Freedom], x: &[Vec3], revolutions: &[Revolution]) ->
                 nodes,
                 point: r.point,
                 axis,
+                turn: None,
             };
             for &v in &tie.nodes {
                 freedom[v] = tied_freedom(freedom[v], x[v], &tie);
@@ -488,6 +515,64 @@ fn tie_rings(freedom: &mut [Freedom], x: &[Vec3], revolutions: &[Revolution]) ->
         }
     }
     (ties, untied)
+}
+
+/// A freedom's directions carried by the linear map `turn` (the images of
+/// the unit vectors).
+fn turned(f: Freedom, turn: &[Vec3; 3]) -> Freedom {
+    let m = |d: Vec3| turn[0] * d.x + turn[1] * d.y + turn[2] * d.z;
+    match f {
+        Freedom::Line(t) => Freedom::Line(m(t)),
+        Freedom::Plane(a, b) => Freedom::Plane(m(a), m(b)),
+        other => other,
+    }
+}
+
+/// The node pairs of `twins` that can move as one, the twin's directions
+/// its lead's turned. A pair with a fixed node stays (both fixed), so the
+/// sides stay copies; a pair whose nodes move in different ways, or with a
+/// node tied already, is left untied (closed after the smoother). Returns
+/// the ties and the pairs left untied.
+fn tie_twins(freedom: &mut [Freedom], ties: &[Tie], twins: &[Twins]) -> (Vec<Tie>, usize) {
+    let n = freedom.len();
+    let mut taken = vec![false; n];
+    for t in ties {
+        for &v in &t.nodes {
+            taken[v] = true;
+        }
+    }
+    let mut out = Vec::new();
+    let mut untied = 0;
+    for set in twins {
+        for &(lead, twin) in &set.nodes {
+            if lead == twin || lead >= n || twin >= n {
+                continue;
+            }
+            if taken[lead] || taken[twin] {
+                untied += 1;
+                continue;
+            }
+            let (a, b) = (freedom[lead].dofs(), freedom[twin].dofs());
+            if a == 0 || b == 0 {
+                freedom[lead] = Freedom::Fixed;
+                freedom[twin] = Freedom::Fixed;
+            } else if a != b || a == 3 {
+                untied += 1;
+                continue;
+            } else {
+                freedom[twin] = turned(freedom[lead], &set.turn);
+                out.push(Tie {
+                    nodes: vec![lead, twin],
+                    point: Vec3::ZERO,
+                    axis: Vec3::ZERO,
+                    turn: Some(set.turn),
+                });
+            }
+            taken[lead] = true;
+            taken[twin] = true;
+        }
+    }
+    (out, untied)
 }
 
 /// The first free coordinate of every node, the nodes of a tie sharing
@@ -632,11 +717,20 @@ impl Problem<'_> {
             let old = self.freedom[v];
             let mut new = freedom_at(self.att, v, self.x0[v]);
             if let Some(t) = self.tie_of[v] {
-                new = tied_freedom(new, self.x0[v], &self.ties[t]);
+                let tie = &self.ties[t];
+                // (a pair's twin follows its lead below)
+                if tie.turn.is_none() {
+                    new = tied_freedom(new, self.x0[v], tie);
+                }
             }
             // the count of free coordinates of a node stays
             if new.dofs() == old.dofs() {
                 self.freedom[v] = new;
+            }
+        }
+        for tie in &self.ties {
+            if let Some(turn) = &tie.turn {
+                self.freedom[tie.nodes[1]] = turned(self.freedom[tie.nodes[0]], turn);
             }
         }
         let normals = wall_normals(self.boundary, &self.x0, self.wall_patches);
@@ -777,10 +871,13 @@ pub fn smooth_variational_with(
         },
     );
     let mut freedom = freedoms(grid, &att);
-    let (ties, untied_rings) = tie_rings(&mut freedom, &grid.points, &options.revolutions);
-    let (offset, dofs, tie_of) = offsets(&freedom, &ties);
+    let (mut ties, untied_rings) = tie_rings(&mut freedom, &grid.points, &options.revolutions);
     let tied_nodes = ties.iter().map(|t| t.nodes.len()).sum();
     let tied_rings = ties.len();
+    let (pairs, untied_twins) = tie_twins(&mut freedom, &ties, &options.twins);
+    let tied_twins = pairs.len();
+    ties.extend(pairs);
+    let (offset, dofs, tie_of) = offsets(&freedom, &ties);
     let corners = corners(grid);
     // a thread per CORNERS_PER_THREAD corners at most: starting threads
     // costs more than small grids gain
@@ -890,6 +987,8 @@ pub fn smooth_variational_with(
         tied_rings,
         tied_nodes,
         untied_rings,
+        tied_twins,
+        untied_twins,
         wall_lines: wall_count,
         threads,
     })

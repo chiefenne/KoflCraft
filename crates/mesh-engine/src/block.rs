@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use mesh_algorithms::block::grid::EdgeFollows;
 use mesh_algorithms::block::smooth::{SmoothOptions, smooth};
 use mesh_algorithms::block::variational::{
-    VariationalOptions, reference_faces, smooth_variational_with, wall_angles,
+    Twins, VariationalOptions, reference_faces, smooth_variational_with, wall_angles,
 };
 use mesh_algorithms::block::{
     self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
@@ -1874,7 +1874,7 @@ pub fn grid_with_tfi(
     };
     let walls = wall_patches(file);
     if let VolumeAlgorithm::Variational { .. } = algorithm {
-        let (mut grid, mut report) = variational_grid(file, grid, walls, algorithm)?;
+        let (mut grid, mut report) = variational_grid(file, grid, walls, &paired, algorithm)?;
         close_pairs(file, &mut grid, &paired, &mut report);
         return Ok((grid, report, tfi));
     }
@@ -2119,6 +2119,7 @@ fn variational_grid(
     file: &TopologyFile,
     mut grid: BlockGrid,
     walls: Vec<usize>,
+    paired: &[crate::block_periodic::PairNodes],
     algorithm: &VolumeAlgorithm,
 ) -> Result<(BlockGrid, Value), EngineError> {
     let VolumeAlgorithm::Variational {
@@ -2153,6 +2154,21 @@ fn variational_grid(
             Vec::new()
         },
         revolutions: file.revolutions(&grid),
+        // the two sides of a periodic pair move as one: smoothed apart,
+        // the cells of the second side would be bent when it is set back
+        // onto the first's image
+        twins: paired
+            .iter()
+            .map(|p| Twins {
+                turn: [
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                ]
+                .map(|e| p.pair.motion.turn(e)),
+                nodes: p.twin.iter().map(|(&b, &a)| (a, b)).collect(),
+            })
+            .collect(),
         ..VariationalOptions::default()
     };
     if let Some(l) = volume_weight {
@@ -2219,6 +2235,7 @@ fn variational_grid(
                   "in_tied_rings": s.tied_nodes},
         "tied_rings": s.tied_rings,
         "untied_rings": s.untied_rings,
+        "periodic_nodes": {"moved_with_their_twins": s.tied_twins, "left_apart": s.untied_twins},
         "curved_pieces": s.curved_pieces,
         "curved_pieces_on_fine_faces": s.fine_pieces,
         "wall_lines": s.wall_lines,

@@ -1204,7 +1204,7 @@ mod junctions {
 mod variational {
     use super::super::quality3d::measure;
     use super::super::smooth::{SmoothOptions, smooth};
-    use super::super::variational::{VariationalOptions, smooth_variational, wall_angles};
+    use super::super::variational::{Twins, VariationalOptions, smooth_variational, wall_angles};
     use super::*;
 
     fn patches(t: &mesh_core::block::BlockTopology, name: &str) -> Vec<usize> {
@@ -1223,6 +1223,141 @@ mod variational {
             threads: 2,
             ..VariationalOptions::default()
         }
+    }
+
+    /// Invariant (BS-26): the two sides of a periodic pair move as one. A
+    /// channel whose bottom and top are a pair (the top the bottom shifted
+    /// up), its inner nodes shaken so that the cells beside the bottom and
+    /// beside the top pull their faces' nodes different ways, is smoothed
+    /// with the pair's nodes as twins: every top node stays its bottom
+    /// node shifted up, to round-off, though the nodes slid in their
+    /// planes. Smoothed without the twins the two sides move apart (the
+    /// control below), as they did before the twins: a twin whose
+    /// directions are its own and not its lead's, or a twin that keeps its
+    /// own coordinates, breaks it. The engine's pair tests close the sides
+    /// after the smoother and do not see how far it moved them apart.
+    #[test]
+    fn the_two_sides_of_a_pair_move_as_one() {
+        let h = 0.3;
+        let t = channel([1.0, 0.5, h], [4, 4, 3], None).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let on_boundary: std::collections::HashSet<usize> =
+            g.boundary.iter().flat_map(|(q, _, _)| *q).collect();
+        for (k, p) in g.points.iter_mut().enumerate() {
+            if !on_boundary.contains(&k) {
+                let f = k as f64;
+                *p = *p + Vec3::new((0.7 * f).sin(), (1.3 * f).cos(), (2.1 * f).sin()) * 0.04;
+            }
+        }
+        let shift = Vec3::new(0.0, 0.0, h);
+        let x = g.points.clone();
+        let nodes: Vec<(usize, usize)> = (0..x.len())
+            .filter(|&a| x[a].z.abs() < 1e-12)
+            .filter_map(|a| {
+                (0..x.len())
+                    .find(|&b| (x[b] - x[a] - shift).length() < 1e-12)
+                    .map(|b| (a, b))
+            })
+            .collect();
+        assert_eq!(nodes.len(), 25);
+        let gap = |p: &[Vec3]| {
+            nodes
+                .iter()
+                .map(|&(a, b)| (p[b] - p[a] - shift).length())
+                .fold(0.0f64, f64::max)
+        };
+        let twins = vec![Twins {
+            turn: [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            nodes: nodes.clone(),
+        }];
+        let mut apart = g.clone();
+        smooth_variational(&mut apart, &options(&t.topology)).unwrap();
+        let r = smooth_variational(
+            &mut g,
+            &VariationalOptions {
+                twins,
+                ..options(&t.topology)
+            },
+        )
+        .unwrap();
+        assert!(r.tied_twins == 21 && r.untied_twins == 0, "{r:?}");
+        let slid = nodes
+            .iter()
+            .map(|&(a, _)| (g.points[a] - x[a]).length())
+            .fold(0.0f64, f64::max);
+        assert!(slid > 1e-3, "{slid}");
+        assert!(gap(&g.points) < 1e-12, "{}", gap(&g.points));
+        assert!(gap(&apart.points) > 1e-3, "{}", gap(&apart.points));
+    }
+
+    /// Invariant (BS-26): a twin moves as its lead turned. On the pipe
+    /// O-grid, its inner nodes shaken, the wall nodes of one quarter are
+    /// tied to their images a quarter turn on about the axis: smoothed,
+    /// every image is still its lead turned (to the round-off of the
+    /// projection onto the wall), though the nodes slid on the wall; left
+    /// untied they move apart. A twin given its lead's directions unturned
+    /// leaves its wall's tangent plane and breaks it; the channel test
+    /// above has a shift, whose directions are the lead's.
+    #[test]
+    fn a_twin_moves_as_its_lead_turned() {
+        let t = pipe_ogrid(0.5, 2.0, 0.55, [4, 4, 3], Some(0.05)).unwrap();
+        let mut g = build(&t.topology).unwrap();
+        let on_boundary: std::collections::HashSet<usize> =
+            g.boundary.iter().flat_map(|(q, _, _)| *q).collect();
+        for (k, p) in g.points.iter_mut().enumerate() {
+            if !on_boundary.contains(&k) {
+                let f = k as f64;
+                *p = *p + Vec3::new((0.7 * f).sin(), (1.3 * f).cos(), (2.1 * f).sin()) * 0.03;
+            }
+        }
+        // a quarter turn about the pipe's axis (x)
+        let turn = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        ];
+        let image = |p: Vec3| turn[0] * p.x + turn[1] * p.y + turn[2] * p.z;
+        let x = g.points.clone();
+        let nodes: Vec<(usize, usize)> = (0..x.len())
+            .filter(|&a| x[a].y.hypot(x[a].z) > 0.499 && x[a].y > 1e-9 && x[a].z >= -1e-9)
+            .filter_map(|a| {
+                (0..x.len())
+                    .find(|&b| (x[b] - image(x[a])).length() < 1e-9)
+                    .map(|b| (a, b))
+            })
+            .collect();
+        assert_eq!(nodes.len(), 16);
+        let gap = |p: &[Vec3]| {
+            nodes
+                .iter()
+                .map(|&(a, b)| (p[b] - image(p[a])).length())
+                .fold(0.0f64, f64::max)
+        };
+        let mut apart = g.clone();
+        smooth_variational(&mut apart, &options(&t.topology)).unwrap();
+        let r = smooth_variational(
+            &mut g,
+            &VariationalOptions {
+                twins: vec![Twins {
+                    turn,
+                    nodes: nodes.clone(),
+                }],
+                ..options(&t.topology)
+            },
+        )
+        .unwrap();
+        assert!(r.tied_twins == 16 && r.untied_twins == 0, "{r:?}");
+        let slid = nodes
+            .iter()
+            .map(|&(a, _)| (g.points[a] - x[a]).length())
+            .fold(0.0f64, f64::max);
+        assert!(slid > 1e-3, "{slid}");
+        assert!(gap(&g.points) < 1e-9, "{}", gap(&g.points));
+        assert!(gap(&apart.points) > 1e-3, "{}", gap(&apart.points));
     }
 
     /// Invariant: a channel of straight, orthogonal, stretched lines is the
