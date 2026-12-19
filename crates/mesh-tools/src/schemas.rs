@@ -585,6 +585,17 @@ pub(crate) fn block_distribution() -> Value {
         input(json!({"law": {"const": "uniform"}}), &[]),
         input(json!({"law": {"const": "geometric"}, "first": positive, "last": positive}), &["first", "last"]),
         input(json!({"law": {"const": "tanh"}, "first": positive, "last": positive}), &[]),
+        input(
+            json!({"law": {"const": "growth"}, "first": positive, "first_ratio": {"type": "number", "minimum": 1},
+                   "last": positive, "last_ratio": {"type": "number", "minimum": 1}, "largest": positive}),
+            &["first", "first_ratio", "last", "last_ratio", "largest"],
+        ),
+        input(
+            json!({"law": {"const": "tabulated"},
+                   "fractions": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 2,
+                                 "description": "Node positions as fractions of the edge length, 0 first and 1 last, increasing; one more than the edge's cells"}}),
+            &[],
+        ),
     ]})
 }
 

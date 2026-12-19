@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use mesh_core::block::{BlockTopology, Curve, Distribution, EdgeEnd, EdgeSpec};
+use mesh_core::block::{BlockTopology, Curve, Distribution, EdgeSpec};
 use mesh_core::geometry::Vec3;
 
 use super::distribution::{Evaluator, fractions};
@@ -268,8 +268,8 @@ fn growth(p: P, q: P, c0: P, c1: P) -> f64 {
 
 /// `law` with the spacing at `end` (0 first, 1 last, as the edge runs)
 /// times `factor`.
-fn scale_law(law: Distribution, end: usize, factor: f64) -> Distribution {
-    match law {
+fn scale_law(law: &Distribution, end: usize, factor: f64) -> Distribution {
+    match *law {
         Distribution::Tanh { first, last } => {
             if end == 0 {
                 Distribution::Tanh {
@@ -287,34 +287,40 @@ fn scale_law(law: Distribution, end: usize, factor: f64) -> Distribution {
             spacing: spacing * factor,
             at,
         },
-        Distribution::Uniform => Distribution::Uniform,
+        Distribution::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        } => Distribution::Growth {
+            first: if end == 0 {
+                first.map(|h| h * factor)
+            } else {
+                first
+            },
+            first_ratio,
+            last: if end == 0 {
+                last
+            } else {
+                last.map(|h| h * factor)
+            },
+            last_ratio,
+            largest,
+        },
+        Distribution::Uniform | Distribution::Tabulated { .. } => law.clone(),
     }
 }
 
 /// The spacing at `end` of a law, if it has one.
-fn law_spacing(law: Distribution, end: usize) -> Option<f64> {
+fn law_spacing(law: &Distribution, end: usize) -> Option<f64> {
     match (law, end) {
-        (Distribution::Tanh { first, .. }, 0) => Some(first),
-        (Distribution::Tanh { last, .. }, _) => Some(last),
-        (Distribution::Geometric { spacing, .. }, 0) => Some(spacing),
+        (&Distribution::Tanh { first, .. }, 0) => Some(first),
+        (&Distribution::Tanh { last, .. }, _) => Some(last),
+        (&Distribution::Geometric { spacing, .. }, 0) => Some(spacing),
+        (&Distribution::Growth { first, .. }, 0) => first,
+        (&Distribution::Growth { last, .. }, _) => last,
         _ => None,
-    }
-}
-
-fn reverse_law(law: Distribution) -> Distribution {
-    match law {
-        Distribution::Tanh { first, last } => Distribution::Tanh {
-            first: last,
-            last: first,
-        },
-        Distribution::Geometric { spacing, at } => Distribution::Geometric {
-            spacing,
-            at: match at {
-                EdgeEnd::Start => EdgeEnd::End,
-                EdgeEnd::End => EdgeEnd::Start,
-            },
-        },
-        Distribution::Uniform => Distribution::Uniform,
     }
 }
 
@@ -563,7 +569,7 @@ impl Model {
                             t.edges[i].vertices[0],
                             t.edges[i].vertices[1],
                             t.edges[i].curve.clone(),
-                            t.edges[i].distribution,
+                            t.edges[i].distribution.clone(),
                         ),
                         None => (key.0, key.1, DEFAULT_EDGE.0, DEFAULT_EDGE.1),
                     };
@@ -571,7 +577,7 @@ impl Model {
                         a: from,
                         b: to,
                         curve,
-                        law,
+                        law: law.clone(),
                         law0: law,
                         cells,
                         kind: Kind::Flexible,
@@ -806,7 +812,7 @@ impl Model {
         let (a, b) = (self.pos[edge.a], self.pos[edge.b]);
         let v3 = |p: P| Vec3::new(p[0], p[1], self.z);
         let ev = Evaluator::new(v3(a), v3(b), &self.curve(e))?;
-        let f = fractions(edge.law, edge.cells, ev.length())?;
+        let f = fractions(&edge.law, edge.cells, ev.length())?;
         let n = edge.cells;
         let mut nodes = Vec::with_capacity(n + 1);
         nodes.push(a);
@@ -1037,7 +1043,7 @@ impl Model {
             }
             let blocks = side_of.get(&e).cloned().unwrap_or_default();
             for end in 0..2 {
-                if law_spacing(edge.law, end).is_none() {
+                if law_spacing(&edge.law, end).is_none() {
                     continue;
                 }
                 dofs.push(Dof {
@@ -1107,8 +1113,9 @@ impl Model {
             Param::Law { e, end } => {
                 saved_pos = None;
                 let edge = &mut self.edges[e];
-                let law = scale_law(edge.law, end, delta.exp());
-                let (Some(now), Some(then)) = (law_spacing(law, end), law_spacing(edge.law0, end))
+                let law = scale_law(&edge.law, end, delta.exp());
+                let (Some(now), Some(then)) =
+                    (law_spacing(&law, end), law_spacing(&edge.law0, end))
                 else {
                     return false;
                 };
@@ -1127,7 +1134,7 @@ impl Model {
             Param::Bend { e, mode } => m.edges[e].bend[mode] -= delta,
             Param::Law { e, end } => {
                 let edge = &mut m.edges[e];
-                edge.law = scale_law(edge.law, end, (-delta).exp());
+                edge.law = scale_law(&edge.law, end, (-delta).exp());
             }
         };
         let mut new_nodes = Vec::with_capacity(d.edges.len());
@@ -1246,15 +1253,15 @@ impl Model {
                         // keep the stored direction
                         let s = &mut t.edges[i];
                         (s.curve, s.distribution) = if s.vertices[0] == a {
-                            (curve, edge.law)
+                            (curve, edge.law.clone())
                         } else {
-                            (reverse(curve), reverse_law(edge.law))
+                            (reverse(curve), edge.law.reversed())
                         };
                     }
                     None => t.edges.push(EdgeSpec {
                         vertices: [a, b],
                         curve,
-                        distribution: edge.law,
+                        distribution: edge.law.clone(),
                     }),
                 }
             }

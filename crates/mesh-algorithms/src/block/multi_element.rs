@@ -940,7 +940,20 @@ pub fn multi_element_airfoil(
             first: first * ratio,
             last: last * ratio,
         },
-        Distribution::Uniform => Distribution::Uniform,
+        Distribution::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        } => Distribution::Growth {
+            first: first.map(|h| h * ratio),
+            first_ratio,
+            last: last.map(|h| h * ratio),
+            last_ratio,
+            largest: largest.map(|h| h * ratio),
+        },
+        Distribution::Uniform | Distribution::Tabulated { .. } => law,
     };
     // the spacing at the far end of the column lines from the box to the
     // middle rows: the last ring cell at an element, the spacing of the
@@ -1079,7 +1092,7 @@ pub fn multi_element_airfoil(
                 edges.push(EdgeSpec {
                     vertices: [id(col, row, layer), id(col + 1, row, layer)],
                     curve,
-                    distribution: law,
+                    distribution: law.clone(),
                 });
                 if row == 2 {
                     continue;
@@ -1090,7 +1103,7 @@ pub fn multi_element_airfoil(
                 edges.push(EdgeSpec {
                     vertices: [id(col, box_row, layer), id(col + 1, box_row, layer)],
                     curve: Curve::Line,
-                    distribution: scale(law, ratio),
+                    distribution: scale(law.clone(), ratio),
                 });
             }
         }

@@ -190,7 +190,12 @@ topo.json out`.
 | `elliptic` (+ `wall_sliding`) | TFI, then Thompson–Thames–Mastin smoothing with wall orthogonality |
 | `tfi` | transfinite interpolation only; an edge law with a spacing holds on every grid line between the edges that carry it |
 
-Edge laws (`block.set_distribution`): `uniform`, `geometric` (the cell at one end), `tanh` (the cells at both ends, each as long as given; before December 2026 they came out up to 90 % longer).
+Edge laws (`block.set_distribution`): `uniform`, `geometric` (the cell at one end), `tanh` (the cells at both ends, each as long as given; before December 2026 they came out up to 90 % longer), `growth` (a cell and a ratio at each end you want to control, an optional `largest` cell: cells grow from each end by its own ratio up to the largest cell, even between; where that cannot fill the edge the ratios are lowered, or the cells grow past the largest cell, and the report's `note` on the edge says so), `tabulated` (`fractions`: the node positions from 0 to 1, one per node, for grids taken over from other meshers).
+
+```json
+{"law": "growth", "first": 0.001, "first_ratio": 1.2, "last": 0.004, "last_ratio": 1.1, "largest": 0.02}
+{"law": "tabulated", "fractions": [0, 0.05, 0.15, 0.4, 1]}
+```
 
 The topology keys `revolutions` (rotationally symmetric blocks) and
 `junctions` (T-junctions) are described in the reference.

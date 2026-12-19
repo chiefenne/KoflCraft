@@ -237,14 +237,14 @@ impl Evaluator {
 }
 
 /// Fractions s₀ = 0 < s₁ < … < s_n = 1 of the edge length for `n` cells.
-pub fn fractions(law: Distribution, n: usize, length: f64) -> Result<Vec<f64>, String> {
+pub fn fractions(law: &Distribution, n: usize, length: f64) -> Result<Vec<f64>, String> {
     if n == 0 {
         return Err("an edge needs at least one cell".into());
     }
     let uniform = || (0..=n).map(|k| k as f64 / n as f64).collect::<Vec<_>>();
     let s = match law {
         Distribution::Uniform => uniform(),
-        Distribution::Geometric { spacing, at } => {
+        &Distribution::Geometric { spacing, at } => {
             let h = positive(spacing, "geometric spacing")? / length;
             if h >= 1.0 {
                 return Err(format!(
@@ -267,13 +267,30 @@ pub fn fractions(law: Distribution, n: usize, length: f64) -> Result<Vec<f64>, S
             }
             s
         }
-        Distribution::Tanh { first, last } => {
+        &Distribution::Tanh { first, last } => {
             let d0 = positive(first, "first spacing")? / length;
             let d1 = positive(last, "last spacing")? / length;
             if d0 + d1 >= 1.0 {
                 return Err("the end spacings are longer than the edge together".into());
             }
             two_sided(d0, d1, n)?
+        }
+        Distribution::Growth { .. } => growth_law(law, n, length)?.0,
+        Distribution::Tabulated { fractions } => {
+            if fractions.len() != n + 1 {
+                return Err(format!(
+                    "a table of {} node positions gives {} cells, the edge has {n}",
+                    fractions.len(),
+                    fractions.len().saturating_sub(1)
+                ));
+            }
+            let (a, z) = (fractions[0], fractions[n]);
+            if a.abs() > 1e-9 || (z - 1.0).abs() > 1e-9 {
+                return Err(format!(
+                    "a table of node positions must run from 0 to 1, not from {a} to {z}"
+                ));
+            }
+            fractions.to_vec()
         }
     };
     if s.windows(2).any(|w| w[1] <= w[0]) || s.iter().any(|v| !v.is_finite()) {
@@ -366,6 +383,239 @@ pub(crate) fn vinokur(d0: f64, d1: f64, n: usize) -> Result<Vec<f64>, String> {
     Ok(s)
 }
 
+/// What a law could not hold on an edge of `n` cells and `length`, in
+/// words for the report: only the growth law gives way (BS-06).
+pub fn law_note(law: &Distribution, n: usize, length: f64) -> Option<String> {
+    match law {
+        Distribution::Growth { .. } => growth_law(law, n, length).ok()?.1,
+        _ => None,
+    }
+}
+
+/// The growth law (BS-06, the maintainer's rule of 2026-12-19): from each
+/// end that has a first cell, cells grow by that end's ratio; no cell is
+/// longer than the largest cell, and where the two growths and the cap
+/// leave room the cells are even. Cell k of n is
+///
+/// ```text
+/// c_k = min(h₁ r₁^(t k), h₂ r₂^(t (n−1−k)), m)
+/// ```
+///
+/// with t = 1 and the even cell m (between the larger end cell and the
+/// largest cell) solved so that the cells fill the edge. Where no such m
+/// exists the cells give way in this order: too long → t lowered below 1
+/// (the ratios drop); too short → m above the largest cell, then t raised
+/// above 1. Where not even equal end cells fit, the two-sided law (both
+/// ends) or the geometric law (one end) is used. Each of these is named
+/// in the note. Our own law: ICEM CFD's BiGeometric is described only in
+/// words (two growths, an even middle) in its public help; no code or
+/// formula of it was used.
+fn growth_law(
+    law: &Distribution,
+    n: usize,
+    length: f64,
+) -> Result<(Vec<f64>, Option<String>), String> {
+    let &Distribution::Growth {
+        first,
+        first_ratio,
+        last,
+        last_ratio,
+        largest,
+    } = law
+    else {
+        return Err("not a growth law".into());
+    };
+    for (r, what) in [(first_ratio, "first ratio"), (last_ratio, "last ratio")] {
+        if !(r.is_finite() && r >= 1.0) {
+            return Err(format!("the {what} must be at least 1, not {r}"));
+        }
+    }
+    let rel = |v: Option<f64>, what: &str| -> Result<Option<f64>, String> {
+        v.map(|v| positive(v, what).map(|v| v / length)).transpose()
+    };
+    let h1 = rel(first, "first cell")?;
+    let h2 = rel(last, "last cell")?;
+    let cap = rel(largest, "largest cell")?;
+    let uniform: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+    let even = 1.0 / n as f64;
+    let mut notes: Vec<String> = Vec::new();
+    let lo = match (h1, h2) {
+        (None, None) => {
+            if cap.is_some_and(|c| c < even * (1.0 - 1e-12)) {
+                notes.push(format!(
+                    "the largest cell {:e} is shorter than the even cell {:e}; even cells kept",
+                    cap.unwrap_or(even) * length,
+                    even * length
+                ));
+            }
+            return Ok((uniform, join(notes)));
+        }
+        (a, b) => a.unwrap_or(0.0).max(b.unwrap_or(0.0)),
+    };
+    if h1.unwrap_or(0.0) + h2.unwrap_or(0.0) > 1.0 || lo >= 1.0 {
+        return Err("the end cells are longer than the edge".into());
+    }
+    if n == 1 {
+        return Ok((vec![0.0, 1.0], None));
+    }
+    let (g1, g2) = (first_ratio.ln(), last_ratio.ln());
+    let sizes = |t: f64, m: f64| -> Vec<f64> {
+        (0..n)
+            .map(|k| {
+                let a = h1.map_or(f64::INFINITY, |h| h * (t * g1 * k as f64).exp());
+                let b = h2.map_or(f64::INFINITY, |h| h * (t * g2 * (n - 1 - k) as f64).exp());
+                a.min(b).min(m)
+            })
+            .collect()
+    };
+    let total = |t: f64, m: f64| sizes(t, m).iter().sum::<f64>();
+    let mut cap = cap.unwrap_or(f64::INFINITY);
+    if cap < lo {
+        notes.push(format!(
+            "the largest cell {:e} is shorter than an end cell; raised to {:e}",
+            cap * length,
+            lo * length
+        ));
+        cap = lo;
+    }
+    // the longest cell the two growths reach without a cap
+    let top = sizes(1.0, f64::INFINITY).into_iter().fold(0.0, f64::max);
+    let m_hi = cap.min(top);
+    let fill = |c: Vec<f64>| -> Vec<f64> {
+        let sum: f64 = c.iter().sum();
+        let mut s = Vec::with_capacity(n + 1);
+        let mut acc = 0.0;
+        s.push(0.0);
+        for h in &c[..n - 1] {
+            acc += h;
+            s.push(acc / sum);
+        }
+        s.push(1.0);
+        s
+    };
+    let (t, m) = if total(1.0, lo) <= 1.0 && total(1.0, m_hi) >= 1.0 {
+        (1.0, bisect(|m| total(1.0, m), 1.0, lo, m_hi))
+    } else if total(1.0, m_hi) < 1.0 {
+        // too short: first the cap gives way, then the ratios rise
+        if m_hi < top && total(1.0, top) >= 1.0 {
+            let m = bisect(|m| total(1.0, m), 1.0, m_hi, top);
+            notes.push(format!(
+                "cells up to {:e} needed to fill the edge, longer than the largest cell {:e}",
+                m * length,
+                cap * length
+            ));
+            (1.0, m)
+        } else {
+            let mut hi = 2.0;
+            while total(hi, f64::INFINITY) < 1.0 && hi < 1e6 {
+                hi *= 2.0;
+            }
+            if g1.max(g2) <= 0.0 || total(hi, f64::INFINITY) < 1.0 {
+                return fallback(law, h1, h2, n, length, notes, "too short");
+            }
+            let t = bisect(|t| total(t, f64::INFINITY), 1.0, 1.0, hi);
+            if cap.is_finite() {
+                notes.push(format!(
+                    "the largest cell {:e} cannot be held with {n} cells",
+                    cap * length
+                ));
+            }
+            notes.push(format!(
+                "ratios raised to {:.4} and {:.4} to fill the edge",
+                (t * g1).exp(),
+                (t * g2).exp()
+            ));
+            (t, f64::INFINITY)
+        }
+    } else {
+        // too long: the ratios drop
+        if total(0.0, cap) > 1.0 {
+            return fallback(law, h1, h2, n, length, notes, "too long");
+        }
+        let t = bisect(|t| total(t, cap), 1.0, 0.0, 1.0);
+        notes.push(format!(
+            "ratios lowered to {:.4} and {:.4} to fit {n} cells",
+            (t * g1).exp(),
+            (t * g2).exp()
+        ));
+        (t, cap)
+    };
+    let s = fill(sizes(t, m));
+    for (h, cell, end) in [(h1, s[1], "first"), (h2, 1.0 - s[n - 1], "last")] {
+        if let Some(h) = h
+            && (cell - h).abs() > 1e-6 * h
+        {
+            notes.push(format!(
+                "the {end} cell is {:e}, not {:e}: the growth from the other end stays shorter",
+                cell * length,
+                h * length
+            ));
+        }
+    }
+    Ok((s, join(notes)))
+}
+
+/// The growth law where not even equal end cells fit `n` cells.
+fn fallback(
+    law: &Distribution,
+    h1: Option<f64>,
+    h2: Option<f64>,
+    n: usize,
+    length: f64,
+    mut notes: Vec<String>,
+    why: &str,
+) -> Result<(Vec<f64>, Option<String>), String> {
+    let _ = law;
+    let (s, used) = match (h1, h2) {
+        (Some(a), Some(b)) => (two_sided(a, b, n)?, "the two-sided (tanh) law"),
+        (Some(a), None) => (
+            fractions(
+                &Distribution::Geometric {
+                    spacing: a * length,
+                    at: EdgeEnd::Start,
+                },
+                n,
+                length,
+            )?,
+            "the geometric law",
+        ),
+        (None, Some(b)) => (
+            fractions(
+                &Distribution::Geometric {
+                    spacing: b * length,
+                    at: EdgeEnd::End,
+                },
+                n,
+                length,
+            )?,
+            "the geometric law",
+        ),
+        (None, None) => ((0..=n).map(|k| k as f64 / n as f64).collect(), "even cells"),
+    };
+    notes.push(format!(
+        "{n} cells growing from the end cells are {why} for the edge; {used} keeps the end cells"
+    ));
+    Ok((s, join(notes)))
+}
+
+fn join(notes: Vec<String>) -> Option<String> {
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// Bisection for f(x) = target with f non-decreasing on [lo, hi].
+fn bisect(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64) -> f64 {
+    let (mut lo, mut hi) = (lo, hi);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 /// The ratio r with h (rⁿ − 1)/(r − 1) = 1 (fractions of the length).
 fn growth_ratio(h: f64, n: usize) -> Result<f64, String> {
     let sum = |r: f64| (0..n).fold((0.0, 1.0), |(s, p), _| (s + p, p * r)).0 * h;
@@ -414,7 +664,7 @@ mod tests {
     #[test]
     fn geometric_hits_the_first_spacing() {
         let s = fractions(
-            Distribution::Geometric {
+            &Distribution::Geometric {
                 spacing: 0.01,
                 at: EdgeEnd::Start,
             },
@@ -427,7 +677,7 @@ mod tests {
         let r1 = (s[20] - s[19]) / (s[19] - s[18]);
         assert!((r0 - r1).abs() < 1e-9);
         let e = fractions(
-            Distribution::Geometric {
+            &Distribution::Geometric {
                 spacing: 0.01,
                 at: EdgeEnd::End,
             },
@@ -453,7 +703,7 @@ mod tests {
             (0.04, 0.04, 10, 1.0),
             (0.15, 0.12, 10, 1.0),
         ] {
-            let s = fractions(Distribution::Tanh { first, last }, n, length).unwrap();
+            let s = fractions(&Distribution::Tanh { first, last }, n, length).unwrap();
             let (a, z) = (s[1] * length, (1.0 - s[n - 1]) * length);
             assert!((a / first - 1.0).abs() < 1e-9, "{first} {n}: first {a}");
             assert!((z / last - 1.0).abs() < 1e-9, "{last} {n}: last {z}");
@@ -461,7 +711,7 @@ mod tests {
         }
         // two cells cannot take two end cells: the plain law, still valid
         let two = fractions(
-            Distribution::Tanh {
+            &Distribution::Tanh {
                 first: 0.1,
                 last: 0.3,
             },
@@ -522,5 +772,138 @@ mod tests {
         }
         let t = e.end_tangent(true);
         assert!(t.y > 0.999);
+    }
+
+    fn cells(s: &[f64], length: f64) -> Vec<f64> {
+        s.windows(2).map(|w| (w[1] - w[0]) * length).collect()
+    }
+
+    fn growth(
+        first: Option<f64>,
+        first_ratio: f64,
+        last: Option<f64>,
+        last_ratio: f64,
+        largest: Option<f64>,
+    ) -> Distribution {
+        Distribution::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        }
+    }
+
+    /// Invariant: where they fit, the growth law holds both end cells,
+    /// grows from each end by at most its own ratio, keeps every cell at or
+    /// below the largest cell, and is even between, with no note. Breaking
+    /// change: one shared ratio (the smoother's two-end law), a missing cap
+    /// or a sum that does not fill the edge. No other test builds this law.
+    #[test]
+    fn growth_holds_cells_ratios_and_largest_cell() {
+        let (n, length) = (40, 2.0);
+        let law = growth(Some(0.01), 1.2, Some(0.02), 1.1, Some(0.08));
+        let s = fractions(&law, n, length).unwrap();
+        assert_eq!(law_note(&law, n, length), None);
+        let c = cells(&s, length);
+        assert!(
+            (c[0] - 0.01).abs() < 1e-9 && (c[n - 1] - 0.02).abs() < 1e-9,
+            "{c:?}"
+        );
+        assert!(c.iter().all(|&h| h <= 0.08 * (1.0 + 1e-9)), "{c:?}");
+        let top = c.iter().copied().fold(0.0, f64::max);
+        let even = c.iter().filter(|&&h| (h - top).abs() < 1e-9 * top).count();
+        assert!(even >= 3, "an even middle: {c:?}");
+        for k in 1..n {
+            let r = c[k] / c[k - 1];
+            assert!((1.0 / 1.1 - 1e-9..=1.2 + 1e-9).contains(&r), "cell {k}: {r}");
+        }
+        // reading the law from the other end gives the mirrored nodes
+        let back = fractions(&law.reversed(), n, length).unwrap();
+        for (a, b) in s.iter().zip(back.iter().rev()) {
+            assert!((a - (1.0 - b)).abs() < 1e-12);
+        }
+    }
+
+    /// Invariant: too many cells for the growths lower the ratios (named
+    /// in the note) and keep the end cells; too few let the cells grow
+    /// past the largest cell (named) and keep the end cells and ratios.
+    /// Breaking change: a silent change of an end cell. No other test
+    /// reaches these branches.
+    #[test]
+    fn growth_gives_way_in_the_agreed_order() {
+        // many cells and no cap: the even middle takes them, no note
+        let law = growth(Some(0.01), 1.3, Some(0.01), 1.3, None);
+        assert_eq!(law_note(&law, 60, 1.0), None);
+        // cells growing to the larger end cell overfill the edge
+        let law = growth(Some(0.01), 1.3, Some(0.05), 1.3, None);
+        let (n, length) = (30, 1.0);
+        let c = cells(&fractions(&law, n, length).unwrap(), length);
+        let note = law_note(&law, n, length).unwrap();
+        assert!(note.contains("ratios lowered"), "{note}");
+        assert!(
+            (c[0] - 0.01).abs() < 1e-9 && (c[n - 1] - 0.05).abs() < 1e-9,
+            "{c:?}"
+        );
+        let capped = growth(Some(0.05), 1.3, None, 1.0, Some(0.08));
+        let (n, length) = (10, 1.0);
+        let c = cells(&fractions(&capped, n, length).unwrap(), length);
+        let note = law_note(&capped, n, length).unwrap();
+        assert!(note.contains("longer than the largest cell"), "{note}");
+        assert!(!note.contains("ratios"), "{note}");
+        assert!(
+            (c[0] - 0.05).abs() < 1e-9 && (c[1] / c[0] - 1.3).abs() < 1e-9,
+            "{c:?}"
+        );
+        // still too short without the cap: the ratio rises
+        let short = growth(Some(0.01), 1.2, None, 1.0, Some(0.05));
+        let c = cells(&fractions(&short, n, length).unwrap(), length);
+        let note = law_note(&short, n, length).unwrap();
+        assert!(note.contains("ratios raised"), "{note}");
+        assert!((c[0] - 0.01).abs() < 1e-9, "{c:?}");
+        // even cells of the end size are too long: the tanh law keeps them
+        let fall = growth(Some(0.2), 1.2, Some(0.2), 1.2, None);
+        let c = cells(&fractions(&fall, 8, 1.0).unwrap(), 1.0);
+        let note = law_note(&fall, 8, 1.0).unwrap();
+        assert!(note.contains("two-sided"), "{note}");
+        assert!(
+            (c[0] - 0.2).abs() < 1e-6 && (c[7] - 0.2).abs() < 1e-6,
+            "{c:?}"
+        );
+    }
+
+    /// Invariant: a free end grows from the other end only, and a ratio
+    /// below 1 is refused. Breaking change: a free end read as a zero cell.
+    #[test]
+    fn growth_with_one_free_end() {
+        let law = growth(None, 1.0, Some(0.005), 1.15, None);
+        let c = cells(&fractions(&law, 20, 1.0).unwrap(), 1.0);
+        assert!((c[19] - 0.005).abs() < 1e-9, "{c:?}");
+        assert!(c[0] > c[19]);
+        let bad = growth(Some(0.01), 0.9, None, 1.0, None);
+        assert!(fractions(&bad, 10, 1.0).is_err());
+    }
+
+    /// Invariant: a table gives its own nodes, reversed reads it from the
+    /// other end, and a table of the wrong size or range is refused.
+    /// Breaking change: the table resampled or its count ignored. No other
+    /// test reads a table.
+    #[test]
+    fn tabulated_gives_its_nodes() {
+        let law = Distribution::Tabulated {
+            fractions: vec![0.0, 0.1, 0.35, 1.0].into(),
+        };
+        assert_eq!(fractions(&law, 3, 5.0).unwrap(), vec![0.0, 0.1, 0.35, 1.0]);
+        let back = fractions(&law.reversed(), 3, 5.0).unwrap();
+        assert!((back[1] - 0.65).abs() < 1e-12 && (back[2] - 0.9).abs() < 1e-12);
+        assert!(fractions(&law, 4, 5.0).is_err());
+        let off = Distribution::Tabulated {
+            fractions: vec![0.0, 0.5, 0.9].into(),
+        };
+        assert!(fractions(&off, 2, 1.0).is_err());
+        let back = Distribution::Tabulated {
+            fractions: vec![0.0, 0.6, 0.4, 1.0].into(),
+        };
+        assert!(fractions(&back, 3, 1.0).is_err());
     }
 }

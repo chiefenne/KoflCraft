@@ -812,7 +812,7 @@ pub static TOOLS: &[Tool] = &[
         id: "block.set_distribution",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Set the law of one block edge: `uniform`, `geometric` (`first` or `last` spacing) or `tanh` (both), read from the edge's first vertex to its second as given; it is stored in the file's edge direction. Writes a new checked topology.",
+        summary: "Set the law of one block edge: `uniform`, `geometric` (`first` or `last` spacing), `tanh` (both), `growth` (`first`/`first_ratio` and `last`/`last_ratio` per end, optional `largest` cell: cells grow from each given end by its ratio up to the largest cell, even between; where they cannot fit, the ratios are lowered and the report says so) or `tabulated` (`fractions`: node positions 0 to 1, as many as the edge has nodes), read from the edge's first vertex to its second as given; it is stored in the file's edge direction. Writes a new checked topology.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: schemas::block_set_distribution,

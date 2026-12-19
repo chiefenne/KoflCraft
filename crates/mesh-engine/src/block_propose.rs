@@ -888,7 +888,7 @@ fn write_graded(joined: &mut TopologyFile, g: &grade::Graded) {
         b.cells = *c;
     }
     for (v, law) in &g.laws {
-        let file = block::distribution_file(*law);
+        let file = block::distribution_file(law.clone());
         // the law is on the edge's vertices in the order of the edge list
         match joined.edges.iter_mut().find(|e| e.vertices == *v) {
             Some(e) => e.distribution = file,
@@ -3738,7 +3738,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(on.len(), 1, "{a}-{b}: {on:?}");
-            match on[0].distribution {
+            match on[0].distribution.clone() {
                 // finer at the cut; at x = 0 no longer than the wall
                 // spacing where the file had one
                 Distribution::Tanh { first, last } => {

@@ -125,6 +125,78 @@ pub enum DistributionFile {
         first: f64,
         last: f64,
     },
+    /// Cells growing from each end that has a first cell, by that end's
+    /// ratio, up to the largest cell, even between (BS-06). An end without
+    /// a cell is free; a ratio needs its cell.
+    Growth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_ratio: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_ratio: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        largest: Option<f64>,
+    },
+    /// The node positions as fractions 0 … 1 of the edge length, one per
+    /// node: the edge has one cell fewer than the table has entries.
+    Tabulated {
+        fractions: Vec<f64>,
+    },
+}
+
+/// The law of a file edge, checked: a geometric law needs exactly one
+/// end, a growth law a ratio for each end cell and no ratio without one.
+pub(crate) fn core_distribution(d: &DistributionFile) -> Result<Distribution, String> {
+    Ok(match d {
+        DistributionFile::Uniform => Distribution::Uniform,
+        &DistributionFile::Geometric {
+            first: Some(spacing),
+            last: None,
+        } => Distribution::Geometric {
+            spacing,
+            at: EdgeEnd::Start,
+        },
+        &DistributionFile::Geometric {
+            first: None,
+            last: Some(spacing),
+        } => Distribution::Geometric {
+            spacing,
+            at: EdgeEnd::End,
+        },
+        DistributionFile::Geometric { .. } => {
+            return Err("a geometric law needs exactly one of first and last".into());
+        }
+        &DistributionFile::Tanh { first, last } => Distribution::Tanh { first, last },
+        &DistributionFile::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        } => {
+            let ratio = |cell: Option<f64>, ratio: Option<f64>, end: &str| match (cell, ratio) {
+                (Some(_), Some(r)) => Ok(r),
+                (None, None) => Ok(1.0),
+                (Some(_), None) => Err(format!("a growth law with a {end} cell needs {end}_ratio")),
+                (None, Some(_)) => Err(format!(
+                    "a growth law has {end}_ratio but no {end} cell (leave both out for a free end)"
+                )),
+            };
+            Distribution::Growth {
+                first,
+                first_ratio: ratio(first, first_ratio, "first")?,
+                last,
+                last_ratio: ratio(last, last_ratio, "last")?,
+                largest,
+            }
+        }
+        DistributionFile::Tabulated { fractions } => Distribution::Tabulated {
+            fractions: fractions.as_slice().into(),
+        },
+    })
 }
 
 /// The law of an edge as the topology file writes it.
@@ -136,6 +208,22 @@ pub(crate) fn distribution_file(d: Distribution) -> DistributionFile {
             last: (at == EdgeEnd::End).then_some(spacing),
         },
         Distribution::Tanh { first, last } => DistributionFile::Tanh { first, last },
+        Distribution::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        } => DistributionFile::Growth {
+            first,
+            first_ratio: first.map(|_| first_ratio),
+            last,
+            last_ratio: last.map(|_| last_ratio),
+            largest,
+        },
+        Distribution::Tabulated { fractions } => DistributionFile::Tabulated {
+            fractions: fractions.to_vec(),
+        },
     }
 }
 
@@ -690,30 +778,8 @@ impl TopologyFile {
             .edges
             .iter()
             .map(|e| {
-                let distribution = match e.distribution {
-                    DistributionFile::Uniform => Distribution::Uniform,
-                    DistributionFile::Geometric {
-                        first: Some(s),
-                        last: None,
-                    } => Distribution::Geometric {
-                        spacing: s,
-                        at: EdgeEnd::Start,
-                    },
-                    DistributionFile::Geometric {
-                        first: None,
-                        last: Some(s),
-                    } => Distribution::Geometric {
-                        spacing: s,
-                        at: EdgeEnd::End,
-                    },
-                    DistributionFile::Geometric { .. } => {
-                        return Err(invalid(format!(
-                            "edge {:?}: a geometric law needs exactly one of first and last",
-                            e.vertices
-                        )));
-                    }
-                    DistributionFile::Tanh { first, last } => Distribution::Tanh { first, last },
-                };
+                let distribution = core_distribution(&e.distribution)
+                    .map_err(|why| invalid(format!("edge {:?}: {why}", e.vertices)))?;
                 Ok(EdgeSpec {
                     vertices: e.vertices,
                     curve: match &e.curve {
@@ -1010,7 +1076,7 @@ impl TopologyFile {
                             through: through.iter().copied().map(a3).collect(),
                         },
                     },
-                    distribution: distribution_file(e.distribution),
+                    distribution: distribution_file(e.distribution.clone()),
                 })
                 .collect(),
             blocks: t
@@ -2364,6 +2430,9 @@ pub(crate) fn validate(
                 "max_growth": e.max_growth,
             });
             // a straight edge put on an STL or STEP surface (B2 part 3)
+            if let Some(note) = &e.note {
+                entry["note"] = json!(note);
+            }
             if let Some(f) = e.follows {
                 entry["follows"] = json!(match f {
                     EdgeFollows::FeatureCurve => "stl_crease",
@@ -2393,6 +2462,42 @@ pub(crate) fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Invariant: the growth and tabulated laws read from the file into
+    /// the engine's laws and write back the same, and a ratio without its
+    /// cell (or a cell without its ratio) is refused with the reason.
+    /// Breaking change: a free end read as a ratio, or a table dropped on
+    /// the way back. No other test reads these keys.
+    #[test]
+    fn growth_and_tabulated_laws_round_trip() {
+        let growth: DistributionFile = serde_json::from_str(
+            r#"{"law": "growth", "first": 0.32, "first_ratio": 1.5, "largest": 5}"#,
+        )
+        .unwrap();
+        let law = core_distribution(&growth).unwrap();
+        assert_eq!(
+            law,
+            Distribution::Growth {
+                first: Some(0.32),
+                first_ratio: 1.5,
+                last: None,
+                last_ratio: 1.0,
+                largest: Some(5.0),
+            }
+        );
+        assert_eq!(distribution_file(law), growth);
+        let table: DistributionFile =
+            serde_json::from_str(r#"{"law": "tabulated", "fractions": [0, 0.2, 1]}"#).unwrap();
+        assert_eq!(distribution_file(core_distribution(&table).unwrap()), table);
+        for bad in [
+            r#"{"law": "growth", "first_ratio": 1.2}"#,
+            r#"{"law": "growth", "last": 0.1}"#,
+        ] {
+            let d: DistributionFile = serde_json::from_str(bad).unwrap();
+            let why = core_distribution(&d).unwrap_err();
+            assert!(why.contains("ratio"), "{why}");
+        }
+    }
 
     /// Invariant: a template's file reads back to the same topology, and
     /// a geometric law with both ends set is refused.
