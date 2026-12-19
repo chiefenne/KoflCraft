@@ -443,7 +443,7 @@ fn growth_law(
         (None, None) => {
             if cap.is_some_and(|c| c < even * (1.0 - 1e-12)) {
                 notes.push(format!(
-                    "the largest cell {:e} is shorter than the even cell {:e}; even cells kept",
+                    "the largest cell {:.4e} is shorter than the even cell {:.4e}; even cells kept",
                     cap.unwrap_or(even) * length,
                     even * length
                 ));
@@ -472,7 +472,7 @@ fn growth_law(
     let mut cap = cap.unwrap_or(f64::INFINITY);
     if cap < lo {
         notes.push(format!(
-            "the largest cell {:e} is shorter than an end cell; raised to {:e}",
+            "the largest cell {:.4e} is shorter than an end cell; raised to {:.4e}",
             cap * length,
             lo * length
         ));
@@ -500,7 +500,7 @@ fn growth_law(
         if m_hi < top && total(1.0, top) >= 1.0 {
             let m = bisect(|m| total(1.0, m), 1.0, m_hi, top);
             notes.push(format!(
-                "cells up to {:e} needed to fill the edge, longer than the largest cell {:e}",
+                "cells up to {:.4e} needed to fill the edge, longer than the largest cell {:.4e}",
                 m * length,
                 cap * length
             ));
@@ -516,7 +516,7 @@ fn growth_law(
             let t = bisect(|t| total(t, f64::INFINITY), 1.0, 1.0, hi);
             if cap.is_finite() {
                 notes.push(format!(
-                    "the largest cell {:e} cannot be held with {n} cells",
+                    "the largest cell {:.4e} cannot be held with {n} cells",
                     cap * length
                 ));
             }
@@ -546,7 +546,7 @@ fn growth_law(
             && (cell - h).abs() > 1e-6 * h
         {
             notes.push(format!(
-                "the {end} cell is {:e}, not {:e}: the growth from the other end stays shorter",
+                "the {end} cell is {:.4e}, not {:.4e}: the growth from the other end stays shorter",
                 cell * length,
                 h * length
             ));
