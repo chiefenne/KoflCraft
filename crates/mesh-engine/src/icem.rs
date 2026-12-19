@@ -354,7 +354,7 @@ pub fn import(
             .and_then(|f| families.get(f))
             .ok_or_else(|| bad(format!("block {id}: family {family} is not listed")))?
             .clone();
-        placed += place_missing(&mut nodes, &list, dims, &id)?;
+        placed += place_missing(&mut nodes, &list, dims, id)?;
         let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
         for c in 0..dims[2] - 1 {
             for b in 0..dims[1] - 1 {
@@ -813,6 +813,7 @@ fn place_missing(
         }
         f
     };
+    let mut fitted = false;
     if have.len() >= 4 {
         let mut ata = [[0.0f64; 8]; 8];
         let mut atb = [[0.0f64; 3]; 8];
@@ -852,15 +853,17 @@ fn place_missing(
             r.swap(col, piv);
             for row in col + 1..8 {
                 let f = m[row][col] / m[col][col];
-                for j in col..8 {
-                    m[row][j] -= f * m[col][j];
+                let (mc, rc) = (m[col], r[col]);
+                for (x, y) in m[row][col..].iter_mut().zip(&mc[col..]) {
+                    *x -= f * y;
                 }
-                for k in 0..3 {
-                    r[row][k] -= f * r[col][k];
+                for (x, y) in r[row].iter_mut().zip(&rc) {
+                    *x -= f * y;
                 }
             }
         }
         if ok {
+            fitted = true;
             let mut coef = [[0.0f64; 3]; 8];
             for row in (0..8).rev() {
                 for k in 0..3 {
@@ -884,7 +887,8 @@ fn place_missing(
             }
         }
     }
-    for _ in 0..0 {
+    // without a fit (too few listed vertices): relax the lattice
+    for _ in 0..(if fitted { 0 } else { 400 }) {
         for c in 0..dims[2] {
             for b in 0..dims[1] {
                 for a in 0..dims[0] {
