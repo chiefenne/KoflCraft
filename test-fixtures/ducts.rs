@@ -1367,8 +1367,55 @@ fn sector_of(sections: &[Vec<(f64, f64)>], angle: f64) -> Duct {
 /// are triangulated round the vane (constrained Delaunay) over a grid of
 /// 40 steps along z and 12 round the axis; the radius has 10 steps.
 pub fn vaned_sector() -> Duct {
+    let vane: Vec<(f64, f64)> = (0..48)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 48.0;
+            (
+                0.6 * a.cos(),
+                std::f64::consts::FRAC_PI_4 / 2.0 + 0.06 * a.sin(),
+            )
+        })
+        .collect();
+    vaned_passage(&vane)
+}
+
+/// The passage of `vaned_sector` with a cambered, staggered vane (BS-32,
+/// plan step 3): the ellipse of that vane, a chord of 1.2 along z and a
+/// half thickness of 0.06 rad, bent along a camber line in angle and
+/// height, the same at every radius (a vane of radial elements). The
+/// camber line is a parabola whose slope falls evenly from the leading
+/// edge (z = -0.6) to zero at the trailing edge (z = 0.6): at the radius
+/// 1.5 the vane leaves the axis by 40° at its leading edge and runs along
+/// it at its trailing edge (camber 40°, stagger 23°), at the hub by
+/// 29° and at the shroud by 48°; its ends lie 9.6° either side of 22.5°.
+/// The section has 96 points, twice the straight vane's: the nose is as
+/// sharp, and on finer facets the corners the stack picks at the nose
+/// move less from station to station. Such a vane takes the turn out of
+/// a flow that turns about the axis like a solid body (a guide vane
+/// behind a rotor).
+pub fn cambered_vaned_sector() -> Duct {
     use std::f64::consts::FRAC_PI_4;
-    let (steps_z, steps_t, steps_r, around) = (40, 12, 10, 48);
+    // slope of the camber line (rad per unit of height) at the leading edge
+    let k = 40f64.to_radians().tan() / 1.5;
+    let camber = |z: f64| {
+        let x = z + 0.6;
+        k * (x - x * x / 2.4) - k * 0.3 + FRAC_PI_4 / 2.0
+    };
+    let vane: Vec<(f64, f64)> = (0..96)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 96.0;
+            let z = 0.6 * a.cos();
+            (z, camber(z) + 0.06 * a.sin())
+        })
+        .collect();
+    vaned_passage(&vane)
+}
+
+/// The passage of `vaned_sector` round a vane whose section at every
+/// radius is `vane`, (height, angle) counter-clockwise.
+fn vaned_passage(vane: &[(f64, f64)]) -> Duct {
+    use std::f64::consts::FRAC_PI_4;
+    let (steps_z, steps_t, steps_r, around) = (40, 12, 10, vane.len());
     let zs: Vec<f64> = (0..=steps_z)
         .map(|k| -2.0 + 4.0 * k as f64 / steps_z as f64)
         .collect();
@@ -1377,13 +1424,6 @@ pub fn vaned_sector() -> Duct {
         .collect();
     let rs: Vec<f64> = (0..=steps_r)
         .map(|m| 1.0 + m as f64 / steps_r as f64)
-        .collect();
-    // the vane's section (height, angle), counter-clockwise
-    let vane: Vec<(f64, f64)> = (0..around)
-        .map(|i| {
-            let a = std::f64::consts::TAU * i as f64 / around as f64;
-            (0.6 * a.cos(), FRAC_PI_4 / 2.0 + 0.06 * a.sin())
-        })
         .collect();
     let mut d = Duct::default();
     let mut index: HashMap<[u64; 3], usize> = HashMap::new();
@@ -1453,22 +1493,24 @@ pub fn vaned_sector() -> Duct {
             &move |_| Vec3::new(-t.sin(), t.cos(), 0.0) * sign,
         );
     }
-    // the vane: radius by its section
-    grid(
-        &mut d,
-        steps_r,
-        around,
-        &mut |d, u, v| {
-            let (z, t) = vane[v % around];
-            point(d, rs[u], t, z)
-        },
-        0,
-        &|p: Vec3| {
-            let r = radial(p).length();
-            let mid = FRAC_PI_4 / 2.0;
-            Vec3::new(r * mid.cos(), r * mid.sin(), p.z) - p
-        },
-    );
+    // the vane: radius by its section, each piece facing into the vane
+    // (against the outward normal of its side of the section)
+    for u in 0..steps_r {
+        for v in 0..around {
+            let ((z0, t0), (z1, t1)) = (vane[v], vane[(v + 1) % around]);
+            let (a, b, c, e) = (
+                point(&mut d, rs[u], t0, z0),
+                point(&mut d, rs[u + 1], t0, z0),
+                point(&mut d, rs[u + 1], t1, z1),
+                point(&mut d, rs[u], t1, z1),
+            );
+            let tm = (t0 + t1) / 2.0;
+            let into =
+                Vec3::new(-tm.sin(), tm.cos(), 0.0) * (z1 - z0) - Vec3::new(0.0, 0.0, t1 - t0);
+            face(&mut d, [a, b, c], 0, &|_| into);
+            face(&mut d, [a, c, e], 0, &|_| into);
+        }
+    }
     // the hub and the shroud: the grid in (z, r t) round the vane
     let inside = |z: f64, t: f64| -> bool {
         let mut odd = false;

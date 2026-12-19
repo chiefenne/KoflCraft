@@ -85,9 +85,9 @@ fn bowl_sector(round: f64) -> (TopologyFile, Motion) {
 // Invariant (BS-26, FC-13): a sector whose two cut faces are a periodic
 // pair (a turn of 45° about the bowl's axis) is gridded so that the
 // second cut face is the first one turned, node for node: the smoother
-// slides the two apart in their planes, the grid sets the second to the
-// image of the first, and the written mesh matches face for face within
-// FoehnCraft's tolerance. The cut faces of the rounded bowl lie on other
+// slides the two in their planes as one, the grid sets the second to the
+// image of the first where the TFI left them apart, and the written mesh
+// matches face for face within FoehnCraft's tolerance. The cut faces of the rounded bowl lie on other
 // facets of the part than their images, up to 7e-5 away: the pair is
 // still found block for block and closed. The measure then takes the cut
 // faces as the inner faces of the whole bowl: the 33° FoehnCraft reads at
@@ -115,7 +115,8 @@ fn sector_pair(round: f64) {
     let (grid, smoother) = block::grid(&file, &default_block_algorithm()).unwrap();
     let closed = &smoother["periodic"][0];
     assert_eq!(closed["patches"][0], "symmetry_1", "{closed}");
-    // the smoother moved the two sides apart a little, the grid closed it
+    // the two sides moved as one; the grid closed what the TFI left apart
+    // (the rounded bowl's cut faces lie on other facets than their images)
     let moved = num(&closed["largest_move"]);
     assert!(moved > 0.0 && moved < 1e-3, "{closed}");
     let report = generate("sector", &file, &default_block_algorithm());

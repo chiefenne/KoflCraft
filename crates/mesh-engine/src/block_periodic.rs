@@ -7,11 +7,14 @@
 //! of the second ([`pairs`]). On the grid as the blocks make it, every node
 //! of the second patch must lie at the image of one node of the first
 //! ([`nodes`]): the counts of the edges and the edge laws carry the grid of
-//! a face over, and the smoother then moves the two sides apart by a
-//! little, each in its own plane. After the smoother every node of the
-//! second side is set to the image of its node of the first ([`close`]),
-//! so that the two match to round-off, and the hand-off checks that they
-//! do within FoehnCraft's tolerance ([`check`]).
+//! a face over, and the variational smoother moves each node of the second
+//! side as its node of the first, turned by the motion (its twin), so the
+//! cells on both sides weigh every move. After the smoother every node of
+//! the second side is set to the image of its node of the first
+//! ([`close`]), which takes up what the TFI left apart (faceted cut
+//! faces) and the moves of the other smoothers, so that the two match to
+//! round-off, and the hand-off checks that they do within FoehnCraft's
+//! tolerance ([`check`]).
 
 use std::collections::HashMap;
 

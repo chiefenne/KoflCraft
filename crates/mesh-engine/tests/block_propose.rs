@@ -2485,3 +2485,55 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
         );
     }
 }
+
+// Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
+// with a cambered, staggered vane (camber 40° at the mid radius, its nose
+// 29° off the axis at the hub and 48° at the shroud), from the bare
+// surface with only its inlet and outlet named, is blocked whole as the
+// same stack of 16 blocks, turned with the vane's nose and tail, and
+// passes the gate as good. The smoother moves the two cut faces as one:
+// the second stays the first turned to round-off, so closing the pair
+// after the smoother moves no node. Breaks if the two sides are smoothed
+// apart and closed afterwards (the cells beside the second cut face are
+// then bent: scaled Jacobian 0.12, 81°, the gate sends the passage on),
+// or if a twin's directions are its lead's unturned (it leaves its cut
+// plane and the closing moves it). The vane in line with the passage
+// above is blocked either way; the smoother's own tests have no part.
+#[test]
+fn a_passage_with_a_cambered_staggered_vane_is_blocked_whole_its_cut_faces_moved_as_one() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::cambered_vaned_sector();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["zmin", "zmax"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "zmax", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("cambered-vane-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.5,
+        "{}",
+        g["gate"]
+    );
+    // the cut faces moved as one
+    let t = p.topology.as_ref().unwrap();
+    let (_, smoother) = block::grid(t, &default_block_algorithm()).unwrap();
+    let closed = &smoother["periodic"][0];
+    assert_eq!(closed["patches"][0], "periodic_1", "{closed}");
+    assert!(num(&closed["largest_move"]) < 1e-12, "{closed}");
+    let twins = &smoother["periodic_nodes"];
+    assert!(num(&twins["moved_with_their_twins"]) > 100.0, "{twins}");
+    assert_eq!(twins["left_apart"], 0, "{twins}");
+}

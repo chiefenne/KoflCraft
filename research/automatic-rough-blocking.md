@@ -4401,6 +4401,166 @@ says so); an open wheel whose vanes stop short of the shroud (a tip gap)
 is not; one vane; the flow check runs by hand (FoehnCraft is not in the
 fast CI).
 
+### Step 1c, part 10: a cambered, staggered vane
+
+Plan step 3 (maintainer's card of 2026-12-19: curved, staggered vane): a
+made-up axial wheel passage whose vane is cambered and staggered, blocked
+by `--plan` with gate good, and the same flow check on the passage and the
+wheel of eight. Modules `mesh_algorithms::block::passage` (the layout) and
+`mesh_algorithms::block::variational` (the two cut faces moved as one).
+
+**Test part.** `ducts::cambered_vaned_sector`: the passage of part 6 (hub
+radius 1, shroud 2, z from −2 to 2, 45°) round the ellipse of its vane
+(chord 1.2 along z, half thickness 0.06 rad) bent along a camber line in
+angle and height, the same at every radius. The line's slope falls evenly
+from the leading edge to zero at the trailing edge: at radius 1.5 the vane
+meets the axis at 40° at its nose and runs along it at its tail (camber
+40°, stagger 23°), at the hub 29°, at the shroud 48°, so that an inflow
+that turns about the axis like a solid body meets it head on at every
+radius (a guide vane behind a rotor). Its section has 96 points (below
+why); 6,000 facets. Made here; no outside source.
+
+**What stopped it.** The layout of part 7 on this vane at 48 points round
+the section: the corners of the nose were found by turning 45° from the
+wall's normal at the one point taken as the leading edge. On a staggered
+section, faceted, that normal leans to one side of the nose, so one nose
+block of the ring came out eleven times as long as the other (growth
+10.95, scaled Jacobian −0.10 in the plane). With that fixed the passage
+still failed the gate in the engine (scaled Jacobian 0.116, a face at
+81°), in the H blocks beside the second cut face: the variational
+smoother slid each cut face in its own plane, the second side apart from
+the first, and the closing step of part 2 then set the second side back
+onto the image of the first, which bent the cells beside it.
+
+**Method.** Three changes, the first two in the plane of a station, the
+third in the smoother.
+
+1. *The nose's direction.* The wall's mean normal over twice the ring's
+   thickness either side of the leading edge: square to the chord between
+   the two ends of that stretch of the section. It is the normal at the
+   one point where the nose is round and even, and steadier where it is
+   faceted. The ring leaves the leading edge along it, and the two corners
+   beside it are where the wall has turned 45° from it. The tail's the
+   same.
+2. *Bent lines from the ring.* The lines from the ring to the inlet, the
+   outlet and the cut lines leave the ring as they would round a vane in
+   line with the passage turned with its nose (or tail): along the nose's
+   direction from the leading edge and its two corners, square to it from
+   the corners to the cut lines. They bend, as cubic curves with handles
+   a third of their chord, to run along the passage into the inlet and
+   across it into the cut lines. A line whose two ends' directions both
+   lie along its chord stays straight, so a vane in line with the passage
+   keeps its layout. The three lines to the inlet end at the leading
+   edge's angle, the outer two as far from the middle one as their corners
+   lie across the nose's direction (and at the outlet the same).
+3. *The cut faces move as one.* The variational smoother is given the node
+   pairs of each periodic pair (the second side's node at the image of the
+   first side's). The twin shares its lead's free coordinates, its
+   directions those of the lead carried by the motion's linear part (a
+   shift leaves them, a turn turns them), so each move is weighed with the
+   cells on both sides and the sides stay copies of one another. A pair
+   whose nodes have different freedoms (a node on a wall line on one side,
+   free on the other) or a node already tied is left to move apart and
+   counted; the closing step of part 2 stays, and now takes up only what
+   the TFI left apart (faceted cut faces) and the moves of the other
+   smoothers. The smoother's report says how many node pairs moved as one
+   and how many were left apart.
+
+**Benchmark.** On the test part, the plane of a station by the TFI (no
+smoother) or the whole `--plan` in the engine, scaled Jacobian (SJ) the
+smallest of the grid; 48 points round the section where not said.
+
+| What was compared | Variants | Result |
+|---|---|---|
+| Nose corners | from the normal at the leading edge point / from the nose's direction (kept) | one nose block 11 times the other, SJ −0.10 / SJ 0.49 (TFI) |
+| Which normals are means | every ring line along a mean normal (two reaches) / only at the nose and the tail (kept) | camber 0: 0.60, 0.59 / 0.77; camber 40°: 0.23, 0.27 / 0.40 (TFI) |
+| Inlet ends | moved with the nose by half, a quarter of the room / at the leading edge's angle (kept) | SJ 0.421, 0.423 / 0.420; growth across the pair at the inlet 8.35, 6.96 / 5.77 (engine) |
+| Bend bound | dip at most half the room / handles at most 3 ring thicknesses / none (kept) | camber 40°: 0.420, 0.398 (flagged) / 0.420; 50°: 0.34 flagged both / not blocked; 60°: smoother past 300 s, gate failed / layout refused (engine) |
+| Points round the section | 48 / 64 / 96 (kept) / 128 | 0.40 / 0.50 / 0.57 / 0.50 (TFI); engine 0.42 at 48, 0.62 at 96 |
+| Cut faces in the smoother | each in its plane, closed after / moved as one (kept) | SJ 0.116, 81° / 0.42 at 48 points, 0.62 at 96 (engine) |
+
+The bend bounds hold a line off the cut face where the nose comes near it:
+they lift camber 50° from not blocked to flagged, but not to good, and
+cost a rule each; left out. The inlet ends moved with the nose spread the
+inlet's three lines more evenly but leave the gap to one cut line thin at
+the inlet, its cells much smaller than those across the pair (growth);
+left out. At 48 points the leading edge falls on a different facet point
+from one station to the next (at the shroud the point 7.5° round the
+ellipse), so the nose block twists along the span; at 96 points it moves
+less. At 128 points the smallest SJ drops again (not looked into
+further).
+
+The cut faces moved as one also help the straight vane of part 8: from
+22.8° and SJ 0.68 to 16.3° and SJ 0.761, the same 2,464 cells.
+
+**Camber sweep** (the test part with its camber changed, 96 points, the
+whole `--plan` from the bare STL):
+
+| Camber at radius 1.5 | 0° | 20° | 30° | 40° | 50° | 60° |
+|---|---|---|---|---|---|---|
+| Verdict | good | good | good | good | good (by its measure) | not blocked |
+| Scaled Jacobian, smallest | 0.830 | 0.751 | 0.662 | 0.622 | 0.427 | |
+| Worst face angle (all at the wall but at 0° and 50°) | 14.3° | 34.5° | 44.9° | 45.1° | 44.7° | |
+| Growth | 2.77 | 4.13 | 4.38 | 5.45 | 20.8 | |
+| Skewness | 0.15 | 0.17 | 0.24 | 0.39 | 2.23 | |
+| Cells | 2,112 | 2,364 | 2,544 | 2,724 | 2,495 | |
+| `--plan`, seconds | 1.9 | 1.3 | 1.4 | 8.1 | 125 | 10 |
+
+At 50° the gate, which judges by the scaled Jacobian and folds alone,
+says good, but the cells grow by 21 from one to the next and the
+skewness is 2.2: the passage is blocked, but poorly (where, not looked
+into). At 60° the layout's lower block to the inlet turns the wrong way
+round at the hub, the stack is refused and the passage falls back to the
+regions, none blocked. At 48 points round the section the same sweep gave
+0.761, 0.688, 0.643, 0.420, not blocked (folds) and refused.
+
+**Check.** The test part at camber 40° from the bare STL, as in part 9
+(`patch.propose` pairs the cut faces, the inlet and the outlet named):
+16 blocks, 2,724 cells, gate good, SJ 0.62, the worst face at 45.1° (a
+face on the wall), growth 5.45 (across the pair at the inlet, where the
+gap to one cut line is thin), skewness 0.39; the smoother ran 906
+iterations and moved 213 of the pair's 217 node pairs as one (the other
+4 held), none left apart; closing then moved the second side by at most
+4.6e-15. `--confirm` writes the passage
+(2,724 cells, the pair's faces matched, area difference 1.8e-14) and the
+wheel of eight (21,792 cells). Tests:
+`the_two_sides_of_a_pair_move_as_one` (a shift) and
+`a_twin_moves_as_its_lead_turned` (a quarter turn) for the smoother,
+`a_cambered_staggered_vane_is_stacked_as_one_in_line_turned_with_its_nose`
+for the layout,
+`a_passage_with_a_cambered_staggered_vane_is_blocked_whole_its_cut_faces_moved_as_one`
+from the bare STL.
+
+**FoehnCraft.** As in part 9 (main 0a17078, steady laminar, density 1,
+viscosity 0.01, pressure 0 at the outlet), the inflow (−0.5594 y,
+0.5594 x, 1) at the inlet, which meets the vane head on at every radius:
+
+| | Passage, pair | Wheel of 8 |
+|---|---|---|
+| Iterations to 1e-8 | 123 | 122 |
+| Mean pressure at the inlet | 1.286811 | 1.286811 |
+| Axial force on the walls, per passage | 1.302698 | 1.302698 |
+| Velocity, largest difference to the wheel, every copy turned | 1.1e-7 (6e-8 of the largest speed, 1.84) | |
+| Pressure, largest difference to the wheel | 2.5e-8 | |
+
+The vane takes the flow's mean angle from 39° ahead of it to 17.5° behind
+it (the tail runs along the axis; the flow leaves it at an angle on this
+coarse grid at this low Reynolds number). On the passage FoehnCraft warns
+(BAL003) that its schemes add energy, 6 % of the largest term of the
+kinetic energy balance; the wheel passes that check.
+
+Rules taken out to see a test fail: the nose's direction (corners from
+the leading edge point, the direction from one point), the bent lines,
+the inlet ends at the corners' angle, the twins (not tied, their
+directions not turned, the twin not following its lead when the
+smoother's frames are renewed, a pair with a held node left untied): all
+caught, the twin following its lead by the end-to-end test only.
+
+Limits: a vane staggered so far that its nose comes near a cut line
+(camber 50° and more on the test part) leaves the lines to the inlet too
+little room to bend in; one vane; the cut faces are planes; the flow
+check runs by hand.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
