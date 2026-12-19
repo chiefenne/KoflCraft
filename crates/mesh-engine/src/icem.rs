@@ -45,6 +45,7 @@ use crate::block::{
     BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TOPOLOGY_FORMAT,
     TOPOLOGY_FORMAT_VERSION, TopologyFile,
 };
+use crate::icem_curves;
 use crate::{EngineError, ErrorCode};
 
 /// Format name of the import report.
@@ -465,6 +466,54 @@ pub fn import(
             );
         }
     }
+    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
+        let mut current: Option<usize> = None;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.last() == Some(&"{") && t.len() >= 3 {
+                current = t[0].parse().ok();
+            } else if t.first() == Some(&"}") {
+                current = None;
+            } else if let (Some(c), Some(name)) = (current, t.first()) {
+                composite.entry(c).or_default().push(name.to_string());
+            }
+        }
+    }
+    // edge curves: `a b 0 { 1 id 0 1 }` ties an edge to a composite curve
+    let mut edge_curve: HashMap<(usize, usize), usize> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "EDGE_CURVES") {
+        let mut last: Option<(usize, usize)> = None;
+        let mut inside = false;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            match t.as_slice() {
+                [] => {}
+                ["{"] => inside = true,
+                ["}"] => inside = false,
+                [a, z, _] if !inside => {
+                    last = a.parse().ok().zip(z.parse().ok());
+                }
+                [_, c, ..] if inside => {
+                    if let (Some((a, z)), Ok(c)) = (last, c.parse::<usize>()) {
+                        edge_curve.entry((a.min(z), a.max(z))).or_insert(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tin_curves = tin
+        .map(|t| icem_curves::read_curves(&t.replace('\r', "")))
+        .unwrap_or_default();
+    let mut composite_poly: HashMap<usize, Vec<[f64; 3]>> = HashMap::new();
+    for (id, names) in &composite {
+        let members: Vec<&Vec<[f64; 3]>> = names.iter().filter_map(|n| tin_curves.get(n)).collect();
+        if members.len() == names.len() && !members.is_empty() {
+            composite_poly.insert(*id, icem_curves::join(&members));
+        }
+    }
+    let mut curved = 0usize;
     const EDGES: [(usize, usize); 12] = [
         (0, 1),
         (3, 2),
@@ -489,44 +538,60 @@ pub fn import(
                 continue;
             }
             let (from, to, ratio) = match (ratios.get(&(a, z)), ratios.get(&(z, a))) {
-                (Some(r), _) => (a, z, r),
-                (None, Some(r)) => (z, a, r),
-                (None, None) => continue,
+                (Some(r), _) => (a, z, Some(r)),
+                (None, Some(r)) => (z, a, Some(r)),
+                (None, None) => (a, z, None),
             };
-            if ratio.unknown != [0.0, 0.0] {
-                with_unknown += 1;
-            }
-            let mut end = |k: usize| -> (Option<f64>, Option<f64>) {
-                if ratio.sp[k] > 0.0 && ratio.sp[k] < 1e9 {
-                    let r = if ratio.r[k] < 1.0 {
-                        lowered += 1;
-                        1.0
-                    } else {
-                        ratio.r[k]
-                    };
-                    (Some(ratio.sp[k] * scale), Some(r))
-                } else {
-                    (None, None)
+            let mut distribution = None;
+            if let Some(ratio) = ratio {
+                if ratio.unknown != [0.0, 0.0] {
+                    with_unknown += 1;
                 }
-            };
-            let (first, first_ratio) = end(0);
-            let (last, last_ratio) = end(1);
-            let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
-            if first.is_none() && last.is_none() && largest.is_none() {
+                let mut end = |k: usize| -> (Option<f64>, Option<f64>) {
+                    if ratio.sp[k] > 0.0 && ratio.sp[k] < 1e9 {
+                        let r = if ratio.r[k] < 1.0 {
+                            lowered += 1;
+                            1.0
+                        } else {
+                            ratio.r[k]
+                        };
+                        (Some(ratio.sp[k] * scale), Some(r))
+                    } else {
+                        (None, None)
+                    }
+                };
+                let (first, first_ratio) = end(0);
+                let (last, last_ratio) = end(1);
+                let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
+                if first.is_some() || last.is_some() || largest.is_some() {
+                    distribution = Some(DistributionFile::Growth {
+                        first,
+                        first_ratio,
+                        last,
+                        last_ratio,
+                        largest,
+                    });
+                }
+            }
+            let mut curve = CurveFile::Line;
+            if let Some(poly) = edge_curve.get(&key).and_then(|c| composite_poly.get(c)) {
+                let (pa, pz) = (nodes[&from].p, nodes[&to].p);
+                if let Some(mid) = icem_curves::piece(poly, pa, pz, 7) {
+                    curve = CurveFile::Spline {
+                        through: mid.iter().map(|p| p.map(|x| x * scale)).collect(),
+                    };
+                    curved += 1;
+                }
+            }
+            if distribution.is_none() && matches!(curve, CurveFile::Line) {
                 continue;
             }
             edges.insert(
                 key,
                 EdgeFile {
                     vertices: [index[&from], index[&to]],
-                    curve: CurveFile::Line,
-                    distribution: DistributionFile::Growth {
-                        first,
-                        first_ratio,
-                        last,
-                        last_ratio,
-                        largest,
-                    },
+                    curve,
+                    distribution: distribution.unwrap_or(DistributionFile::Uniform),
                 },
             );
         }
@@ -569,20 +634,6 @@ pub fn import(
                 .collect()
         })
         .unwrap_or_default();
-    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
-    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
-        let mut current: Option<usize> = None;
-        for l in body.lines() {
-            let t: Vec<&str> = l.split_whitespace().collect();
-            if t.last() == Some(&"{") && t.len() >= 3 {
-                current = t[0].parse().ok();
-            } else if t.first() == Some(&"}") {
-                current = None;
-            } else if let (Some(c), Some(name)) = (current, t.first()) {
-                composite.entry(c).or_default().push(name.to_string());
-            }
-        }
-    }
     // families that hold surfaces: only those name a patch
     let surface_families: std::collections::BTreeSet<&String> =
         geometry.surfaces.values().collect();
@@ -758,6 +809,7 @@ pub fn import(
         "super_blocks": supers,
         "dead_super_blocks": dead,
         "vertices_placed_by_interpolation": placed,
+        "edges_on_curves": curved,
         "blocks": blocks.len(),
         "domains": domains,
         "cells": cells,

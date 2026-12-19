@@ -68,3 +68,18 @@ report. On the draft tube this gives inlet 5, outlet 5 and wall 24 faces,
 
 With straight edges, the corner test of `block.check` fails for many blocks of the blade (about 500 issues of 525 blocks) and the
 distributor: the blocks wrap around curved parts. `icem.import` still writes the topology and reports the failed check.
+
+## Edge curves (2026-12-20)
+
+| Record | Layout | Evidence |
+|---|---|---|
+| `EDGE_CURVES no_interpolate node_nums { a b 0 { 1 id 0 1 } … }` | the edge `a`–`b` follows the composite curve `id`; the numbers `0 1` are the same on every edge read (**guess:** the edge's own range, not a range on the curve) | blade: ids 920, 692, 117; every id is a composite curve of `COMPOSITE_CURVES` |
+| `.tin` `define_curve … name N` + `bspline` | `n,order,rational`; `n + order` knots; `n` control points `x,y,z[,w]` | `E_85.39.3.13`: 66 points, order 4 |
+| `.tin` `define_curve … name N` + `unstruct_curve n_points P n_edges E` | `P` points then `E` lines `i j`; read as a polyline in point order | distributor `STAY_VANE/SV15` |
+
+The import cuts the piece of the composite curve between the points nearest to the edge's two
+vertices (the short way round for a closed curve) and writes it as a spline edge with 7 points.
+It does so only when both vertices lie within a tenth of the chord of the curve and the piece
+bends away from the chord by more than 1e-3 of its length. Edges without a curve stay straight.
+Result: blade 418 and distributor 666 edges on curves; blocks failing the corner test of
+`block.check` fell from 526 to 89 (blade) and from 621 to 294 (distributor).
