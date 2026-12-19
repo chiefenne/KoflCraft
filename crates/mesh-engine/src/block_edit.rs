@@ -215,6 +215,22 @@ pub(crate) fn reversed_law(d: &DistributionFile) -> DistributionFile {
             first: *last,
             last: *first,
         },
+        DistributionFile::Growth {
+            first,
+            first_ratio,
+            last,
+            last_ratio,
+            largest,
+        } => DistributionFile::Growth {
+            first: *last,
+            first_ratio: *last_ratio,
+            last: *first,
+            last_ratio: *first_ratio,
+            largest: *largest,
+        },
+        DistributionFile::Tabulated { fractions } => DistributionFile::Tabulated {
+            fractions: fractions.iter().rev().map(|s| 1.0 - s).collect(),
+        },
     }
 }
 
@@ -483,6 +499,18 @@ pub(crate) fn fitted_law(
         return DistributionFile::Uniform;
     }
     let (first, last) = (s[0], s[s.len() - 1]);
+    // a table keeps the nodes exactly where they are
+    if let DistributionFile::Tabulated { .. } = like {
+        let total: f64 = s.iter().sum();
+        let mut acc = 0.0;
+        let mut fractions = vec![0.0];
+        for h in &s[..s.len() - 1] {
+            acc += h;
+            fractions.push(acc / total);
+        }
+        fractions.push(1.0);
+        return DistributionFile::Tabulated { fractions };
+    }
     if s.len() == 2 {
         // two cells: the first spacing fixes both
         return DistributionFile::Geometric {
@@ -498,6 +526,21 @@ pub(crate) fn fitted_law(
         DistributionFile::Geometric { last: Some(_), .. } => DistributionFile::Geometric {
             first: None,
             last: Some(last),
+        },
+        // the growth law keeps its ratios and largest cell, with the cells
+        // at the ends it had cells at
+        &DistributionFile::Growth {
+            first: a,
+            first_ratio,
+            last: z,
+            last_ratio,
+            largest,
+        } => DistributionFile::Growth {
+            first: a.map(|_| first),
+            first_ratio,
+            last: z.map(|_| last),
+            last_ratio,
+            largest,
         },
         // the two-sided law makes its end cells as long as asked
         _ => DistributionFile::Tanh { first, last },

@@ -108,7 +108,7 @@ fn edge(
             s.vertices[0],
             s.vertices[1],
             s.curve.clone(),
-            s.distribution,
+            s.distribution.clone(),
         ),
         None => (a, b, Curve::Line, Distribution::Uniform),
     };
@@ -365,7 +365,15 @@ fn grade(
                 continue;
             }
             match e.law {
-                Distribution::Uniform => {}
+                Distribution::Uniform | Distribution::Tabulated { .. } => {}
+                Distribution::Growth { first, last, .. } => {
+                    if let Some(h) = first {
+                        a = a.min(h);
+                    }
+                    if let Some(h) = last {
+                        z = z.min(h);
+                    }
+                }
                 Distribution::Geometric {
                     spacing,
                     at: EdgeEnd::Start,
@@ -382,7 +390,7 @@ fn grade(
             let graded = law(a, z, e.length, n);
             // a law the edge cannot hold refuses the grading: the grid
             // would fail on it, so the caller keeps the cells it had
-            fractions(graded, n, e.length).map_err(|why| {
+            fractions(&graded, n, e.length).map_err(|why| {
                 format!(
                     "the edge {}–{} cannot hold {n} cells graded from {a:.3e} to {z:.3e}: {why}",
                     e.from, e.to
@@ -434,7 +442,7 @@ pub fn cells_beside(
                 continue;
             }
             let n = block.cells[axis];
-            let f = fractions(edge.law, n, edge.length)?;
+            let f = fractions(&edge.law, n, edge.length)?;
             let first = if at.contains(&edge.from) {
                 f[1]
             } else {
@@ -489,7 +497,7 @@ mod tests {
         for (b, c) in out.blocks.iter_mut().zip(&g.cells) {
             b.cells = *c;
         }
-        for &(v, law) in &g.laws {
+        for (v, law) in g.laws.iter().cloned() {
             match out
                 .edges
                 .iter_mut()
@@ -514,7 +522,7 @@ mod tests {
         for b in &t.blocks {
             let (p, q) = (b.vertices[0], b.vertices[1]);
             let e = edge(t, &specs, p, q, &|v| t.vertices[v].x).unwrap();
-            let f = fractions(e.law, b.cells[0], e.length).unwrap();
+            let f = fractions(&e.law, b.cells[0], e.length).unwrap();
             let mut cells: Vec<f64> = f.windows(2).map(|w| (w[1] - w[0]) * e.length).collect();
             if e.from != p {
                 cells.reverse();
@@ -655,7 +663,7 @@ mod tests {
             g.laws
                 .iter()
                 .find(|(v, _)| edge_key(v[0], v[1]) == key)
-                .map(|&(_, l)| l)
+                .map(|(_, l)| l.clone())
         };
         assert_eq!(g.cells[0][0], 1);
         assert_eq!(law_of((0, 4)), None);
@@ -784,7 +792,7 @@ mod tests {
         );
         assert_eq!(law(0.2, 0.3, 1.0, 1), Distribution::Uniform);
         // the one-sided law hits the finer end's cell
-        let f = fractions(at_end(0.2), 2, 1.0).unwrap();
+        let f = fractions(&at_end(0.2), 2, 1.0).unwrap();
         assert!((1.0 - f[1] - 0.2).abs() < 1e-12, "{f:?}");
     }
 

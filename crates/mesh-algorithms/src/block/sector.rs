@@ -2088,9 +2088,9 @@ mod tests {
                 .iter()
                 .find_map(|e| {
                     if e.vertices == [a, c] {
-                        Some(e.distribution)
+                        Some(e.distribution.clone())
                     } else if e.vertices == [c, a] {
-                        Some(flip(e.distribution))
+                        Some(flip(e.distribution.clone()))
                     } else {
                         None
                     }
@@ -2299,12 +2299,12 @@ mod tests {
         // the spacing an edge's law sets at the vertex `a`
         let at = |e: &mesh_core::block::EdgeSpec, a: usize| -> Option<f64> {
             let start = e.vertices[0] == a;
-            match e.distribution {
+            match e.distribution.clone() {
                 Distribution::Geometric { spacing, at } => {
                     ((at == EdgeEnd::Start) == start).then_some(spacing)
                 }
                 Distribution::Tanh { first, last } => Some(if start { first } else { last }),
-                Distribution::Uniform => None,
+                _ => None,
             }
         };
         // in the first cut plane: the two inner sides of the ring and the
@@ -2777,12 +2777,12 @@ mod tests {
     fn asked_at(e: &mesh_core::block::EdgeSpec, a: usize) -> Option<f64> {
         use mesh_core::block::{Distribution, EdgeEnd};
         let start = e.vertices[0] == a;
-        match e.distribution {
+        match e.distribution.clone() {
             Distribution::Geometric { spacing, at } => {
                 ((at == EdgeEnd::Start) == start).then_some(spacing)
             }
             Distribution::Tanh { first, last } => Some(if start { first } else { last }),
-            Distribution::Uniform => None,
+            _ => None,
         }
     }
 

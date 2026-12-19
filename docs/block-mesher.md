@@ -452,7 +452,7 @@ the edit and names the blocks, edge or face concerned:
 | Tool | Edit |
 |---|---|
 | `block.set_count` | cell count of the chain of opposite edges through an edge |
-| `block.set_distribution` | spacing law of an edge: `uniform`, `geometric` (one end cell), `tanh` (both end cells, each as long as given) |
+| `block.set_distribution` | spacing law of an edge: `uniform`, `geometric` (one end cell), `tanh` (both end cells, each as long as given), `growth` (cell and ratio per end, optional largest cell, even middle), `tabulated` (node positions 0 to 1) |
 | `block.set_edge_curve` | `line`, `arc` through a point, `spline` through points |
 | `block.move_vertex` | move a vertex `to` a point or `by` an offset |
 | `block.add_vertex`, `block.remove_vertex` | vertices |

@@ -68,6 +68,8 @@ pub struct EdgeReport {
     pub max_growth: f64,
     /// How a straight edge on an STL surface was put on it.
     pub follows: Option<EdgeFollows>,
+    /// What the edge's law could not hold (the growth law gives way, BS-06).
+    pub note: Option<String>,
 }
 
 /// How a straight block edge whose boundary faces all lie on one STL or
@@ -193,7 +195,7 @@ impl Builder<'_> {
     fn on_path(
         &self,
         path: &[Vec3],
-        law: mesh_core::block::Distribution,
+        law: &mesh_core::block::Distribution,
         n: usize,
     ) -> Result<(Vec<Vec3>, f64), String> {
         let mut acc = vec![0.0; path.len()];
@@ -258,7 +260,7 @@ impl Builder<'_> {
                     s.vertices[0],
                     s.vertices[1],
                     s.curve.clone(),
-                    s.distribution,
+                    s.distribution.clone(),
                 ),
                 None => (key.0, key.1, DEFAULT_EDGE.0, DEFAULT_EDGE.1),
             };
@@ -290,7 +292,7 @@ impl Builder<'_> {
                 .or(curved);
             let (interior, length, follows) = match (curved, feature) {
                 (Some((m, c)), _) => {
-                    let s = fractions(law, n, ev.length())?;
+                    let s = fractions(&law, n, ev.length())?;
                     let kept = &self.curves[&m][c];
                     let pts: Vec<Vec3> = s[1..n]
                         .iter()
@@ -308,7 +310,7 @@ impl Builder<'_> {
                 }
                 (None, feature) => match feature {
                     Some((c, path)) => {
-                        let (pts, length) = self.on_path(&path, law, n)?;
+                        let (pts, length) = self.on_path(&path, &law, n)?;
                         let curve = &self.curves[&along.unwrap_or(0)][c];
                         let pts = pts
                             .into_iter()
@@ -323,7 +325,7 @@ impl Builder<'_> {
                         (pts, length, Some(how))
                     }
                     None => {
-                        let s = fractions(law, n, ev.length())?;
+                        let s = fractions(&law, n, ev.length())?;
                         let mut pts: Vec<Vec3> = s[1..n].iter().map(|&f| ev.at(f)).collect();
                         let mut follows = None;
                         if let Some(m) = along {
@@ -368,13 +370,14 @@ impl Builder<'_> {
                 last_spacing: lengths[n - 1],
                 max_growth,
                 follows,
+                note: super::distribution::law_note(&law, n, length),
             });
             if from != key.0 {
                 ids.reverse();
             }
             self.edges.insert(key, ids);
             self.laws
-                .insert(key, if from == key.0 { law } else { reversed(law) });
+                .insert(key, if from == key.0 { law } else { law.reversed() });
         }
         let ids = &self.edges[&key];
         if ids.len() != n + 1 {
@@ -792,28 +795,11 @@ struct LineEnds<'a, const AXES: usize> {
 }
 
 /// A law seen from the other end of its edge.
-fn reversed(law: Distribution) -> Distribution {
-    match law {
-        Distribution::Uniform => law,
-        Distribution::Geometric { spacing, at } => Distribution::Geometric {
-            spacing,
-            at: match at {
-                EdgeEnd::Start => EdgeEnd::End,
-                EdgeEnd::End => EdgeEnd::Start,
-            },
-        },
-        Distribution::Tanh { first, last } => Distribution::Tanh {
-            first: last,
-            last: first,
-        },
-    }
-}
-
 /// The law of the edge between the vertices `a` and `b`, seen from `a`.
 fn law_between(laws: &Laws, a: usize, b: usize) -> Option<Distribution> {
     let key = edge_key(a, b);
-    let law = *laws.get(&key)?;
-    Some(if a == key.0 { law } else { reversed(law) })
+    let law = laws.get(&key)?.clone();
+    Some(if a == key.0 { law } else { law.reversed() })
 }
 
 fn polyline_length(p: &[Vec3]) -> f64 {
@@ -838,8 +824,9 @@ impl Side {
             Some(Distribution::Geometric {
                 at: EdgeEnd::End, ..
             }) => [false, true],
-            Some(Distribution::Tanh { .. }) => [true, true],
-            _ => [false, false],
+            Some(Distribution::Tanh { .. } | Distribution::Tabulated { .. }) => [true, true],
+            Some(Distribution::Growth { first, last, .. }) => [first.is_some(), last.is_some()],
+            Some(Distribution::Uniform) | None => [false, false],
         };
         Self {
             cells: [(p[1] - p[0]).length(), (p[n] - p[n - 1]).length()],
@@ -1530,12 +1517,12 @@ fn edge_points(t: &BlockTopology, a: usize, b: usize, n: usize) -> Result<Vec<Ve
             s.vertices[0],
             s.vertices[1],
             s.curve.clone(),
-            s.distribution,
+            s.distribution.clone(),
         ),
         None => (key.0, key.1, DEFAULT_EDGE.0, DEFAULT_EDGE.1),
     };
     let ev = Evaluator::new(t.vertices[from], t.vertices[to], &curve)?;
-    let s = fractions(law, n, ev.length())?;
+    let s = fractions(&law, n, ev.length())?;
     let mut p: Vec<Vec3> = s.iter().map(|&f| ev.at(f)).collect();
     p[0] = t.vertices[from];
     p[n] = t.vertices[to];
@@ -1640,7 +1627,7 @@ mod tests {
             spacing: 0.01 * length,
             at: EdgeEnd::Start,
         };
-        let target = fractions(law, n, length).unwrap();
+        let target = fractions(&law, n, length).unwrap();
         assert!(slide(&mut line, &target));
         let sagitta = 1.0 - (quarter / n as f64 / 2.0).cos();
         let off = line

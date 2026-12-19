@@ -73,6 +73,10 @@ fn core_law(d: &DistributionFile) -> Distribution {
         },
         DistributionFile::Geometric { .. } => Distribution::Uniform,
         DistributionFile::Tanh { first, last } => Distribution::Tanh { first, last },
+        // checked when the file was read
+        DistributionFile::Growth { .. } | DistributionFile::Tabulated { .. } => {
+            crate::block::core_distribution(d).unwrap_or(Distribution::Uniform)
+        }
     }
 }
 
@@ -103,7 +107,7 @@ pub(crate) fn edge_fractions(
         &core_curve(&curve),
     )
     .map_err(refused)?;
-    let f = algo::distribution::fractions(core_law(&law), n, ev.length()).map_err(refused)?;
+    let f = algo::distribution::fractions(&core_law(&law), n, ev.length()).map_err(refused)?;
     Ok((ev, f))
 }
 

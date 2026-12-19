@@ -2912,7 +2912,7 @@ pub fn carry(
                         edges.push(EdgeSpec {
                             vertices: pair,
                             curve: Curve::Line,
-                            distribution: along_law,
+                            distribution: along_law.clone(),
                         });
                     }
                 }
@@ -4001,21 +4001,26 @@ mod tests {
             // every wall face of the first section's blocks: the two edges
             // that leave the wall at its ends have the spacing at the wall
             let spaced = |on: usize, off: usize| {
-                b.topology.edges.iter().any(|e| match e.distribution {
-                    Distribution::Tanh { first: a, last: z } => {
-                        (e.vertices == [on, off] || e.vertices == [off, on])
-                            && a == first
-                            && z == first
-                    }
-                    Distribution::Geometric { spacing, at } => {
-                        spacing == first
-                            && match at {
-                                EdgeEnd::Start => e.vertices == [on, off],
-                                EdgeEnd::End => e.vertices == [off, on],
-                            }
-                    }
-                    Distribution::Uniform => false,
-                })
+                b.topology
+                    .edges
+                    .iter()
+                    .any(|e| match e.distribution.clone() {
+                        Distribution::Tanh { first: a, last: z } => {
+                            (e.vertices == [on, off] || e.vertices == [off, on])
+                                && a == first
+                                && z == first
+                        }
+                        Distribution::Geometric { spacing, at } => {
+                            spacing == first
+                                && match at {
+                                    EdgeEnd::Start => e.vertices == [on, off],
+                                    EdgeEnd::End => e.vertices == [off, on],
+                                }
+                        }
+                        Distribution::Uniform
+                        | Distribution::Growth { .. }
+                        | Distribution::Tabulated { .. } => false,
+                    })
             };
             let w = layout.wall.len();
             let mut wall_faces = 0;
@@ -4250,7 +4255,7 @@ mod tests {
                 .edges
                 .iter()
                 .find(|e| e.vertices == [x, y])
-                .map(|e| e.distribution)
+                .map(|e| e.distribution.clone())
                 .unwrap_or(Distribution::Uniform)
         };
         let layout = cross_field(&st, &field::Options::default()).unwrap();
@@ -4283,7 +4288,7 @@ mod tests {
                 .edges
                 .iter()
                 .find(|e| e.vertices == [cx, cy] || e.vertices == [cy, cx])
-                .map(|e| (e.vertices[0] == cx, e.distribution))
+                .map(|e| (e.vertices[0] == cx, e.distribution.clone()))
                 .unwrap();
             let wall = law(&b, x, y);
             assert_ne!(wall, Distribution::Uniform);

@@ -39,7 +39,7 @@ pub enum EdgeEnd {
 }
 
 /// The node distribution along an edge (BS-06).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Distribution {
     Uniform,
     /// Geometric growth from the first cell of length `spacing` at `at`.
@@ -53,6 +53,60 @@ pub enum Distribution {
         first: f64,
         last: f64,
     },
+    /// Cells that grow from each end by its own ratio, from its own first
+    /// cell, up to the largest cell, with even cells between (BS-06). An
+    /// end without a cell is free. Where the settings cannot all hold, the
+    /// ratios are lowered (or raised, or the largest cell exceeded) and the
+    /// report says so; see `mesh_algorithms::block::distribution`.
+    Growth {
+        first: Option<f64>,
+        first_ratio: f64,
+        last: Option<f64>,
+        last_ratio: f64,
+        largest: Option<f64>,
+    },
+    /// Node positions given as fractions 0 = s₀ < s₁ < … < s_n = 1 of the
+    /// edge length (BS-06); the edge has as many cells as the table has
+    /// steps. For meshes imported from other systems.
+    Tabulated {
+        fractions: Arc<[f64]>,
+    },
+}
+
+impl Distribution {
+    /// The same law seen from the other end of the edge.
+    pub fn reversed(&self) -> Distribution {
+        match self {
+            Distribution::Uniform => Distribution::Uniform,
+            Distribution::Geometric { spacing, at } => Distribution::Geometric {
+                spacing: *spacing,
+                at: match at {
+                    EdgeEnd::Start => EdgeEnd::End,
+                    EdgeEnd::End => EdgeEnd::Start,
+                },
+            },
+            Distribution::Tanh { first, last } => Distribution::Tanh {
+                first: *last,
+                last: *first,
+            },
+            Distribution::Growth {
+                first,
+                first_ratio,
+                last,
+                last_ratio,
+                largest,
+            } => Distribution::Growth {
+                first: *last,
+                first_ratio: *last_ratio,
+                last: *first,
+                last_ratio: *first_ratio,
+                largest: *largest,
+            },
+            Distribution::Tabulated { fractions } => Distribution::Tabulated {
+                fractions: fractions.iter().rev().map(|s| 1.0 - s).collect(),
+            },
+        }
+    }
 }
 
 /// An edge given explicitly; every other block edge is a uniform line.

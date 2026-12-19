@@ -76,7 +76,7 @@ pub fn channel(
             edges.push(EdgeSpec {
                 vertices: v,
                 curve: Curve::Line,
-                distribution: law,
+                distribution: law.clone(),
             });
         }
     }

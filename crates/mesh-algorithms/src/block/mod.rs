@@ -314,7 +314,7 @@ pub fn check(t: &BlockTopology) -> Result<Checked, Vec<Issue>> {
         };
         match distribution::Evaluator::new(t.vertices[a], t.vertices[b], &spec.curve) {
             Ok(ev) => {
-                if let Err(m) = distribution::fractions(spec.distribution, n, ev.length()) {
+                if let Err(m) = distribution::fractions(&spec.distribution, n, ev.length()) {
                     issues.push(issue("edge", format!("edge {a}–{b}: {m}")));
                 }
             }
