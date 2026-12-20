@@ -299,6 +299,20 @@ impl FluentMesh {
     }
 }
 
+/// Changes to [`FaceLists`] (see [`FaceLists::edit`]).
+#[derive(Default)]
+pub struct FaceEdits {
+    /// Interior face → its new ring (as long as the old one or longer).
+    pub interior: std::collections::HashMap<usize, Vec<usize>>,
+    /// Boundary face → its new ring.
+    pub boundary: std::collections::HashMap<usize, Vec<usize>>,
+    /// Boundary faces taken away.
+    pub drop_boundary: std::collections::HashSet<usize>,
+    /// Interior faces added: ring (wound from owner to neighbour), owner,
+    /// neighbour.
+    pub add_interior: Vec<(Vec<usize>, usize, usize)>,
+}
+
 /// Faces collected for [`HandoffMesh::from_faces`]: all interior faces
 /// first, then the boundary faces.
 #[derive(Default)]
@@ -339,6 +353,108 @@ impl FaceLists {
 
     pub fn boundary_count(&self) -> usize {
         self.boundary.2.len()
+    }
+
+    /// Which of `n` nodes a face names.
+    pub fn used_nodes(&self, n: usize) -> Vec<bool> {
+        let mut used = vec![false; n];
+        for &a in self.interior.0.iter().chain(&self.boundary.0) {
+            if let Some(u) = used.get_mut(a) {
+                *u = true;
+            }
+        }
+        used
+    }
+
+    /// The ring of interior face `k`.
+    pub fn interior_ring(&self, k: usize) -> &[usize] {
+        let l = &self.interior;
+        let start = if k == 0 { 0 } else { l.1[k - 1] };
+        &l.0[start..l.1[k]]
+    }
+
+    /// The ring, cell and patch of boundary face `k`.
+    pub fn boundary_face(&self, k: usize) -> (&[usize], usize, usize) {
+        let l = &self.boundary;
+        let start = if k == 0 { 0 } else { l.1[k - 1] };
+        (&l.0[start..l.1[k]], l.2[k], l.3[k])
+    }
+
+    /// Apply `edits`: new rings of interior and boundary faces (a ring
+    /// may only grow, by nodes put into its edges), boundary faces taken
+    /// away, interior faces added at the end, and the patch of every
+    /// boundary face renumbered by `patch_map`. The interior rings grow in
+    /// place, from the back, so the large lists are not copied.
+    pub fn edit(&mut self, edits: FaceEdits, patch_map: &[usize]) {
+        let FaceEdits {
+            interior,
+            boundary,
+            drop_boundary,
+            add_interior,
+        } = edits;
+        let l = &mut self.interior;
+        let old_end = |l: &(Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>), k: usize| {
+            (if k == 0 { 0 } else { l.1[k - 1] }, l.1[k])
+        };
+        let mut extra = 0usize;
+        for (&k, ring) in &interior {
+            let (s, e) = old_end(l, k);
+            assert!(ring.len() >= e - s, "an interior ring may only grow");
+            extra += ring.len() - (e - s);
+        }
+        if extra > 0 {
+            let len = l.0.len();
+            l.0.resize(len + extra, 0);
+            let mut shift = extra;
+            let mut edited: Vec<usize> = interior.keys().copied().collect();
+            edited.sort_unstable();
+            // move the run of faces after each edited face, then the face
+            let mut tail_end = len; // old end of the run not moved yet
+            for &k in edited.iter().rev() {
+                let (s, e) = old_end(l, k);
+                // faces k+1.. up to tail_end move by `shift`
+                if shift > 0 && tail_end > e {
+                    l.0.copy_within(e..tail_end, e + shift);
+                    let first = k + 1;
+                    for end in &mut l.1[first..] {
+                        if *end > tail_end {
+                            break;
+                        }
+                        *end += shift;
+                    }
+                }
+                let ring = &interior[&k];
+                let grow = ring.len() - (e - s);
+                shift -= grow;
+                l.0[s + shift..s + shift + ring.len()].copy_from_slice(ring);
+                l.1[k] = s + shift + ring.len();
+                tail_end = s;
+            }
+            debug_assert_eq!(shift, 0);
+        }
+        for (ring, owner, neighbour) in add_interior {
+            l.0.extend_from_slice(&ring);
+            l.1.push(l.0.len());
+            l.2.push(owner);
+            l.3.push(neighbour);
+        }
+        // the boundary faces are few: build them again
+        let old = std::mem::take(&mut self.boundary);
+        let count = old.2.len();
+        for k in 0..count {
+            if drop_boundary.contains(&k) {
+                continue;
+            }
+            let start = if k == 0 { 0 } else { old.1[k - 1] };
+            let ring = boundary
+                .get(&k)
+                .map_or(&old.0[start..old.1[k]], |r| r.as_slice());
+            let b = &mut self.boundary;
+            b.0.extend_from_slice(ring);
+            b.1.push(b.0.len());
+            b.2.push(old.2[k]);
+            b.3.push(patch_map[old.3[k]]);
+        }
     }
 
     /// The hand-off mesh of the faces.
@@ -859,6 +975,45 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keep rule (SW-18). Invariant: `FaceLists::edit` grows interior rings
+    /// in place (the other rings keep their nodes and cells), adds the new
+    /// interior faces and drops the boundary faces it is told to, with the
+    /// patches renumbered. Breaks if a grown ring shifts the ones after it
+    /// by a wrong offset; the connect tests would show only a wrong cell
+    /// somewhere, this names the ring.
+    #[test]
+    fn face_lists_grow_rings_in_place_and_drop_boundary_faces() {
+        let mut l = FaceLists::default();
+        l.interior(&[0, 1, 2], 0, 1);
+        l.interior(&[3, 4, 5, 6], 1, 2);
+        l.interior(&[7, 8, 9], 2, 3);
+        l.interior(&[10, 11, 12], 3, 4);
+        l.boundary(&[1, 2, 3], 0, 0);
+        l.boundary(&[4, 5, 6], 1, 1);
+        let mut e = FaceEdits::default();
+        e.interior.insert(0, vec![0, 20, 1, 2]);
+        e.interior.insert(2, vec![7, 21, 22, 8, 9]);
+        e.boundary.insert(0, vec![1, 2, 23, 3]);
+        e.drop_boundary.insert(1);
+        e.add_interior.push((vec![30, 31, 32], 4, 0));
+        l.edit(e, &[1, 0]);
+        let rings: Vec<&[usize]> = (0..l.interior_count())
+            .map(|k| l.interior_ring(k))
+            .collect();
+        assert_eq!(
+            rings,
+            [
+                &[0, 20, 1, 2][..],
+                &[3, 4, 5, 6],
+                &[7, 21, 22, 8, 9],
+                &[10, 11, 12],
+                &[30, 31, 32]
+            ]
+        );
+        assert_eq!(l.boundary_count(), 1);
+        assert_eq!(l.boundary_face(0), (&[1, 2, 23, 3][..], 0, 1));
+    }
 
     /// Two hexahedra side by side, one interior face, walls named by a 45
     /// section, an unnamed velocity inlet.

@@ -8,6 +8,7 @@ pub mod block_propose;
 pub mod block_tet;
 pub mod block_triangle;
 pub mod connect;
+mod connect_imprint;
 mod export;
 pub mod features;
 pub mod fill;

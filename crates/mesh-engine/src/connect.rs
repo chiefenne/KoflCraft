@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use mesh_core::geometry::Vec3;
-use mesh_io::fluent::{FaceLists, FluentMesh, read_fluent, role_of};
+use mesh_io::fluent::{FaceEdits, FaceLists, FluentMesh, read_fluent, role_of};
 use mesh_io::handoff::{HandoffMesh, Patch, PatchRole, handoff_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,6 +50,12 @@ pub struct PartSettings {
     /// The part turns: its cells are the zone named like the part.
     #[serde(default)]
     pub rotating: Option<Rotating>,
+    /// New names of boundary zones: a zone name (or a pattern with `*`) →
+    /// the name its faces get (`<part>_<name>`); zones that get one name
+    /// become one patch. An exact name wins over a pattern, a longer
+    /// pattern over a shorter one.
+    #[serde(default)]
+    pub rename: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -69,6 +75,33 @@ pub struct Rotating {
 pub struct InterfaceSettings {
     pub name: String,
     pub between: [String; 2],
+    /// How the two sides are joined (default: two patches).
+    #[serde(default)]
+    pub join: Join,
+    /// The axis of the surface of revolution of `imprint` and `sliding`
+    /// (default: the axis of the rotating part, else of the first part).
+    #[serde(default)]
+    pub axis: Option<[f64; 3]>,
+    #[serde(default)]
+    pub origin: Option<[f64; 3]>,
+}
+
+/// How the two sides of an interface are joined.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Join {
+    /// Two patches whose faces need not match (role interface).
+    #[default]
+    Patches,
+    /// Both sides put onto one cylinder, cone or disc about the axis and
+    /// joined into interior faces: a conformal mesh (a fixed interface, or
+    /// a frozen rotor for `[[mrf]]`).
+    Imprint,
+    /// Both sides put onto one cylinder, cone or disc about the axis and
+    /// written as the two boundaries of FoehnCraft's `[[sliding]]`:
+    /// `<rotor>_rotor_interface` and `<rotor>_stator_interface`, shared by
+    /// every sliding interface of that rotating part.
+    Sliding,
 }
 
 fn one() -> f64 {
@@ -89,6 +122,65 @@ fn bad(message: impl std::fmt::Display) -> EngineError {
 
 fn v(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
+}
+
+/// `*` matches any run of characters.
+fn glob(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !text.starts_with(first) || text.len() < first.len() + last.len() || !text.ends_with(last) {
+        return false;
+    }
+    let mut rest = &text[first.len()..text.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(k) => rest = &rest[k + mid.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The new name of a zone: (the key that matched, the name).
+fn renamed<'a>(rename: &'a BTreeMap<String, String>, label: &str) -> Option<(&'a str, &'a str)> {
+    if let Some((k, v)) = rename.get_key_value(label) {
+        return Some((k.as_str(), v.as_str()));
+    }
+    rename
+        .iter()
+        .filter(|(p, _)| p.contains('*') && glob(p, label))
+        .max_by_key(|(p, _)| p.len())
+        .map(|(p, v)| (p.as_str(), v.as_str()))
+}
+
+/// The side (0 or 1) of a sliding interface on the rotating part, and that
+/// part's name.
+fn sliding_rotor<'a>(
+    settings: &'a ConnectSettings,
+    f: &InterfaceSettings,
+) -> Result<(usize, &'a str), EngineError> {
+    let rotating: Vec<Option<&PartSettings>> = f
+        .between
+        .iter()
+        .map(|s| {
+            let part = s.split_once(':').map_or("", |x| x.0);
+            settings
+                .parts
+                .iter()
+                .find(|p| p.name == part && p.rotating.is_some())
+        })
+        .collect();
+    match (rotating[0], rotating[1]) {
+        (Some(p), None) => Ok((0, p.name.as_str())),
+        (None, Some(p)) => Ok((1, p.name.as_str())),
+        _ => Err(bad(format!(
+            "interface {}: a sliding interface joins a rotating part to a part that stands still",
+            f.name
+        ))),
+    }
 }
 
 /// A turn by `angle_deg` about `axis` through `origin`.
@@ -215,9 +307,38 @@ pub fn connect(
     let mut patches: Vec<Patch> = Vec::new();
     let mut patch_index: HashMap<String, usize> = HashMap::new();
     let mut side_patch: Vec<[usize; 2]> = vec![[usize::MAX; 2]; settings.interfaces.len()];
+    let mut sliding_patches: std::collections::HashSet<String> = Default::default();
     for (i, f) in settings.interfaces.iter().enumerate() {
+        let rotor = if f.join == Join::Sliding {
+            Some(sliding_rotor(settings, f)?)
+        } else {
+            None
+        };
         for (w, side) in f.between.iter().enumerate() {
             let part = side.split_once(':').map_or("", |s| s.0);
+            if let Some((r, rotor_part)) = rotor {
+                let kind = if r == w { "rotor" } else { "stator" };
+                let name = handoff_name(&format!("{rotor_part}_{kind}_interface"));
+                if let Some(&p) = patch_index.get(&name) {
+                    if !sliding_patches.contains(&name) {
+                        return Err(bad(format!(
+                            "interface {}: the patch name {name} is taken",
+                            f.name
+                        )));
+                    }
+                    side_patch[i][w] = p;
+                    continue;
+                }
+                sliding_patches.insert(name.clone());
+                patch_index.insert(name.clone(), patches.len());
+                side_patch[i][w] = patches.len();
+                patches.push(Patch {
+                    name,
+                    source_name: None,
+                    role: PatchRole::Interface,
+                });
+                continue;
+            }
             let name = handoff_name(&format!("{}_{}", f.name, part));
             let name = if patch_index.contains_key(&name) {
                 format!("{name}_{}", w + 1)
@@ -236,6 +357,10 @@ pub fn connect(
     let mut weld = UnionFind(Vec::new());
     let mut part_reports = Vec::new();
     let mut side_found: Vec<[usize; 2]> = vec![[0; 2]; settings.interfaces.len()];
+    // the boundary faces of each side, by their index among the boundary
+    // faces
+    let mut side_faces: Vec<[Vec<usize>; 2]> =
+        vec![[Vec::new(), Vec::new()]; settings.interfaces.len()];
 
     for (pi, part) in settings.parts.iter().enumerate() {
         let bytes = read(&part.mesh)?;
@@ -313,6 +438,7 @@ pub fn connect(
         let mut zone_patch = vec![usize::MAX; m.face_zones.len()];
         let mut zone_label: Vec<Option<(String, PatchRole)>> = vec![None; m.face_zones.len()];
         let mut zone_side: Vec<Option<(usize, usize)>> = vec![None; m.face_zones.len()];
+        let mut rename_used: std::collections::HashSet<String> = Default::default();
         for (z, zone) in m.face_zones.iter().enumerate() {
             if zone.is_interior() {
                 continue;
@@ -330,11 +456,27 @@ pub fn connect(
                 .name
                 .clone()
                 .unwrap_or_else(|| zone.bc_name().to_string());
-            zone_label[z] = Some((
-                handoff_name(&format!("{}_{}", part.name, label)),
-                role_of(&m.face_zone_kind(z), &label),
-            ));
+            let kind = m.face_zone_kind(z);
+            let (label, role) = match renamed(&part.rename, &label) {
+                Some((pattern, to)) => {
+                    rename_used.insert(pattern.to_string());
+                    // a new name says what the patch is; the type only
+                    // when the name does not
+                    let role = match PatchRole::from_name(to) {
+                        PatchRole::Unspecified => role_of(&kind, to),
+                        role => role,
+                    };
+                    (to.to_string(), role)
+                }
+                None => (label.clone(), role_of(&kind, &label)),
+            };
+            zone_label[z] = Some((handoff_name(&format!("{}_{}", part.name, label)), role));
         }
+        let rename_unused: Vec<&String> = part
+            .rename
+            .keys()
+            .filter(|k| !rename_used.contains(k.as_str()))
+            .collect();
         for (i, w, key) in &sides_of[pi] {
             if !m
                 .face_zones
@@ -388,6 +530,7 @@ pub fn connect(
                             let patch = match zone_side[z] {
                                 Some((i, w)) => {
                                     side_found[i][w] += 1;
+                                    side_faces[i][w].push(faces.boundary_count());
                                     side_patch[i][w]
                                 }
                                 None => {
@@ -449,14 +592,15 @@ pub fn connect(
             "largest_weld_gap": worst_gap,
             "periodic_faces_left_open": periodic_left,
             "rotating": part.rotating.as_ref().map(|r| json!({"origin": r.origin, "axis": r.axis, "rpm": r.rpm})),
+            "rename_matched_nothing": rename_unused,
         }));
     }
     for (i, f) in settings.interfaces.iter().enumerate() {
-        for w in 0..2 {
-            if side_found[i][w] == 0 {
+        for (found, name) in side_found[i].iter().zip(&f.between) {
+            if *found == 0 {
                 return Err(bad(format!(
                     "interface {}: the side {} has no boundary faces",
-                    f.name, f.between[w]
+                    f.name, name
                 )));
             }
         }
@@ -477,24 +621,42 @@ pub fn connect(
     drop(weld);
     faces.map_nodes(|a| new_id[a]);
     drop(new_id);
+    let (joined, patch_map) = join_interfaces(
+        settings,
+        &mut faces,
+        &mut kept,
+        &mut patches,
+        &side_patch,
+        &side_faces,
+    )?;
     let interior = faces.interior_count();
     let boundary = faces.boundary_count();
-    // drop patches without faces? keep: every zone of the files had faces
     let sides: Vec<Side> = settings
         .interfaces
         .iter()
         .enumerate()
+        .filter(|(_, f)| f.join == Join::Patches)
         .flat_map(|(i, _)| (0..2).map(move |w| (i, w)))
         .map(|(i, w)| Side {
             interface: i,
             which: w,
-            patch: side_patch[i][w],
+            patch: patch_map[side_patch[i][w]],
         })
         .collect();
     let mesh = faces
         .finish(kept, cell_zone, zones, patches)
         .map_err(|e| EngineError::new(ErrorCode::InvalidConnectivity, e))?;
-    let interfaces = check_interfaces(&mesh, settings, &sides);
+    let checked = check_interfaces(&mesh, settings, &sides);
+    let mut checked = checked.into_iter();
+    let interfaces: Vec<Value> = settings
+        .interfaces
+        .iter()
+        .zip(joined)
+        .map(|(f, j)| match f.join {
+            Join::Patches => checked.next().unwrap_or(Value::Null),
+            _ => j,
+        })
+        .collect();
     let mut zone_cells: BTreeMap<String, usize> = BTreeMap::new();
     for &z in &mesh.cell_zone {
         *zone_cells.entry(mesh.zones[z].clone()).or_insert(0) += 1;
@@ -519,9 +681,215 @@ pub fn connect(
         "zones": zone_cells,
         "rotating": rotating,
         "interfaces": interfaces,
-        "note": "interfaces between parts are written as two patches (role interface) with faces that do not match: FoehnCraft's [[sliding]] imprints a rotor-stator interface on a surface of revolution; a fixed interface that does not match (D58) is not in FoehnCraft yet",
+        "note": "join patches: two patches (role interface) whose faces need not match; join imprint: interior faces, the mesh is conformal there; join sliding: the two boundaries of FoehnCraft's [[sliding]] on one surface of revolution",
     });
     Ok((mesh, report))
+}
+
+/// The axis of the surface of interface `f`.
+fn interface_axis(settings: &ConnectSettings, f: &InterfaceSettings) -> ([f64; 3], [f64; 3]) {
+    let parts: Vec<&PartSettings> = f
+        .between
+        .iter()
+        .filter_map(|s| {
+            let n = s.split_once(':').map_or("", |x| x.0);
+            settings.parts.iter().find(|p| p.name == n)
+        })
+        .collect();
+    let (origin, axis) = match parts.iter().find_map(|p| p.rotating.as_ref()) {
+        Some(r) => (r.origin, r.axis),
+        None => parts
+            .first()
+            .map_or(([0.0; 3], [0.0, 0.0, 1.0]), |p| (p.origin, p.axis)),
+    };
+    (f.origin.unwrap_or(origin), f.axis.unwrap_or(axis))
+}
+
+/// Join the interfaces with `join` imprint or sliding: put both sides of
+/// each onto its surface of revolution, and imprint those with `imprint`
+/// (their patches go). Returns a report per interface (null for `patches`)
+/// and the new index of every patch (`usize::MAX` for a patch that went).
+fn join_interfaces(
+    settings: &ConnectSettings,
+    faces: &mut FaceLists,
+    points: &mut Vec<Vec3>,
+    patches: &mut Vec<Patch>,
+    side_patch: &[[usize; 2]],
+    side_faces: &[[Vec<usize>; 2]],
+) -> Result<(Vec<Value>, Vec<usize>), EngineError> {
+    use crate::connect_imprint::{Axis, SideFace, grow_ring, imprint, snap};
+    let mut reports = vec![Value::Null; settings.interfaces.len()];
+    let identity: Vec<usize> = (0..patches.len()).collect();
+    if settings.interfaces.iter().all(|f| f.join == Join::Patches) {
+        return Ok((reports, identity));
+    }
+    let mut new_points: Vec<Vec3> = Vec::new();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    let mut moved: Vec<(usize, Vec3)> = Vec::new();
+    let mut pieces: Vec<(Vec<usize>, usize, usize)> = Vec::new();
+    let mut edge_points: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut dropped: std::collections::HashSet<usize> = Default::default();
+    let mut gone = vec![false; patches.len()];
+    for (i, f) in settings.interfaces.iter().enumerate() {
+        if f.join == Join::Patches {
+            continue;
+        }
+        let fail = |e: String| bad(format!("interface {}: {e}", f.name));
+        let (origin, axis) = interface_axis(settings, f);
+        if v(axis).length() == 0.0 {
+            return Err(fail("the axis has no length".into()));
+        }
+        let ax = Axis::new(v(origin), v(axis));
+        let ks: [&Vec<usize>; 2] = [&side_faces[i][0], &side_faces[i][1]];
+        let rings: [Vec<Vec<usize>>; 2] = [0, 1].map(|w| {
+            ks[w]
+                .iter()
+                .map(|&k| faces.boundary_face(k).0.to_vec())
+                .collect()
+        });
+        let slices: [Vec<&[usize]>; 2] =
+            [0, 1].map(|w| rings[w].iter().map(|r| r.as_slice()).collect());
+        let sn = snap(points, [&slices[0], &slices[1]], ax).map_err(fail)?;
+        let mut report = json!({
+            "name": f.name,
+            "join": match f.join { Join::Imprint => "imprint", _ => "sliding" },
+            "surface": sn.shape(),
+            "axis": axis,
+            "origin": origin,
+            "ends_rz": sn.ends(),
+            "reference_side": f.between[sn.reference],
+            "largest_distance_from_the_surface": sn.off_line,
+            "largest_node_move": sn.moved,
+            "band_before": sn.band,
+            "mean_face_size": sn.face_size,
+            "faces": [rings[0].len(), rings[1].len()],
+        });
+        if f.join == Join::Sliding {
+            report["patches"] = json!([
+                patches[side_patch[i][0]].name,
+                patches[side_patch[i][1]].name
+            ]);
+            reports[i] = report;
+            continue;
+        }
+        let side_faces: [Vec<SideFace>; 2] = [0, 1].map(|w| {
+            ks[w]
+                .iter()
+                .map(|&k| {
+                    let (ring, cell, _) = faces.boundary_face(k);
+                    SideFace {
+                        ring: ring.to_vec(),
+                        cell,
+                    }
+                })
+                .collect()
+        });
+        let imp = imprint(
+            points,
+            [&side_faces[0], &side_faces[1]],
+            &sn,
+            points.len() + new_points.len(),
+        )
+        .map_err(fail)?;
+        let worst = imp.uncovered[0].max(imp.uncovered[1]);
+        if worst > 1e-3 {
+            return Err(fail(format!(
+                "the imprint leaves {worst:.3e} of a face uncovered: the two sides do not cover the same surface"
+            )));
+        }
+        report["interior_faces"] = json!(imp.pieces.len());
+        report["points_added"] = json!(imp.new_points.len());
+        report["nodes_merged"] = json!(imp.merged.len());
+        report["largest_uncovered_part_of_a_face"] = json!(imp.uncovered);
+        report["degenerate_overlaps_dropped"] = json!(imp.dropped);
+        report["corners_placed_by_position"] = json!(imp.loose_corners);
+        report["overlap_sides_without_an_edge"] = json!(imp.unlabelled_edges);
+        report["nodes_put_onto_the_other_side"] = json!(imp.moved_nodes.len());
+        reports[i] = report;
+        new_points.extend(imp.new_points);
+        merged.extend(imp.merged);
+        moved.extend(imp.moved_nodes);
+        pieces.extend(imp.pieces);
+        edge_points.extend(imp.edge_points);
+        for w in 0..2 {
+            dropped.extend(ks[w].iter().copied());
+            gone[side_patch[i][w]] = true;
+        }
+    }
+    if pieces.is_empty() {
+        return Ok((reports, identity));
+    }
+    for (n, p) in moved {
+        points[n] = p;
+    }
+    // nodes of side 1 that met a node of side 0
+    if !merged.is_empty() {
+        let map: HashMap<usize, usize> = merged.iter().copied().collect();
+        faces.map_nodes(|a| map.get(&a).copied().unwrap_or(a));
+    }
+    points.extend(new_points);
+    // the faces that share an edge with the interfaces get its points
+    let mut flag = vec![false; points.len()];
+    for &(a, b) in edge_points.keys() {
+        flag[a] = true;
+        flag[b] = true;
+    }
+    let touches = |ring: &[usize]| {
+        let k = ring.len();
+        (0..k).any(|i| flag[ring[i]] && flag[ring[(i + 1) % k]])
+    };
+    let mut edits = FaceEdits::default();
+    for k in 0..faces.interior_count() {
+        let ring = faces.interior_ring(k);
+        if touches(ring)
+            && let Some(r) = grow_ring(ring, &edge_points)
+        {
+            edits.interior.insert(k, r);
+        }
+    }
+    for k in 0..faces.boundary_count() {
+        if dropped.contains(&k) {
+            continue;
+        }
+        let ring = faces.boundary_face(k).0;
+        if touches(ring)
+            && let Some(r) = grow_ring(ring, &edge_points)
+        {
+            edits.boundary.insert(k, r);
+        }
+    }
+    let grown = edits.interior.len() + edits.boundary.len();
+    edits.drop_boundary = dropped;
+    edits.add_interior = pieces;
+    let mut patch_map = vec![usize::MAX; patches.len()];
+    let mut kept_patches = Vec::new();
+    for (p, patch) in std::mem::take(patches).into_iter().enumerate() {
+        if !gone[p] {
+            patch_map[p] = kept_patches.len();
+            kept_patches.push(patch);
+        }
+    }
+    *patches = kept_patches;
+    faces.edit(edits, &patch_map);
+    // points no face names any more (merged nodes)
+    if !merged.is_empty() {
+        let used = faces.used_nodes(points.len());
+        let mut new_id = vec![usize::MAX; points.len()];
+        let mut next = 0;
+        let old = std::mem::take(points);
+        for (a, p) in old.into_iter().enumerate() {
+            if used[a] {
+                new_id[a] = next;
+                next += 1;
+                points.push(p);
+            }
+        }
+        faces.map_nodes(|a| new_id[a]);
+    }
+    for r in reports.iter_mut().filter(|r| r["join"] == "imprint") {
+        r["faces_given_points_by_all_imprints"] = json!(grown);
+    }
+    Ok((reports, patch_map))
 }
 
 /// Area of both sides of every interface and how far each side's face
@@ -531,6 +899,9 @@ fn check_interfaces(mesh: &HandoffMesh, settings: &ConnectSettings, sides: &[Sid
     let mut out = Vec::new();
     for (i, f) in settings.interfaces.iter().enumerate() {
         let side: Vec<&Side> = sides.iter().filter(|s| s.interface == i).collect();
+        if side.len() != 2 {
+            continue;
+        }
         let mut stats = Vec::new();
         let mut centres: Vec<Vec<Vec3>> = Vec::new();
         let mut nodes: Vec<Vec<Vec3>> = Vec::new();
@@ -637,66 +1008,82 @@ impl Grid {
     }
 }
 
-/// The FoehnCraft tables a case of the connected mesh starts from: one
-/// `[[mrf]]` per rotating part and a commented `[[sliding]]` for the
-/// interfaces that touch a rotating part.
+/// The FoehnCraft tables a case of the connected mesh starts from: per
+/// rotating part a `[[sliding]]` table when it has sliding interfaces, else
+/// an `[[mrf]]` table (which needs every interface of the part imprinted);
+/// a note per interface.
 fn case_tables(settings: &ConnectSettings, mesh: &HandoffMesh) -> String {
-    let mut t = String::from(
-        "# FoehnCraft tables for the connected mesh (written by mesh.connect).\n\
-         # Interfaces between parts are two patches each whose faces do not match.\n",
-    );
+    let mut t =
+        String::from("# FoehnCraft tables for the connected mesh (written by mesh.connect).\n");
+    let part_of = |s: &str| s.split_once(':').map_or("", |x| x.0).to_string();
     for p in &settings.parts {
-        if let Some(r) = &p.rotating {
+        let Some(r) = &p.rotating else { continue };
+        let zone = handoff_name(&p.name);
+        let touching: Vec<&InterfaceSettings> = settings
+            .interfaces
+            .iter()
+            .filter(|f| f.between.iter().any(|s| part_of(s) == p.name))
+            .collect();
+        let sliding = touching.iter().any(|f| f.join == Join::Sliding);
+        let open: Vec<&str> = touching
+            .iter()
+            .filter(|f| f.join == Join::Patches)
+            .map(|f| f.name.as_str())
+            .collect();
+        if sliding {
+            let rotor = handoff_name(&format!("{}_rotor_interface", p.name));
+            let stator = handoff_name(&format!("{}_stator_interface", p.name));
             t += &format!(
-                "\n[[mrf]]\nzone = \"{}\"\norigin = {:?}\naxis = {:?}\nrpm = {:?}\n",
-                handoff_name(&p.name),
-                r.origin,
-                r.axis,
-                r.rpm
+                "\n# the rotor {zone} turns through the stator in a transient run (needs [time];\n\
+                 # [solver] extrapolation = false, outer_iterations >= 2); its walls move with it\n\
+                 [[sliding]]\nzone = \"{zone}\"\norigin = {:?}\naxis = {:?}\nrpm = {:?}\n\
+                 rotor_interface = \"{rotor}\"\nstator_interface = \"{stator}\"\n",
+                r.origin, r.axis, r.rpm
+            );
+        } else {
+            if !open.is_empty() {
+                t += &format!(
+                    "\n# the interfaces {} of {zone} are patches whose faces do not match: [[mrf]]\n\
+                     # needs them joined (join = \"imprint\")\n",
+                    open.join(", ")
+                );
+            }
+            t += &format!(
+                "\n[[mrf]]\nzone = \"{zone}\"\norigin = {:?}\naxis = {:?}\nrpm = {:?}\n",
+                r.origin, r.axis, r.rpm
             );
         }
     }
     for f in &settings.interfaces {
-        let parts: Vec<&str> = f
-            .between
-            .iter()
-            .map(|s| s.split_once(':').map_or("", |x| x.0))
-            .collect();
-        let rot: Vec<bool> = parts
-            .iter()
-            .map(|n| {
-                settings
-                    .parts
-                    .iter()
-                    .any(|p| p.name == *n && p.rotating.is_some())
-            })
-            .collect();
-        let name = |w: usize| {
-            let n = handoff_name(&format!("{}_{}", f.name, parts[w]));
-            mesh.patches
-                .iter()
-                .find(|p| p.name.starts_with(&n))
-                .map_or(n, |p| p.name.clone())
-        };
-        if rot[0] != rot[1] {
-            let (r, s) = if rot[0] { (0, 1) } else { (1, 0) };
-            t += &format!(
-                "\n# interface {}: rotor side {}, stator side {} (a transient sliding mesh):\n\
-                 # [[sliding]]\n# zone = \"{}\"\n# rotor_interface = \"{}\"\n# stator_interface = \"{}\"\n",
-                f.name,
-                name(r),
-                name(s),
-                handoff_name(parts[r]),
-                name(r),
-                name(s)
-            );
-        } else {
-            t += &format!(
-                "\n# interface {}: {} and {}, both fixed; FoehnCraft has no fixed interface whose faces do not match yet (D58)\n",
-                f.name,
-                name(0),
-                name(1)
-            );
+        let parts: Vec<String> = f.between.iter().map(|s| part_of(s)).collect();
+        match f.join {
+            Join::Imprint => {
+                t += &format!(
+                    "\n# interface {}: imprinted, interior faces between {} and {}\n",
+                    f.name, parts[0], parts[1]
+                );
+            }
+            Join::Sliding => {
+                t += &format!(
+                    "\n# interface {}: sliding, the boundaries of the [[sliding]] table above\n",
+                    f.name
+                );
+            }
+            Join::Patches => {
+                let name = |w: usize| {
+                    let n = handoff_name(&format!("{}_{}", f.name, parts[w]));
+                    mesh.patches
+                        .iter()
+                        .find(|p| p.name.starts_with(&n))
+                        .map_or(n, |p| p.name.clone())
+                };
+                t += &format!(
+                    "\n# interface {}: the patches {} and {}, faces that do not match; FoehnCraft joins them only as a sliding pair (join = \"sliding\"), so use join = \"imprint\" for a fixed one\n",
+                    f.name,
+                    name(0),
+                    name(1)
+                );
+            }
         }
     }
     t
@@ -797,6 +1184,7 @@ mod tests {
             axis: [0.0, 0.0, 1.0],
             origin: [0.0; 3],
             rotating: None,
+            rename: BTreeMap::new(),
         };
         let mut parts = vec![part("ring", 1.0)];
         if second {
@@ -840,6 +1228,9 @@ mod tests {
         let f = InterfaceSettings {
             name: "gap".into(),
             between: ["ring:velocity-inlet".into(), "outer:outflow".into()],
+            join: Join::Patches,
+            axis: None,
+            origin: None,
         };
         let (mesh, report) = connect(&settings(4, vec![f], true), &read).unwrap();
         assert_eq!(mesh.zones, ["ring", "outer"]);
@@ -856,8 +1247,325 @@ mod tests {
         let bad = InterfaceSettings {
             name: "gap".into(),
             between: ["ring:nothing".into(), "outer:outflow".into()],
+            join: Join::Patches,
+            axis: None,
+            origin: None,
         };
         let e = connect(&settings(4, vec![bad], true), &read).unwrap_err();
         assert!(e.message.contains("has no zone nothing"), "{}", e.message);
+    }
+
+    /// A Fluent mesh (ASCII) of a ring sector: `nr` × `nt` × `nz` hexahedra
+    /// between the radii `r` and the heights `z`, `angle` degrees from the
+    /// x axis, nodes on the circles; zones `inner`, `outer`, `bottom`,
+    /// `top` (walls by type), the two cut sides periodic with their face
+    /// pairs.
+    fn sector(r: [f64; 2], z: [f64; 2], angle: f64, n: [usize; 3]) -> String {
+        let [nr, nt, nz] = n;
+        let node = |i: usize, j: usize, k: usize| 1 + i + (nr + 1) * (j + (nt + 1) * k);
+        let cell = |i: usize, j: usize, k: usize| 1 + i + nr * (j + nt * k);
+        let mut t = String::from("(2 3)\n");
+        let np = (nr + 1) * (nt + 1) * (nz + 1);
+        let nc = nr * nt * nz;
+        t += &format!("(10 (0 1 {np:x} 0 3))\n(10 (1 1 {np:x} 1 3)(\n");
+        for k in 0..=nz {
+            for j in 0..=nt {
+                for i in 0..=nr {
+                    let rr = r[0] + (r[1] - r[0]) * i as f64 / nr as f64;
+                    let th = (angle * j as f64 / nt as f64).to_radians();
+                    let zz = z[0] + (z[1] - z[0]) * k as f64 / nz as f64;
+                    t += &format!(
+                        "{:.17e} {:.17e} {:.17e}\n",
+                        rr * th.cos(),
+                        rr * th.sin(),
+                        zz
+                    );
+                }
+            }
+        }
+        t += "))\n";
+        t += &format!("(12 (0 1 {nc:x} 0))\n(12 (2 1 {nc:x} 1 4))\n");
+        // faces: (zone, bc, ring, c0, c1)
+        let mut zones: Vec<(usize, usize, &str, Vec<String>)> = vec![
+            (3, 2, "int", vec![]),
+            (4, 3, "inner", vec![]),
+            (5, 3, "outer", vec![]),
+            (6, 3, "bottom", vec![]),
+            (7, 3, "top", vec![]),
+            (8, 12, "per", vec![]),
+            (9, 8, "shadow", vec![]),
+        ];
+        // a face across direction d at index s, its corner (a, b) lattice
+        let quad = |d: usize, s: usize, a: usize, b: usize| -> [usize; 4] {
+            // (r, t, z) right-handed: d = r -> (t, z), t -> (z, r), z -> (r, t)
+            let at = |da: usize, db: usize| match d {
+                0 => node(s, a + da, b + db),
+                1 => node(b + db, s, a + da),
+                _ => node(a + da, b + db, s),
+            };
+            [at(0, 0), at(1, 0), at(1, 1), at(0, 1)]
+        };
+        let ring = |q: [usize; 4], flip: bool| {
+            let q = if flip { [q[0], q[3], q[2], q[1]] } else { q };
+            format!("{:x} {:x} {:x} {:x}", q[0], q[1], q[2], q[3])
+        };
+        let mut pairs = Vec::new();
+        for d in 0..3 {
+            let (ns, na, nb) = match d {
+                0 => (nr, nt, nz),
+                1 => (nt, nz, nr),
+                _ => (nz, nr, nt),
+            };
+            for s0 in 0..=ns {
+                for a in 0..na {
+                    for b in 0..nb {
+                        let c = |s: usize| match d {
+                            0 => cell(s, a, b),
+                            1 => cell(b, s, a),
+                            _ => cell(a, b, s),
+                        };
+                        let q = quad(d, s0, a, b);
+                        // normal +d from c0 to c1; on the low end out of c0 (-d)
+                        let (zone, line) = if s0 == 0 {
+                            let z = [4, 8, 6][d];
+                            (z, format!("{} {:x} 0", ring(q, true), c(0)))
+                        } else if s0 == ns {
+                            let z = [5, 9, 7][d];
+                            (z, format!("{} {:x} 0", ring(q, false), c(ns - 1)))
+                        } else {
+                            (3, format!("{} {:x} {:x}", ring(q, false), c(s0 - 1), c(s0)))
+                        };
+                        if d == 1 && s0 == 0 {
+                            pairs.push((a, b));
+                        }
+                        if let Some(x) = zones.iter_mut().find(|x| x.0 == zone) {
+                            x.3.push(line);
+                        }
+                    }
+                }
+            }
+        }
+        let mut first = 1;
+        let mut range = std::collections::HashMap::new();
+        t += &format!(
+            "(13 (0 1 {:x} 0))\n",
+            zones.iter().map(|z| z.3.len()).sum::<usize>()
+        );
+        for (id, bc, _, lines) in &zones {
+            let last = first + lines.len() - 1;
+            range.insert(*id, first);
+            t += &format!(
+                "(13 ({id:x} {first:x} {last:x} {bc:x} 4)(\n{}\n))\n",
+                lines.join("\n")
+            );
+            first = last + 1;
+        }
+        // periodic pairs: face k of zone 8 with face k of zone 9 (same a, b)
+        let (p0, s0) = (range[&8], range[&9]);
+        t += &format!("(18 ({:x} {:x} 8 9)(\n", p0, p0 + pairs.len() - 1);
+        for k in 0..pairs.len() {
+            t += &format!("{:x} {:x}\n", p0 + k, s0 + k);
+        }
+        t += "))\n";
+        for (id, bc, name, _) in &zones {
+            let kind = match bc {
+                2 => "interior",
+                12 => "periodic",
+                8 => "shadow",
+                _ => "wall",
+            };
+            t += &format!("(45 ({id} {kind} {name})())\n");
+        }
+        t
+    }
+
+    /// Every edge of every cell is used by two of its faces, once in each
+    /// direction (faces wound out of the cell): the cells are closed
+    /// polyhedra, no hanging node.
+    fn watertight(mesh: &HandoffMesh) -> usize {
+        let mut edges: Vec<HashMap<(usize, usize), i32>> = vec![HashMap::new(); mesh.cell_count()];
+        let ni = mesh.neighbour.len();
+        for f in 0..mesh.face_count() {
+            let ring = mesh.face(f);
+            let k = ring.len();
+            let mut add = |c: usize, s: i32| {
+                for i in 0..k {
+                    let (a, b) = (ring[i], ring[(i + 1) % k]);
+                    let (key, sign) = if a < b { ((a, b), s) } else { ((b, a), -s) };
+                    *edges[c].entry(key).or_insert(0) += sign;
+                }
+            };
+            add(mesh.owner[f], 1);
+            if f < ni {
+                add(mesh.neighbour[f], -1);
+            }
+        }
+        edges
+            .iter()
+            .map(|e| e.values().filter(|&&v| v != 0).count())
+            .sum()
+    }
+
+    fn two_rings(
+        join: Join,
+        outer_z: f64,
+        rotating: bool,
+    ) -> (ConnectSettings, HashMap<String, String>) {
+        let mut files = HashMap::new();
+        files.insert(
+            "in.msh".to_string(),
+            sector([1.0, 2.0], [0.0, 1.0], 90.0, [2, 3, 2]),
+        );
+        files.insert(
+            "out.msh".to_string(),
+            sector([2.0, 3.0], [0.0, outer_z], 72.0, [2, 2, 3]),
+        );
+        let part = |name: &str, mesh: &str, copies: usize| PartSettings {
+            name: name.into(),
+            mesh: mesh.into(),
+            scale: 1.0,
+            copies,
+            axis: [0.0, 0.0, 1.0],
+            origin: [0.0; 3],
+            rotating: None,
+            rename: BTreeMap::new(),
+        };
+        let mut a = part("rotor", "in.msh", 4);
+        if rotating {
+            a.rotating = Some(Rotating {
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                rpm: 100.0,
+            });
+        }
+        let mut b = part("stator", "out.msh", 5);
+        b.rename.insert("*o*".into(), "walls".into());
+        let settings = ConnectSettings {
+            parts: vec![a, b],
+            interfaces: vec![InterfaceSettings {
+                name: "gap".into(),
+                between: ["rotor:outer".into(), "stator:inner".into()],
+                join,
+                axis: None,
+                origin: None,
+            }],
+        };
+        (settings, files)
+    }
+
+    /// Keep rule (SW-18). Invariant (MD-28 v1.47, CORE-04): the cells on
+    /// both sides of an imprinted interface are closed polyhedra (every
+    /// edge used twice, once each way), the interface patches are gone and
+    /// the overlaps are interior faces. Breaks if the faces that touch the
+    /// interface are not given the new points on their edges (`grow_ring`):
+    /// the areas still add up, so only this edge count sees the hanging
+    /// nodes. (Leaving out the points on overlap edges is not seen here,
+    /// since these faces never meet mid-edge; real meshes need it.)
+    #[test]
+    fn an_imprint_joins_two_rings_whose_faces_differ_into_closed_cells() {
+        let (settings, files) = two_rings(Join::Imprint, 1.0, false);
+        let read = |n: &str| Ok(files[n].as_bytes().to_vec());
+        let (mesh, report) = connect(&settings, &read).unwrap();
+        assert_eq!(watertight(&mesh), 0);
+        let names: Vec<&str> = mesh.patches.iter().map(|p| p.name.as_str()).collect();
+        assert!(!names.iter().any(|n| n.starts_with("gap")), "{names:?}");
+        // bottom, top, outer and inner of the stator renamed into one
+        assert!(names.contains(&"stator_walls"), "{names:?}");
+        let gap = &report["interfaces"][0];
+        assert_eq!(gap["surface"], "cylinder");
+        let pieces = gap["interior_faces"].as_u64().unwrap();
+        // 12 x 2 rotor faces, 10 x 3 stator faces on the circle: the
+        // overlaps at least as many as the finer side, fewer than all pairs
+        assert!(
+            (30..=12 * 2 * 10 * 3).contains(&(pieces as usize)),
+            "{pieces}"
+        );
+        assert!(gap["points_added"].as_u64().unwrap() > 0);
+        assert!(gap["largest_uncovered_part_of_a_face"][0].as_f64().unwrap() < 1e-9);
+        // the volume of the two rings (the cells are cut by chords, the
+        // interface now runs through points on the circle)
+        let v = mesh.summary().total_volume;
+        let exact = std::f64::consts::PI * (9.0 - 1.0);
+        assert!((v - exact).abs() < 0.08 * exact, "{v} {exact}");
+    }
+
+    /// Keep rule (SW-18). Invariant (MD-28 v1.47): the two sides of a
+    /// sliding interface lie on one band of one surface of revolution and
+    /// carry the boundary names of the `[[sliding]]` table. Breaks if the
+    /// snap leaves the sides on their own circles or bands (FoehnCraft then
+    /// refuses the areas) or if the names and the table drift apart; the
+    /// imprint test does not see either, since its patches go.
+    #[test]
+    fn a_sliding_interface_lies_on_one_band_and_is_named_for_foehncraft() {
+        let (settings, files) = two_rings(Join::Sliding, 1.0, true);
+        let read = |n: &str| Ok(files[n].as_bytes().to_vec());
+        let (mesh, report) = connect(&settings, &read).unwrap();
+        let names: Vec<&str> = mesh.patches.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"rotor_rotor_interface"), "{names:?}");
+        assert!(names.contains(&"rotor_stator_interface"), "{names:?}");
+        // every node of both patches on r = 2, the z of both bands 0 and 1
+        for p in 0..mesh.patches.len() {
+            if !mesh.patches[p].name.ends_with("_interface") {
+                continue;
+            }
+            let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+            for f in mesh.patch_faces(p) {
+                for &n in mesh.face(f) {
+                    let q = mesh.points[n];
+                    assert!((q.x.hypot(q.y) - 2.0).abs() < 1e-12);
+                    lo = lo.min(q.z);
+                    hi = hi.max(q.z);
+                }
+            }
+            assert!(lo.abs() < 1e-12 && (hi - 1.0).abs() < 1e-12, "{lo} {hi}");
+        }
+        assert_eq!(report["interfaces"][0]["join"], "sliding");
+        let tables = case_tables(&settings, &mesh);
+        assert!(tables.contains("[[sliding]]\nzone = \"rotor\""), "{tables}");
+        assert!(
+            tables.contains("rotor_interface = \"rotor_rotor_interface\""),
+            "{tables}"
+        );
+    }
+
+    /// Keep rule (SW-18). Invariant (AG-08): sides that do not cover the
+    /// same band are refused, never imprinted with a hole. Breaks if the
+    /// uncovered share of a face stops being checked; the cell check alone
+    /// would accept the uncovered rest as boundary faces of no patch.
+    #[test]
+    fn an_imprint_of_sides_that_do_not_cover_the_same_band_is_refused() {
+        let (settings, files) = two_rings(Join::Imprint, 1.5, false);
+        let read = |n: &str| Ok(files[n].as_bytes().to_vec());
+        let e = connect(&settings, &read).unwrap_err();
+        assert!(e.message.contains("same band"), "{}", e.message);
+    }
+
+    /// Keep rule (SW-18). Invariant: a sliding interface joins a rotating
+    /// part to a standing one, so the rotor side is known. Breaks if two
+    /// standing parts get a `[[sliding]]` pair named for neither; no other
+    /// test has two standing parts on a sliding interface.
+    #[test]
+    fn a_sliding_interface_needs_one_rotating_side() {
+        let (settings, files) = two_rings(Join::Sliding, 1.0, false);
+        let read = |n: &str| Ok(files[n].as_bytes().to_vec());
+        let e = connect(&settings, &read).unwrap_err();
+        assert!(e.message.contains("rotating part"), "{}", e.message);
+    }
+
+    /// Keep rule (SW-18). Invariant: in `rename` an exact zone name wins
+    /// over a pattern and a longer pattern over a shorter one, so
+    /// `{"SC-Inlet": "inlet", "*": "wall"}` keeps the inlet. Breaks if the
+    /// order of the map decides (BTreeMap puts `*` first); the ring tests
+    /// rename with one pattern only.
+    #[test]
+    fn zone_names_match_patterns_exact_names_first() {
+        let mut m = BTreeMap::new();
+        m.insert("SC-Inlet".to_string(), "inlet".to_string());
+        m.insert("*".to_string(), "wall".to_string());
+        m.insert("r1_*".to_string(), "blade".to_string());
+        assert_eq!(renamed(&m, "SC-Inlet").unwrap().1, "inlet");
+        assert_eq!(renamed(&m, "SV-PS").unwrap().1, "wall");
+        assert_eq!(renamed(&m, "r1_hub_3").unwrap().1, "blade");
+        assert!(glob("a*b*c", "aXXbYc") && !glob("a*b*c", "aXXcYb"));
     }
 }

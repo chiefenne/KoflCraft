@@ -750,7 +750,7 @@ pub static TOOLS: &[Tool] = &[
         id: "mesh.connect",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Connect the meshes of a machine's parts into one mesh for FoehnCraft. Each part (`parts[]`: `name`, `mesh` a Fluent `.msh` file, ASCII or binary, read with MurmelCraft's names and roles, `scale`) becomes a cell zone named like the part. A part given as one passage is copied `copies` times round `axis` through `origin` and the copies are welded along the periodic face pairs of its file, which must be 360°/copies apart and match node for node. A part with `rotating` (`rpm`, `axis`, `origin`) gets an `[[mrf]]` table in `foehncraft-tables.toml`. Each interface (`interfaces[]`: `name`, `between` two sides `part:zone`, the zone by its name in the file or its Fluent boundary type such as `velocity-inlet` or `outflow`) becomes two patches with the role `interface` whose faces need not match; the report gives the area of both sides and the largest distance between them. Every other boundary zone becomes the patch `<part>_<zone name or boundary type>`, copies and zones of one name joined. Writes `output/` with `foehncraft.vtkhdf`, `report.json` (`koflcraft.connect`), `foehncraft-tables.toml` and `mesh-evidence.json`.",
+        summary: "Connect the meshes of a machine's parts into one mesh for FoehnCraft. Each part (`parts[]`: `name`, `mesh` a Fluent `.msh` file, ASCII or binary, read with MurmelCraft's names and roles, `scale`) becomes a cell zone named like the part. A part given as one passage is copied `copies` times round `axis` through `origin` and the copies are welded along the periodic face pairs of its file, which must be 360°/copies apart and match node for node. A part with `rotating` (`rpm`, `axis`, `origin`) is a rotor: it gets an `[[mrf]]` table in `foehncraft-tables.toml`, or a `[[sliding]]` table when it has sliding interfaces. Each interface (`interfaces[]`: `name`, `between` two sides `part:zone`, the zone by its name in the file or its Fluent boundary type such as `velocity-inlet` or `outflow`) is joined by `join`: `patches` (default) gives two patches with the role `interface` whose faces need not match, the report gives the area of both sides and the largest distance between them; `imprint` and `sliding` first put both sides onto one cylinder, cone or disc about the axis (the interface's `axis` and `origin`, default the rotor's, else the first part's; the side whose nodes lie closer to a straight meridian sets the surface and the ends of the band, the nodes of the other side move onto it, by as much as the two meshes differ, micrometres for meshes of one machine; refused when the sides are not one such band or not whole rings), then `imprint` joins them into interior faces, one per overlap of a face of each side, with the corners put into the edges of the faces next to them, so the mesh is conformal there (a fixed interface, or a frozen rotor for `[[mrf]]`), and `sliding` writes them as FoehnCraft's two sliding boundaries `<rotor>_rotor_interface` and `<rotor>_stator_interface` (one pair per rotor, holding all its sliding interfaces). Every other boundary zone becomes the patch `<part>_<zone name or boundary type>`, copies and zones of one name joined; `rename` (zone name or pattern with `*` → new name, an exact name before a pattern, a longer pattern before a shorter) gives zones new names, so many wall zones become one patch. Writes `output/` with `foehncraft.vtkhdf`, `report.json` (`koflcraft.connect`), `foehncraft-tables.toml` and `mesh-evidence.json`.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -767,13 +767,17 @@ pub static TOOLS: &[Tool] = &[
                             "copies": {"type": "integer", "minimum": 1, "maximum": 1000},
                             "axis": three, "origin": three,
                             "rotating": {"type": "object", "additionalProperties": false, "required": ["rpm"],
-                                "properties": {"rpm": {"type": "number"}, "axis": three, "origin": three}}
+                                "properties": {"rpm": {"type": "number"}, "axis": three, "origin": three}},
+                            "rename": {"type": "object", "description": "zone name or pattern with `*`: new name",
+                                "additionalProperties": {"type": "string", "minLength": 1}}
                         }}},
                     "interfaces": {"type": "array", "items": {
                         "type": "object", "additionalProperties": false, "required": ["name", "between"],
                         "properties": {
                             "name": {"type": "string", "minLength": 1},
-                            "between": {"type": "array", "items": {"type": "string", "pattern": "^[^:]+:.+$"}, "minItems": 2, "maxItems": 2}
+                            "between": {"type": "array", "items": {"type": "string", "pattern": "^[^:]+:.+$"}, "minItems": 2, "maxItems": 2},
+                            "join": {"enum": ["patches", "imprint", "sliding"]},
+                            "axis": three, "origin": three
                         }}},
                     "output": schemas::path()
                 }),
