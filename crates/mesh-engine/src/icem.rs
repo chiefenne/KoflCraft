@@ -30,7 +30,8 @@
 //!   (outside the domain), else the family's number.
 //! - `EDGE_RATIOS`: per edge `a b sp₁ r₁ sp₂ r₂ c₇ c₈ max`: the first
 //!   cell (0: free) and ratio at `a`, the same at `b`, two numbers whose
-//!   meaning is not known (reported, not used), and the largest cell
+//!   meaning is not known (reported, not used), a first or last cell of 1e9
+//!   or more (ICEM's "not set") and the largest cell
 //!   (0 or ≥ 1e9: none). An edge listed as `a b spline n` is followed by
 //!   `n` table rows whose meaning is not known; it is imported with even
 //!   cells and named in the report (maintainer's card: growth for now).
@@ -44,6 +45,7 @@ use crate::block::{
     BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TOPOLOGY_FORMAT,
     TOPOLOGY_FORMAT_VERSION, TopologyFile,
 };
+use crate::icem_curves;
 use crate::{EngineError, ErrorCode};
 
 /// Format name of the import report.
@@ -232,18 +234,21 @@ pub fn import(
         let p = [number(t[0], "x")?, number(t[1], "y")?, number(t[2], "z")?];
         let kind: u8 = number(t[3], "node type")?;
         let id: usize = number(t[5], "node number")?;
-        let mut entity: usize = number(t[4], "node entity")?;
+        // on a surface the entity field can be negative and means nothing
+        let mut entity: usize = if kind == 2 {
+            0
+        } else {
+            number(t[4], "node entity")?
+        };
         if kind == 2 {
-            // a node on a surface names it after the index tuple
+            // a node on a surface names it after the index tuple; some name none
             let after = l.rsplit('}').next().unwrap_or("");
-            let s = after
+            entity = after
                 .split_whitespace()
                 .nth(1)
-                .and_then(|s| s.split(':').next());
-            entity = match s {
-                Some(s) => number(s, "node surface")?,
-                None => return Err(bad(format!("node {id} on a surface names none"))),
-            };
+                .and_then(|s| s.split(':').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(usize::MAX);
         }
         if nodes.insert(id, Node { p, kind, entity }).is_some() {
             return Err(bad(format!("node {id} is listed twice")));
@@ -262,7 +267,7 @@ pub fn import(
         family: String,
     }
     let mut blocks: Vec<Block> = Vec::new();
-    let (mut dead, mut supers) = (0usize, 0usize);
+    let (mut dead, mut supers, mut placed) = (0usize, 0usize, 0usize);
     let mut i = 0;
     while i < tokens.len() {
         if tokens[i] != "{" {
@@ -284,10 +289,17 @@ pub fn import(
             i += 1;
         }
         i += 1;
-        while i < tokens.len() && tokens[i] != "}" {
+        // the rest of the block (numbers, and for a split block a second
+        // `{ … }` list, meaning not known) up to the brace that closes it
+        let mut depth = 1;
+        while i < tokens.len() && depth > 0 {
+            match tokens[i] {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
             i += 1;
         }
-        i += 1;
         supers += 1;
         if head.len() < 8 {
             return Err(bad(format!(
@@ -302,23 +314,30 @@ pub fn import(
             number(head[3], "block size")?,
         ];
         let family: i64 = number(head[4], "block family")?;
-        let mut axes: Vec<Vec<(usize, usize)>> = Vec::new();
+        // the intervals come axis after axis, `dims[a] - 1` of them on axis a
+        // (the direction numbers of the intervals differ within one axis)
+        let mut intervals: Vec<(usize, usize)> = Vec::new();
         for r in &head[5..] {
             let p: Vec<&str> = r.split(':').collect();
             if p.len() != 3 {
                 return Err(bad(format!("block {id}: `{r}` is not d:k:o")));
             }
-            let (d, k): (usize, usize) = (number(p[0], "direction")?, number(p[1], "interval")?);
-            match axes.last_mut() {
-                Some(a) if a[0].0 == d => a.push((d, k)),
-                _ => axes.push(vec![(d, k)]),
-            }
+            intervals.push((number(p[0], "direction")?, number(p[1], "interval")?));
         }
-        if axes.len() != 3 || (0..3).any(|a| axes[a].len() + 1 != dims[a]) {
+        if dims.contains(&0) || intervals.len() != dims.iter().map(|d| d - 1).sum::<usize>() {
             return Err(bad(format!(
                 "block {id}: its intervals do not span {dims:?} vertices"
             )));
         }
+        let axes: Vec<Vec<(usize, usize)>> = {
+            let mut at = 0;
+            dims.iter()
+                .map(|d| {
+                    at += d - 1;
+                    intervals[at - (d - 1)..at].to_vec()
+                })
+                .collect()
+        };
         if list.len() != dims[0] * dims[1] * dims[2] {
             return Err(bad(format!(
                 "block {id}: {} vertices listed, {} expected",
@@ -336,6 +355,7 @@ pub fn import(
             .and_then(|f| families.get(f))
             .ok_or_else(|| bad(format!("block {id}: family {family} is not listed")))?
             .clone();
+        placed += place_missing(&mut nodes, &list, dims, id)?;
         let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
         for c in 0..dims[2] - 1 {
             for b in 0..dims[1] - 1 {
@@ -446,6 +466,54 @@ pub fn import(
             );
         }
     }
+    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
+        let mut current: Option<usize> = None;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.last() == Some(&"{") && t.len() >= 3 {
+                current = t[0].parse().ok();
+            } else if t.first() == Some(&"}") {
+                current = None;
+            } else if let (Some(c), Some(name)) = (current, t.first()) {
+                composite.entry(c).or_default().push(name.to_string());
+            }
+        }
+    }
+    // edge curves: `a b 0 { 1 id 0 1 }` ties an edge to a composite curve
+    let mut edge_curve: HashMap<(usize, usize), usize> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "EDGE_CURVES") {
+        let mut last: Option<(usize, usize)> = None;
+        let mut inside = false;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            match t.as_slice() {
+                [] => {}
+                ["{"] => inside = true,
+                ["}"] => inside = false,
+                [a, z, _] if !inside => {
+                    last = a.parse().ok().zip(z.parse().ok());
+                }
+                [_, c, ..] if inside => {
+                    if let (Some((a, z)), Ok(c)) = (last, c.parse::<usize>()) {
+                        edge_curve.entry((a.min(z), a.max(z))).or_insert(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tin_curves = tin
+        .map(|t| icem_curves::read_curves(&t.replace('\r', "")))
+        .unwrap_or_default();
+    let mut composite_poly: HashMap<usize, Vec<[f64; 3]>> = HashMap::new();
+    for (id, names) in &composite {
+        let members: Vec<&Vec<[f64; 3]>> = names.iter().filter_map(|n| tin_curves.get(n)).collect();
+        if members.len() == names.len() && !members.is_empty() {
+            composite_poly.insert(*id, icem_curves::join(&members));
+        }
+    }
+    let mut curved = 0usize;
     const EDGES: [(usize, usize); 12] = [
         (0, 1),
         (3, 2),
@@ -470,44 +538,60 @@ pub fn import(
                 continue;
             }
             let (from, to, ratio) = match (ratios.get(&(a, z)), ratios.get(&(z, a))) {
-                (Some(r), _) => (a, z, r),
-                (None, Some(r)) => (z, a, r),
-                (None, None) => continue,
+                (Some(r), _) => (a, z, Some(r)),
+                (None, Some(r)) => (z, a, Some(r)),
+                (None, None) => (a, z, None),
             };
-            if ratio.unknown != [0.0, 0.0] {
-                with_unknown += 1;
-            }
-            let mut end = |k: usize| -> (Option<f64>, Option<f64>) {
-                if ratio.sp[k] > 0.0 {
-                    let r = if ratio.r[k] < 1.0 {
-                        lowered += 1;
-                        1.0
-                    } else {
-                        ratio.r[k]
-                    };
-                    (Some(ratio.sp[k] * scale), Some(r))
-                } else {
-                    (None, None)
+            let mut distribution = None;
+            if let Some(ratio) = ratio {
+                if ratio.unknown != [0.0, 0.0] {
+                    with_unknown += 1;
                 }
-            };
-            let (first, first_ratio) = end(0);
-            let (last, last_ratio) = end(1);
-            let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
-            if first.is_none() && last.is_none() && largest.is_none() {
+                let mut end = |k: usize| -> (Option<f64>, Option<f64>) {
+                    if ratio.sp[k] > 0.0 && ratio.sp[k] < 1e9 {
+                        let r = if ratio.r[k] < 1.0 {
+                            lowered += 1;
+                            1.0
+                        } else {
+                            ratio.r[k]
+                        };
+                        (Some(ratio.sp[k] * scale), Some(r))
+                    } else {
+                        (None, None)
+                    }
+                };
+                let (first, first_ratio) = end(0);
+                let (last, last_ratio) = end(1);
+                let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
+                if first.is_some() || last.is_some() || largest.is_some() {
+                    distribution = Some(DistributionFile::Growth {
+                        first,
+                        first_ratio,
+                        last,
+                        last_ratio,
+                        largest,
+                    });
+                }
+            }
+            let mut curve = CurveFile::Line;
+            if let Some(poly) = edge_curve.get(&key).and_then(|c| composite_poly.get(c)) {
+                let (pa, pz) = (nodes[&from].p, nodes[&to].p);
+                if let Some(mid) = icem_curves::piece(poly, pa, pz, 7) {
+                    curve = CurveFile::Spline {
+                        through: mid.iter().map(|p| p.map(|x| x * scale)).collect(),
+                    };
+                    curved += 1;
+                }
+            }
+            if distribution.is_none() && matches!(curve, CurveFile::Line) {
                 continue;
             }
             edges.insert(
                 key,
                 EdgeFile {
                     vertices: [index[&from], index[&to]],
-                    curve: CurveFile::Line,
-                    distribution: DistributionFile::Growth {
-                        first,
-                        first_ratio,
-                        last,
-                        last_ratio,
-                        largest,
-                    },
+                    curve,
+                    distribution: distribution.unwrap_or(DistributionFile::Uniform),
                 },
             );
         }
@@ -550,20 +634,6 @@ pub fn import(
                 .collect()
         })
         .unwrap_or_default();
-    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
-    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
-        let mut current: Option<usize> = None;
-        for l in body.lines() {
-            let t: Vec<&str> = l.split_whitespace().collect();
-            if t.last() == Some(&"{") && t.len() >= 3 {
-                current = t[0].parse().ok();
-            } else if t.first() == Some(&"}") {
-                current = None;
-            } else if let (Some(c), Some(name)) = (current, t.first()) {
-                composite.entry(c).or_default().push(name.to_string());
-            }
-        }
-    }
     // families that hold surfaces: only those name a patch
     let surface_families: std::collections::BTreeSet<&String> =
         geometry.surfaces.values().collect();
@@ -725,6 +795,12 @@ pub fn import(
             "{flipped} left-handed blocks had their first two axes swapped"
         ));
     }
+    if placed > 0 {
+        notes.push(format!(
+            "{placed} block vertices have no position in NODES (they lie on lines of a split block); \
+             each was placed by smoothing between the vertices of its block that have one (a guess)"
+        ));
+    }
     let report = json!({
         "format": IMPORT_FORMAT,
         "format_version": "1.0",
@@ -732,6 +808,8 @@ pub fn import(
         "scale": scale,
         "super_blocks": supers,
         "dead_super_blocks": dead,
+        "vertices_placed_by_interpolation": placed,
+        "edges_on_curves": curved,
         "blocks": blocks.len(),
         "domains": domains,
         "cells": cells,
@@ -744,6 +822,179 @@ pub fn import(
         "notes": notes,
     });
     Ok((file, report))
+}
+
+/// Block vertices a superblock lists but `NODES` does not (the vertices of a
+/// split block): each gets a position by relaxing the lattice of its
+/// superblock with the listed vertices held fixed. Returns how many it placed.
+fn place_missing(
+    nodes: &mut HashMap<usize, Node>,
+    list: &[usize],
+    dims: [usize; 3],
+    block: &str,
+) -> Result<usize, EngineError> {
+    let known: Vec<Option<[f64; 3]>> = list.iter().map(|n| nodes.get(n).map(|v| v.p)).collect();
+    let missing = known.iter().filter(|k| k.is_none()).count();
+    if missing == 0 {
+        return Ok(0);
+    }
+    let have: Vec<[f64; 3]> = known.iter().flatten().copied().collect();
+    if have.is_empty() {
+        return Err(bad(format!(
+            "block {block}: none of its vertices has a position"
+        )));
+    }
+    let mean = [0, 1, 2].map(|c| have.iter().map(|p| p[c]).sum::<f64>() / have.len() as f64);
+    let mut pos: Vec<[f64; 3]> = known.iter().map(|k| k.unwrap_or(mean)).collect();
+    let idx = |a: usize, b: usize, c: usize| a + dims[0] * (b + dims[1] * c);
+    // first guess: the trilinear map of the lattice that fits the listed vertices
+    let frac = |a: usize, n: usize| {
+        if n > 1 {
+            a as f64 / (n - 1) as f64
+        } else {
+            0.0
+        }
+    };
+    let basis = |a: usize, b: usize, c: usize| -> [f64; 8] {
+        let (u, v, w) = (frac(a, dims[0]), frac(b, dims[1]), frac(c, dims[2]));
+        let mut f = [0.0; 8];
+        for (m, fm) in f.iter_mut().enumerate() {
+            *fm = (if m & 1 == 1 { u } else { 1.0 - u })
+                * (if m & 2 == 2 { v } else { 1.0 - v })
+                * (if m & 4 == 4 { w } else { 1.0 - w });
+        }
+        f
+    };
+    let mut fitted = false;
+    if have.len() >= 4 {
+        let mut ata = [[0.0f64; 8]; 8];
+        let mut atb = [[0.0f64; 3]; 8];
+        for c in 0..dims[2] {
+            for b in 0..dims[1] {
+                for a in 0..dims[0] {
+                    if let Some(p) = known[idx(a, b, c)] {
+                        let f = basis(a, b, c);
+                        for i in 0..8 {
+                            for j in 0..8 {
+                                ata[i][j] += f[i] * f[j];
+                            }
+                            for k in 0..3 {
+                                atb[i][k] += f[i] * p[k];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (i, row) in ata.iter_mut().enumerate() {
+            row[i] += 1e-9;
+        }
+        // Gauss elimination with partial pivoting
+        let mut m = ata;
+        let mut r = atb;
+        let mut ok = true;
+        for col in 0..8 {
+            let piv = (col..8)
+                .max_by(|&x, &y| m[x][col].abs().total_cmp(&m[y][col].abs()))
+                .unwrap_or(col);
+            if m[piv][col].abs() < 1e-7 {
+                ok = false;
+                break;
+            }
+            m.swap(col, piv);
+            r.swap(col, piv);
+            for row in col + 1..8 {
+                let f = m[row][col] / m[col][col];
+                let (mc, rc) = (m[col], r[col]);
+                for (x, y) in m[row][col..].iter_mut().zip(&mc[col..]) {
+                    *x -= f * y;
+                }
+                for (x, y) in r[row].iter_mut().zip(&rc) {
+                    *x -= f * y;
+                }
+            }
+        }
+        if ok {
+            fitted = true;
+            let mut coef = [[0.0f64; 3]; 8];
+            for row in (0..8).rev() {
+                for k in 0..3 {
+                    let mut v = r[row][k];
+                    for j in row + 1..8 {
+                        v -= m[row][j] * coef[j][k];
+                    }
+                    coef[row][k] = v / m[row][row];
+                }
+            }
+            for c in 0..dims[2] {
+                for b in 0..dims[1] {
+                    for a in 0..dims[0] {
+                        if known[idx(a, b, c)].is_none() {
+                            let f = basis(a, b, c);
+                            pos[idx(a, b, c)] =
+                                [0, 1, 2].map(|k| (0..8).map(|i| f[i] * coef[i][k]).sum());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // without a fit (too few listed vertices): relax the lattice
+    for _ in 0..(if fitted { 0 } else { 400 }) {
+        for c in 0..dims[2] {
+            for b in 0..dims[1] {
+                for a in 0..dims[0] {
+                    if known[idx(a, b, c)].is_some() {
+                        continue;
+                    }
+                    let mut sum = [0.0; 3];
+                    let mut n = 0.0;
+                    let mut add = |q: usize| {
+                        for k in 0..3 {
+                            sum[k] += pos[q][k];
+                        }
+                        n += 1.0;
+                    };
+                    if a > 0 {
+                        add(idx(a - 1, b, c));
+                    }
+                    if a + 1 < dims[0] {
+                        add(idx(a + 1, b, c));
+                    }
+                    if b > 0 {
+                        add(idx(a, b - 1, c));
+                    }
+                    if b + 1 < dims[1] {
+                        add(idx(a, b + 1, c));
+                    }
+                    if c > 0 {
+                        add(idx(a, b, c - 1));
+                    }
+                    if c + 1 < dims[2] {
+                        add(idx(a, b, c + 1));
+                    }
+                    if n > 0.0 {
+                        pos[idx(a, b, c)] = sum.map(|v| v / n);
+                    }
+                }
+            }
+        }
+    }
+    let mut count = 0;
+    for (q, k) in known.iter().enumerate() {
+        if k.is_none() {
+            nodes.insert(
+                list[q],
+                Node {
+                    p: pos[q],
+                    kind: 3,
+                    entity: 0,
+                },
+            );
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

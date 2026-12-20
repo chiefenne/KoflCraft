@@ -12,6 +12,7 @@ pub mod features;
 pub mod fill;
 pub mod handoff;
 pub mod icem;
+mod icem_curves;
 mod join;
 pub mod motion;
 pub mod patches;
