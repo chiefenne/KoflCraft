@@ -325,6 +325,8 @@ def main():
     ap.add_argument("--work", default=str(REPO / "target" / "francis99-check"))
     ap.add_argument("--foehn", default=shutil.which("foehn"))
     a = ap.parse_args()
+    if a.foehn:
+        a.foehn = str(Path(a.foehn).expanduser().resolve())
     work = Path(a.work).expanduser().resolve()
     msh, fc, logs = work / "msh", work / "fc", work / "logs"
     fc.mkdir(parents=True, exist_ok=True)
