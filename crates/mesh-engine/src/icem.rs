@@ -925,6 +925,30 @@ pub fn import(
 /// Block vertices a superblock lists but `NODES` does not (the vertices of a
 /// split block): each gets a position by relaxing the lattice of its
 /// superblock with the listed vertices held fixed. Returns how many it placed.
+/// An orthonormal frame: along `t`, then `h` without its part along `t`,
+/// then their cross product; `None` when they are parallel.
+fn frame(t: [f64; 3], h: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let lt = norm(t);
+    if lt < 1e-300 {
+        return None;
+    }
+    let a = t.map(|x| x / lt);
+    let d = h[0] * a[0] + h[1] * a[1] + h[2] * a[2];
+    let b0 = [0, 1, 2].map(|k| h[k] - d * a[k]);
+    let lb = norm(b0);
+    if lb < 1e-9 * norm(h).max(1e-300) {
+        return None;
+    }
+    let b = b0.map(|x| x / lb);
+    let c = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    Some([a, b, c])
+}
+
 /// The entity of a vertex the import placed (not listed in `NODES`).
 const PLACED: usize = usize::MAX;
 
@@ -975,8 +999,55 @@ fn place_missing(
                                 known[step(lo)].unwrap_or_default(),
                                 known[step(hi)].unwrap_or_default(),
                             );
+                            let mut e = [0, 1, 2].map(|k| p[k] + u * (q[k] - p[k]));
+                            // the offset from its chord that the nearest
+                            // parallel line of three listed vertices has,
+                            // turned and scaled onto this chord
+                            'template: for other in (0..3).filter(|&o| o != axis) {
+                                let mut order: Vec<usize> =
+                                    (0..dims[other]).filter(|&m| m != at[other]).collect();
+                                order.sort_by_key(|&m| m.abs_diff(at[other]));
+                                for m in order {
+                                    let shifted = |k: usize| {
+                                        let mut x = at;
+                                        x[axis] = k;
+                                        x[other] = m;
+                                        idx0(x[0], x[1], x[2])
+                                    };
+                                    let (l2, h2, q2) =
+                                        (shifted(lo), shifted(hi), shifted(at[axis]));
+                                    if !(listed[l2] && listed[h2] && listed[q2]) {
+                                        continue;
+                                    }
+                                    let (p2, r2, x2) = (
+                                        known[l2].unwrap_or_default(),
+                                        known[h2].unwrap_or_default(),
+                                        known[q2].unwrap_or_default(),
+                                    );
+                                    let dev =
+                                        [0, 1, 2].map(|k| x2[k] - (p2[k] + u * (r2[k] - p2[k])));
+                                    let side =
+                                        [0, 1, 2].map(|k| 0.5 * (p2[k] + r2[k] - p[k] - q[k]));
+                                    if let (Some(f2), Some(f1)) = (
+                                        frame([0, 1, 2].map(|k| r2[k] - p2[k]), side),
+                                        frame([0, 1, 2].map(|k| q[k] - p[k]), side),
+                                    ) {
+                                        let scale = icem_curves::distance(p, q)
+                                            / icem_curves::distance(p2, r2).max(1e-300);
+                                        let c = f2
+                                            .map(|a| a[0] * dev[0] + a[1] * dev[1] + a[2] * dev[2]);
+                                        for k in 0..3 {
+                                            e[k] += scale
+                                                * (c[0] * f1[0][k]
+                                                    + c[1] * f1[1][k]
+                                                    + c[2] * f1[2][k]);
+                                        }
+                                    }
+                                    break 'template;
+                                }
+                            }
                             for k in 0..3 {
-                                sum[k] += p[k] + u * (q[k] - p[k]);
+                                sum[k] += e[k];
                             }
                             n += 1.0;
                         }
