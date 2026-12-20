@@ -1000,6 +1000,23 @@ fn place_missing(
                                 known[step(hi)].unwrap_or_default(),
                             );
                             let mut e = [0, 1, 2].map(|k| p[k] + u * (q[k] - p[k]));
+                            // on a curve the edges to both neighbours on this line are tied to:
+                            // at the fraction of its arc length (no layout offset then)
+                            let tie = |k: usize| {
+                                let (x, y) = (list[here], list[step(k)]);
+                                curves.tied.get(&(x.min(y), x.max(y))).copied()
+                            };
+                            if let (Some(c1), Some(c2)) = (tie(at[axis] - 1), tie(at[axis] + 1))
+                                && c1 == c2
+                                && let Some(poly) = curves.polylines.get(&c1)
+                                && let Some(x) = icem_curves::along(poly, p, q, u)
+                            {
+                                for k in 0..3 {
+                                    sum[k] += x[k];
+                                }
+                                n += 1.0;
+                                continue;
+                            }
                             // the offset from its chord that the nearest
                             // parallel line of three listed vertices has,
                             // turned and scaled onto this chord

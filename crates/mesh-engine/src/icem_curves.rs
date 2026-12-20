@@ -79,13 +79,65 @@ pub fn read_curves(tin: &str) -> HashMap<String, Vec<P>> {
                     (v.len() >= 3).then(|| [v[0], v[1], v[2]])
                 })
                 .collect();
+            let m: usize = h
+                .iter()
+                .position(|w| *w == "n_edges")
+                .and_then(|k| h.get(k + 1))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let edges: Vec<(usize, usize)> = lines[(j + 1 + n).min(lines.len())..]
+                .iter()
+                .take(m)
+                .filter_map(|l| {
+                    let v: Vec<usize> = l
+                        .split_whitespace()
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    (v.len() >= 2).then(|| (v[0], v[1]))
+                })
+                .collect();
             if pts.len() == n && n >= 2 {
-                out.insert((*name).to_string(), pts);
+                out.insert((*name).to_string(), chain(&pts, &edges));
             }
-            i = j + 1 + n;
+            i = j + 1 + n + m;
         }
     }
     out
+}
+
+/// The points of an `unstruct_curve` in the order its edges join them (the
+/// file lists some out of order): from an end (a point on one edge) along
+/// the edges; as listed when the edges do not form one chain.
+fn chain(pts: &[P], edges: &[(usize, usize)]) -> Vec<P> {
+    let n = pts.len();
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        if a < n && b < n && a != b {
+            next[a].push(b);
+            next[b].push(a);
+        }
+    }
+    if edges.is_empty() || next.iter().any(|v| v.len() > 2) {
+        return pts.to_vec();
+    }
+    let start = (0..n).find(|&k| next[k].len() == 1).unwrap_or(0);
+    let mut order = vec![start];
+    let mut seen = vec![false; n];
+    seen[start] = true;
+    let mut at = start;
+    while let Some(&k) = next[at].iter().find(|&&k| !seen[k]) {
+        seen[k] = true;
+        order.push(k);
+        at = k;
+    }
+    // a closed chain ends where it began
+    if next[start].len() == 2 && order.len() == n {
+        order.push(start);
+    }
+    if order.len() < n {
+        return pts.to_vec();
+    }
+    order.iter().map(|&k| pts[k]).collect()
 }
 
 fn numbers(l: &str) -> Vec<f64> {
@@ -255,6 +307,11 @@ pub fn piece(poly: &[P], a: P, z: P, count: usize) -> Option<Vec<P>> {
     } else {
         (sa, direct, if sz >= sa { 1.0 } else { -1.0 })
     };
+    // a piece much longer than its chord runs back and forth (a curve whose
+    // members or points do not join in order): not a curve for this edge
+    if len > 2.0 * chord {
+        return None;
+    }
     let pt = |t: f64| -> P {
         let s = from + wrap * t * len;
         at(poly, &cum, s.rem_euclid(total))
@@ -274,6 +331,39 @@ pub fn piece(poly: &[P], a: P, z: P, count: usize) -> Option<Vec<P>> {
         })
         .fold(0.0, f64::max);
     (off > 1e-3 * chord).then_some(mid)
+}
+
+/// The point at the fraction `u` of the arc length of `poly` between the
+/// points nearest to `a` and `z` (the short way round a closed curve);
+/// `None` when `a` or `z` lies farther than a tenth of their distance from it.
+pub fn along(poly: &[P], a: P, z: P, u: f64) -> Option<P> {
+    if poly.len() < 2 {
+        return None;
+    }
+    let mut cum = vec![0.0];
+    for w in poly.windows(2) {
+        cum.push(cum.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+    }
+    let total = *cum.last()?;
+    let chord = dist(a, z);
+    if chord <= 0.0 || total <= 0.0 {
+        return None;
+    }
+    let ((sa, da), (sz, dz)) = (locate(poly, &cum, a), locate(poly, &cum, z));
+    if da > 0.1 * chord || dz > 0.1 * chord {
+        return None;
+    }
+    let closed = dist(poly[0], poly[poly.len() - 1]) < 1e-6 * total;
+    let direct = sz - sa;
+    let span = if closed && total - direct.abs() < direct.abs() {
+        -(total - direct.abs()) * direct.signum()
+    } else {
+        direct
+    };
+    if span.abs() > 2.0 * chord {
+        return None;
+    }
+    Some(at(poly, &cum, (sa + u * span).rem_euclid(total)))
 }
 
 /// A `.tin` surface as triangles (its trim is not applied), in file units.
