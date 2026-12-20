@@ -896,3 +896,52 @@ format; `research/icem-blk-format.md` lists every rule with its evidence.
 
 Then mesh it like any topology (recipe 37), or look at it first with
 `block.check`.
+
+<a id="mesh-connect"></a>
+## 234. Connect ready-made meshes of a machine's parts (a whole turbine)
+
+When the parts of a machine come as separate meshes (a spiral casing, one
+guide vane passage, one runner passage, a draft tube, each a Fluent `.msh`
+file), `mesh.connect` joins them into one mesh. Write
+`connect.json`:
+
+```json
+{
+  "parts": [
+    {"name": "casing", "mesh": "SC-SV-HH-HighRe.msh"},
+    {"name": "guide_vanes", "mesh": "GV-06-72-AG5-HighRe.msh", "copies": 28},
+    {"name": "runner", "mesh": "RU-AG5-HighRe.msh", "copies": 15,
+     "rotating": {"rpm": -335.4}},
+    {"name": "draft_tube", "mesh": "DT-HighRe.msh"}
+  ],
+  "interfaces": [
+    {"name": "casing_to_vanes", "between": ["casing:SV-Outlet", "guide_vanes:velocity-inlet"]},
+    {"name": "stator_rotor", "between": ["guide_vanes:outflow", "runner:velocity-inlet"]},
+    {"name": "rotor_draft_tube", "between": ["runner:outflow", "draft_tube:velocity-inlet"]}
+  ],
+  "output": "turbine"
+}
+```
+
+and run `kofl call mesh.connect --input connect.json`.
+
+- `copies` turns the passage round `axis` (default z) through `origin`
+  (default the origin) and welds each copy to the next along the periodic
+  face pairs of the file; the pairs must lie 360°/copies apart and match
+  node for node, else the call says by how much they miss.
+- Every part is a cell zone named like the part; `rotating` writes an
+  `[[mrf]]` table for that zone into `turbine/foehncraft-tables.toml`.
+- A side of an interface is `part:zone`, the zone by its name in the file
+  or by its Fluent boundary type (`velocity-inlet`, `outflow`,
+  `pressure-outlet`, ...), which helps when the zones have no names. The
+  two sides become the patches `<interface>_<part>` with the role
+  `interface`; their faces need not match. The report gives both areas and
+  the largest distance between the sides.
+- Every other boundary zone becomes `<part>_<zone name or type>`.
+
+`turbine/` holds `foehncraft.vtkhdf`, `report.json`, `foehncraft-tables.toml`
+and `mesh-evidence.json`. The whole Francis-99 turbine is 23 million cells
+and needs about 10 GB of memory. FoehnCraft can run a rotor–stator pair
+whose faces do not match as a sliding mesh (`[[sliding]]`, written as a
+comment in the tables); a fixed interface whose faces do not match (casing to
+guide vanes) needs FoehnCraft's D58, which it does not have yet.

@@ -580,6 +580,99 @@ impl HandoffMesh {
         Ok(mesh)
     }
 
+    /// Build from faces already paired with their cells: `interior` holds
+    /// rings wound from the owner to the neighbour, `boundary` rings wound
+    /// out of their cell with the patch index. For meshes read from files
+    /// that list faces (Fluent), where matching faces again is not needed;
+    /// the cells are checked as in [`Self::from_cells`] (closed, positive
+    /// volume). `face_nodes` and `face_offsets` hold the rings of
+    /// `interior` then `boundary` in that order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_faces(
+        points: Vec<Vec3>,
+        face_offsets: Vec<usize>,
+        face_nodes: Vec<usize>,
+        owner: Vec<usize>,
+        neighbour: Vec<usize>,
+        boundary_patch: Vec<usize>,
+        cell_zone: Vec<usize>,
+        zones: Vec<String>,
+        patches: Vec<Patch>,
+    ) -> Result<Self, HandoffError> {
+        let faces = owner.len();
+        if face_offsets.len() != faces + 1
+            || face_offsets.last() != Some(&face_nodes.len())
+            || neighbour.len() + boundary_patch.len() != faces
+        {
+            return fail("the face lists do not have matching lengths");
+        }
+        let cells = cell_zone.len();
+        if owner.iter().chain(&neighbour).any(|&c| c >= cells) {
+            return fail("a face names a cell past the last");
+        }
+        if face_nodes.iter().any(|&v| v >= points.len()) {
+            return fail("a face names a point past the last");
+        }
+        if cell_zone.iter().any(|&z| z >= zones.len()) {
+            return fail("a cell has an unknown zone");
+        }
+        if boundary_patch.iter().any(|&p| p >= patches.len()) {
+            return fail("a boundary face has an unknown patch");
+        }
+        let ni = neighbour.len();
+        let mut patch_starts = Vec::with_capacity(patches.len() + 1);
+        let sorted = boundary_patch.windows(2).all(|w| w[0] <= w[1]);
+        let (face_offsets, face_nodes, owner) = if sorted {
+            (face_offsets, face_nodes, owner)
+        } else {
+            // boundary faces grouped by patch, in a stable order
+            let mut order: Vec<usize> = (0..ni).collect();
+            let mut rest: Vec<usize> = (0..boundary_patch.len()).collect();
+            rest.sort_by_key(|&k| boundary_patch[k]);
+            order.extend(rest.into_iter().map(|k| ni + k));
+            let mut offsets = Vec::with_capacity(faces + 1);
+            let mut nodes = Vec::with_capacity(face_nodes.len());
+            let mut own = Vec::with_capacity(faces);
+            offsets.push(0);
+            for f in order {
+                nodes.extend_from_slice(&face_nodes[face_offsets[f]..face_offsets[f + 1]]);
+                offsets.push(nodes.len());
+                own.push(owner[f]);
+            }
+            (offsets, nodes, own)
+        };
+        let mut sorted_patch = boundary_patch;
+        sorted_patch.sort_unstable();
+        let mut next = 0;
+        for (k, &patch) in sorted_patch.iter().enumerate() {
+            while next <= patch {
+                patch_starts.push(ni + k);
+                next += 1;
+            }
+        }
+        while next <= patches.len() {
+            patch_starts.push(faces);
+            next += 1;
+        }
+        let mesh = Self {
+            points,
+            face_offsets,
+            face_nodes,
+            owner,
+            neighbour,
+            patch_starts,
+            patches,
+            cell_zone,
+            zones,
+            merged_faces: 0,
+        };
+        if mesh.owner.iter().zip(&mesh.neighbour).any(|(a, b)| a == b) {
+            return fail("an interior face has the same cell on both sides");
+        }
+        mesh.check_cells()?;
+        Ok(mesh)
+    }
+
     /// Build from KoflCraft's canonical box mesh: every face from its
     /// owner, and boundary faces by patch index in `BoxSide` order.
     pub fn from_mesh(mesh: &Mesh, patches: Vec<Patch>) -> Result<Self, HandoffError> {

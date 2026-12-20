@@ -56,3 +56,4 @@ its gallery entry.
 | 213 | [See how the cells of a revolved stretch were graded along its axis](recipes/block.md#propose-graded-stretch) | [Block-structured meshes](recipes/block.md) |
 | 214 | [See how the cells of a revolved stretch were graded across its axis](recipes/block.md#propose-graded-across) | [Block-structured meshes](recipes/block.md) |
 | 232 | [Take over an ICEM CFD blocking](recipes/block.md#icem-import) | [Block-structured meshes](recipes/block.md) |
+| 234 | [Connect ready-made meshes of a machine's parts (a whole turbine)](recipes/block.md#mesh-connect) | [Block-structured meshes](recipes/block.md) |

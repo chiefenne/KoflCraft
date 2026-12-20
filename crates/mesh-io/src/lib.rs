@@ -3,6 +3,7 @@
 pub mod block;
 pub mod block_join;
 mod directory;
+pub mod fluent;
 mod gmsh;
 pub mod handoff;
 pub mod hdf5;
