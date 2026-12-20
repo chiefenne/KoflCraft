@@ -187,6 +187,7 @@ pub fn import(
 
     // index planes: count of nodes of the interval starting at each plane
     let mut grids: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut coords: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
     let lines: Vec<&str> = blk.lines().collect();
     for (i, l) in lines.iter().enumerate() {
         let t: Vec<&str> = l.split_whitespace().collect();
@@ -197,6 +198,7 @@ pub fn import(
                 return Err(bad(format!("GRID {d}: {n} planes are not in the file")));
             }
             let mut counts = Vec::with_capacity(n);
+            let mut at = Vec::with_capacity(n);
             for row in &lines[i + 2..i + 2 + n] {
                 let r: Vec<&str> = row.split_whitespace().collect();
                 if r.len() != 2 {
@@ -205,8 +207,10 @@ pub fn import(
                     )));
                 }
                 counts.push(number(r[1], "GRID count")?);
+                at.push(number::<f64>(r[0], "GRID coordinate")?);
             }
             grids.insert(d, counts);
+            coords.insert(d, at);
         }
     }
     let cells_of = |d: usize, k: usize| -> Result<usize, EngineError> {
@@ -255,6 +259,53 @@ pub fn import(
         }
     }
 
+    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
+        let mut current: Option<usize> = None;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.last() == Some(&"{") && t.len() >= 3 {
+                current = t[0].parse().ok();
+            } else if t.first() == Some(&"}") {
+                current = None;
+            } else if let (Some(c), Some(name)) = (current, t.first()) {
+                composite.entry(c).or_default().push(name.to_string());
+            }
+        }
+    }
+    // edge curves: `a b 0 { 1 id 0 1 }` ties an edge to a composite curve
+    let mut edge_curve: HashMap<(usize, usize), usize> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "EDGE_CURVES") {
+        let mut last: Option<(usize, usize)> = None;
+        let mut inside = false;
+        for l in body.lines() {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            match t.as_slice() {
+                [] => {}
+                ["{"] => inside = true,
+                ["}"] => inside = false,
+                [a, z, _] if !inside => {
+                    last = a.parse().ok().zip(z.parse().ok());
+                }
+                [_, c, ..] if inside => {
+                    if let (Some((a, z)), Ok(c)) = (last, c.parse::<usize>()) {
+                        edge_curve.entry((a.min(z), a.max(z))).or_insert(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tin_curves = tin
+        .map(|t| icem_curves::read_curves(&t.replace('\r', "")))
+        .unwrap_or_default();
+    let mut composite_poly: HashMap<usize, Vec<[f64; 3]>> = HashMap::new();
+    for (id, names) in &composite {
+        let members: Vec<&Vec<[f64; 3]>> = names.iter().filter_map(|n| tin_curves.get(n)).collect();
+        if members.len() == names.len() && !members.is_empty() {
+            composite_poly.insert(*id, icem_curves::join(&members));
+        }
+    }
     // blocks
     let sb = section(&blk, "SUPERBLOCKS")
         .ok_or_else(|| bad("no SUPERBLOCKS section"))?
@@ -355,7 +406,35 @@ pub fn import(
             .and_then(|f| families.get(f))
             .ok_or_else(|| bad(format!("block {id}: family {family} is not listed")))?
             .clone();
-        placed += place_missing(&mut nodes, &list, dims, id)?;
+        let params: Vec<Vec<f64>> = axes
+            .iter()
+            .map(|ax| {
+                let mut t = vec![0.0];
+                for &(d, k) in ax {
+                    // the interval's length in index space (ICEM places split
+                    // vertices there); its cells when that is not known
+                    let len = coords
+                        .get(&d)
+                        .and_then(|c| Some((c.get(k + 1)? - c.get(k)?).abs()))
+                        .filter(|l| *l > 0.0)
+                        .unwrap_or(cells_of(d, k).unwrap_or(1) as f64);
+                    t.push(t.last().copied().unwrap_or(0.0) + len);
+                }
+                let total = t.last().copied().unwrap_or(1.0).max(1.0);
+                t.iter().map(|x| x / total).collect()
+            })
+            .collect();
+        placed += place_missing(
+            &mut nodes,
+            &list,
+            dims,
+            &params,
+            &Curves {
+                tied: &edge_curve,
+                polylines: &composite_poly,
+            },
+            id,
+        )?;
         let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
         for c in 0..dims[2] - 1 {
             for b in 0..dims[1] - 1 {
@@ -385,6 +464,71 @@ pub fn import(
     }
     if blocks.is_empty() {
         return Err(bad("the blocking has no live blocks"));
+    }
+
+    // placed vertices on the boundary of the live blocks go onto the nearest
+    // surface of the .tin (within half their shortest block edge)
+    let mut on_surfaces = 0usize;
+    let surfaces = tin
+        .map(|t| icem_curves::read_surfaces(&t.replace('\r', "")))
+        .unwrap_or_default();
+    if tin.is_some() {
+        let mut count: HashMap<[usize; 4], usize> = HashMap::new();
+        for b in &blocks {
+            for f in [
+                [0, 3, 2, 1],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [2, 3, 7, 6],
+                [0, 4, 7, 3],
+                [1, 2, 6, 5],
+            ] {
+                let mut k = f.map(|i| b.corners[i]);
+                k.sort_unstable();
+                *count.entry(k).or_default() += 1;
+            }
+        }
+        let mut shortest: HashMap<usize, f64> = HashMap::new();
+        for b in &blocks {
+            for (p, q) in [
+                (0, 1),
+                (3, 2),
+                (4, 5),
+                (7, 6),
+                (0, 3),
+                (1, 2),
+                (4, 7),
+                (5, 6),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ] {
+                let (x, y) = (b.corners[p], b.corners[q]);
+                let l = icem_curves::distance(nodes[&x].p, nodes[&y].p);
+                for v in [x, y] {
+                    let e = shortest.entry(v).or_insert(f64::INFINITY);
+                    *e = e.min(l);
+                }
+            }
+        }
+        let mut boundary: Vec<usize> = count
+            .iter()
+            .filter(|(_, n)| **n == 1)
+            .flat_map(|(k, _)| *k)
+            .filter(|v| nodes[v].entity == PLACED)
+            .collect();
+        boundary.sort_unstable();
+        boundary.dedup();
+        for v in boundary {
+            let reach = 0.5 * shortest.get(&v).copied().unwrap_or(0.0);
+            if let Some((foot, _)) = icem_curves::nearest_on_surfaces(&surfaces, nodes[&v].p, reach)
+                && let Some(n) = nodes.get_mut(&v)
+            {
+                n.p = foot;
+                on_surfaces += 1;
+            }
+        }
     }
 
     // vertices of the live blocks, in node order
@@ -464,53 +608,6 @@ pub fn import(
                     max: v[8],
                 },
             );
-        }
-    }
-    let mut composite: HashMap<usize, Vec<String>> = HashMap::new();
-    if let Some((_, body)) = section(&blk, "COMPOSITE_CURVES") {
-        let mut current: Option<usize> = None;
-        for l in body.lines() {
-            let t: Vec<&str> = l.split_whitespace().collect();
-            if t.last() == Some(&"{") && t.len() >= 3 {
-                current = t[0].parse().ok();
-            } else if t.first() == Some(&"}") {
-                current = None;
-            } else if let (Some(c), Some(name)) = (current, t.first()) {
-                composite.entry(c).or_default().push(name.to_string());
-            }
-        }
-    }
-    // edge curves: `a b 0 { 1 id 0 1 }` ties an edge to a composite curve
-    let mut edge_curve: HashMap<(usize, usize), usize> = HashMap::new();
-    if let Some((_, body)) = section(&blk, "EDGE_CURVES") {
-        let mut last: Option<(usize, usize)> = None;
-        let mut inside = false;
-        for l in body.lines() {
-            let t: Vec<&str> = l.split_whitespace().collect();
-            match t.as_slice() {
-                [] => {}
-                ["{"] => inside = true,
-                ["}"] => inside = false,
-                [a, z, _] if !inside => {
-                    last = a.parse().ok().zip(z.parse().ok());
-                }
-                [_, c, ..] if inside => {
-                    if let (Some((a, z)), Ok(c)) = (last, c.parse::<usize>()) {
-                        edge_curve.entry((a.min(z), a.max(z))).or_insert(c);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let tin_curves = tin
-        .map(|t| icem_curves::read_curves(&t.replace('\r', "")))
-        .unwrap_or_default();
-    let mut composite_poly: HashMap<usize, Vec<[f64; 3]>> = HashMap::new();
-    for (id, names) in &composite {
-        let members: Vec<&Vec<[f64; 3]>> = names.iter().filter_map(|n| tin_curves.get(n)).collect();
-        if members.len() == names.len() && !members.is_empty() {
-            composite_poly.insert(*id, icem_curves::join(&members));
         }
     }
     let mut curved = 0usize;
@@ -810,6 +907,7 @@ pub fn import(
         "dead_super_blocks": dead,
         "vertices_placed_by_interpolation": placed,
         "edges_on_curves": curved,
+        "placed_vertices_on_surfaces": on_surfaces,
         "blocks": blocks.len(),
         "domains": domains,
         "cells": cells,
@@ -827,15 +925,120 @@ pub fn import(
 /// Block vertices a superblock lists but `NODES` does not (the vertices of a
 /// split block): each gets a position by relaxing the lattice of its
 /// superblock with the listed vertices held fixed. Returns how many it placed.
+/// The entity of a vertex the import placed (not listed in `NODES`).
+const PLACED: usize = usize::MAX;
+
+/// The curves an edge is tied to (`EDGE_CURVES`) and their polylines.
+struct Curves<'a> {
+    tied: &'a HashMap<(usize, usize), usize>,
+    polylines: &'a HashMap<usize, Vec<[f64; 3]>>,
+}
+
 fn place_missing(
     nodes: &mut HashMap<usize, Node>,
     list: &[usize],
     dims: [usize; 3],
+    params: &[Vec<f64>],
+    curves: &Curves,
     block: &str,
 ) -> Result<usize, EngineError> {
-    let known: Vec<Option<[f64; 3]>> = list.iter().map(|n| nodes.get(n).map(|v| v.p)).collect();
-    let missing = known.iter().filter(|k| k.is_none()).count();
-    if missing == 0 {
+    let mut known: Vec<Option<[f64; 3]>> = list.iter().map(|n| nodes.get(n).map(|v| v.p)).collect();
+    let listed: Vec<bool> = known.iter().map(Option::is_some).collect();
+    let idx0 = |a: usize, b: usize, c: usize| a + dims[0] * (b + dims[1] * c);
+    // first: along the lattice lines, between the nearest vertices with a
+    // position on both sides, at the fraction of the cells between them
+    // (ICEM splits an edge in index space); then lines from those, and so on
+    loop {
+        let mut found: Vec<(usize, [f64; 3])> = Vec::new();
+        for c in 0..dims[2] {
+            for b in 0..dims[1] {
+                for a in 0..dims[0] {
+                    let here = idx0(a, b, c);
+                    if known[here].is_some() {
+                        continue;
+                    }
+                    let mut sum = [0.0; 3];
+                    let mut n = 0.0;
+                    for axis in 0..3 {
+                        let at = [a, b, c];
+                        let step = |k: usize| {
+                            let mut q = at;
+                            q[axis] = k;
+                            idx0(q[0], q[1], q[2])
+                        };
+                        let lo = (0..at[axis]).rev().find(|&k| known[step(k)].is_some());
+                        let hi = (at[axis] + 1..dims[axis]).find(|&k| known[step(k)].is_some());
+                        if let (Some(lo), Some(hi)) = (lo, hi) {
+                            let t = &params[axis];
+                            let u = (t[at[axis]] - t[lo]) / (t[hi] - t[lo]).max(1e-300);
+                            let (p, q) = (
+                                known[step(lo)].unwrap_or_default(),
+                                known[step(hi)].unwrap_or_default(),
+                            );
+                            for k in 0..3 {
+                                sum[k] += p[k] + u * (q[k] - p[k]);
+                            }
+                            n += 1.0;
+                        }
+                    }
+                    if n > 0.0 {
+                        found.push((here, sum.map(|v| v / n)));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for (q, p) in found {
+            known[q] = Some(p);
+        }
+    }
+    // a vertex on an edge tied to a curve goes onto that curve
+    for c in 0..dims[2] {
+        for b in 0..dims[1] {
+            for a in 0..dims[0] {
+                let here = idx0(a, b, c);
+                if listed[here] {
+                    continue;
+                }
+                let Some(p) = known[here] else { continue };
+                let at = [a, b, c];
+                let mut best: Option<([f64; 3], f64)> = None;
+                for axis in 0..3 {
+                    for k in [at[axis].wrapping_sub(1), at[axis] + 1] {
+                        if k >= dims[axis] {
+                            continue;
+                        }
+                        let mut q = at;
+                        q[axis] = k;
+                        let other = idx0(q[0], q[1], q[2]);
+                        let (x, y) = (list[here], list[other]);
+                        let Some(poly) = curves
+                            .tied
+                            .get(&(x.min(y), x.max(y)))
+                            .and_then(|id| curves.polylines.get(id))
+                        else {
+                            continue;
+                        };
+                        let Some(o) = known[other] else { continue };
+                        let reach = icem_curves::distance(p, o);
+                        if let Some((foot, d)) = icem_curves::nearest(poly, p)
+                            && d < 0.5 * reach
+                            && best.is_none_or(|(_, bd)| d < bd)
+                        {
+                            best = Some((foot, d));
+                        }
+                    }
+                }
+                if let Some((foot, _)) = best {
+                    known[here] = Some(foot);
+                }
+            }
+        }
+    }
+    let known = known;
+    if listed.iter().all(|&l| l) {
         return Ok(0);
     }
     let have: Vec<[f64; 3]> = known.iter().flatten().copied().collect();
@@ -856,7 +1059,8 @@ fn place_missing(
         }
     };
     let basis = |a: usize, b: usize, c: usize| -> [f64; 8] {
-        let (u, v, w) = (frac(a, dims[0]), frac(b, dims[1]), frac(c, dims[2]));
+        let _ = frac;
+        let (u, v, w) = (params[0][a], params[1][b], params[2][c]);
         let mut f = [0.0; 8];
         for (m, fm) in f.iter_mut().enumerate() {
             *fm = (if m & 1 == 1 { u } else { 1.0 - u })
@@ -981,14 +1185,14 @@ fn place_missing(
         }
     }
     let mut count = 0;
-    for (q, k) in known.iter().enumerate() {
-        if k.is_none() {
+    for (q, &l) in listed.iter().enumerate() {
+        if !l {
             nodes.insert(
                 list[q],
                 Node {
                     p: pos[q],
                     kind: 3,
-                    entity: 0,
+                    entity: PLACED,
                 },
             );
             count += 1;

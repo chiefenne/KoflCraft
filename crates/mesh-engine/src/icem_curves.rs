@@ -10,6 +10,23 @@ type P = [f64; 3];
 fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
+pub fn distance(a: P, b: P) -> f64 {
+    dist(a, b)
+}
+
+/// The point of `poly` nearest to `p`, and its distance.
+pub fn nearest(poly: &[P], p: P) -> Option<(P, f64)> {
+    if poly.len() < 2 {
+        return None;
+    }
+    let mut cum = vec![0.0];
+    for w in poly.windows(2) {
+        cum.push(cum.last().copied().unwrap_or(0.0) + dist(w[0], w[1]));
+    }
+    let (s, d) = locate(poly, &cum, p);
+    Some((at(poly, &cum, s), d))
+}
+
 fn dist(a: P, b: P) -> f64 {
     let d = sub(a, b);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
@@ -257,6 +274,228 @@ pub fn piece(poly: &[P], a: P, z: P, count: usize) -> Option<Vec<P>> {
         })
         .fold(0.0, f64::max);
     (off > 1e-3 * chord).then_some(mid)
+}
+
+/// A `.tin` surface as triangles (its trim is not applied), in file units.
+pub struct Surface {
+    #[allow(dead_code)]
+    pub name: String,
+    tris: Vec<[P; 3]>,
+    lo: P,
+    hi: P,
+}
+
+/// Every `bspline` surface of the file (`define_surface … name N`, then an
+/// optional trim, then `bspline` with `nu,nv,order_u,order_v,rational`,
+/// the knots of u then v and `nu·nv` points), tessellated.
+pub fn read_surfaces(tin: &str) -> Vec<Surface> {
+    let lines: Vec<&str> = tin.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let t: Vec<&str> = lines[i].split_whitespace().collect();
+        i += 1;
+        if t.first() != Some(&"define_surface") {
+            continue;
+        }
+        let Some(name) = t
+            .iter()
+            .position(|w| *w == "name")
+            .and_then(|k| t.get(k + 1))
+        else {
+            continue;
+        };
+        let mut j = i;
+        while j < lines.len() && !lines[j].starts_with("define_") {
+            if lines[j].trim() == "bspline" && numbers(lines.get(j + 1).unwrap_or(&"")).len() == 5 {
+                if let Some(s) = read_bspline_surface(&lines[j + 1..], name) {
+                    out.push(s);
+                }
+                break;
+            }
+            j += 1;
+        }
+        i = j;
+    }
+    out
+}
+
+fn read_bspline_surface(lines: &[&str], name: &str) -> Option<Surface> {
+    let h = numbers(lines.first()?);
+    let (nu, nv, ou, ov, rational) = (
+        h[0] as usize,
+        h[1] as usize,
+        h[2] as usize,
+        h[3] as usize,
+        h[4],
+    );
+    if nu < ou || nv < ov || ou < 2 || ov < 2 {
+        return None;
+    }
+    let want = nu + ou + nv + ov;
+    let mut knots = Vec::new();
+    let mut k = 1;
+    while knots.len() < want {
+        knots.extend(numbers(lines.get(k)?));
+        k += 1;
+    }
+    if knots.len() != want {
+        return None;
+    }
+    let (ku, kv) = knots.split_at(nu + ou);
+    let mut ctrl = Vec::with_capacity(nu * nv);
+    for l in lines.get(k..k + nu * nv)? {
+        let v = numbers(l);
+        if v.len() < 3 {
+            return None;
+        }
+        let w = if rational != 0.0 && v.len() >= 4 {
+            v[3]
+        } else {
+            1.0
+        };
+        ctrl.push([v[0], v[1], v[2], w]);
+    }
+    let su = (3 * nu).clamp(8, 48);
+    let sv = (3 * nv).clamp(8, 48);
+    let grid = |u_fast: bool| -> Vec<P> {
+        let mut g = Vec::with_capacity((su + 1) * (sv + 1));
+        for b in 0..=sv {
+            let v = kv[ov - 1] + (kv[nv] - kv[ov - 1]) * b as f64 / sv as f64;
+            for a in 0..=su {
+                let u = ku[ou - 1] + (ku[nu] - ku[ou - 1]) * a as f64 / su as f64;
+                let col: Vec<[f64; 4]> = (0..nv)
+                    .map(|jv| {
+                        let row: Vec<[f64; 4]> = (0..nu)
+                            .map(|iu| {
+                                if u_fast {
+                                    ctrl[iu + nu * jv]
+                                } else {
+                                    ctrl[jv + nv * iu]
+                                }
+                            })
+                            .collect();
+                        let p = de_boor(ku, &row, ou - 1, u);
+                        let w = weight(ku, &row, ou - 1, u);
+                        [p[0] * w, p[1] * w, p[2] * w, w]
+                    })
+                    .collect();
+                // the homogeneous column back to points with weights for de Boor
+                let col_pw: Vec<[f64; 4]> = col
+                    .iter()
+                    .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3]])
+                    .collect();
+                g.push(de_boor(kv, &col_pw, ov - 1, v));
+            }
+        }
+        g
+    };
+    let length = |g: &[P]| -> f64 {
+        let mut s = 0.0;
+        for b in 0..=sv {
+            for a in 0..su {
+                s += dist(g[a + (su + 1) * b], g[a + 1 + (su + 1) * b]);
+            }
+        }
+        for b in 0..sv {
+            for a in 0..=su {
+                s += dist(g[a + (su + 1) * b], g[a + (su + 1) * (b + 1)]);
+            }
+        }
+        s
+    };
+    let (g1, g2) = (grid(true), grid(false));
+    let g = if length(&g1) <= length(&g2) { g1 } else { g2 };
+    let mut tris = Vec::with_capacity(2 * su * sv);
+    for b in 0..sv {
+        for a in 0..su {
+            let q = |x: usize, y: usize| g[x + (su + 1) * y];
+            tris.push([q(a, b), q(a + 1, b), q(a + 1, b + 1)]);
+            tris.push([q(a, b), q(a + 1, b + 1), q(a, b + 1)]);
+        }
+    }
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in &g {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    Some(Surface {
+        name: name.to_string(),
+        tris,
+        lo,
+        hi,
+    })
+}
+
+/// The weight of a rational curve at `t` (1 for a plain one).
+fn weight(knots: &[f64], ctrl: &[[f64; 4]], degree: usize, t: f64) -> f64 {
+    let ones: Vec<[f64; 4]> = ctrl.iter().map(|c| [c[3], 0.0, 0.0, 1.0]).collect();
+    de_boor(knots, &ones, degree, t)[0]
+}
+
+fn closest_on_triangle(p: P, [a, b, c]: [P; 3]) -> P {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let dot = |x: P, y: P| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]];
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let bc = sub(c, b);
+        return [b[0] + w * bc[0], b[1] + w * bc[1], b[2] + w * bc[2]];
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ]
+}
+
+/// The point of the surfaces nearest to `p` within `reach`, and its distance.
+pub fn nearest_on_surfaces(surfaces: &[Surface], p: P, reach: f64) -> Option<(P, f64)> {
+    let mut best: Option<(P, f64)> = None;
+    for s in surfaces {
+        if (0..3).any(|k| p[k] < s.lo[k] - reach || p[k] > s.hi[k] + reach) {
+            continue;
+        }
+        for &t in &s.tris {
+            let q = closest_on_triangle(p, t);
+            let d = dist(p, q);
+            if d <= reach && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((q, d));
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
