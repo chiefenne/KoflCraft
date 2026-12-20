@@ -10,6 +10,7 @@
 
 mod block;
 mod build;
+mod connect;
 pub mod context;
 pub mod diag;
 mod edge;
@@ -744,6 +745,43 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file, its check and `import` (`koflcraft.icem-import`)"}),
         run: block::icem_import,
+    },
+    Tool {
+        id: "mesh.connect",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Connect the meshes of a machine's parts into one mesh for FoehnCraft. Each part (`parts[]`: `name`, `mesh` a Fluent `.msh` file in ASCII, `scale`) becomes a cell zone named like the part. A part given as one passage is copied `copies` times round `axis` through `origin` and the copies are welded along the periodic face pairs of its file, which must be 360°/copies apart and match node for node. A part with `rotating` (`rpm`, `axis`, `origin`) gets an `[[mrf]]` table in `foehncraft-tables.toml`. Each interface (`interfaces[]`: `name`, `between` two sides `part:zone`, the zone by its name in the file or its Fluent boundary type such as `velocity-inlet` or `outflow`) becomes two patches with the role `interface` whose faces need not match; the report gives the area of both sides and the largest distance between them. Every other boundary zone becomes the patch `<part>_<zone name or boundary type>`, copies and zones of one name joined. Writes `output/` with `foehncraft.vtkhdf`, `report.json` (`koflcraft.connect`), `foehncraft-tables.toml` and `mesh-evidence.json`.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            let three =
+                json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+            schemas::input(
+                json!({
+                    "parts": {"type": "array", "minItems": 1, "items": {
+                        "type": "object", "additionalProperties": false, "required": ["name", "mesh"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "mesh": schemas::path(),
+                            "scale": {"type": "number", "exclusiveMinimum": 0},
+                            "copies": {"type": "integer", "minimum": 1, "maximum": 1000},
+                            "axis": three, "origin": three,
+                            "rotating": {"type": "object", "additionalProperties": false, "required": ["rpm"],
+                                "properties": {"rpm": {"type": "number"}, "axis": three, "origin": three}}
+                        }}},
+                    "interfaces": {"type": "array", "items": {
+                        "type": "object", "additionalProperties": false, "required": ["name", "between"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "between": {"type": "array", "items": {"type": "string", "pattern": "^[^:]+:.+$"}, "minItems": 2, "maxItems": 2}
+                        }}},
+                    "output": schemas::path()
+                }),
+                &["interfaces"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.connect-result` with the written files and the report (`koflcraft.connect`)"}),
+        run: connect::connect,
     },
     Tool {
         id: "block.propose",

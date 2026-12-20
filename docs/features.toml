@@ -1514,3 +1514,19 @@ tests = [
 ]
 commands = ["kofl call icem.import --input import.json"]
 gaps = "Block edges are straight (the .tin geometry is not projected onto); collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read"
+
+[[feature]]
+id = "mesh-connect"
+title = "Connect part meshes: Fluent .msh parts, passages copied round the axis, interfaces between parts (mesh.connect)"
+requirements = ["MD-28"]
+grade = "partial"
+how = "A made-up quarter ring of one hexahedron with a periodic pair is copied 4 times into a closed ring (4 welded faces, 16 nodes, 4 times the volume); copies that do not fit the periodic sides are refused with both angles; two parts meet in an interface of two patches with both areas in the report, and a side naming a missing zone is refused. The Fluent reader reads two made-up hexahedra (named and unnamed zones, roles) and refuses binary sections. On the maintainer's Francis-99 workshop meshes (not in the repository) the casing (3,427,708 cells), 28 guide vane passages, 15 runner passages and the draft tube connect into 22,984,188 cells with no open or inverted cell, welds within 1.5e-10 m, and interface areas within 2e-5, 2e-6 and 3e-4 of each other (10 GB of memory, about 2 minutes)"
+tests = [
+  "crates/mesh-engine/src/connect.rs::four_copies_of_a_quarter_close_the_ring",
+  "crates/mesh-engine/src/connect.rs::copies_that_do_not_fit_the_periodic_sides_are_refused",
+  "crates/mesh-engine/src/connect.rs::an_interface_joins_two_parts_as_two_patches",
+  "crates/mesh-io/src/fluent.rs::reads_two_hexes_and_hands_them_off",
+  "crates/mesh-io/src/fluent.rs::refuses_binary_sections",
+]
+commands = ["kofl call mesh.connect --input connect.json"]
+gaps = "Fluent ASCII files only (no binary sections, no CGNS or OpenFOAM yet); interfaces are not imprinted, so FoehnCraft can run the rotor-stator pair with [[sliding]] but has no fixed interface whose faces do not match (D58); the interface distance is to the nearest node, an upper bound; no picture or viewer file is written"
