@@ -319,9 +319,20 @@ pub fn piece(poly: &[P], a: P, z: P, count: usize) -> Option<Vec<P>> {
     let mid: Vec<P> = (1..=count)
         .map(|k| pt(k as f64 / (count + 1) as f64))
         .collect();
-    // nearly straight: the points lie within 1e-3 of the chord
     let ab = sub(z, a);
     let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    // the points must advance from a to z (a piece that starts backwards or
+    // turns back would fold the blocks at its ends)
+    let mut last = 0.0;
+    for &m in &mid {
+        let am = sub(m, a);
+        let t = (am[0] * ab[0] + am[1] * ab[1] + am[2] * ab[2]) / l2;
+        if t <= last || t >= 1.0 {
+            return None;
+        }
+        last = t;
+    }
+    // nearly straight: the points lie within 1e-3 of the chord
     let off = mid
         .iter()
         .map(|&p| {

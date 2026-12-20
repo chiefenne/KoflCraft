@@ -1049,15 +1049,38 @@ fn place_missing(
                                         frame([0, 1, 2].map(|k| r2[k] - p2[k]), side),
                                         frame([0, 1, 2].map(|k| q[k] - p[k]), side),
                                     ) {
-                                        let scale = icem_curves::distance(p, q)
-                                            / icem_curves::distance(p2, r2).max(1e-300);
+                                        let (len1, len2) = (
+                                            icem_curves::distance(p, q),
+                                            icem_curves::distance(p2, r2).max(1e-300),
+                                        );
+                                        let scale = len1 / len2;
                                         let c = f2
                                             .map(|a| a[0] * dev[0] + a[1] * dev[1] + a[2] * dev[2]);
-                                        for k in 0..3 {
-                                            e[k] += scale
+                                        let scaled = [0, 1, 2].map(|k| {
+                                            e[k] + scale
                                                 * (c[0] * f1[0][k]
                                                     + c[1] * f1[1][k]
-                                                    + c[2] * f1[2][k]);
+                                                    + c[2] * f1[2][k])
+                                        });
+                                        // close to an end (a thin layer at a wall): the
+                                        // template's distance from that end, not scaled
+                                        let near_lo = icem_curves::distance(x2, p2)
+                                            <= icem_curves::distance(x2, r2);
+                                        let (end2, end1) = if near_lo { (p2, p) } else { (r2, q) };
+                                        let off = [0, 1, 2].map(|k| x2[k] - end2[k]);
+                                        let gap = icem_curves::distance(x2, end2);
+                                        if gap < 0.5 * len1.min(len2) {
+                                            let c = f2.map(|a| {
+                                                a[0] * off[0] + a[1] * off[1] + a[2] * off[2]
+                                            });
+                                            e = [0, 1, 2].map(|k| {
+                                                end1[k]
+                                                    + c[0] * f1[0][k]
+                                                    + c[1] * f1[1][k]
+                                                    + c[2] * f1[2][k]
+                                            });
+                                        } else {
+                                            e = scaled;
                                         }
                                     }
                                     break 'template;
