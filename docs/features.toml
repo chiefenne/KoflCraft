@@ -1536,5 +1536,5 @@ tests = [
   "crates/mesh-engine/src/connect_imprint.rs::a_convex_clip_gives_the_overlap",
   "crates/mesh-engine/src/connect_imprint.rs::points_on_an_edge_go_into_every_ring_that_has_it",
 ]
-commands = ["kofl call mesh.connect --input connect.json"]
-gaps = "Fluent files only (no CGNS or OpenFOAM yet); imprint and sliding only on surfaces of revolution with straight meridian pieces (cylinder, cone, disc) whose sides cover whole rings, faces convex in the (angle, meridian) chart; the patch interface distance is to the nearest node, an upper bound; no picture or viewer file is written; the Francis-99 turbine is too big for most single machines in FoehnCraft (its memory model gives about 135 GB)"
+commands = ["kofl call mesh.connect --input connect.json", "python3 tools/checks/francis99_turbine.py"]
+gaps = "Fluent files only (no CGNS or OpenFOAM yet); imprint and sliding only on surfaces of revolution with straight meridian pieces (cylinder, cone, disc) whose sides cover whole rings, faces convex in the (angle, meridian) chart; the patch interface distance is to the nearest node, an upper bound; no picture or viewer file is written; the Francis-99 turbine is too big for most single machines in FoehnCraft (its memory model gives about 134 GB)"

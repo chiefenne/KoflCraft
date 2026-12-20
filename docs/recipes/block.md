@@ -972,5 +972,12 @@ The whole Francis-99 turbine is 22,984,188 cells; connecting it takes about
 conformal mesh for a steady `[[mrf]]` run; with the two runner interfaces
 `sliding` (the casing to the vanes stays imprinted) it is the mesh of a
 transient `[[sliding]]` run. FoehnCraft's memory model (14 MB plus about
-2 kB per interior face) puts a run of either at about 135 GB.
+2 kB per interior face) puts a run of either at about 134 GB.
+
+`python3 tools/checks/francis99_turbine.py` does all of it from the
+workshop's zip files (`--zips`, default `~/Downloads/f99w2_mesh/MSH/MSH`):
+it builds kofl, writes both meshes, the two FoehnCraft cases `mrf.toml`
+(steady, part load at 6.72°) and `sliding.toml` (transient, 1° of the
+runner per step) and runs `foehn flow CASE --check` on each, one PASS or
+FAIL line per step. Results go to `target/francis99-check/fc/`.
 
