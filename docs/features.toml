@@ -1507,7 +1507,7 @@ id = "icem-blocking-import"
 title = "ICEM CFD blocking import: .blk and the families of its .tin into a block topology (icem.import)"
 requirements = ["BS-37", "BS-06"]
 grade = "partial"
-how = "A made-up blocking in the layout read from the sample files imports to one live block with its interval counts (nodes minus one), the dead block left out, an edge's bunching as a growth law at the end it was listed for, scaled, and one patch per family with its role; faces with a tie go to the family of most surfaces and are counted in the report. A file that is not a blocking and a block that lists too few vertices are refused. On the maintainer's Francis-99 draft tube (not in the repository) the import gives 30 live blocks, 3,570,944 cells, 132 edge laws and the patches inlet 5, outlet 5, wall 24 faces, and a coarsened copy meshes with min scaled Jacobian 0.64"
+how = "A made-up blocking in the layout read from the sample files imports to one live block with its interval counts (nodes minus one), the dead block left out, an edge's bunching as a growth law at the end it was listed for, scaled, and one patch per family with its role; faces with a tie go to the family of most surfaces and are counted in the report. A file that is not a blocking and a block that lists too few vertices are refused. On the maintainer's own blocking of a draft tube (not in the repository) the import gives its live blocks with their edge laws and the patches inlet, outlet and wall, and a coarsened copy meshes with min scaled Jacobian 0.64"
 tests = [
   "crates/mesh-engine/src/icem.rs::imports_a_made_up_blocking",
   "crates/mesh-engine/src/icem.rs::refuses_what_it_cannot_read",

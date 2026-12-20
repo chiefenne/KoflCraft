@@ -4,8 +4,8 @@
 //! patches.
 //!
 //! ICEM CFD publishes no description of the `.blk` layout. The rules used
-//! here were read from the maintainer's own blocking files (Francis-99
-//! workshop: draft tube, runner, cone, distributor) and are written down
+//! here were read from the maintainer's own blocking files (the draft tube,
+//! runner, cone and distributor of a turbine) and are written down
 //! with their evidence in `research/icem-blk-format.md`; no ICEM CFD code
 //! or program was used (maintainer's card of 2026-12-19). Everything that
 //! is specific to ICEM CFD stays in this module; the topology it writes

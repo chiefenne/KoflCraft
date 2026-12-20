@@ -1,6 +1,6 @@
 //! Curves of an ICEM CFD `.tin` geometry file, for the edges of an imported
 //! blocking: the `bspline` and `unstruct_curve` records under `define_curve`
-//! (layout read from the Francis-99 files, see `research/icem-blk-format.md`),
+//! (layout read from the maintainer's files, see `research/icem-blk-format.md`),
 //! sampled as polylines, and the piece of one between two block vertices.
 
 use std::collections::HashMap;
