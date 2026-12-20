@@ -908,16 +908,17 @@ file), `mesh.connect` joins them into one mesh. Write
 ```json
 {
   "parts": [
-    {"name": "casing", "mesh": "SC-SV-HH-HighRe.msh"},
+    {"name": "casing", "mesh": "SC-SV-HH-HighRe.msh",
+     "rename": {"SC-Inlet": "inlet", "*": "wall"}},
     {"name": "guide_vanes", "mesh": "GV-06-72-AG5-HighRe.msh", "copies": 28},
     {"name": "runner", "mesh": "RU-AG5-HighRe.msh", "copies": 15,
-     "rotating": {"rpm": -335.4}},
+     "rotating": {"rpm": -332.84}, "rename": {"*": "wall"}},
     {"name": "draft_tube", "mesh": "DT-HighRe.msh"}
   ],
   "interfaces": [
-    {"name": "casing_to_vanes", "between": ["casing:SV-Outlet", "guide_vanes:velocity-inlet"]},
-    {"name": "stator_rotor", "between": ["guide_vanes:outflow", "runner:velocity-inlet"]},
-    {"name": "rotor_draft_tube", "between": ["runner:outflow", "draft_tube:velocity-inlet"]}
+    {"name": "casing_to_vanes", "between": ["casing:SV-Outlet", "guide_vanes:velocity-inlet"], "join": "imprint"},
+    {"name": "vanes_to_runner", "between": ["guide_vanes:outflow", "runner:velocity-inlet"], "join": "imprint"},
+    {"name": "runner_to_draft_tube", "between": ["runner:outflow", "draft_tube:velocity-inlet"], "join": "imprint"}
   ],
   "output": "turbine"
 }
@@ -929,19 +930,47 @@ and run `kofl call mesh.connect --input connect.json`.
   (default the origin) and welds each copy to the next along the periodic
   face pairs of the file; the pairs must lie 360°/copies apart and match
   node for node, else the call says by how much they miss.
-- Every part is a cell zone named like the part; `rotating` writes an
-  `[[mrf]]` table for that zone into `turbine/foehncraft-tables.toml`.
+- Every part is a cell zone named like the part; `rotating` gives its
+  speed (rpm, right-handed about the axis) for FoehnCraft.
 - A side of an interface is `part:zone`, the zone by its name in the file
   or by its Fluent boundary type (`velocity-inlet`, `outflow`,
-  `pressure-outlet`, ...), which helps when the zones have no names. The
-  two sides become the patches `<interface>_<part>` with the role
-  `interface`; their faces need not match. The report gives both areas and
-  the largest distance between the sides.
+  `pressure-outlet`, ...), which helps when the zones have no names.
+- `join` says what the interface becomes:
+  - `patches` (the default): two patches `<interface>_<part>` with the
+    role `interface` whose faces need not match; the report gives both
+    areas and the largest distance between the sides.
+  - `imprint`: both sides are put onto one cylinder, cone or disc about
+    the axis and cut into each other, so the cells on both sides share
+    faces: a conformal mesh. Use it for a fixed interface and for every
+    interface of a rotor that FoehnCraft runs with `[[mrf]]`. The two sides
+    must cover the same band (else the call says by how much they do
+    not); nodes move onto the surface by at most what the files differ
+    (2e-5 m on the Francis-99 casing) and the report gives that move.
+  - `sliding`: both sides are put onto the surface and written as the two
+    boundaries of FoehnCraft's `[[sliding]]`,
+    `<rotor>_rotor_interface` and `<rotor>_stator_interface`, one pair for
+    all sliding interfaces of a rotor (a cylinder and a cone together make
+    one surface of revolution of two pieces). One side must turn, the other
+    stand still.
+  - `axis` and `origin` on an interface name its surface's axis (default:
+    the rotating part's, else the first part's).
+- `rename` gives boundary zones new names: a zone name or a pattern with
+  `*` → the name its faces get (`<part>_<name>`). Zones that get one name
+  become one patch; an exact name wins over a pattern, a longer pattern
+  over a shorter one. The role follows the new name (`inlet`, `outlet`,
+  `wall`, ...), else the zone's type. The interface sides are taken before
+  the renames.
 - Every other boundary zone becomes `<part>_<zone name or type>`.
 
 `turbine/` holds `foehncraft.vtkhdf`, `report.json`, `foehncraft-tables.toml`
-and `mesh-evidence.json`. The whole Francis-99 turbine is 23 million cells
-and needs about 10 GB of memory. FoehnCraft can run a rotor–stator pair
-whose faces do not match as a sliding mesh (`[[sliding]]`, written as a
-comment in the tables); a fixed interface whose faces do not match (casing to
-guide vanes) needs FoehnCraft's D58, which it does not have yet.
+and `mesh-evidence.json`. The tables hold an `[[mrf]]` table for a rotor
+whose interfaces are all imprinted, a `[[sliding]]` table for one with
+sliding interfaces, and a line per interface; copy them into the case.
+
+The whole Francis-99 turbine is 22,984,188 cells; connecting it takes about
+2 minutes and 10 GB of memory. With all three interfaces imprinted it is one
+conformal mesh for a steady `[[mrf]]` run; with the two runner interfaces
+`sliding` (the casing to the vanes stays imprinted) it is the mesh of a
+transient `[[sliding]]` run. FoehnCraft's memory model (14 MB plus about
+2 kB per interior face) puts a run of either at about 135 GB.
+
