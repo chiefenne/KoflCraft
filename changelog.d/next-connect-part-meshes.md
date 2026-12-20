@@ -1,4 +1,4 @@
-- **Connect ready-made part meshes** (MD-28): `mesh.connect` reads Fluent `.msh` files (ASCII),
+- **Connect ready-made part meshes** (MD-28): `mesh.connect` reads Fluent `.msh` files (ASCII and binary, names and roles as MurmelCraft reads them),
   copies a passage round its axis and welds the copies along the file's periodic face pairs,
   keeps one cell zone per part with `[[mrf]]` tables for rotating parts, and writes the surfaces
   where parts meet as checked pairs of interface patches. The Francis-99 workshop meshes connect

@@ -15,8 +15,19 @@
 //! - 18 periodic face pairs: `(18 (first last zone shadow-zone) (f s ...))`;
 //! - 39 / 45 zone names: `(39 (id type name) ())`.
 //!
-//! Binary sections (2010, 3010, ...) are refused. Every other section is
-//! skipped.
+//! Binary sections (`2000 + i` single, `3000 + i` double precision) are the
+//! binary forms of the text sections: the header in text, the numbers as
+//! little-endian 32-bit integers and 32- or 64-bit reals, closed by the
+//! words `End of Binary Section`. Every other section is skipped.
+//!
+//! Names, roles and warnings follow the readers of MurmelCraft
+//! (`murmel-mesh`) and FoehnCraft (`foehncraft-mesh`) so the three read a
+//! file alike: a zone without a name section is `zone<id>`, one unnamed
+//! cell zone is `fluid`, the role comes from the type for walls and
+//! symmetry, else from the name, else from the type for inlets and
+//! outlets. Unlike them, the periodic face pairs (section 18) are kept,
+//! for [`FluentMesh::periodic`]. Zone ids in name sections are read as
+//! decimal numbers: the sample files name cell zone 0xd as 13.
 
 use std::fmt;
 
@@ -54,6 +65,8 @@ pub struct FaceZone {
     /// inlet, 36 outflow, 12 periodic, 8 periodic shadow, 24 interface, ...).
     pub bc: usize,
     pub name: Option<String>,
+    /// The zone type a name section gives (`wall`, `velocity-inlet`, ...).
+    pub kind: Option<String>,
     /// Faces of the zone (indices into [`FluentMesh::c0`]).
     pub faces: std::ops::Range<usize>,
 }
@@ -129,12 +142,55 @@ impl FluentMesh {
         &self.face_nodes[self.face_offsets[f]..self.face_offsets[f + 1]]
     }
 
-    /// The zone name, or one made of the id and the boundary type.
+    /// The zone name, or `zone<id>` (MurmelCraft's and FoehnCraft's rule).
     pub fn face_zone_name(&self, z: usize) -> String {
         let zone = &self.face_zones[z];
         zone.name
             .clone()
-            .unwrap_or_else(|| format!("zone_{}_{}", zone.id, zone.bc_name()))
+            .unwrap_or_else(|| format!("zone{}", zone.id))
+    }
+
+    /// The zone type: from its name section, else from its boundary code.
+    pub fn face_zone_kind(&self, z: usize) -> String {
+        let zone = &self.face_zones[z];
+        zone.kind
+            .clone()
+            .unwrap_or_else(|| zone.bc_name().to_string())
+    }
+
+    /// The cell zone name: its name, `fluid` for one unnamed zone, else
+    /// `zone<id>` (MurmelCraft's and FoehnCraft's rule).
+    pub fn cell_zone_name(&self, z: usize) -> String {
+        let zone = &self.cell_zones[z];
+        zone.name.clone().unwrap_or_else(|| {
+            if self.cell_zones.len() == 1 {
+                "fluid".to_string()
+            } else {
+                format!("zone{}", zone.id)
+            }
+        })
+    }
+
+    /// What a reader of the same file in MurmelCraft or FoehnCraft warns
+    /// about (MESH030): zones that are not interior with faces between two
+    /// cells (read as interior faces), and periodic zones.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        for (z, zone) in self.face_zones.iter().enumerate() {
+            if !zone.is_interior() && zone.faces.clone().any(|f| self.c1[f].is_some()) {
+                w.push(format!(
+                    "zone '{}' has faces between two cells (a baffle or interface): they are interior faces",
+                    self.face_zone_name(z)
+                ));
+            }
+        }
+        if !self.periodic.is_empty() {
+            w.push(format!(
+                "the file pairs {} periodic faces; mesh.connect welds them for copies, elsewhere periodic zones are ordinary patches",
+                self.periodic.len()
+            ));
+        }
+        w
     }
 
     /// Multiply every coordinate by `scale`.
@@ -212,7 +268,7 @@ impl FluentMesh {
             patch_of_zone[z] = patches.len();
             patches.push(Patch {
                 source_name: (name != source).then_some(source.clone()),
-                role: role_of(&source, zone.bc),
+                role: role_of(&self.face_zone_kind(z), &source),
                 name,
             });
         }
@@ -236,10 +292,8 @@ impl FluentMesh {
                 }
             }
         }
-        let zones = self
-            .cell_zones
-            .iter()
-            .map(|z| handoff_name(&z.name.clone().unwrap_or_else(|| format!("zone_{}", z.id))))
+        let zones = (0..self.cell_zones.len())
+            .map(|z| handoff_name(&self.cell_zone_name(z)))
             .collect();
         Ok(b.finish(self.points.clone(), zone_of_cell, zones, patches)?)
     }
@@ -312,22 +366,27 @@ impl FaceLists {
     }
 }
 
-/// The role of a zone: from its name when the name says one, else from
-/// Fluent's boundary type.
-pub fn role_of(name: &str, bc: usize) -> PatchRole {
-    match PatchRole::from_name(name) {
-        PatchRole::Unspecified | PatchRole::Interface => role_of_bc(bc),
-        r => r,
+/// The role of a face zone, MurmelCraft's rule: `wall` and `symmetry`
+/// (and `axis`) by its type; else by its name (inlet, outlet, wall,
+/// symmetry, interface in the name); else the inlets and outlets by type.
+pub fn role_of(kind: &str, name: &str) -> PatchRole {
+    match kind {
+        "wall" => return PatchRole::Wall,
+        "symmetry" | "axis" => return PatchRole::Symmetry,
+        _ => {}
     }
-}
-
-fn role_of_bc(bc: usize) -> PatchRole {
-    match bc {
-        3 => PatchRole::Wall,
-        4 | 10 | 20 => PatchRole::Inlet,
-        5 | 36 => PatchRole::Outlet,
-        7 | 37 => PatchRole::Symmetry,
-        _ => PatchRole::Unspecified,
+    match PatchRole::from_name(name) {
+        PatchRole::Unspecified => {}
+        role => return role,
+    }
+    if kind.contains("inlet") || kind.contains("intake") {
+        PatchRole::Inlet
+    } else if kind.contains("outlet") || kind == "outflow" || kind.contains("exhaust") {
+        PatchRole::Outlet
+    } else if kind == "interface" {
+        PatchRole::Interface
+    } else {
+        PatchRole::Unspecified
     }
 }
 
@@ -448,6 +507,93 @@ impl<'a> Scan<'a> {
     }
 }
 
+/// How the numbers of a section body are written: text (hexadecimal
+/// integers), or little-endian binary with 32-bit integers and 32-bit
+/// (sections 20xx) or 64-bit (30xx) reals.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Text,
+    Bin32,
+    Bin64,
+}
+
+impl Scan<'_> {
+    fn int(&mut self, mode: Mode) -> Result<usize, FluentError> {
+        if mode == Mode::Text {
+            return self.hex();
+        }
+        let Some(b) = self.b.get(self.i..self.i + 4) else {
+            return fail("the file ends inside a binary section");
+        };
+        self.i += 4;
+        let v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        usize::try_from(v).or_else(|_| fail(format!("a negative number {v} in a binary section")))
+    }
+
+    fn real(&mut self, mode: Mode) -> Result<f64, FluentError> {
+        match mode {
+            Mode::Text => self.float(),
+            Mode::Bin32 => {
+                let Some(b) = self.b.get(self.i..self.i + 4) else {
+                    return fail("the file ends inside a binary section");
+                };
+                self.i += 4;
+                Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64)
+            }
+            Mode::Bin64 => {
+                let Some(b) = self.b.get(self.i..self.i + 8) else {
+                    return fail("the file ends inside a binary section");
+                };
+                self.i += 8;
+                let mut a = [0u8; 8];
+                a.copy_from_slice(b);
+                Ok(f64::from_le_bytes(a))
+            }
+        }
+    }
+
+    /// The opening parenthesis of a body; binary data starts right after.
+    fn open_body(&mut self) -> Result<(), FluentError> {
+        self.expect(b'(')
+    }
+
+    /// The end of a body: `)` after text, the words `End of Binary
+    /// Section NNNN` and `)` after binary data.
+    fn close_body(&mut self, mode: Mode) -> Result<(), FluentError> {
+        if mode == Mode::Text {
+            return self.expect(b')');
+        }
+        let rest = &self.b[self.i..];
+        let Some(k) = rest.iter().position(|&c| c == b')') else {
+            return fail("a binary section is not closed");
+        };
+        if rest[..k].contains(&b'(') {
+            return fail("a binary section holds more data than its header says");
+        }
+        self.i += k + 1;
+        Ok(())
+    }
+}
+
+/// Bytes a body of `count` numbers of `size` bytes (binary) or of at
+/// least two characters (text) needs: a declared count is checked against
+/// the file before anything is allocated.
+fn declared(
+    count: usize,
+    size: usize,
+    mode: Mode,
+    left: usize,
+    what: &str,
+) -> Result<(), FluentError> {
+    let per = if mode == Mode::Text { 2 } else { size };
+    if count.saturating_mul(per) > left {
+        return fail(format!(
+            "{what}: {count} declared, more than the file holds"
+        ));
+    }
+    Ok(())
+}
+
 fn hex_of(w: &[u8]) -> Result<usize, FluentError> {
     let s = std::str::from_utf8(w).unwrap_or("");
     usize::from_str_radix(s, 16)
@@ -462,7 +608,7 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
         ..Default::default()
     };
     let mut dims = 3;
-    let mut names: Vec<(usize, String)> = Vec::new();
+    let mut names: Vec<(usize, String, String)> = Vec::new();
     // faces are stored in file order; their file indices map through this
     let mut face_index: Vec<(usize, usize, usize)> = Vec::new(); // (first, last, start)
     let mut periodic_raw: Vec<(usize, usize)> = Vec::new();
@@ -472,15 +618,24 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
             return fail(format!("expected a section at byte {}", s.i));
         }
         s.i += 1;
-        let index = s.dec()?;
-        match index {
-            2 => {
+        let raw = s.dec()?;
+        let (index, mode, real) = match raw {
+            2000..=2999 => (raw - 2000, Mode::Bin32, 4),
+            3000..=3999 => (raw - 3000, Mode::Bin64, 8),
+            r => (r, Mode::Text, 2),
+        };
+        let left = bytes.len().saturating_sub(s.i);
+        match (index, raw >= 2000) {
+            (2, false) => {
                 dims = s.dec()?;
                 s.expect(b')')?;
             }
-            10 => {
+            (10, _) => {
                 let h = s.header()?;
                 let v: Vec<usize> = h.iter().map(|w| hex_of(w)).collect::<Result<_, _>>()?;
+                if v.len() < 3 {
+                    return fail("a node section header has fewer than 3 numbers");
+                }
                 let (zone, first, last) = (v[0], v[1], v[2]);
                 if zone == 0 {
                     if last > bytes.len() / 6 {
@@ -491,33 +646,44 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
                     }
                     declared_points = last;
                     m.points.resize(last, Vec3::ZERO);
+                    if s.peek() == Some(b'(') {
+                        s.i += 1;
+                        s.skip_balanced()?;
+                    }
                     s.expect(b')')?;
                     continue;
                 }
                 let nd = v.get(4).copied().unwrap_or(dims);
-                if first == 0 || last < first || last > bytes.len() / 6 {
+                if first == 0 || last < first {
                     return fail(format!("node zone {zone} declares nodes {first} to {last}"));
                 }
+                declared((last - first + 1) * nd, real, mode, left, "nodes")?;
                 if m.points.len() < last {
                     m.points.resize(last, Vec3::ZERO);
                 }
-                s.expect(b'(')?;
+                s.open_body()?;
                 for k in first..=last {
-                    let x = s.float()?;
-                    let y = s.float()?;
-                    let z = if nd == 3 { s.float()? } else { 0.0 };
+                    let x = s.real(mode)?;
+                    let y = s.real(mode)?;
+                    let z = if nd == 3 { s.real(mode)? } else { 0.0 };
                     m.points[k - 1] = Vec3::new(x, y, z);
                 }
-                s.expect(b')')?;
+                s.close_body(mode)?;
                 s.expect(b')')?;
             }
-            12 => {
+            (12, _) => {
                 let h = s.header()?;
                 let v: Vec<usize> = h.iter().map(|w| hex_of(w)).collect::<Result<_, _>>()?;
+                if v.len() < 3 {
+                    return fail("a cell section header has fewer than 3 numbers");
+                }
                 let (zone, first, last) = (v[0], v[1], v[2]);
                 if zone == 0 {
                     m.cells = last;
                 } else {
+                    if first == 0 || last < first {
+                        return fail(format!("cell zone {zone} declares cells {first} to {last}"));
+                    }
                     m.cells = m.cells.max(last);
                     m.cell_zones.push(CellZone {
                         id: zone,
@@ -526,40 +692,64 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
                     });
                 }
                 if s.peek() == Some(b'(') {
-                    s.i += 1;
-                    s.skip_balanced()?;
+                    if mode == Mode::Text {
+                        s.i += 1;
+                        s.skip_balanced()?;
+                    } else {
+                        // the cell types of a mixed zone: one integer each
+                        declared(last.saturating_sub(first) + 1, 4, mode, left, "cell types")?;
+                        s.open_body()?;
+                        for _ in first..=last {
+                            s.int(mode)?;
+                        }
+                        s.close_body(mode)?;
+                    }
                 }
                 s.expect(b')')?;
             }
-            13 => {
+            (13, _) => {
                 let h = s.header()?;
                 let v: Vec<usize> = h.iter().map(|w| hex_of(w)).collect::<Result<_, _>>()?;
+                if v.len() < 4 {
+                    return fail("a face section header has fewer than 4 numbers");
+                }
                 let (zone, first, last) = (v[0], v[1], v[2]);
                 if zone == 0 {
+                    if s.peek() == Some(b'(') {
+                        s.i += 1;
+                        s.skip_balanced()?;
+                    }
                     s.expect(b')')?;
                     continue;
                 }
+                if first == 0 || last < first {
+                    return fail(format!("face zone {zone} declares faces {first} to {last}"));
+                }
                 let (bc, kind) = (v[3], v.get(4).copied().unwrap_or(0));
+                declared((last - first + 1) * 4, 4, mode, left, "faces")?;
                 let start = m.c0.len();
-                s.expect(b'(')?;
+                s.open_body()?;
                 for _ in first..=last {
                     let n = match kind {
-                        0 | 5 => s.hex()?,
+                        0 | 5 => s.int(mode)?,
                         2 => 2,
                         3 => 3,
                         4 => 4,
                         k => return fail(format!("face zone {zone} has the face type {k}")),
                     };
+                    if !(2..=1024).contains(&n) {
+                        return fail(format!("face zone {zone} has a face of {n} nodes"));
+                    }
                     for _ in 0..n {
-                        let node = s.hex()?;
+                        let node = s.int(mode)?;
                         if node == 0 || node > declared_points.max(m.points.len()) {
                             return fail(format!("face zone {zone} names the node {node}"));
                         }
                         m.face_nodes.push(node - 1);
                     }
                     m.face_offsets.push(m.face_nodes.len());
-                    let c0 = s.hex()?;
-                    let c1 = s.hex()?;
+                    let c0 = s.int(mode)?;
+                    let c1 = s.int(mode)?;
                     let (c0, c1) = match (c0, c1) {
                         (0, 0) => return fail(format!("a face of zone {zone} has no cell")),
                         // only c1 given: that cell becomes c0 and the ring
@@ -574,44 +764,60 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
                     m.c0.push(c0 - 1);
                     m.c1.push(if c1 == 0 { None } else { Some(c1 - 1) });
                 }
-                s.expect(b')')?;
+                s.close_body(mode)?;
                 s.expect(b')')?;
                 face_index.push((first, last, start));
                 m.face_zones.push(FaceZone {
                     id: zone,
                     bc,
                     name: None,
+                    kind: None,
                     faces: start..m.c0.len(),
                 });
             }
-            18 => {
+            (18, _) => {
                 let h = s.header()?;
                 let v: Vec<usize> = h.iter().map(|w| hex_of(w)).collect::<Result<_, _>>()?;
+                if v.len() < 2 || v[1] < v[0] {
+                    return fail("a periodic section header is not first and last");
+                }
                 let (first, last) = (v[0], v[1]);
-                s.expect(b'(')?;
+                declared((last - first + 1) * 2, 4, mode, left, "periodic faces")?;
+                s.open_body()?;
                 for _ in first..=last {
-                    let a = s.hex()?;
-                    let b = s.hex()?;
+                    let a = s.int(mode)?;
+                    let b = s.int(mode)?;
                     periodic_raw.push((a, b));
                 }
-                s.expect(b')')?;
+                s.close_body(mode)?;
                 s.expect(b')')?;
             }
-            39 | 45 => {
+            (39 | 45, false) => {
                 let h = s.header()?;
                 if h.len() >= 3 {
                     let id = std::str::from_utf8(h[0])
                         .ok()
                         .and_then(|t| t.parse().ok())
                         .ok_or_else(|| FluentError(format!("zone section {index} has no id")))?;
-                    names.push((id, String::from_utf8_lossy(h[2]).into_owned()));
+                    names.push((
+                        id,
+                        String::from_utf8_lossy(h[1]).into_owned(),
+                        String::from_utf8_lossy(h[2]).into_owned(),
+                    ));
                 }
                 s.skip_balanced()?;
             }
-            i if i >= 2000 => {
-                return fail(format!(
-                    "binary section {i}: only ASCII Fluent files are read"
-                ));
+            (_, true) => {
+                // another binary section: skip its header and data
+                if s.peek() == Some(b'(') {
+                    s.i += 1;
+                    s.skip_balanced()?;
+                }
+                if s.peek() == Some(b'(') {
+                    s.i += 1;
+                    s.close_body(mode)?;
+                }
+                s.expect(b')')?;
             }
             _ => s.skip_balanced()?,
         }
@@ -619,9 +825,10 @@ pub fn read_fluent(bytes: &[u8]) -> Result<FluentMesh, FluentError> {
     if m.cells == 0 || m.c0.is_empty() {
         return fail("the file has no cells or no faces");
     }
-    for (id, name) in names {
+    for (id, kind, name) in names {
         for z in m.face_zones.iter_mut().filter(|z| z.id == id) {
             z.name = Some(name.clone());
+            z.kind = Some(kind.clone());
         }
         for z in m.cell_zones.iter_mut().filter(|z| z.id == id) {
             z.name = Some(name.clone());
@@ -701,19 +908,70 @@ b c 6 5 2 0
         assert!(!m.orient());
         assert_eq!((m.points.len(), m.cells, m.face_count()), (12, 2, 11));
         assert_eq!(m.face_zones.len(), 3);
-        assert_eq!(m.face_zone_name(1), "zone_4_velocity-inlet");
+        assert_eq!(m.face_zone_name(1), "zone4");
         assert_eq!(m.face_zone_name(2), "sides");
         let h = m.to_handoff().unwrap();
         let s = h.summary();
         assert_eq!((s.cells, s.interior_faces, s.boundary_faces), (2, 1, 10));
         assert!((s.total_volume - 2.0).abs() < 1e-12);
+        assert_eq!(h.zones, ["fluid"]);
         assert_eq!(h.patches[0].role, PatchRole::Inlet);
         assert_eq!(h.patches[1].role, PatchRole::Wall);
     }
 
+    /// The two hexahedra again, nodes and faces as double-precision
+    /// binary sections.
+    fn two_hexes_binary(cut: usize) -> Vec<u8> {
+        let text = read_fluent(TWO_HEXES.as_bytes()).unwrap();
+        let mut b: Vec<u8> = b"(2 3)\n(10 (0 1 c 0 3))\n(3010 (1 1 c 1 3)(".to_vec();
+        for p in &text.points {
+            for x in [p.x, p.y, p.z] {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        b.extend_from_slice(
+            b"\nEnd of Binary Section 3010)\n)\n(12 (0 1 2 0))\n(12 (2 1 2 1 4))\n",
+        );
+        let mut first = 1;
+        for (z, zone) in text.face_zones.iter().enumerate() {
+            let last = first + zone.faces.len() - 1;
+            b.extend_from_slice(
+                format!("(3013 ({:x} {first:x} {last:x} {:x} 0)(", zone.id, zone.bc).as_bytes(),
+            );
+            for f in zone.faces.clone() {
+                let ring = text.face(f);
+                let mut put = |v: usize| b.extend_from_slice(&(v as i32).to_le_bytes());
+                put(ring.len());
+                for &n in ring {
+                    put(n + 1);
+                }
+                put(text.c0[f] + 1);
+                put(text.c1[f].map_or(0, |c| c + 1));
+            }
+            b.extend_from_slice(b"\nEnd of Binary Section 3013)\n)\n");
+            first = last + 1;
+            let _ = z;
+        }
+        b.extend_from_slice(b"(45 (5 wall sides)())\n");
+        b.truncate(b.len() - cut);
+        b
+    }
+
     #[test]
-    fn refuses_binary_sections() {
-        let e = read_fluent(b"(2 3)\n(2010 (1 1 2 1 3)(\x00\x00))").unwrap_err();
-        assert!(e.0.contains("binary"), "{e}");
+    fn reads_binary_sections_as_their_text_forms() {
+        let text = read_fluent(TWO_HEXES.as_bytes()).unwrap();
+        let bin = read_fluent(&two_hexes_binary(0)).unwrap();
+        assert_eq!(bin.points, text.points);
+        assert_eq!(
+            (bin.cells, bin.face_count()),
+            (text.cells, text.face_count())
+        );
+        for f in 0..text.face_count() {
+            assert_eq!(bin.face(f), text.face(f));
+        }
+        assert_eq!(bin.face_zone_name(2), "sides");
+        // a file cut inside a binary section is refused, not read short
+        let e = read_fluent(&two_hexes_binary(150)).unwrap_err();
+        assert!(e.0.contains("binary") || e.0.contains("declared"), "{e}");
     }
 }

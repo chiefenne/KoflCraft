@@ -902,7 +902,7 @@ Then mesh it like any topology (recipe 37), or look at it first with
 
 When the parts of a machine come as separate meshes (a spiral casing, one
 guide vane passage, one runner passage, a draft tube, each a Fluent `.msh`
-file in ASCII), `mesh.connect` joins them into one mesh. Write
+file), `mesh.connect` joins them into one mesh. Write
 `connect.json`:
 
 ```json

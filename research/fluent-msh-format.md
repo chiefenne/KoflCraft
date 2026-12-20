@@ -21,3 +21,23 @@ No converter source was read.
   so a name that says inlet or outlet wins over the type.
 - The periodic pairs of the passages match node for node after the turn
   (largest gap 1.5e-10 m on the guide vane, 1.3e-10 m on the runner).
+
+## Consistent with MurmelCraft and FoehnCraft (maintainer's card, 2026-12-20)
+
+KoflCraft's reader follows the rules of MurmelCraft's `murmel-mesh` reader,
+which follows FoehnCraft's: a zone without a name section is `zone<id>`, one
+unnamed cell zone is `fluid`, a face zone's role comes from its type for
+`wall`, `symmetry` and `axis`, else from its name, else from its type for
+inlets and outlets; binary sections (`2000 + i`, `3000 + i`) are read; zones
+that are not interior but hold faces between two cells, and periodic zones,
+are named in warnings (their MESH030). Differences kept on purpose:
+
+- Periodic face pairs (section 18) are kept, because `mesh.connect` welds
+  the copies of a passage along them.
+- Zone ids in name sections are read as decimal. MurmelCraft looks a zone
+  up by its id in hexadecimal first; on the Francis-99 runner file that
+  names face zone 0x11 (named `r1_outflow_1` under id 17) after cell zone
+  11 (`fluid_RU_flux_1_Splitter_Blade_inlet`). Reported to the maintainer.
+- The sides of faces are turned by one test for the whole file (the sign of
+  the volume the boundary encloses), not face by face from cell centres;
+  both give the same mesh on files that keep one winding rule.

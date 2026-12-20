@@ -244,6 +244,7 @@ pub fn connect(
         drop(bytes);
         m.scale(part.scale);
         let turned = m.orient();
+        let warnings = m.warnings();
         let n = part.copies;
         let angle = 360.0 / n as f64;
         let axis = v(part.axis);
@@ -331,7 +332,7 @@ pub fn connect(
                 .unwrap_or_else(|| zone.bc_name().to_string());
             zone_label[z] = Some((
                 handoff_name(&format!("{}_{}", part.name, label)),
-                role_of(&label, zone.bc),
+                role_of(&m.face_zone_kind(z), &label),
             ));
         }
         for (i, w, key) in &sides_of[pi] {
@@ -443,6 +444,7 @@ pub fn connect(
             "cells": nc * n,
             "face_zones": m.face_zones.len(),
             "rings_turned_to_owner_rule": turned,
+            "warnings": warnings,
             "periodic_pairs_welded": if n > 1 { m.periodic.len() * n } else { 0 },
             "largest_weld_gap": worst_gap,
             "periodic_faces_left_open": periodic_left,
