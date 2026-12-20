@@ -6,7 +6,7 @@ Status: built 2026-12-20 for `mesh.connect` (MD-28, requirements v1.47),
 
 ## Why
 
-The Francis-99 workshop meshes come as parts (casing, one guide vane
+The meshes of a turbine can come as parts (casing, one guide vane
 passage, one runner passage, draft tube). Where two parts meet, their faces
 do not match. FoehnCraft runs a rotor with `[[mrf]]` only on a conformal
 mesh, and a fixed interface whose faces do not match needs its D58, which
@@ -31,14 +31,14 @@ and writes the two sides as `<rotor>_rotor_interface` and
    line is the surface (a cylinder, a cone or a disc about the axis). The
    rim nodes of both sides are put onto the ends of the reference; the
    other side is stretched along the line so its rims meet them. Nodes move
-   by what the files differ (2e-5 m for the Francis-99 casing, whose
-   outlet ring is written to 5 digits; 1e-10 m for the guide vane to runner
-   pair). A side that does not cover whole rings is refused.
+   by what the files differ (a ring written to few digits moves by as
+   much as the digits leave open; two files written to full precision by
+   1e-10 m). A side that does not cover whole rings is refused.
 2. **Chart.** Each face goes into the plane (u, m), u = θ r̄ along the
    circle of mean radius r̄ (wrapped at 2π r̄), m along the meridian.
 3. **Pre-snap.** Two independent mesh generators put nodes on the same
-   circle or the same meridian line to within rounding (1e-11 r̄ on the
-   Francis-99 files). Near-equal u values and near-equal m values within
+   circle or the same meridian line to within rounding (about 1e-11 r̄).
+   Near-equal u values and near-equal m values within
    1e-8 r̄ are made equal (clusters at most 100 times that wide), and a
    node within that distance of a node or an edge of the other side is put
    on it. Without it, edges that cross at angles near zero gave points
@@ -63,19 +63,22 @@ and writes the two sides as `<rotor>_rotor_interface` and
 Every cell is then checked as in every export: each edge used twice, once
 in each direction, positive volumes, no tangled cell.
 
-## Results (Francis-99 workshop 2, part load, GV 6.72°)
+## Results
 
-| interface | surface | pieces | largest node move |
-|---|---|---|---|
-| casing to guide vanes | cylinder r = 0.3822 | 275,303 | 2e-5 m |
-| guide vanes to runner | cylinder r = 0.32 | 187,960 | 1.2e-10 m |
-| runner to draft tube | cone r 0.041..0.175 | 88,091 | 3.7e-6 m |
+Tests on made-up rings (`crates/mesh-engine/src/connect.rs`): two rings
+whose faces differ (90° × 4 inside, 72° × 5 outside, other counts along
+the axis) join into one mesh whose every cell is closed and whose volume
+is that of the two rings; sides that do not cover the same band are
+refused; a sliding interface writes one rotor and one stator boundary on
+one band.
 
-22,984,188 cells, 0 open, inverted or tangled, closure 9.2e-14; about 2
-minutes and 10 GB on one machine. With the two runner interfaces sliding,
-FoehnCraft's `Interface::new` reads the rotor and stator boundaries
-(103,200 and 111,360 faces) as one surface of revolution of two straight
-pieces in two parts, areas equal within its 1e-8.
+The maintainer ran it on the ready-made part meshes of a real turbine
+(kept outside the repository): all interfaces imprint, no cell is open,
+inverted or tangled, closure about 1e-13, and with the runner's
+interfaces as the sliding pair FoehnCraft's `Interface::new` reads the
+rotor and stator boundaries as one surface of revolution of two straight
+pieces with equal areas. A mesh of tens of millions of cells connects in
+a few minutes with about 10 GB of memory.
 
 ## Limits
 
@@ -85,7 +88,7 @@ pieces in two parts, areas equal within its 1e-8.
   1e-3 is refused). Partial rings are refused.
 - A mutation check found that leaving out the points on overlap edges is
   not caught by the test rings (their faces never meet mid-edge); the
-  guard stays for the turbine, where it is needed.
+  guard stays for real meshes, where it is needed.
 
 ## Sources
 
@@ -99,6 +102,5 @@ pieces in two parts, areas equal within its 1e-8.
   International Journal of Computational Geometry and Applications 14(6),
   379–402, 2004 (common refinement of two surface meshes; labelled
   intersection points shared between neighbouring faces).
-- Francis-99 workshop 2 test case: https://www.ntnu.edu/nvks/f99-test-case2
 
 Written from these publications; no code was taken from any of them.

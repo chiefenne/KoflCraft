@@ -1274,7 +1274,7 @@ mod tests {
     /// faces with every corner labelled by what made it (a node of either
     /// face, or the crossing of a named edge of each), so overlaps that
     /// share a corner share its point. Breaks if a corner loses its label
-    /// and is placed by position (the turbine then named a point twice,
+    /// and is placed by position (a real mesh then named a point twice,
     /// one tangled cell); the ring test meets no crossing at a tiny angle.
     #[test]
     fn a_convex_clip_gives_the_overlap() {

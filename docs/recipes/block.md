@@ -908,15 +908,15 @@ file), `mesh.connect` joins them into one mesh. Write
 ```json
 {
   "parts": [
-    {"name": "casing", "mesh": "SC-SV-HH-HighRe.msh",
-     "rename": {"SC-Inlet": "inlet", "*": "wall"}},
-    {"name": "guide_vanes", "mesh": "GV-06-72-AG5-HighRe.msh", "copies": 28},
-    {"name": "runner", "mesh": "RU-AG5-HighRe.msh", "copies": 15,
-     "rotating": {"rpm": -332.84}, "rename": {"*": "wall"}},
-    {"name": "draft_tube", "mesh": "DT-HighRe.msh"}
+    {"name": "casing", "mesh": "casing.msh",
+     "rename": {"casing-inlet": "inlet", "*": "wall"}},
+    {"name": "guide_vanes", "mesh": "guide_vane_passage.msh", "copies": 24},
+    {"name": "runner", "mesh": "runner_passage.msh", "copies": 13,
+     "rotating": {"rpm": -300.0}, "rename": {"*": "wall"}},
+    {"name": "draft_tube", "mesh": "draft_tube.msh"}
   ],
   "interfaces": [
-    {"name": "casing_to_vanes", "between": ["casing:SV-Outlet", "guide_vanes:velocity-inlet"], "join": "imprint"},
+    {"name": "casing_to_vanes", "between": ["casing:casing-outlet", "guide_vanes:velocity-inlet"], "join": "imprint"},
     {"name": "vanes_to_runner", "between": ["guide_vanes:outflow", "runner:velocity-inlet"], "join": "imprint"},
     {"name": "runner_to_draft_tube", "between": ["runner:outflow", "draft_tube:velocity-inlet"], "join": "imprint"}
   ],
@@ -945,7 +945,7 @@ and run `kofl call mesh.connect --input connect.json`.
     interface of a rotor that FoehnCraft runs with `[[mrf]]`. The two sides
     must cover the same band (else the call says by how much they do
     not); nodes move onto the surface by at most what the files differ
-    (2e-5 m on the Francis-99 casing) and the report gives that move.
+    (micrometres for meshes of one machine) and the report gives that move.
   - `sliding`: both sides are put onto the surface and written as the two
     boundaries of FoehnCraft's `[[sliding]]`,
     `<rotor>_rotor_interface` and `<rotor>_stator_interface`, one pair for
@@ -967,17 +967,11 @@ and `mesh-evidence.json`. The tables hold an `[[mrf]]` table for a rotor
 whose interfaces are all imprinted, a `[[sliding]]` table for one with
 sliding interfaces, and a line per interface; copy them into the case.
 
-The whole Francis-99 turbine is 22,984,188 cells; connecting it takes about
-2 minutes and 10 GB of memory. With all three interfaces imprinted it is one
-conformal mesh for a steady `[[mrf]]` run; with the two runner interfaces
+A whole turbine of tens of millions of cells connects in a few minutes
+with about 10 GB of memory. With all interfaces imprinted it is one
+conformal mesh for a steady `[[mrf]]` run; with the rotor's interfaces
 `sliding` (the casing to the vanes stays imprinted) it is the mesh of a
-transient `[[sliding]]` run. FoehnCraft's memory model (14 MB plus about
-2 kB per interior face) puts a run of either at about 134 GB.
-
-`python3 tools/checks/francis99_turbine.py` does all of it from the
-workshop's zip files (`--zips`, default `~/Downloads/f99w2_mesh/MSH/MSH`):
-it builds kofl, writes both meshes, the two FoehnCraft cases `mrf.toml`
-(steady, part load at 6.72°) and `sliding.toml` (transient, 1° of the
-runner per step) and runs `foehn flow CASE --check` on each, one PASS or
-FAIL line per step. Results go to `target/francis99-check/fc/`.
+transient `[[sliding]]` run. FoehnCraft's memory model (about 2 kB per
+interior face) says what a run needs before it starts:
+`foehn flow case.toml --check` prints the estimate without running.
 

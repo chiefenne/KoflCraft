@@ -1460,7 +1460,7 @@ mod tests {
     /// interface are not given the new points on their edges (`grow_ring`):
     /// the areas still add up, so only this edge count sees the hanging
     /// nodes. (Leaving out the points on overlap edges is not seen here,
-    /// since these faces never meet mid-edge; the turbine needs it.)
+    /// since these faces never meet mid-edge; real meshes need it.)
     #[test]
     fn an_imprint_joins_two_rings_whose_faces_differ_into_closed_cells() {
         let (settings, files) = two_rings(Join::Imprint, 1.0, false);

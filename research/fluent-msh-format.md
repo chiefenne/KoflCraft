@@ -1,8 +1,8 @@
 # Fluent mesh files (`.msh`) as KoflCraft reads them
 
 Sources: the public description of the format in the Fluent User's Guide
-(appendix "Mesh file format"), and the maintainer's Francis-99 workshop meshes
-(2015, written by NUMECA AutoGrid5 and Hexpress; not in the repository).
+(appendix "Mesh file format"), and the maintainer's own sample meshes of a
+machine (written by NUMECA AutoGrid5 and Hexpress; not in the repository).
 No converter source was read.
 
 - A file is a list of sections `(index (header) (body))`; header and body
@@ -17,10 +17,10 @@ No converter source was read.
 - Boundary codes seen: 2 interior, 3 wall, 8 periodic shadow, 10 (`a`)
   velocity inlet, 12 (`c`) periodic, 36 (`24`) outflow. The AutoGrid5 files
   leave most face zones unnamed; the Hexpress file names its zones in
-  section 45 but types every boundary as a wall (`SC-Inlet`, `SV-Outlet`),
-  so a name that says inlet or outlet wins over the type.
+  section 45 but types every boundary as a wall (also its inlet and its
+  outlet), so a name that says inlet or outlet wins over the type.
 - The periodic pairs of the passages match node for node after the turn
-  (largest gap 1.5e-10 m on the guide vane, 1.3e-10 m on the runner).
+  (to the rounding of the numbers in the file, about 1e-10 m).
 
 ## Consistent with MurmelCraft and FoehnCraft (maintainer's card, 2026-12-20)
 
@@ -35,9 +35,9 @@ are named in warnings (their MESH030). Differences kept on purpose:
 - Periodic face pairs (section 18) are kept, because `mesh.connect` welds
   the copies of a passage along them.
 - Zone ids in name sections are read as decimal. MurmelCraft looks a zone
-  up by its id in hexadecimal first; on the Francis-99 runner file that
-  names face zone 0x11 (named `r1_outflow_1` under id 17) after cell zone
-  11 (`fluid_RU_flux_1_Splitter_Blade_inlet`). Reported to the maintainer.
+  up by its id in hexadecimal first; on one sample file that names a face
+  zone (id 17, 0x11) after the cell zone whose decimal id is 11. Reported
+  to the maintainer.
 - The sides of faces are turned by one test for the whole file (the sign of
   the volume the boundary encloses), not face by face from cell centres;
   both give the same mesh on files that keep one winding rule.
