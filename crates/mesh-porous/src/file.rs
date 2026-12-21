@@ -546,10 +546,7 @@ fn check_honeycomb(
     }
     let pitch = match (h.cpsi, h.pitch) {
         (Some(_), Some(_)) => {
-            issues.push(issue(
-                at.clone(),
-                "give either cpsi or pitch, not both",
-            ));
+            issues.push(issue(at.clone(), "give either cpsi or pitch, not both"));
             None
         }
         (None, None) => {
@@ -600,10 +597,7 @@ fn check_honeycomb(
     };
     let wall = match (h.wall, h.wall_mil) {
         (Some(_), Some(_)) => {
-            issues.push(issue(
-                at.clone(),
-                "give either wall or wall_mil, not both",
-            ));
+            issues.push(issue(at.clone(), "give either wall or wall_mil, not both"));
             None
         }
         (None, None) => {
