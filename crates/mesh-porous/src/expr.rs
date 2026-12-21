@@ -120,6 +120,85 @@ impl Formula {
     pub fn eval(&self, x: [Dual; 3]) -> Dual {
         eval(&self.root, &x)
     }
+
+    /// The formula as a WGSL expression in the `f32` variables `X`, `Y`
+    /// and `Z`, for MurmelCraft's preview (PS-39). Every operation is
+    /// bracketed, so WGSL's precedence never matters. A power with a whole
+    /// constant exponent up to 16 becomes a product (WGSL's `pow` is
+    /// undefined for a negative base, Rust's `powf` is not); any other
+    /// power is `pow`.
+    pub fn to_wgsl(&self) -> String {
+        wgsl(&self.root)
+    }
+}
+
+/// A number as a WGSL float literal.
+fn wgsl_number(v: f64) -> String {
+    let t = format!("{v:?}");
+    if t.contains(['.', 'e', 'E']) || t.contains("inf") || t.contains("NaN") {
+        t
+    } else {
+        format!("{t}.0")
+    }
+}
+
+fn wgsl(n: &Node) -> String {
+    match n {
+        Node::Num(v) => wgsl_number(*v),
+        Node::Var(i) => ["X", "Y", "Z"][(*i).min(2)].to_string(),
+        Node::Neg(a) => format!("(-{})", wgsl(a)),
+        Node::Bin(Op::Pow, a, b) => {
+            let base = wgsl(a);
+            let constant = match &**b {
+                Node::Num(e) => Some(*e),
+                Node::Neg(n) => match **n {
+                    Node::Num(e) => Some(-e),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match constant {
+                Some(e) if e.fract() == 0.0 && e.abs() <= 16.0 => {
+                    let k = e.abs() as usize;
+                    let product = if k == 0 {
+                        "1.0".to_string()
+                    } else {
+                        vec![base.as_str(); k].join(" * ")
+                    };
+                    if e < 0.0 {
+                        format!("(1.0 / ({product}))")
+                    } else {
+                        format!("({product})")
+                    }
+                }
+                _ => format!("pow({base}, {})", wgsl(b)),
+            }
+        }
+        Node::Bin(op, a, b) => {
+            let sign = match op {
+                Op::Add => "+",
+                Op::Sub => "-",
+                Op::Mul => "*",
+                _ => "/",
+            };
+            format!("({} {sign} {})", wgsl(a), wgsl(b))
+        }
+        Node::Call(f, args) => {
+            let name = match f {
+                Fun::Sin => "sin",
+                Fun::Cos => "cos",
+                Fun::Tan => "tan",
+                Fun::Exp => "exp",
+                Fun::Log => "log",
+                Fun::Sqrt => "sqrt",
+                Fun::Abs => "abs",
+                Fun::Min => "min",
+                Fun::Max => "max",
+            };
+            let args: Vec<String> = args.iter().map(wgsl).collect();
+            format!("{name}({})", args.join(", "))
+        }
+    }
 }
 
 fn eval(n: &Node, x: &[Dual; 3]) -> Dual {

@@ -11,6 +11,8 @@
 //! its numbers. Grading, housings, joins, ports and meshing follow in the
 //! later stages.
 //!
+//! `wgsl` gives the same field as WGSL for MurmelCraft's GPU preview.
+//!
 //! The crate is shared (layer 0): it depends on `serde` and `toml` only
 //! and does no file access; the tools in `mesh-tools` read and write.
 
@@ -24,10 +26,14 @@ pub mod frame;
 pub mod honeycomb;
 pub mod tpms;
 pub mod unit;
+pub mod wgsl;
 
 pub use cell::{Grid, Surface};
 pub use expr::{Formula, FormulaError};
-pub use file::{FORMAT, FORMAT_VERSION, Generator, Issue, Structure, Units, Zone, read, starter};
+pub use file::{
+    FORMAT, FORMAT_VERSION, Generator, Issue, PorousFile, Structure, Units, Zone, check, parse,
+    read, starter, write,
+};
 pub use frame::Frame;
 pub use honeycomb::{CellShape, Honeycomb, HoneycombNumbers};
 pub use tpms::{Form, Tpms, TpmsType};
