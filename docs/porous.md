@@ -152,4 +152,11 @@ and without fillets, match the closed forms; every cell is closed.
 ## MurmelCraft
 
 MurmelCraft uses the same crate, pinned by commit, for its live preview
-(stage 2) and to write and read the same file.
+(stage 2) and to read, edit and write the same file (`parse`, `check`,
+`write`). The preview ray-casts the field on the GPU with WGSL from
+`mesh_porous::wgsl`: `shader(zone)` generates `porous_raw(X, Y, Z)` from
+the type's formula (or yours) and adds the library with
+`porous_solid(p, pz)`; `params(zone)` packs every number into the uniform
+`Porous`, so a slider changes only the uniform. The GPU takes the
+gradient by central differences where the CPU uses dual numbers; the two
+agree to about 1e-4 of the cell size.

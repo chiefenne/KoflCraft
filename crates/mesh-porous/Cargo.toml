@@ -8,3 +8,8 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+# Parses and validates the generated WGSL in the tests (MIT OR Apache-2.0);
+# not a dependency of the crate itself.
+naga = { version = "30", default-features = false, features = ["wgsl-in"] }

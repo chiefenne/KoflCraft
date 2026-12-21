@@ -240,19 +240,29 @@ impl Structure {
 
 /// Read and check a file. All problems come back at once.
 pub fn read(text: &str) -> Result<Structure, Vec<Issue>> {
+    check(&parse(text)?)
+}
+
+/// Read a file as written, without the checks (an editor keeps this and
+/// checks it after every change with [`check`]).
+pub fn parse(text: &str) -> Result<PorousFile, Vec<Issue>> {
     if text.len() > MAX_FILE_BYTES {
         return Err(vec![issue(
             "file",
             format!("the file is larger than {MAX_FILE_BYTES} bytes"),
         )]);
     }
-    let file: PorousFile = toml::from_str(text).map_err(|e| {
+    toml::from_str(text).map_err(|e| {
         vec![issue(
             "file",
             format!("not a readable {FORMAT} file: {}", e.message()),
         )]
-    })?;
-    check(&file)
+    })
+}
+
+/// The file as TOML text (no comments: an editor that saves writes this).
+pub fn write(file: &PorousFile) -> Result<String, Issue> {
+    toml::to_string(file).map_err(|e| issue("file", format!("cannot be written: {e}")))
 }
 
 fn issue(place: impl Into<String>, message: impl Into<String>) -> Issue {
@@ -754,6 +764,29 @@ mod tests {
         assert!(check_periodic(&drift).unwrap_err().contains("Z"));
         let flat = Formula::parse("2 + cos(X)").expect("parse");
         assert!(check_periodic(&flat).unwrap_err().contains("sign"));
+    }
+
+    /// Invariant: a file written by [`write`] reads back as the same file,
+    /// for both families, with three cell sizes and a frame. An editor
+    /// (MurmelCraft's panel) saves through this; a field that serialises
+    /// under another name, or the generator's tag lost, would make a saved
+    /// file refuse to open.
+    #[test]
+    fn written_files_read_back_the_same() {
+        for family in ["tpms", "honeycomb"] {
+            let mut f = parse(starter(family).expect("family")).expect("parses");
+            if let GeneratorSpec::Tpms(t) = &mut f.zones[0].generator {
+                t.cell = Size3::Three([1.0, 2.0, 3.5]);
+            }
+            f.zones[0].frame = Some(FrameSpec {
+                origin: Some([1.0, 0.0, 0.0]),
+                rotate: None,
+                align_z: Some([0.0, 1.0, 0.0]),
+            });
+            let text = write(&f).expect("writes");
+            assert_eq!(parse(&text).expect("reads back"), f, "{text}");
+            assert!(check(&f).is_ok());
+        }
     }
 
     /// Invariant: honeycomb units: cpsi in a metre file gives the pitch

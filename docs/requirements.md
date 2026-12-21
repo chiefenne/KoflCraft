@@ -402,7 +402,7 @@ Stages: 1 field core and unit cells (TPMS, honeycombs, file 1.0, analytic checks
 | PS-36 | D | Live preview: the field is ray-cast on the GPU inside the housing, so a slider change shows in the next frame (under 50 ms on the iMac for a 20 × 20 × 20 cell core or a 400 cpsi monolith of 100 mm diameter); the exact surface follows on demand and is cached. | 12 | Not built |
 | PS-37 | D | Looks: soft ambient shading in the passages, the housing see-through (existing WBOIT), clip planes and slices, passages in their own colours, colour by wall thickness, pore size, cell size, distance to housing or solid fraction; every colour configurable and savable as default. | — | Not built |
 | PS-38 | D | A Porous structure panel (Geometry, Add porous structure): family and type gallery with live thumbnails, sizes, a curve editor per axis for grading, zone, join, ports; every value savable as default; every action a porous.* tool. A hover shows local thickness, pore size and solid fraction. | — | Not built |
-| PS-39 | D | Preview and exact surface come from the same crate code (WGSL generated from the definition), and a test compares them on sample points. | — | Not built |
+| PS-39 | D | Preview and exact surface come from the same crate code (WGSL generated from the definition), and a test compares them on sample points. | — | Crate side built 2026-12-21: `mesh_porous::wgsl` (the TPMS formula of each type, from which the WGSL is generated, checked equal to the CPU's nodal form; the library with the forms, the honeycomb and the frame; the uniform); the GPU comparison test is MurmelCraft's |
 | PS-40 | D | Scan-based structures show the image slices beside the 3D view, with the threshold live on both. | — | Not built |
 
 **Checks and reports**
