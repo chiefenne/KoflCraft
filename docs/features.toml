@@ -1538,3 +1538,26 @@ tests = [
 ]
 commands = ["kofl call mesh.connect --input connect.json"]
 gaps = "Fluent files only (no CGNS or OpenFOAM yet); imprint and sliding only on surfaces of revolution with straight meridian pieces (cylinder, cone, disc) whose sides cover whole rings, faces convex in the (angle, meridian) chart; the patch interface distance is to the nearest node, an upper bound; no picture or viewer file is written"
+
+[[feature]]
+id = "porous-unit-cells"
+title = "Porous structures, stage 1: TPMS lattices and straight-channel honeycombs as solid fields in the shared crate `mesh-porous`, the file `koflcraft.porous` 1.0 and periodic unit cells with their report (`porous.new`, `porous.inspect`, `porous.cell`; PS-01, PS-05, PS-06, PS-08, PS-09, PS-11, PS-42, PS-43, PS-49, PS-53, PS-54)"
+requirements = ["PS-01", "PS-02", "PS-05", "PS-06", "PS-08", "PS-09", "PS-11", "PS-42", "PS-43", "PS-49", "PS-53", "PS-54"]
+grade = "partial"
+how = "Unit cells extracted by marching tetrahedra on a Kuhn split with caps on the box faces are closed and consistently oriented (every edge used twice in opposite directions) for all nine TPMS types and all four honeycomb shapes; a ball cut by the box has the volume of a finer midpoint sum within 5e-3; the gyroid, Schwarz P and Schwarz D networks at level 0 fill 0.5 of the cell within 2e-3 (symmetry); a thin sheet's mean wall is the wall set within 5 % for all nine types and its mid-surface area equals half its wetted area within 3 %; the typed gyroid formula gives the built-in gyroid's cell to 1e-12; honeycombs match the Steiner closed forms (open frontal area 3e-3, hydraulic diameter and geometric surface area 1 %) with and without fillets; 400 cpsi / 4 mil gives pitch 1.27 mm, OFA 0.8464, Dh 1.1684 mm in closed form and OFA 0.8464 within 2e-3 measured; unknown fields, a wall that fills the cell and non-periodic formulas are refused with their place in the file; the CLI chain writes the STL and report with digests and refuses an existing output before writing anything"
+tests = [
+  "crates/mesh-porous/tests/analytic.rs::networks_at_level_zero_fill_half_the_cell",
+  "crates/mesh-porous/tests/analytic.rs::sheet_walls_have_the_thickness_set",
+  "crates/mesh-porous/tests/analytic.rs::the_typed_gyroid_is_the_built_in_gyroid",
+  "crates/mesh-porous/tests/analytic.rs::honeycombs_match_their_closed_forms",
+  "crates/mesh-porous/tests/analytic.rs::the_400_4_substrate_measures_its_open_area",
+  "crates/mesh-porous/src/cell.rs::a_cut_ball_is_closed_and_has_the_right_volume",
+  "crates/mesh-porous/src/honeycomb.rs::four_hundred_cpsi_four_mil_is_the_textbook_substrate",
+  "crates/mesh-porous/src/honeycomb.rs::the_field_is_the_distance_to_the_nearest_channel",
+  "crates/mesh-porous/src/file.rs::unknown_and_wrong_fields_are_refused_with_their_place",
+  "crates/mesh-porous/src/file.rs::typed_formulas_must_be_periodic",
+  "crates/mesh-cli/tests/workflow.rs::porous_structures_go_from_starter_to_unit_cell",
+]
+commands = ["cargo test --release -p mesh-porous"]
+gaps = "No grading, housing, join, ports or meshing yet (stages 3 to 5); Cartesian frames only (cylindrical in stage 3); the area check is two measurements that agree, not literature values; the unit cell is in the lattice frame, not placed in a housing; MurmelCraft does not show it yet (stage 2)"
+

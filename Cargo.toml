@@ -17,6 +17,7 @@ license = "MIT"
 block-smoother = { path = "crates/block-smoother" }
 mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
+mesh-porous = { path = "crates/mesh-porous" }
 mesh-step = { path = "crates/mesh-step" }
 mesh-geometry = { path = "crates/mesh-geometry" }
 mesh-algorithms = { path = "crates/mesh-algorithms" }

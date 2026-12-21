@@ -41,6 +41,9 @@ pub use artifact::{
 pub use assembly::{GeneratedMesh, GenerationError, RELATIVE_WELD_TOLERANCE, generate_mesh};
 pub use export::{Export, ExportData, ExportFormat, Written, export_mesh, prepare_export};
 pub use mesh_io::{FILE_HASH, GmshVersion, MeshDirectory, file_digest};
+/// Porous structures (PS-01 to PS-56): the shared crate `mesh-porous`;
+/// the porous tools reach it through the engine like every other part.
+pub use mesh_porous as porous;
 pub use report::{
     CellReport, DomainReport, FaceReport, MeshCheck, MeshReport, check_mesh, inspect_domain,
     mesh_report,

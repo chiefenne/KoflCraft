@@ -16,6 +16,7 @@ its gallery entry.
 |---|---|---|
 | [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, STEP |
+| [Porous structures](recipes/porous.md) | make a TPMS or honeycomb unit cell and read its numbers | 237 |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
 ## All recipes by number
@@ -57,3 +58,4 @@ its gallery entry.
 | 214 | [See how the cells of a revolved stretch were graded across its axis](recipes/block.md#propose-graded-across) | [Block-structured meshes](recipes/block.md) |
 | 232 | [Take over an ICEM CFD blocking](recipes/block.md#icem-import) | [Block-structured meshes](recipes/block.md) |
 | 234 | [Connect ready-made meshes of a machine's parts (a whole turbine)](recipes/block.md#mesh-connect) | [Block-structured meshes](recipes/block.md) |
+| 237 | [Make a TPMS or honeycomb unit cell and read its numbers](recipes/porous.md#porous-cell) | [Porous structures](recipes/porous.md) |
