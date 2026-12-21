@@ -240,6 +240,24 @@ pub const CODES: &[Code] = &[
         ),
     ),
     code(
+        "POR001",
+        "invalid_porous_structure",
+        Error,
+        "A porous structure file (`koflcraft.porous`) cannot be used: not TOML, an unknown or missing field, a value out of range (a wall that fills the cell, a fillet wider than the channel), or a formula that does not parse or does not repeat after 2π.",
+        Some(
+            "Read `issues` in the message: each names its place in the file (`zone[0].generator.wall`). `porous.new` writes a starter file.",
+        ),
+    ),
+    code(
+        "POR002",
+        "porous_cell_open",
+        Error,
+        "The extracted unit cell is not a closed, consistently oriented surface, so its volume and the numbers that follow from it are not trustworthy. Nothing was written.",
+        Some(
+            "Report it with the structure file; a different resolution usually avoids it until it is fixed.",
+        ),
+    ),
+    code(
         "IO001",
         "unsupported_format",
         Error,

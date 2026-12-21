@@ -353,6 +353,7 @@ dependencies = [
  "mesh-features",
  "mesh-geometry",
  "mesh-io",
+ "mesh-porous",
  "mesh-quality",
  "serde",
  "serde_json",
@@ -400,6 +401,14 @@ dependencies = [
  "mesh-tools",
  "serde",
  "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "mesh-porous"
+version = "0.6.0"
+dependencies = [
+ "serde",
  "toml",
 ]
 

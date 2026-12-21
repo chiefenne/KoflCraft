@@ -22,6 +22,9 @@ const LAYERS: &[(&str, u8)] = &[
     // optional mesh-step (feature `step`, see ALLOWED)
     ("mesh-features", 0),
     ("mesh-step", 0),
+    // shared with MurmelCraft (pinned by a commit): porous structures as
+    // solid fields (PS-53); serde and toml only, no workspace dependency
+    ("mesh-porous", 0),
     // shared with FoehnCraft (pinned by a tag): no dependencies at all
     ("block-smoother", 0),
     ("mesh-geometry", 1),
@@ -65,6 +68,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 const FRONT_ENDS: &[&str] = &["mesh-cli", "mesh-mcp"];
 const BELOW_TOOLS: &[&str] = &[
     "mesh-core",
+    "mesh-porous",
     "mesh-geometry",
     "mesh-quality",
     "mesh-algorithms",

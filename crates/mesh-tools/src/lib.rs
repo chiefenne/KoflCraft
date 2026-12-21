@@ -22,6 +22,7 @@ mod mesh;
 mod motion;
 mod page;
 mod patch;
+mod porous;
 mod propose;
 mod regions;
 mod schemas;
@@ -362,6 +363,55 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: schemas::open_object,
         run: edge::small,
+    },
+    Tool {
+        id: "porous.new",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Write a starter porous structure file (`koflcraft.porous` 1.0, TOML, with comments) for `family` tpms (a gyroid sheet) or honeycomb (400 cpsi, 4 mil square cells) to `output` (.toml) (PS-01, PS-54).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"family": {"enum": ["tpms", "honeycomb"]}, "output": schemas::path()}),
+                &[],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::new,
+    },
+    Tool {
+        id: "porous.inspect",
+        version: 1,
+        action: Action::Read,
+        summary: "Read and check a porous structure file and list its zones: family, TPMS type and form or honeycomb shape, cell sizes, pitch, wall, fillet, period, frame, and for honeycombs the closed-form open frontal area, hydraulic diameter, geometric surface area and cpsi. Every problem comes back at once with its place in the file (PS-01, PS-09, PS-11).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || schemas::input(json!({"structure": schemas::path()}), &[]),
+        output_schema: schemas::open_object,
+        run: porous::inspect,
+    },
+    Tool {
+        id: "porous.cell",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make the periodic unit cell of a zone of a porous structure file: the solid of `cells` periods (default 1) in the zone's lattice frame as a closed binary STL (`output`), and its report (solid fraction, porosity, wetted area, area density, hydraulic diameter; a sheet's measured mean wall against the wall set; a honeycomb's measured open frontal area and hydraulic diameter against the closed forms), also as TOML to `report`. `resolution` is the grid cubes along the shortest period (default 32); `length` the channel length of a honeycomb piece (PS-42, PS-43, PS-49).",
+        legacy_name: None,
+        outputs: &["output", "report"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "zone": {"type": "string"},
+                       "cells": {"oneOf": [
+                           {"type": "integer", "minimum": 1, "maximum": 64},
+                           {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 64}, "minItems": 3, "maxItems": 3}]},
+                       "resolution": {"type": "integer", "minimum": 4, "maximum": 512},
+                       "length": {"type": "number", "exclusiveMinimum": 0},
+                       "output": schemas::path(), "report": schemas::path()}),
+                &["zone", "cells", "resolution", "length", "report"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::cell,
     },
     Tool {
         id: "patch.propose",

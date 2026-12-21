@@ -2468,3 +2468,71 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     let evidence = read_json(&work.path().join("mesh/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
 }
+
+/// Invariant: the porous chain works from the command line: `porous new`
+/// writes a starter that `porous inspect` accepts, `porous cell` writes a
+/// closed STL with as many triangles as the result says and a TOML
+/// report, both with their digests, and a bad file fails with POR001 and
+/// the place of the problem. A tool that wrote the STL before checking
+/// the report name, or a CLI flag mapped to the wrong field, breaks this;
+/// the crate's own tests never go through the registry or the files.
+#[test]
+fn porous_structures_go_from_starter_to_unit_cell() {
+    let work = WorkDirectory::new();
+    for family in ["tpms", "honeycomb"] {
+        let file = format!("{family}.toml");
+        let new = work.run(&["porous", "new", family, &file]);
+        assert_eq!(new["files"][0]["path"], file.as_str());
+        let inspected = work.run(&["porous", "inspect", &file]);
+        assert_eq!(inspected["zones"][0]["family"], family);
+    }
+    let cell = work.run(&[
+        "porous",
+        "cell",
+        "honeycomb.toml",
+        "comb.stl",
+        "--cells",
+        "2,1,1",
+        "--resolution",
+        "16",
+        "--length",
+        "2.0",
+        "--report",
+        "comb-report.toml",
+    ]);
+    let report = &cell["report"];
+    assert_eq!(report["closed"], true);
+    assert_eq!(report["cells"], serde_json::json!([2, 1, 1]));
+    let stl = fs::read(work.path().join("comb.stl")).unwrap();
+    let triangles = report["triangles"].as_u64().unwrap() as usize;
+    assert_eq!(stl.len(), 84 + 50 * triangles);
+    let text = fs::read_to_string(work.path().join("comb-report.toml")).unwrap();
+    assert!(text.contains("open_frontal_area_closed_form"));
+    assert_eq!(cell["files"].as_array().unwrap().len(), 2);
+    // Existing outputs are refused before anything is written.
+    let again = work.fail(&[
+        "porous",
+        "cell",
+        "honeycomb.toml",
+        "fresh.stl",
+        "--report",
+        "comb-report.toml",
+    ]);
+    assert_eq!(again["code"], "io_error");
+    assert!(!work.path().join("fresh.stl").exists());
+    // A wall that fills the cell names its place.
+    let text = fs::read_to_string(work.path().join("tpms.toml")).unwrap();
+    fs::write(
+        work.path().join("bad.toml"),
+        text.replace("wall = 0.4", "wall = 4.0"),
+    )
+    .unwrap();
+    let bad = work.fail(&["porous", "inspect", "bad.toml"]);
+    assert_eq!(bad["diagnostic"], "POR001");
+    assert!(
+        bad["message"]
+            .as_str()
+            .unwrap()
+            .contains("zone[0].generator.wall")
+    );
+}

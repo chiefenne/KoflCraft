@@ -35,6 +35,10 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
   kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
+  kofl porous new tpms|honeycomb OUTPUT.toml
+  kofl porous inspect STRUCTURE.toml
+  kofl porous cell STRUCTURE.toml OUTPUT.stl [--zone NAME] [--cells N|NX,NY,NZ]
+            [--resolution N] [--length X] [--report REPORT.toml]
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
@@ -261,9 +265,64 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, old, new, output, flags @ ..]) if verb == "transfer" => {
             C("motion.transfer", transfer_input(old, new, output, flags)?)
         }
+        ("porous", [verb, family, output]) if verb == "new" => C(
+            "porous.new",
+            json!({ "family": text(family)?, "output": text(output)? }),
+        ),
+        ("porous", [verb, structure]) if verb == "inspect" => {
+            C("porous.inspect", json!({ "structure": text(structure)? }))
+        }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "cell" => {
+            C("porous.cell", porous_cell_input(structure, output, flags)?)
+        }
         _ => return Err(usage()),
     };
     Ok(request)
+}
+
+/// The input of `porous.cell` from `kofl porous cell STRUCTURE OUT.stl
+/// [--zone NAME] [--cells N|NX,NY,NZ] [--resolution N] [--length X]
+/// [--report FILE]`.
+fn porous_cell_input(
+    structure: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        let whole = |v: &str| {
+            v.parse::<u64>().map_err(|_| {
+                Diagnostic::new("invalid_arguments", format!("{v} is not a whole number"))
+            })
+        };
+        match text(flag)? {
+            "--zone" => input["zone"] = json!(value),
+            "--report" => input["report"] = json!(value),
+            "--resolution" => input["resolution"] = json!(whole(value)?),
+            "--length" => {
+                let v = value.parse::<f64>().map_err(|_| {
+                    Diagnostic::new("invalid_arguments", format!("{value} is not a number"))
+                })?;
+                input["length"] = json!(v);
+            }
+            "--cells" => {
+                let parts = value.split(',').map(whole).collect::<Result<Vec<_>, _>>()?;
+                input["cells"] = match parts.as_slice() {
+                    [n] => json!(n),
+                    [_, _, _] => json!(parts),
+                    _ => return Err(usage()),
+                };
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
 }
 
 /// The input of `motion.transfer` from `kofl motion transfer OLD NEW OUT
