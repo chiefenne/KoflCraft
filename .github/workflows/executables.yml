@@ -249,9 +249,31 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  sbom:
+    name: Bills of materials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - name: Select stable Rust
+        run: rustup update stable && rustup default stable
+      # one CycloneDX file per program and target; publish puts them into
+      # SHA256SUMS.txt and the release
+      - name: Write the bills of materials
+        run: |
+          if [ ! -x tools/sbom.sh ]; then echo "::warning::this tag has no tools/sbom.sh"; exit 0; fi
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          tools/sbom.sh --target all-release --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-sbom
+          path: dist/*
+          if-no-files-found: warn
+
   publish:
     name: Checksums and upload
-    needs: package
+    needs: [package, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -259,6 +281,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pkg-all
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          # a pattern: an older tag without tools/sbom.sh has none
+          pattern: pkg-sbom
+          merge-multiple: true
           path: dist
       - name: Kraxn from MurmelCraft's latest release
         env:
