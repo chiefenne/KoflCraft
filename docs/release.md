@@ -47,3 +47,23 @@ secrets `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
 `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`; how
 to renew them is in MurmelCraft's `docs/release.md`, "Signing the Mac
 programs"). Without the secrets (a fork) they are signed ad hoc only.
+
+## Bills of materials and known vulnerabilities
+
+Every release carries a software bill of materials (SBOM) per program and
+target, `<program>-<version>-<target>.cdx.json` (CycloneDX 1.6), made from
+`Cargo.lock` and listed in `SHA256SUMS.txt`. The workflow **Known
+vulnerabilities** checks the lock file against the RustSec advisories on
+every push and pull request and once a day; the Release workflow does not
+start before it passes. By hand:
+
+```sh
+cargo install cargo-cyclonedx --locked --version 0.5.10   # once
+cargo install cargo-deny --locked --version 0.22.3        # once
+tools/sbom.sh --target all-release --out target/sbom      # without --target: this machine
+tools/vulncheck.sh --target all-release
+```
+
+When it finds something, update the crate (`cargo update -p <crate>`). Only
+when no fixed version exists, add an exception to `deny.toml` with the last
+day it holds and the reason; it fails again after that day.

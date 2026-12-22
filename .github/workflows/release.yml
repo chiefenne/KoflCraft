@@ -33,7 +33,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # no release with a known vulnerability in the lock file
+  vulncheck:
+    uses: ./.github/workflows/vulncheck.yml
+
   release:
+    needs: vulncheck
     runs-on: ubuntu-latest
     permissions:
       contents: write
