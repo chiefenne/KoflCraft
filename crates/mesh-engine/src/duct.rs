@@ -1886,6 +1886,11 @@ fn generate_run(
             "most_cells_per_merge": duct::MAX_MERGED_PARTS,
             "worst_left": s.left.iter().map(|(at, deg)| json!({"at": at, "deg": deg})).collect::<Vec<_>>(),
         })),
+        "wall_corners": m.wall_corners.as_ref().map(|c| json!({
+            "points_moved": c.points_moved,
+            "put_back": c.put_back,
+            "given_up": c.given_up,
+        })),
         "polyhedron_face_range": (polyhedra > 0).then_some(face_range),
         "prism_core_faces":m.prism_core_faces,
         "prisms": prisms,
@@ -3731,7 +3736,7 @@ fn load_scaffold(
     // the wall corners of the cells go onto the exact faces of a STEP part
     // (not where an opening moved in: its cut is no CAD face)
     let wall_corners = match &exact {
-        Some((w, _, _, None)) if !spec.flat_wall_faces => {
+        Some((w, _, _, None)) if !spec.flat_wall_faces && spec.core != CoreKind::Voronoi => {
             let on_faces: Vec<[usize; 3]> = scaffold
                 .boundary
                 .iter()

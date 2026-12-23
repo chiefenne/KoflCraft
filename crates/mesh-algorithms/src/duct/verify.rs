@@ -21,6 +21,23 @@ pub struct Measurements {
     /// The cells merged across poor faces, when asked
     /// ([`super::Scaffold::merge_above`]).
     pub merge: Option<super::MergeStats>,
+    /// With wall corners moved onto the exact wall ([`super::WallLift`]).
+    pub wall_corners: Option<WallCorners>,
+}
+
+/// What became of the wall corners that were to go onto the exact wall
+/// ([`super::WallLift`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WallCorners {
+    /// Points of the mesh that lie off the flat surface triangles (every
+    /// layer row moves with its wall corner).
+    pub points_moved: usize,
+    /// Surface edges and triangles whose corners were put back onto the
+    /// flat triangles because a piece of a cell would have folded.
+    pub put_back: usize,
+    /// Why the mesh was built with every corner on the flat triangles
+    /// after all, when the build with the moves failed.
+    pub given_up: Option<String>,
 }
 
 /// Cells counted against the validity rules of production finite-volume
@@ -1381,6 +1398,13 @@ fn pair_faces(cells: &[Cell], boundary: &[BoundaryFace]) -> Result<usize, String
     results.into_iter().sum()
 }
 
+/// What corners moved onto the exact wall add to the volume inside the
+/// surface and to the area of every patch (by id less one).
+pub(super) struct SurfaceChange {
+    pub volume: f64,
+    pub areas: Vec<f64>,
+}
+
 pub(super) fn check_with_interface_count(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -1399,6 +1423,7 @@ pub(super) fn check_with_interface_count(
         layers,
         expected_interfaces,
         None,
+        None,
     )
 }
 
@@ -1416,6 +1441,7 @@ pub(super) fn check_welded(
     layers: usize,
     expected_interfaces: usize,
     canon: Option<Vec<usize>>,
+    change: Option<&SurfaceChange>,
 ) -> Result<Measurements, String> {
     let started = std::time::Instant::now();
     let (solver_rules, solver_volumes, _) = match canon {
@@ -1473,6 +1499,11 @@ pub(super) fn check_welded(
     let scale = surface.bounds().extent().max_abs_component();
     for (facet, &patch) in surface.facets().iter().zip(patches) {
         expected[patch - 1] += facet.normalized_area * scale * scale;
+    }
+    if let Some(c) = change {
+        for (e, a) in expected.iter_mut().zip(&c.areas) {
+            *e += a;
+        }
     }
     // Where a patch without layers is curved (the cut of an opening slab),
     // the vertices that slide on it move along its tangent plane, and the
@@ -1603,10 +1634,10 @@ pub(super) fn check_welded(
             measured.elapsed().as_secs_f64()
         );
     }
-    if !volume.is_finite() || (volume / surface.volume() - 1.).abs() >= slip_tolerance {
+    let enclosed = surface.volume() + change.map_or(0.0, |c| c.volume);
+    if !volume.is_finite() || (volume / enclosed - 1.).abs() >= slip_tolerance {
         return Err(format!(
-            "mesh volume {volume} differs from STL volume {}",
-            surface.volume()
+            "mesh volume {volume} differs from STL volume {enclosed}"
         ));
     }
     // every layer reaches each cap the surface has
@@ -1640,6 +1671,7 @@ pub(super) fn check_welded(
         minimum_kernel_clearance,
         solver_rules,
         merge: None,
+        wall_corners: None,
     })
 }
 

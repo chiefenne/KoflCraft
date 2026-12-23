@@ -17,6 +17,10 @@ use std::collections::{HashMap, HashSet};
 pub struct WallLift {
     pub edges: HashMap<[usize; 2], Vec3>,
     pub faces: HashMap<[usize; 3], Vec3>,
+    /// The original of every vertex copied at a crack
+    /// ([`crack_shells`] fills it in; [`Scaffold::twins`] may lose pairs
+    /// afterwards).
+    pub copies: HashMap<usize, usize>,
 }
 
 impl WallLift {
@@ -85,8 +89,20 @@ struct Lifted<'a> {
     /// front: of a surface vertex itself, of a point of a layer row the
     /// surface vertex it grew from.
     origin: Vec<usize>,
-    /// The points that were moved.
-    moved: HashSet<usize>,
+    /// The points that were moved, each with its move and what it is the
+    /// corner of.
+    moved: HashMap<usize, (Vec3, LiftKey)>,
+    /// Moves taken back because a piece of a cell folded with them
+    /// (`settle_lift`).
+    dropped: HashSet<LiftKey>,
+}
+
+/// The surface edge or triangle a moved corner belongs to, by its sorted
+/// scaffold vertices before the crack.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LiftKey {
+    Edge([usize; 2]),
+    Face([usize; 3]),
 }
 
 impl Lifted<'_> {
@@ -97,11 +113,15 @@ impl Lifted<'_> {
         }
         Some(sorted(out))
     }
-    fn edge(&self, ids: [usize; 2]) -> Option<Vec3> {
-        self.table.edges.get(&self.origin(ids)?).copied()
+    fn edge(&self, ids: [usize; 2]) -> Option<(Vec3, LiftKey)> {
+        let key = self.origin(ids)?;
+        let d = *self.table.edges.get(&key)?;
+        Some((d, LiftKey::Edge(key))).filter(|(_, k)| !self.dropped.contains(k))
     }
-    fn face(&self, ids: [usize; 3]) -> Option<Vec3> {
-        self.table.faces.get(&self.origin(ids)?).copied()
+    fn face(&self, ids: [usize; 3]) -> Option<(Vec3, LiftKey)> {
+        let key = self.origin(ids)?;
+        let d = *self.table.faces.get(&key)?;
+        Some((d, LiftKey::Face(key))).filter(|(_, k)| !self.dropped.contains(k))
     }
 }
 
@@ -124,10 +144,10 @@ impl Subdivision<'_> {
         }
         let i = center(p, &edge);
         if let Some(lift) = &mut self.lift
-            && let Some(d) = lift.edge(edge)
+            && let Some((d, key)) = lift.edge(edge)
         {
             p[i] = p[i] + d;
-            lift.moved.insert(i);
+            lift.moved.insert(i, (d, key));
         }
         self.edges.insert(edge, i);
         i
@@ -139,10 +159,10 @@ impl Subdivision<'_> {
         }
         let i = center(p, &key);
         if let Some(lift) = &mut self.lift
-            && let Some(d) = lift.face(key)
+            && let Some((d, key)) = lift.face(key)
         {
             p[i] = p[i] + d;
-            lift.moved.insert(i);
+            lift.moved.insert(i, (d, key));
         }
         self.triangles.insert(key, i);
         i
@@ -503,6 +523,202 @@ struct Dual {
     corners: Vec<Corner>,
     /// Fine boundary triangles, their patch and the scaffold face they lie on.
     boundary: Vec<([usize; 3], usize, [usize; 3])>,
+}
+
+/// A piece of a tetrahedron keeps at least this share of its volume when
+/// its corners move onto the exact wall, or the moves are taken back.
+const LIFT_KEEP: f64 = 0.2;
+
+/// Rounds of [`settle_lift`]: each takes back moves beside those the
+/// round before took back, until nothing folds.
+const LIFT_ROUNDS: usize = 50;
+
+/// Take back the moves of the wall corners ([`WallLift`]) with which a
+/// corner piece of a tetrahedron folds or keeps less than [`LIFT_KEEP`] of
+/// its volume (a flat tetrahedron under a curved wall has less room than
+/// the move), or a sub-wedge of a layer prism that stood before gets a
+/// Jacobian that is not positive. A move is taken back for every point it
+/// moved (every layer row, both sides of a contact), so the pieces fit as
+/// before. Returns the number of surface edges and triangles whose
+/// corners stay where they were.
+fn settle_lift(
+    p: &mut [Vec3],
+    tetrahedra: &[[usize; 4]],
+    pieces: &[[usize; 4]],
+    dual: &[Dual],
+    wedges: &[Cell],
+    lift: &mut Lifted,
+) -> usize {
+    let folds = |p: &[Vec3], corner: &Corner, boundary: &[([usize; 3], usize, [usize; 3])]| {
+        let mut nodes: Vec<usize> = corner
+            .faces
+            .iter()
+            .chain(corner.sides.iter().map(|s| &s.1))
+            .flatten()
+            .copied()
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let centre = nodes.iter().fold(Vec3::ZERO, |s, &n| s + p[n]) / nodes.len() as f64;
+        let mut v6 = 0.0;
+        let mut add = |face: &[usize]| match verify::face_integral(p, face, centre) {
+            Ok((v, _, true)) => {
+                v6 += v;
+                true
+            }
+            _ => false,
+        };
+        let mut ok = corner.faces.iter().all(|f| add(f));
+        for (key, quad) in &corner.sides {
+            ok = ok
+                && match quad[..] {
+                    [v, a, f, b] if boundary.iter().any(|(_, _, k)| k == key) => {
+                        add(&[v, a, f]) && add(&[v, f, b])
+                    }
+                    _ => add(quad),
+                };
+        }
+        !ok || v6 / 6.0 < LIFT_KEEP * corner.volume
+    };
+    let before = lift.dropped.len();
+    // the pieces and sub-wedges with a moved corner, and those at each
+    // moved point
+    let nodes_of = |corner: &Corner| -> Vec<usize> {
+        corner
+            .faces
+            .iter()
+            .chain(corner.sides.iter().map(|s| &s.1))
+            .flatten()
+            .copied()
+            .filter(|n| lift.moved.contains_key(n))
+            .collect()
+    };
+    let mut touched: Vec<(usize, usize)> = Vec::new();
+    let mut wedged: Vec<[usize; 6]> = Vec::new();
+    let mut at: HashMap<usize, Vec<(bool, usize)>> = HashMap::new();
+    for (t, corners) in tetrahedra.iter().zip(pieces) {
+        for (&v, &c) in t.iter().zip(corners) {
+            let mut nodes = nodes_of(&dual[v].corners[c]);
+            if nodes.is_empty() {
+                continue;
+            }
+            nodes.sort_unstable();
+            nodes.dedup();
+            for n in nodes {
+                at.entry(n).or_default().push((false, touched.len()));
+            }
+            touched.push((v, c));
+        }
+    }
+    for cell in wedges {
+        if let Element::Wedge(w) = cell.element
+            && w.iter().any(|n| lift.moved.contains_key(n))
+        {
+            for n in w {
+                if lift.moved.contains_key(&n) {
+                    at.entry(n).or_default().push((true, wedged.len()));
+                }
+            }
+            wedged.push(w);
+        }
+    }
+    let mut check: Vec<(bool, usize)> = (0..touched.len())
+        .map(|i| (false, i))
+        .chain((0..wedged.len()).map(|i| (true, i)))
+        .collect();
+    for _ in 0..LIFT_ROUNDS {
+        let mut drop: HashSet<LiftKey> = HashSet::new();
+        for &(wedge, i) in &check {
+            if wedge {
+                let w = wedged[i];
+                if verify::wedge(w.map(|n| p[n])).0 > 0.0 {
+                    continue;
+                }
+                let flat = w.map(|n| p[n] - lift.moved.get(&n).map_or(Vec3::ZERO, |m| m.0));
+                if verify::wedge(flat).0 > 0.0 {
+                    drop.extend(w.iter().filter_map(|n| lift.moved.get(n).map(|m| m.1)));
+                }
+            } else {
+                let (v, c) = touched[i];
+                let corner = &dual[v].corners[c];
+                if folds(p, corner, &dual[v].boundary) {
+                    drop.extend(
+                        corner
+                            .faces
+                            .iter()
+                            .chain(corner.sides.iter().map(|s| &s.1))
+                            .flatten()
+                            .filter_map(|n| lift.moved.get(n).map(|m| m.1)),
+                    );
+                }
+            }
+        }
+        if drop.is_empty() {
+            break;
+        }
+        // back they go; the pieces at them are looked at again
+        check.clear();
+        lift.moved.retain(|&n, (d, key)| {
+            let back = drop.contains(key);
+            if back {
+                p[n] = p[n] - *d;
+                check.extend(at.get(&n).into_iter().flatten().copied());
+            }
+            !back
+        });
+        check.sort_unstable();
+        check.dedup();
+        lift.dropped.extend(drop);
+    }
+    lift.dropped.len() - before
+}
+
+/// What the corners moved onto the exact wall ([`WallLift`]) add to the
+/// volume inside `surface` and to the areas of its patches: every surface
+/// triangle with a moved corner counts as its six fine triangles (as in
+/// [`Subdivision::split`]) instead of its flat self. On a planar patch
+/// with layer rows at its rim (a port) the boundary faces are other
+/// pieces of the same plane region, whose outline the moved midpoints of
+/// the rim edges draw.
+fn surface_change(
+    surface: &ClosedSurface,
+    patches: &[usize],
+    p: &[Vec3],
+    lift: &Lifted,
+) -> verify::SurfaceChange {
+    let ids = patches.iter().copied().max().unwrap_or(0).max(WALL);
+    let mut change = verify::SurfaceChange {
+        volume: 0.0,
+        areas: vec![0.0; ids],
+    };
+    let Some(&origin) = surface.vertices().first() else {
+        return change;
+    };
+    for (facet, &patch) in surface.facets().iter().zip(patches) {
+        let t = facet.triangle.vertices;
+        let f = lift.face(t).map(|l| l.0);
+        let m = [0, 1, 2].map(|j| lift.edge([t[j], t[(j + 1) % 3]]).map(|l| l.0));
+        if f.is_none() && m.iter().all(Option::is_none) {
+            continue;
+        }
+        let x = t.map(|v| p[v] - origin);
+        let centre = (x[0] + x[1] + x[2]) / 3.0 + f.unwrap_or(Vec3::ZERO);
+        let mid = [0, 1, 2].map(|j| (x[j] + x[(j + 1) % 3]) * 0.5 + m[j].unwrap_or(Vec3::ZERO));
+        let flat = (x[1] - x[0]).cross(x[2] - x[0]);
+        let (mut v6, mut area) = (-x[0].dot(flat), -0.5 * flat.length());
+        for j in 0..3 {
+            for [a, b, c] in [[x[j], mid[j], centre], [x[j], centre, mid[(j + 2) % 3]]] {
+                let n = (b - a).cross(c - a);
+                v6 += a.dot(n);
+                area += 0.5 * n.length();
+            }
+        }
+        change.volume += v6 / 6.0;
+        if let Some(a) = change.areas.get_mut(patch.wrapping_sub(1)) {
+            *a += area;
+        }
+    }
+    change
 }
 
 /// The volume inside the faces of one corner piece: its three dual
@@ -1349,6 +1565,10 @@ pub fn crack_shells(
             let id = points.len();
             points.push(points[v]);
             scaffold.twins.push((id, v));
+            if !scaffold.lift.is_empty() {
+                let original = scaffold.lift.copies.get(&v).copied().unwrap_or(v);
+                scaffold.lift.copies.insert(id, original);
+            }
             stats.copies += 1;
             for t in group {
                 copy.insert((t, v), id);
@@ -1702,14 +1922,45 @@ enum Attempt {
 /// layers of production meshers do in tight corners, and keep their full
 /// height everywhere else.
 fn build_dual(
-    scaffold: Scaffold,
+    mut scaffold: Scaffold,
+    steps: &[f64],
+    core: Option<&crate::hexcore::HexCore>,
+) -> Result<(DuctMesh, ClosedSurface), String> {
+    if scaffold.lift.is_empty() {
+        return build_dual_squeezed(&scaffold, steps, core);
+    }
+    // wall corners on the exact wall are a gain in accuracy, never a
+    // reason to refuse a part: where the mesh does not pass its checks
+    // with them, it is built with flat wall faces and says so
+    match build_dual_squeezed(&scaffold, steps, core) {
+        Ok(built) => Ok(built),
+        Err(why) => {
+            if crate::trace_enabled() {
+                eprintln!(
+                    "kofl trace: wall corners back on the flat triangles, the mesh with them failed: {why}"
+                );
+            }
+            scaffold.lift = WallLift::default();
+            let (mut mesh, surface) = build_dual_squeezed(&scaffold, steps, core)?;
+            mesh.measurements.wall_corners = Some(verify::WallCorners {
+                given_up: Some(why),
+                ..Default::default()
+            });
+            Ok((mesh, surface))
+        }
+    }
+}
+
+/// [`build_dual`] for the wall corners as `scaffold` has them.
+fn build_dual_squeezed(
+    scaffold: &Scaffold,
     steps: &[f64],
     core: Option<&crate::hexcore::HexCore>,
 ) -> Result<(DuctMesh, ClosedSurface), String> {
     let mut limit: Option<Vec<f64>> = None;
     for retry in 0..=LAYER_RETRIES {
         match build_dual_once(
-            &scaffold,
+            scaffold,
             steps,
             core,
             limit.as_deref(),
@@ -1760,31 +2011,25 @@ fn build_dual_once(
     lap("layers");
     let mut cuts = Subdivision::default();
     if !scaffold.lift.is_empty() {
-        let copies: HashMap<usize, usize> = scaffold.twins.iter().copied().collect();
         let mut under = vec![usize::MAX; surface_ids.len()];
         for (&n, &v) in &surface_ids {
-            let mut original = n;
-            while let Some(&o) = copies.get(&original) {
-                if o == original {
-                    break;
-                }
-                original = o;
-            }
-            under[v] = original;
+            under[v] = scaffold.lift.copies.get(&n).copied().unwrap_or(n);
         }
         cuts.lift = Some(Lifted {
             table: &scaffold.lift,
             origin: front.wall_of.iter().map(|&v| under[v]).collect(),
-            moved: HashSet::new(),
+            moved: HashMap::new(),
+            dropped: HashSet::new(),
         });
     }
     split_layers(&mut front, &mut cuts)?;
-    let layer_parts = merge_layer_prisms(&mut front);
-    lap("layer split and polygon prisms");
+    lap("layer split");
     let mapped = map_scaffold(scaffold, &surface_ids, &mut front)?;
     lap("interior offset");
     let p = &mut front.points;
     let mut dual: Vec<Dual> = (0..mapped.len()).map(|_| Dual::default()).collect();
+    // the corner pieces of every tetrahedron, for `settle_lift`
+    let mut pieces: Vec<[usize; 4]> = Vec::new();
     for (index, t) in scaffold.tetrahedra.iter().enumerate() {
         let q = t.map(|n| mapped[n]);
         let [a, b, c, d] = q.map(|n| p[n]);
@@ -1803,6 +2048,9 @@ fn build_dual_once(
             });
             corner
         });
+        if cuts.lift.is_some() {
+            pieces.push(corners);
+        }
         // Each four-point face lies in the affine plane where the two
         // endpoint barycentric coordinates are equal.
         for [i, j, k, l] in [
@@ -1854,6 +2102,34 @@ fn build_dual_once(
             dual[t[j / 2]].boundary.push((nodes, patch, sorted(t)));
         }
     }
+    // A move onto the exact wall is taken back where a piece of a cell
+    // would fold with it.
+    let mut wall_corners = None;
+    if let Some(lift) = &mut cuts.lift {
+        let back = settle_lift(
+            p,
+            &scaffold.tetrahedra,
+            &pieces,
+            &dual,
+            &front.cells,
+            lift,
+        );
+        if crate::trace_enabled() {
+            eprintln!(
+                "kofl trace: wall corners: {} points moved, the corners of {back} surface edges and triangles put back",
+                lift.moved.len(),
+            );
+        }
+        wall_corners = Some(verify::WallCorners {
+            points_moved: lift.moved.len(),
+            put_back: back,
+            given_up: None,
+        });
+        lap("wall corners settled");
+    }
+    let layer_parts = merge_layer_prisms(&mut front);
+    lap("polygon prisms");
+    let p = &mut front.points;
     // A piece with a corner moved onto the exact wall is no quarter of
     // its tetrahedron any more: its volume is that inside its own faces.
     if let Some(lift) = &cuts.lift
@@ -1867,7 +2143,7 @@ fn build_dual_once(
                     .iter()
                     .chain(corner.sides.iter().map(|s| &s.1))
                     .flatten()
-                    .any(|n| lift.moved.contains(n));
+                    .any(|n| lift.moved.contains_key(n));
                 if touched {
                     corner.volume = piece_volume(p, corner, boundary).map_err(|e| {
                         format!("{e} at volume node {id} with its wall corners on the exact wall")
@@ -1876,6 +2152,12 @@ fn build_dual_once(
             }
         }
     }
+    // what the moved corners add to the surface's volume and patch areas
+    let change = cuts
+        .lift
+        .as_ref()
+        .filter(|l| !l.moved.is_empty())
+        .map(|l| surface_change(&surface, &patches, p, l));
     lap("dual pieces");
     // Wall prisms of the innermost layer by their inner end triangle.
     let mut prisms = HashMap::new();
@@ -2182,8 +2464,10 @@ fn build_dual_once(
         steps.len(),
         interfaces,
         canon,
+        change.as_ref(),
     )?;
     measurements.merge = merged;
+    measurements.wall_corners = wall_corners;
     lap("final check");
     Ok(Attempt::Built(Box::new((
         DuctMesh {
