@@ -1,5 +1,9 @@
 //! Join the bodies of a STEP file and print what touches what.
-//! `cargo run --release -p mesh-step --example assembly -- FILE`
+//! `cargo run --release -p mesh-step --example assembly -- FILE [coarse|normal|fine] [OUT.vtk]`
+//!
+//! With `OUT.vtk` the triangles are written for a viewer, each with what
+//! lies behind it and in front of it (`behind`, `front`: the body's
+//! number, −1 − the space's number for a space, −100 for the outside).
 use mesh_step::assembly::{Side, assemble};
 use mesh_step::resolution::{Preset, Resolution, model_size};
 use mesh_step::step::read_step;
@@ -73,6 +77,35 @@ fn main() {
         .filter(|s| s.contains(&Side::Outside))
         .count();
     println!("faces at the outside: {outside}");
+    if let Some(out) = args.get(3) {
+        let code = |s: Side| match s {
+            Side::Body(b) => b as i64,
+            Side::Space(k) => -1 - k as i64,
+            Side::Outside => -100,
+        };
+        let mut text =
+            String::from("# vtk DataFile Version 3.0\njoined bodies\nASCII\nDATASET POLYDATA\n");
+        text += &format!("POINTS {} double\n", mesh.points.len());
+        for p in &mesh.points {
+            text += &format!("{} {} {}\n", p.x, p.y, p.z);
+        }
+        text += &format!(
+            "POLYGONS {} {}\n",
+            mesh.triangles.len(),
+            4 * mesh.triangles.len()
+        );
+        for t in &mesh.triangles {
+            text += &format!("3 {} {} {}\n", t[0], t[1], t[2]);
+        }
+        text += &format!("CELL_DATA {}\n", mesh.triangles.len());
+        for (name, k) in [("behind", 0), ("front", 1)] {
+            text += &format!("SCALARS {name} int 1\nLOOKUP_TABLE default\n");
+            for &f in &mesh.face_of {
+                text += &format!("{}\n", code(sides.of_face[f][k]));
+            }
+        }
+        std::fs::write(out, text).unwrap_or_else(|e| panic!("{out}: {e}"));
+    }
     for (f, why) in &mesh.refused {
         println!("refused face {f}: {why}");
     }
