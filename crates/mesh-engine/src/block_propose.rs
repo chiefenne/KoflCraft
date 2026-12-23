@@ -275,9 +275,11 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
             facet_patch.len()
         )));
     }
+    let resolution = crate::patches::resolution_in(map)?;
     Ok(PatchMap {
         format: PATCH_MAP_FORMAT.into(),
-        format_version: crate::patches::version_of(&patches).into(),
+        format_version: crate::patches::version_of(&patches, resolution).into(),
+        resolution,
         source_sha256: sha256.into(),
         facet_count: facets,
         patches,
@@ -2258,6 +2260,7 @@ fn propose_stretch(
         let piece_map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
             format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            resolution: None,
             source_sha256: sha.into(),
             facet_count: p.triangles.len(),
             facet_patch: p
@@ -2521,7 +2524,8 @@ pub fn propose(
     // axis: no scaffold needed
     let mut half_note = None;
     let start = Instant::now();
-    let (surface, sha) = crate::surface::import_closed(stl, None)?;
+    let (surface, sha) =
+        crate::surface::import_closed_at(stl, crate::patches::resolution_in(map)?, None)?;
     let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
     {
         match sector_of(&surface, &roles, opts.axis)? {

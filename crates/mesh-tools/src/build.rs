@@ -11,9 +11,9 @@
 
 use std::path::Path;
 
-use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile, VolumeAlgorithm};
 use mesh_engine::duct::{self, PatchMap};
+use mesh_engine::{ErrorCode, Resolution};
 use std::collections::BTreeMap;
 
 use mesh_engine::fill::{self, RegionMesher};
@@ -68,6 +68,10 @@ pub struct BuildInput {
     /// `blocks.svg`, `proposal.json`; `block.propose`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<bool>,
+    /// Overrides `resolution` of the settings: how finely the faces of a
+    /// STEP file are cut into the start mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
     /// A proposed blocking as the geometry: the person has looked at its
     /// picture and confirms it, so it is gridded (BS-30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +142,11 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
             "--patches",
             i.patches.is_some(),
             "its patches and their roles are set in the topology (kofl call block.set_patch)",
+        ),
+        (
+            "--resolution",
+            i.resolution.is_some(),
+            "it belongs to a STEP file as the geometry",
         ),
         ("--level", i.level.is_some(), counts),
         ("--min-size", i.min_size.is_some(), counts),
@@ -432,14 +441,17 @@ fn check_roles(map: &PatchMap, from: &str, block: bool) -> Result<(), Diagnostic
 /// map beside the geometry that belongs to it, else the patches of the
 /// surface file or the STL solid names. Every patch needs a role, and the
 /// facets keep to the limit; a periodic pair only for the block proposal
-/// (`block`).
+/// (`block`). `resolution` is that of a STEP file: a map made at another
+/// one is refused, because it counts other facets.
 pub(crate) fn find_map(
     ctx: &Context,
     geometry: &str,
     patches: Option<&str>,
     stl: &[u8],
     block: bool,
+    resolution: Option<Resolution>,
 ) -> Result<(String, PatchMap), Diagnostic> {
+    mesh_engine::step_input::resolution_for(stl, resolution)?;
     let digest = settings::source_digest(stl)?;
     let (patches_from, map) = match patches {
         Some(path) => (path.to_string(), json_file::<PatchMap>(ctx, path)?),
@@ -451,7 +463,7 @@ pub(crate) fn find_map(
                     PatchMap::Map(map),
                 ),
                 None => {
-                    let surface = PatchSurface::import(stl, None)?;
+                    let surface = PatchSurface::import_at(stl, resolution, None)?;
                     let map = serde_json::to_value(surface.initial_map())
                         .and_then(serde_json::from_value::<PatchMap>)
                         .map_err(|e| Diagnostic::new("serialization_failed", e))?;
@@ -460,6 +472,19 @@ pub(crate) fn find_map(
             },
         },
     };
+    if let Some(asked) = resolution
+        && let made = map.resolution().unwrap_or_default()
+        && made != asked
+    {
+        return Err(Diagnostic::new(
+            "invalid_patch_map",
+            format!(
+                "{patches_from} counts the triangles of {geometry} at the resolution {}, and {} is asked for: make the patch map again at that resolution (`resolution` of kofl call patch.init, patch.propose or patch.detect_ports), or leave the resolution out",
+                made.words(),
+                asked.words()
+            ),
+        ));
+    }
     check_roles(&map, &patches_from, block)?;
     ctx.limit("source facets", map.facet_count(), |l| l.max_duct_facets)?;
     Ok((patches_from, map))
@@ -477,10 +502,27 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         .with_path(&i.geometry));
     }
     let stl = ctx.read(&i.geometry)?;
-    let (patches_from, map) = find_map(ctx, &i.geometry, i.patches.as_deref(), &stl, false)?;
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
+    };
+    let (patches_from, map) = find_map(
+        ctx,
+        &i.geometry,
+        i.patches.as_deref(),
+        &stl,
+        false,
+        i.resolution.or(s.resolution),
+    )?;
+    // written out: a STEP file has one, whoever chose it
+    s.resolution =
+        mesh_engine::step_input::is_step(&stl).then(|| map.resolution().unwrap_or_default());
+    let map = match map {
+        PatchMap::Map(m) => {
+            let better = mesh_engine::step_input::map_for_meshing(&stl, &m)?;
+            PatchMap::Map(better.unwrap_or(m))
+        }
+        ports => ports,
     };
     if i.level.is_some() {
         s.size.level = i.level;

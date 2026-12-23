@@ -14,6 +14,7 @@
 //! without it is named by the SHA-256 of its points and facets.
 
 use mesh_core::geometry::Vec3;
+use mesh_geometry::resolution::Resolution;
 use mesh_geometry::{ClosedSurface, StlOptions, closed_surface_from_facets, import_closed_stl};
 use mesh_io::surface_file::{self, SurfaceFile};
 
@@ -71,18 +72,30 @@ pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
 /// The closed shell of an STL, a surface file or a STEP file and its
 /// digest. A surface file's facets get their patch names as STL solid
 /// names would; a STEP file gives the start mesh of its faces
-/// ([`crate::step_input`]), named by the file's SHA-256 as an STL.
+/// ([`crate::step_input`]), cut at the normal resolution and named by the
+/// file's SHA-256 as an STL.
 pub fn import_closed(
     data: &[u8],
     facet_limit: Option<usize>,
 ) -> Result<(ClosedSurface, String), EngineError> {
+    import_closed_at(data, None, facet_limit)
+}
+
+/// [`import_closed`] with the resolution of a STEP file (refused for a file
+/// of triangles).
+pub fn import_closed_at(
+    data: &[u8],
+    resolution: Option<Resolution>,
+    facet_limit: Option<usize>,
+) -> Result<(ClosedSurface, String), EngineError> {
+    let resolution = crate::step_input::resolution_for(data, resolution)?;
     if is_surface_file(data) {
         let file = read_surface_file(data)?;
         let surface = shell_of(&file, facet_limit)?;
         Ok((surface, file_digest(&file)))
     } else if crate::step_input::is_step(data) {
         // a STEP file: its start mesh stands in for the STL (STP-05)
-        let input = crate::step_input::StepInput::read(data)?;
+        let input = crate::step_input::StepInput::read(data, resolution)?;
         Ok((input.surface(facet_limit)?, sha256(data)))
     } else {
         let surface = import_closed_stl(
@@ -138,6 +151,7 @@ pub fn patch_map_of(file: &SurfaceFile) -> PatchMap {
             })
             .collect(),
         facet_patch: file.facet_patch.clone(),
+        resolution: None,
     }
 }
 

@@ -52,7 +52,8 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<SurfaceFile, Engi
     let mut file = if crate::surface::is_surface_file(data) {
         crate::surface::read_surface_file(data)?
     } else {
-        let (surface, digest) = crate::surface::import_closed(data, None)?;
+        let (surface, digest) =
+            crate::surface::import_closed_at(data, patches.and_then(|m| m.resolution), None)?;
         SurfaceFile {
             format_version: "1.0".into(),
             writer_version: None,

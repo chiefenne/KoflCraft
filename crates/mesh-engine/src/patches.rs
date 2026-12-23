@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use mesh_core::geometry::Vec3;
+use mesh_geometry::resolution::Resolution;
 use mesh_geometry::{ClosedSurface, FacetGeometry};
 pub use mesh_io::handoff::{Motion, Pairing, PatchRole};
 use mesh_io::handoff::{handoff_name, patches_from_names};
@@ -25,6 +26,9 @@ pub const PATCH_MAP_FORMAT_VERSION: &str = "1.0";
 /// The version of a map with periodic pairs (BC-04): 1.0 with the field
 /// `periodic` of a patch.
 pub const PATCH_MAP_FORMAT_VERSION_PAIRED: &str = "1.1";
+/// The version of a map of a STEP file at another resolution than the
+/// normal one (FS-06): 1.1 with the field `resolution`.
+pub const PATCH_MAP_FORMAT_VERSION_RESOLUTION: &str = "1.2";
 /// How closely the two sides of a periodic pair must match under their
 /// motion: the centroids relative to the longest extent of the surface,
 /// the areas and the area vectors relative to the side's area.
@@ -47,6 +51,10 @@ pub struct PatchMap {
     pub patches: Vec<PatchDef>,
     /// The index into `patches` of every facet, in file order.
     pub facet_patch: Vec<usize>,
+    /// How finely the faces of a STEP file were cut into the facets;
+    /// absent for the normal resolution and for a file of triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 /// One patch of a map.
@@ -66,13 +74,32 @@ pub struct PatchDef {
 
 /// Whether `version` is a patch map version this build reads.
 pub fn known_version(version: &str) -> bool {
-    version == PATCH_MAP_FORMAT_VERSION || version == PATCH_MAP_FORMAT_VERSION_PAIRED
+    [
+        PATCH_MAP_FORMAT_VERSION,
+        PATCH_MAP_FORMAT_VERSION_PAIRED,
+        PATCH_MAP_FORMAT_VERSION_RESOLUTION,
+    ]
+    .contains(&version)
 }
 
-/// The version a map with these patches is written in: 1.1 with a
-/// periodic pair, else 1.0, which every earlier build reads.
-pub fn version_of(patches: &[PatchDef]) -> &'static str {
-    if patches.iter().any(|p| p.periodic.is_some()) {
+/// The resolution a patch map or port file (as JSON) belongs to; `None`
+/// for the normal one.
+pub fn resolution_in(map: &serde_json::Value) -> Result<Option<Resolution>, EngineError> {
+    match map.get("resolution") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(r) => serde_json::from_value(r.clone())
+            .map(Some)
+            .map_err(|e| err(ErrorCode::InvalidPatchMap, format!("resolution: {e}"))),
+    }
+}
+
+/// The version a map with these patches is written in: 1.2 with a
+/// resolution, 1.1 with a periodic pair, else 1.0, which every earlier
+/// build reads.
+pub fn version_of(patches: &[PatchDef], resolution: Option<Resolution>) -> &'static str {
+    if resolution.is_some() {
+        PATCH_MAP_FORMAT_VERSION_RESOLUTION
+    } else if patches.iter().any(|p| p.periodic.is_some()) {
         PATCH_MAP_FORMAT_VERSION_PAIRED
     } else {
         PATCH_MAP_FORMAT_VERSION
@@ -85,6 +112,8 @@ pub struct PatchSurface {
     pub(crate) surface: ClosedSurface,
     pub(crate) geometry: FacetGeometry,
     pub(crate) sha256: String,
+    /// The resolution of a STEP file where it is not the normal one.
+    pub(crate) resolution: Option<Resolution>,
 }
 
 fn err(code: ErrorCode, message: impl std::fmt::Display) -> EngineError {
@@ -95,12 +124,22 @@ impl PatchSurface {
     /// Import and check a closed STL shell (any shape) for patch work.
     /// An STL or a MurmelCraft surface file ([`crate::surface`]).
     pub fn import(data: &[u8], facet_limit: Option<usize>) -> Result<Self, EngineError> {
-        let (surface, sha256) = crate::surface::import_closed(data, facet_limit)?;
+        Self::import_at(data, None, facet_limit)
+    }
+
+    /// [`Self::import`] with the resolution of a STEP file.
+    pub fn import_at(
+        data: &[u8],
+        resolution: Option<Resolution>,
+        facet_limit: Option<usize>,
+    ) -> Result<Self, EngineError> {
+        let (surface, sha256) = crate::surface::import_closed_at(data, resolution, facet_limit)?;
         let geometry = FacetGeometry::new(&surface);
         Ok(Self {
             surface,
             geometry,
             sha256,
+            resolution: resolution.and_then(Resolution::unusual),
         })
     }
 
@@ -118,7 +157,7 @@ impl PatchSurface {
     /// unnamed solids: `surface`), names made hand-off names, roles from
     /// the names.
     pub fn initial_map(&self) -> PatchMap {
-        let patches = patches_from_names(self.surface.patch_names())
+        let patches: Vec<PatchDef> = patches_from_names(self.surface.patch_names())
             .into_iter()
             .map(|p| PatchDef {
                 name: p.name,
@@ -129,7 +168,8 @@ impl PatchSurface {
             .collect();
         PatchMap {
             format: PATCH_MAP_FORMAT.into(),
-            format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            format_version: version_of(&patches, self.resolution).into(),
+            resolution: self.resolution,
             source_sha256: self.sha256.clone(),
             facet_count: self.facet_count(),
             patches,
@@ -148,7 +188,7 @@ impl PatchSurface {
         let bad = |m: String| Err(err(ErrorCode::InvalidPatchMap, m));
         if map.format != PATCH_MAP_FORMAT || !known_version(&map.format_version) {
             return bad(format!(
-                "expected format {PATCH_MAP_FORMAT} {PATCH_MAP_FORMAT_VERSION} or {PATCH_MAP_FORMAT_VERSION_PAIRED}, got {} {}",
+                "expected format {PATCH_MAP_FORMAT} {PATCH_MAP_FORMAT_VERSION}, {PATCH_MAP_FORMAT_VERSION_PAIRED} or {PATCH_MAP_FORMAT_VERSION_RESOLUTION}, got {} {}",
                 map.format, map.format_version
             ));
         }
@@ -159,8 +199,22 @@ impl PatchSurface {
                 "a map with periodic pairs has format_version {PATCH_MAP_FORMAT_VERSION_PAIRED}"
             ));
         }
+        if map.resolution.is_some() && map.format_version != PATCH_MAP_FORMAT_VERSION_RESOLUTION {
+            return bad(format!(
+                "a map with a resolution has format_version {PATCH_MAP_FORMAT_VERSION_RESOLUTION}"
+            ));
+        }
         if map.source_sha256 != self.sha256 {
             return bad("the patch map belongs to another STL file (source_sha256 differs)".into());
+        }
+        let made = map.resolution.unwrap_or_default();
+        let here = self.resolution.unwrap_or_default();
+        if made != here {
+            return bad(format!(
+                "the patch map belongs to the STEP file at the resolution {}, not {}",
+                made.words(),
+                here.words()
+            ));
         }
         if map.facet_count != self.facet_count() || map.facet_patch.len() != self.facet_count() {
             return bad(format!(
@@ -431,7 +485,7 @@ impl PatchSurface {
             partner: name.to_string(),
             motion: motion.inverse(),
         });
-        new.format_version = version_of(&new.patches).into();
+        new.format_version = version_of(&new.patches, new.resolution).into();
         self.check(&new)?;
         Ok((
             new,
@@ -730,7 +784,7 @@ impl PatchSurface {
         }
         let changed = regions[1..].iter().map(Vec::len).sum();
         let new = PatchMap {
-            format_version: version_of(&patches).into(),
+            format_version: version_of(&patches, map.resolution).into(),
             patches,
             facet_patch,
             ..map.clone()
@@ -861,7 +915,7 @@ pub fn merge(
     if facets_changed == 0 && map.patches[first].role == role {
         return Err(err(ErrorCode::EmptySelection, "the merge changes nothing"));
     }
-    let format_version = version_of(&defs).into();
+    let format_version = version_of(&defs, map.resolution).into();
     Ok((
         PatchMap {
             format_version,
@@ -942,7 +996,7 @@ pub fn set_role(
         new.patches[o].role = PatchRole::Unspecified;
         unpaired.push(old.partner);
     }
-    new.format_version = version_of(&new.patches).into();
+    new.format_version = version_of(&new.patches, new.resolution).into();
     Ok((
         new,
         Change {
@@ -1175,7 +1229,7 @@ fn assign(
             unpaired.push(p.name.clone());
         }
     }
-    let format_version = version_of(&kept).into();
+    let format_version = version_of(&kept, map.resolution).into();
     Ok((
         PatchMap {
             format_version,

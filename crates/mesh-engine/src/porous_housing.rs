@@ -2,6 +2,7 @@
 //! or a STEP file for the shared crate `mesh-porous`, which reads no
 //! files.
 
+use mesh_geometry::resolution::Resolution;
 use mesh_geometry::{StlOptions, import_stl_facets};
 
 use crate::step_input::{StepInput, is_step};
@@ -15,7 +16,7 @@ fn at(v: mesh_core::geometry::Vec3) -> [f64; 3] {
 /// metres). An open STL is read too: the crate says how open it is.
 pub fn triangles(data: &[u8]) -> Result<Vec<[[f64; 3]; 3]>, EngineError> {
     if is_step(data) {
-        let wall = StepInput::read(data)?.wall;
+        let wall = StepInput::read(data, Resolution::default())?.wall;
         return Ok(wall
             .triangles
             .iter()

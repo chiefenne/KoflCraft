@@ -25,7 +25,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mesh GEOMETRY.stl|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
-            [--plan] [--confirm]
+            [--resolution coarse|normal|fine] [--plan] [--confirm]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl check ARTIFACT.json
@@ -48,7 +48,10 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
 writes the solver mesh, report.json, mesh-evidence.json and the
 settings it used (every choice filled in) as settings.json; --paraview
-and --gmsh add the viewer files. `--mesher auto` puts hexahedra where a
+and --gmsh add the viewer files. `--resolution` says how finely the
+faces of a STEP file are cut into the start mesh the mesher reads the
+curvature from (own values: `resolution` in the settings file).
+`--mesher auto` puts hexahedra where a
 sweep fits and polyhedra in the rest (polyhedral everywhere, with the
 reason, when that fails); it writes its plan (plan.svg, plan.json and
 mesher.regions in settings.json) beside the mesh, and `--plan` writes
@@ -429,6 +432,7 @@ fn mesh_input(
                     "--patches" => ("patches", json!(value)),
                     "--level" => ("level", json!(value)),
                     "--mesher" => ("mesher", json!(value)),
+                    "--resolution" => ("resolution", json!({ "preset": value })),
                     "--min-size" => ("min_size", number()?),
                     "--max-size" => ("max_size", number()?),
                     "--handoff" => ("handoff", json!(value)),

@@ -12,26 +12,53 @@
 //!
 //! The product structure is flattened: each part's solids and surface
 //! models are placed by the composed placements of the occurrences above
-//! it (STP-03), so a part used twice gives two bodies. Names in the file
-//! are data (AG-20). Faces and edges are numbered in reading order; the
-//! numbers are stable for one file.
+//! it (STP-03), so a part used twice gives two bodies. A file that places
+//! its parts by mapped items instead (`MAPPED_ITEM`) is followed too. A
+//! solid's cavities are shells of it, their faces turned to point out of
+//! the material. Names in the file are data (AG-20). Faces and edges are
+//! numbered in reading order; the numbers are stable for one file.
+//!
+//! The parser is not ours: what makes it stop with a panic is turned into
+//! an error like any other unreadable file (STP-08).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub use crate::Vec3;
 use step_io::model as m;
-use step_io::scene::{Face, ProductDef, SurfaceKind};
+use step_io::scene::{
+    Face, MappedInstance, ProductDef, Rgb, Scene, Shell, Solid, SurfaceKind, SurfaceModel,
+};
 
 use crate::cad::{CadSurface, Frame, NurbsCurve, NurbsSurface, Placement};
+use crate::trimmed::TrimmedFace;
 
 /// Largest STEP file read (bytes), checked before parsing (STP-08).
 pub const MAX_STEP_BYTES: usize = 1 << 30;
 
 /// Deepest assembly nesting followed (STP-08: no reference cycles).
 const MAX_DEPTH: usize = 64;
+/// Most parts placed: an assembly that uses each part twice on every level
+/// has more than any memory holds after a few dozen levels (STP-08).
+const MAX_PLACED: usize = 100_000;
+
+/// Whether `bytes` begin like a STEP file (ISO 10303-21): blanks and a byte
+/// order mark may stand before it.
+pub fn is_step(bytes: &[u8]) -> bool {
+    start_of(bytes).starts_with(b"ISO-10303-21")
+}
+
+/// `bytes` without what may stand before a STEP file's first word.
+fn start_of(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
 
 /// A B-rep read from a STEP file, in metres.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepBrep {
     /// The file's length unit and its factor to metres (STP-02).
     pub unit: String,
@@ -46,6 +73,9 @@ pub struct StepBrep {
     /// Faces skipped and why (surface kinds without an exact form here),
     /// and the reader's warnings; never silent (STP-01).
     pub skipped: Vec<String>,
+    /// What else the file holds that is not used here, and what the parser
+    /// repaired: no geometry is missing because of it.
+    pub notes: Vec<String>,
 }
 
 /// A solid (closed shell) or a surface model (open shells) of the file.
@@ -58,6 +88,15 @@ pub struct StepBody {
     /// A manifold solid (true) or a surface model (false).
     pub solid: bool,
     pub faces: Vec<usize>,
+    /// The faces shell by shell. A solid has its outer shell first, then
+    /// one for each cavity inside it.
+    pub shells: Vec<Vec<usize>>,
+    /// The colour the file gives the body (red, green, blue, 0 to 1).
+    pub color: Option<[f64; 3]>,
+    /// The material the file names for its part.
+    pub material: Option<String>,
+    /// Whether the file hides the body.
+    pub hidden: bool,
 }
 
 /// One face of a body.
@@ -77,6 +116,8 @@ pub struct StepFace {
     /// edge's flag, reversed for a reversed bound). Seen from the side the
     /// face's outward normal points to, the face lies left of its loops.
     pub loops: Vec<Vec<(usize, bool)>>,
+    /// The colour the file gives this face alone.
+    pub color: Option<[f64; 3]>,
 }
 
 /// One edge: an exact curve between two vertices, and the faces it bounds.
@@ -97,6 +138,21 @@ impl StepBrep {
         out
     }
 
+    /// A face with its loops in the parameter plane, and why the loops
+    /// could not be used, when they could not.
+    pub fn trimmed(&self, face: &StepFace) -> (TrimmedFace, Option<String>) {
+        let loops: Vec<Vec<(&NurbsCurve, bool)>> = face
+            .loops
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|&(e, fw)| (&self.edges[e].curve, fw))
+                    .collect()
+            })
+            .collect();
+        TrimmedFace::new(face.surface.clone(), face.same_sense, &loops)
+    }
+
     /// The body named `name`.
     pub fn body(&self, name: &str) -> Option<usize> {
         self.bodies.iter().position(|b| b.name == name)
@@ -111,12 +167,39 @@ fn v3(a: &[f64]) -> Option<Vec3> {
     }
 }
 
+/// What the file says about a body besides its faces.
+#[derive(Default)]
+struct Looks {
+    color: Option<[f64; 3]>,
+    hidden: bool,
+}
+
+fn rgb(c: Option<Rgb>) -> Option<[f64; 3]> {
+    c.map(|c| [c.red, c.green, c.blue])
+}
+
+/// The part a body belongs to.
+struct Part {
+    name: String,
+    material: Option<String>,
+}
+
 struct Reader<'m> {
     model: &'m step_io::StepModel,
+    /// The materials by the product definition they are given to.
+    materials: HashMap<m::EntityKey, String>,
+    /// Solids and surface models placed by mapped items only: not read
+    /// where their part stands.
+    mapped: HashSet<m::EntityKey>,
     out: StepBrep,
     /// (instance, edge entity) -> edge index
     edges: HashMap<(usize, m::EntityKey), usize>,
     instance: usize,
+    /// How many parts were placed.
+    placed: usize,
+    /// The names given to bodies, each with the number to try next where
+    /// another body wants it.
+    names: HashMap<String, usize>,
 }
 
 impl<'m> Reader<'m> {
@@ -200,6 +283,26 @@ impl<'m> Reader<'m> {
         .map(|s| CadSurface::Nurbs(Box::new(s)))
     }
 
+    /// The faces of one shell of a body. `reversed`: the body uses the shell
+    /// turned inside out, as most writers do for a cavity.
+    fn add_shell(&mut self, shell: &Shell<'m>, reversed: bool, body: usize, place: &Placement) {
+        let first = self.out.faces.len();
+        self.add_faces(shell.faces(), body, place);
+        if reversed {
+            for f in &mut self.out.faces[first..] {
+                f.same_sense = !f.same_sense;
+                for l in &mut f.loops {
+                    l.reverse();
+                    for e in l.iter_mut() {
+                        e.1 = !e.1;
+                    }
+                }
+            }
+        }
+        let faces = (first..self.out.faces.len()).collect();
+        self.out.bodies[body].shells.push(faces);
+    }
+
     fn add_faces(&mut self, faces: impl Iterator<Item = Face<'m>>, body: usize, place: &Placement) {
         for face in faces {
             let Some(surface) = self.surface(&face) else {
@@ -281,55 +384,151 @@ impl<'m> Reader<'m> {
                 same_sense: matches!(face.orientation(), step_io::Orientation::Forward),
                 edges,
                 loops,
+                color: rgb(face.color()),
             });
             self.out.bodies[body].faces.push(f);
         }
     }
 
-    fn new_body(&mut self, name: &str, part: &str, solid: bool) -> usize {
+    fn new_body(&mut self, name: &str, part: &Part, solid: bool, looks: Looks) -> usize {
         let base = if name.trim().is_empty() {
-            if part.trim().is_empty() {
+            if part.name.trim().is_empty() {
                 "body".to_string()
             } else {
-                part.trim().to_string()
+                part.name.trim().to_string()
             }
         } else {
             name.trim().to_string()
         };
         let mut unique = base.clone();
-        let mut k = 1;
-        while self.out.bodies.iter().any(|b| b.name == unique) {
-            unique = format!("{base}[{k}]");
-            k += 1;
+        if self.names.contains_key(&unique) {
+            let mut k = self.names[&unique];
+            while self.names.contains_key(&unique) {
+                unique = format!("{base}[{k}]");
+                k += 1;
+            }
+            self.names.insert(base, k);
         }
+        self.names.insert(unique.clone(), 1);
         self.out.bodies.push(StepBody {
             name: unique,
-            part: part.to_string(),
+            part: part.name.clone(),
             solid,
             faces: Vec::new(),
+            shells: Vec::new(),
+            color: looks.color,
+            material: part.material.clone(),
+            hidden: looks.hidden,
         });
         self.instance += 1;
         self.out.bodies.len() - 1
     }
 
+    /// The solids and surface models of a part, each a body. Those placed
+    /// by mapped items are read only from there (`stamped`).
+    fn add_geometry(
+        &mut self,
+        solids: impl Iterator<Item = Solid<'m>>,
+        models: impl Iterator<Item = SurfaceModel<'m>>,
+        part: &Part,
+        place: &Placement,
+        stamped: bool,
+    ) {
+        for solid in solids {
+            if !stamped && self.mapped.contains(&solid.key()) {
+                continue;
+            }
+            let looks = Looks {
+                color: rgb(solid.color()),
+                hidden: !solid.is_visible(),
+            };
+            let b = self.new_body(solid.name(), part, true, looks);
+            let turned = |o| !matches!(o, step_io::Orientation::Forward);
+            match solid.outer() {
+                Some((shell, o)) => self.add_shell(&shell, turned(o), b, place),
+                None => self.out.skipped.push(format!(
+                    "the outer shell of body {}",
+                    self.out.bodies[b].name
+                )),
+            }
+            for (shell, o) in solid.voids() {
+                self.add_shell(&shell, turned(o), b, place);
+            }
+        }
+        for model in models {
+            if !stamped && self.mapped.contains(&model.key()) {
+                continue;
+            }
+            let looks = Looks {
+                color: rgb(model.color()),
+                hidden: !model.is_visible(),
+            };
+            let b = self.new_body(model.name(), part, false, looks);
+            for (shell, o) in model.shells() {
+                let turned = !matches!(o, step_io::Orientation::Forward);
+                self.add_shell(&shell, turned, b, place);
+            }
+        }
+    }
+
+    /// A mapped item: the geometry it stamps, placed, and the mapped items
+    /// inside that.
+    fn stamp(&mut self, item: MappedInstance<'m>, place: Placement, depth: usize) {
+        if !self.room() {
+            return;
+        }
+        if depth > MAX_DEPTH {
+            self.out
+                .skipped
+                .push(format!("parts mapped deeper than {MAX_DEPTH} levels"));
+            return;
+        }
+        let Some(local) = item.transform().and_then(|t| t.matrix()) else {
+            self.out.skipped.push(format!(
+                "a mapped part {} without a placement",
+                item.name().trim()
+            ));
+            return;
+        };
+        let place = place.after(&placement_of(&local));
+        let part = Part {
+            name: item.name().to_string(),
+            material: None,
+        };
+        self.add_geometry(item.solids(), item.surface_models(), &part, &place, true);
+        for child in item.mapped_children() {
+            self.stamp(child, place, depth + 1);
+        }
+    }
+
+    /// Whether one more part may be placed; says once when not.
+    fn room(&mut self) -> bool {
+        self.placed += 1;
+        if self.placed == MAX_PLACED + 1 {
+            self.out.skipped.push(format!(
+                "the assembly places more than {MAX_PLACED} parts: the rest is left out"
+            ));
+        }
+        self.placed <= MAX_PLACED
+    }
+
     fn walk(&mut self, def: ProductDef<'m>, place: Placement, depth: usize) {
+        if !self.room() {
+            return;
+        }
         if depth > MAX_DEPTH {
             self.out
                 .skipped
                 .push(format!("assembly deeper than {MAX_DEPTH} levels"));
             return;
         }
-        let part = def
-            .product()
-            .map_or(String::new(), |p| p.name().to_string());
-        for solid in def.solids() {
-            let b = self.new_body(solid.name(), &part, true);
-            self.add_faces(solid.faces(), b, &place);
-        }
-        for model in def.surface_models() {
-            let b = self.new_body(model.name(), &part, false);
-            self.add_faces(model.faces(), b, &place);
-        }
+        let part = Part {
+            name: def
+                .product()
+                .map_or(String::new(), |p| p.name().to_string()),
+            material: self.materials.get(&def.key()).cloned(),
+        };
+        self.add_geometry(def.solids(), def.surface_models(), &part, &place, false);
         for occ in def.occurrences() {
             let Some(child) = occ.definition() else {
                 continue;
@@ -361,6 +560,133 @@ fn placement_of(mx: &[[f64; 4]; 4]) -> Placement {
     }
 }
 
+/// The materials of a file by the product definition they are given to: the
+/// text of the property a product calls `material property` (the CAx
+/// Implementor Forum's recommended practice, written by most systems).
+fn materials_of(model: &step_io::StepModel) -> HashMap<m::EntityKey, String> {
+    let mut out = HashMap::new();
+    for (_, link) in model.all::<m::PropertyDefinitionRepresentation>() {
+        let m::RepresentedDefinitionRef::PropertyDefinition(property) = link.definition else {
+            continue;
+        };
+        let property = &model[property];
+        if !model
+            .text(property.name)
+            .to_ascii_lowercase()
+            .contains("material")
+        {
+            continue;
+        }
+        let owner = match property.definition {
+            m::CharacterizedDefinitionRef::ProductDefinition(i) => {
+                m::EntityKey::ProductDefinition(i)
+            }
+            m::CharacterizedDefinitionRef::ProductDefinitionWithAssociatedDocuments(i) => {
+                m::EntityKey::ProductDefinitionWithAssociatedDocuments(i)
+            }
+            _ => continue,
+        };
+        let items = match link.used_representation {
+            m::RepresentationRef::Representation(i) => &model[i].items,
+            m::RepresentationRef::ShapeRepresentation(i) => &model[i].items,
+            _ => continue,
+        };
+        // the name of the item or, where that is only its kind, its text
+        let name = items.iter().find_map(|i| {
+            let m::RepresentationItemRef::DescriptiveRepresentationItem(i) = i else {
+                return None;
+            };
+            let item = &model[*i];
+            let (name, text) = (model.text(item.name).trim(), model.text(item.description));
+            let kind = name.is_empty() || name.to_ascii_lowercase().contains("material");
+            let word = if kind { text.trim() } else { name };
+            (!word.is_empty()).then(|| word.to_string())
+        });
+        if let Some(name) = name {
+            out.entry(owner).or_insert(name);
+        }
+    }
+    out
+}
+
+/// The mapped items a file places parts with: those among the items of a
+/// shape (not those of drawing views), without the ones inside another.
+fn placing_items<'m>(
+    model: &'m step_io::StepModel,
+    scene: &'m Scene<'m>,
+) -> Vec<MappedInstance<'m>> {
+    let mut keys: HashSet<m::EntityKey> = HashSet::new();
+    let mut take = |items: &[m::RepresentationItemRef]| {
+        for i in items {
+            if let m::RepresentationItemRef::MappedItem(i) = i {
+                keys.insert(m::EntityKey::MappedItem(*i));
+            }
+        }
+    };
+    for (_, r) in model.all::<m::ShapeRepresentation>() {
+        take(&r.items);
+    }
+    for (_, r) in model.all::<m::AdvancedBrepShapeRepresentation>() {
+        take(&r.items);
+    }
+    for (_, r) in model.all::<m::ManifoldSurfaceShapeRepresentation>() {
+        take(&r.items);
+    }
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let all: Vec<MappedInstance<'m>> = scene
+        .all_mapped_instances()
+        .filter(|i| keys.contains(&i.key()))
+        .collect();
+    let inner: HashSet<m::EntityKey> = all
+        .iter()
+        .flat_map(|i| i.mapped_children())
+        .map(|c| c.key())
+        .collect();
+    all.into_iter()
+        .filter(|i| !inner.contains(&i.key()))
+        .collect()
+}
+
+/// The solids and surface models the mapped items `items` stamp, with those
+/// of the mapped items inside them.
+fn stamped_by(items: &[MappedInstance<'_>]) -> HashSet<m::EntityKey> {
+    let mut out = HashSet::new();
+    let mut stack: Vec<(MappedInstance<'_>, usize)> = items.iter().map(|&i| (i, 0)).collect();
+    while let Some((i, depth)) = stack.pop() {
+        out.extend(i.solids().map(|s| s.key()));
+        out.extend(i.surface_models().map(|s| s.key()));
+        if depth < MAX_DEPTH {
+            stack.extend(i.mapped_children().map(|c| (c, depth + 1)));
+        }
+    }
+    out
+}
+
+/// Whether one of `keys` belongs to a part an occurrence places.
+fn placed_by_occurrence(roots: &[ProductDef<'_>], keys: &HashSet<m::EntityKey>) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack: Vec<(ProductDef<'_>, bool)> = roots.iter().map(|&d| (d, false)).collect();
+    while let Some((def, placed)) = stack.pop() {
+        if !seen.insert((def.key(), placed)) {
+            continue;
+        }
+        if placed
+            && (def.solids().any(|s| keys.contains(&s.key()))
+                || def.surface_models().any(|s| keys.contains(&s.key())))
+        {
+            return true;
+        }
+        for occ in def.occurrences() {
+            if let Some(child) = occ.definition() {
+                stack.push((child, placed || occ.transform().is_some()));
+            }
+        }
+    }
+    false
+}
+
 /// Read a STEP file's bodies, faces and edges, converted to metres.
 pub fn read_step(bytes: &[u8]) -> Result<StepBrep, String> {
     if bytes.len() > MAX_STEP_BYTES {
@@ -369,7 +695,32 @@ pub fn read_step(bytes: &[u8]) -> Result<StepBrep, String> {
             bytes.len()
         ));
     }
-    let (model, _report) =
+    if !is_step(bytes) {
+        return Err(
+            "this is not a STEP file: it does not begin with ISO-10303-21 (ISO 10303-21)".into(),
+        );
+    }
+    let bytes = start_of(bytes);
+    let end = b"END-ISO-10303-21";
+    if !bytes.windows(end.len()).rev().any(|w| w == end) {
+        return Err(
+            "the STEP file is cut off: it does not end with END-ISO-10303-21, so a part of the \
+             model may be missing. Copy or export it again"
+                .into(),
+        );
+    }
+    // the closure owns nothing that outlives a panic in the parser
+    std::panic::catch_unwind(|| read(bytes)).unwrap_or_else(|_| {
+        Err(
+            "the STEP file could not be read: the parser stopped at a part of it that is \
+             damaged or not standard"
+                .into(),
+        )
+    })
+}
+
+fn read(bytes: &[u8]) -> Result<StepBrep, String> {
+    let (model, report) =
         step_io::read(bytes).map_err(|e| format!("the STEP file could not be read: {e}"))?;
     let scene = model.scene();
     let units = scene.units();
@@ -381,6 +732,8 @@ pub fn read_step(bytes: &[u8]) -> Result<StepBrep, String> {
     };
     let mut r = Reader {
         model: &model,
+        materials: materials_of(&model),
+        mapped: HashSet::new(),
         out: StepBrep {
             unit,
             to_metre: factor,
@@ -390,27 +743,70 @@ pub fn read_step(bytes: &[u8]) -> Result<StepBrep, String> {
         },
         edges: HashMap::new(),
         instance: 0,
+        placed: 0,
+        names: HashMap::new(),
     };
     let to_si = Placement {
         scale: factor,
         ..Placement::IDENTITY
     };
     let roots: Vec<ProductDef<'_>> = scene.root_definitions().collect();
+    // parts placed by mapped items, unless the product structure places the
+    // same parts itself
+    let mut placing = placing_items(&model, &scene);
+    let stamped = stamped_by(&placing);
+    if stamped.is_empty() || placed_by_occurrence(&roots, &stamped) {
+        if !stamped.is_empty() {
+            r.out.notes.push(format!(
+                "{} mapped parts are not used: the assembly structure places the same parts",
+                placing.len()
+            ));
+        }
+        placing.clear();
+    } else {
+        r.mapped = stamped;
+    }
     if roots.is_empty() {
         // a file without product structure: its solids as they are
-        for solid in scene.all_solids() {
-            let b = r.new_body(solid.name(), "", true);
-            r.add_faces(solid.faces(), b, &to_si);
-        }
+        let none = Part {
+            name: String::new(),
+            material: None,
+        };
+        r.add_geometry(
+            scene.all_solids(),
+            scene.all_surface_models(),
+            &none,
+            &to_si,
+            false,
+        );
     }
     for root in roots {
         r.walk(root, to_si, 0);
     }
+    for item in placing {
+        r.stamp(item, to_si, 0);
+    }
     for w in scene.warnings() {
         r.out.skipped.push(format!("reader: {w:?}"));
     }
+    if !report.dropped.is_empty() {
+        r.out.notes.push(format!(
+            "{} of the {} entries of the file are of kinds that are not used",
+            report.dropped.len(),
+            report.entities_read
+        ));
+    }
+    for w in report.parse_warnings.iter().take(5) {
+        r.out.notes.push(format!("repaired while reading: {w}"));
+    }
+    if report.parse_warnings.len() > 5 {
+        r.out.notes.push(format!(
+            "and {} more repairs",
+            report.parse_warnings.len() - 5
+        ));
+    }
     if r.out.faces.is_empty() {
-        return Err("the STEP file has no faces on surfaces KoflCraft can read".into());
+        return Err("the STEP file has no faces on surfaces that can be read here".into());
     }
     Ok(r.out)
 }

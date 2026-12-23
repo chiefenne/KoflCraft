@@ -75,6 +75,23 @@ kofl mesh part.step out
 - The faces are tessellated into a start mesh that stands in for the STL:
   the `patch.*` tools work on it, and its facet numbers are the same in
   every run, so a patch map stays valid for the file.
+- How finely the faces are cut is the `resolution`: `coarse`, `normal`
+  (without a choice) or `fine`, within 1/500, 1/2,000 and 1/10,000 of the
+  model's size, turning at most 15°, 15° and 5° over one triangle. Own
+  values go on top of a preset: `chord` (largest distance from the exact
+  face, m), `angle_deg` (1 to 15) and `max_edge` (longest triangle edge,
+  m). Give it where the patch map is made:
+  `{"surface": "part.step", "output": "part.patches.json", "resolution":
+  {"preset": "fine", "angle_deg": 3}}` for `patch.init`, `patch.propose`
+  and `patch.detect_ports`. The map keeps it, and every tool that takes the
+  map uses it; `kofl mesh --resolution fine` and the settings key
+  `resolution` are for a file without a map, and are refused when they
+  differ from the map's. MurmelCraft shows the same triangles at the same
+  resolution.
+- The cells do not get finer with it (that is `size`): the wall follows the
+  exact faces at any resolution. It decides how well small roundings are
+  seen when the cell sizes are chosen. `kofl mesh` starts from the normal
+  resolution at least.
 - Every CAD face goes whole to the patch most of its facets have, so a
   port is exactly its face, even when a map hands a stray facet elsewhere.
 - The wall remesh projects every vertex onto the exact faces, follows the
@@ -97,6 +114,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 {
   "format": "koflcraft.mesh-settings",
   "format_version": 1,
+  "resolution": { "preset": "normal" },
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
                 "none_on": [], "yield_on": [],
@@ -111,6 +129,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 
 | Key | What it sets |
 | --- | --- |
+| `resolution` | STEP files only: how finely the exact faces are cut into the start mesh, `{"preset": "coarse"}`, `"normal"` or `"fine"`, with own values `chord`, `angle_deg` and `max_edge` ([above](#step-files)) (`--resolution` for a preset) |
 | `size.level` | `coarse` (default), `medium` or `fine`; each is sqrt(2) finer than the one before |
 | `size.min`, `size.max` | smallest and largest cell size, in model units (`--min-size`, `--max-size`) |
 | `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` writes them ([below](#editing-the-settings-with-tools)); `size.frames` names their frames |

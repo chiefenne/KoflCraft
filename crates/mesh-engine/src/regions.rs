@@ -239,7 +239,8 @@ pub(crate) fn analyse(
     opts: RegionOptions,
 ) -> Result<Analysis, EngineError> {
     let start = Instant::now();
-    let (surface, sha) = crate::surface::import_closed(stl, None)?;
+    let (surface, sha) =
+        crate::surface::import_closed_at(stl, crate::patches::resolution_in(map)?, None)?;
     let roles = facet_roles(map, surface.facets().len(), &sha)?;
     analyse_surface(surface, sha, roles, opts, start)
 }

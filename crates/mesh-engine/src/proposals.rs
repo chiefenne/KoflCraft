@@ -81,9 +81,7 @@ use mesh_geometry::patches::FacetGeometry;
 use serde::Serialize;
 
 use crate::artifact::point;
-use crate::patches::{
-    PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap, PatchRole, PatchSurface,
-};
+use crate::patches::{PATCH_MAP_FORMAT, PatchDef, PatchMap, PatchRole, PatchSurface, version_of};
 use crate::ports::PortOptions;
 use crate::{EngineError, ErrorCode};
 
@@ -878,7 +876,8 @@ impl PatchSurface {
         }
         let mut map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
-            format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            format_version: version_of(&[], self.resolution).into(),
+            resolution: self.resolution,
             source_sha256: self.sha256.clone(),
             facet_count: n,
             patches,

@@ -960,6 +960,15 @@ impl PatchMap {
             Self::Map(m) => m.facet_count,
         }
     }
+
+    /// The resolution of the STEP file the map belongs to, where it is not
+    /// the normal one.
+    pub fn resolution(&self) -> Option<mesh_geometry::resolution::Resolution> {
+        match self {
+            Self::Ports(_) => None,
+            Self::Map(m) => m.resolution,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1115,7 +1124,7 @@ fn generate_run(
     };
     let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
     // STP-05: a STEP file's wall is remeshed onto its exact faces
-    let step = crate::step_input::read(data)?;
+    let step = crate::step_input::read(data, patch_map.resolution())?;
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1399,11 +1408,15 @@ fn generate_run(
             .as_ref()
             .map(|g| g.field(&spec.build))
             .transpose()?;
-        scaffold_report = Some(json!({
+        let mut report = json!({
             "source": "rust_remesh_delaunay_v1",
             "build": built,
             "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1], "measured_against": if step.is_some() { "the exact STEP faces" } else { "the STL facets" }},
-        }));
+        });
+        if let Some(step) = &step {
+            report["step"] = step.report();
+        }
+        scaffold_report = Some(report);
         if let Some(above) = spec.merge_cells_above {
             if spec.core == CoreKind::Voronoi {
                 return Err(invalid(
@@ -2280,7 +2293,8 @@ fn surface_tags(
             "patch map or partition digest differs from input STL",
         ));
     }
-    let (surface, _) = crate::surface::import_closed(data, Some(facet_count))?;
+    let (surface, _) =
+        crate::surface::import_closed_at(data, patch_map.resolution(), Some(facet_count))?;
     if surface.facets().len() != facet_count {
         return Err(invalid("expected a matching facet count"));
     }
@@ -2290,7 +2304,7 @@ fn surface_tags(
     };
     // STEP: every CAD face goes whole to the patch most of its facets
     // carry, so a port is exactly its face (card 2026-12-11)
-    if let Some(step) = crate::step_input::read(data)? {
+    if let Some(step) = crate::step_input::read(data, patch_map.resolution())? {
         step.snap(&mut patches);
     }
     let geometry = SurfaceGeometry::new(&surface);
@@ -3002,7 +3016,7 @@ fn load_scaffold(
         Some(x) => {
             let by_face = x.face_patches(patches);
             let wall = x.wall_for(&by_face, b.min_size)?;
-            let tol = 1e-7 * x.diagonal();
+            let tol = 1e-7 * x.size();
             let followed =
                 mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
             let relaxed = mesh_algorithms::exact_source::edges_along(

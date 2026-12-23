@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 mesh-core.workspace = true
-mesh-step.workspace = true
+mesh-step = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 serde.workspace = true

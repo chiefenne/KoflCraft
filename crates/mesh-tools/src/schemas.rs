@@ -13,6 +13,21 @@ pub(crate) fn path() -> Value {
     json!({ "type": "string", "minLength": 1, "description": "A file path, relative to the working directory (or the first write root of `kofl mcp`)" })
 }
 
+/// The resolution of a STEP file (FS-05).
+pub(crate) fn resolution() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "How finely the faces of a STEP file are cut into triangles: a preset and own values instead of its; without it the normal resolution",
+        "properties": {
+            "preset": { "enum": ["coarse", "normal", "fine"] },
+            "chord": { "type": "number", "exclusiveMinimum": 0, "description": "Largest distance of a triangle from the exact face (m)" },
+            "angle_deg": { "type": "number", "minimum": 1, "maximum": 15, "description": "Largest turn over one triangle (degrees)" },
+            "max_edge": { "type": "number", "exclusiveMinimum": 0, "description": "Longest triangle edge (m)" }
+        }
+    })
+}
+
 pub(crate) fn mesh_config() -> Value {
     let point = point();
     json!({
