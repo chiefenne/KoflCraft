@@ -120,7 +120,7 @@ impl Thickness {
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let total: f64 = found.iter().map(|f| f.1).sum();
-        if !(total > 0.0) {
+        if total.is_nan() || total <= 0.0 {
             return None;
         }
         // the thickness below which the share `q` of the surface lies

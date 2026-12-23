@@ -327,6 +327,58 @@ memory; numbers and what is open are in
 [research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).
 
 
+<a id="region-table"></a>
+## 259. Set kinds and materials of an assembly with the table of regions
+
+The table of regions shows what the mesher will do with every body and
+every fluid of a STEP assembly before anything is built. For the heat
+exchanger of the fixtures:
+
+```json
+{"file": "test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step"}
+```
+
+```
+kofl call domain.propose --input table.json
+```
+
+`regions` has 15 rows: the 13 solids, then `water` and `air`. The two
+fluids get `polyhedral_layers` with three layers and the material their
+caps name. Every solid is thin at these sizes (`size.thin_below` is
+28.7 mm): the tubes are 3.0 mm thick, the housing, the tube sheets and
+the baffles 6.0 mm, each measured on its own surface. They get
+`thin_prisms`, and `meshed_as: polyhedral` says that `kofl mesh` fills
+them with polyhedral cells until the thin mesher is built. `notes` says
+that the file gives every body the material `Kunststoff`.
+
+Give the real materials by name, with `*` for any run of characters, and
+the cell sizes the mesh will have:
+
+```json
+{
+  "file": "test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step",
+  "size": {"min": 0.0015, "max": 0.0055},
+  "regions": [
+    {"name": "tube_*", "material": "copper"},
+    {"name": "tube_sheet_*", "material": "steel"},
+    {"name": "baffle_*", "material": "steel"},
+    {"name": "housing", "material": "steel"}
+  ]
+}
+```
+
+The rows come back with the materials (`changed: true`), and `settings`
+holds the list for all 15 regions. Save `settings` as `regions.json`, add
+the sizes of recipe 254 to it, and build:
+
+```
+kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings regions.json
+```
+
+A row made a fluid (`"kind": "fluid"`) gets layers. Reference in
+[mesh.md](../mesh.md#a-step-assembly-the-table-of-regions).
+
+
 <a id="flow-assembly"></a>
 ## 256. Mesh the air side and the water side of an assembly
 

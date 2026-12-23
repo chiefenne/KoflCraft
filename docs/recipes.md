@@ -67,3 +67,4 @@ its gallery entry.
 | 253 | [Mesh the flow inside a housing drawn as metal](recipes/polyhedral.md#flow-space) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 254 | [Mesh a shell and tube heat exchanger with its materials](recipes/polyhedral.md#heat-exchanger) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 256 | [Mesh the air side and the water side of an assembly](recipes/polyhedral.md#flow-assembly) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 259 | [Set kinds and materials of an assembly with the table of regions](recipes/polyhedral.md#region-table) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
