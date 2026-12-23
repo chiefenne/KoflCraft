@@ -354,6 +354,7 @@ fn main() {
                     let (wall, _) = wall_angles(
                         &g,
                         &role(&case.file, PatchRole::Wall),
+                        &[],
                         &role(&case.file, PatchRole::Symmetry),
                     );
                     let walls = role(&case.file, PatchRole::Wall);

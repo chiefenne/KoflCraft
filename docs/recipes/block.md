@@ -90,7 +90,7 @@ kofl call block.list --input list.json       # {"topology": "pipe-split.json"}
 
 Other edits: `block.set_count`, `block.set_distribution`,
 `block.set_edge_curve`, `block.move_vertex`, `block.add_block`,
-`block.remove_block`, `block.set_patch` ([block-mesher.md](../block-mesher.md#editing-a-topology)).
+`block.remove_block`, `block.set_patch`, `block.set_zone` ([block-mesher.md](../block-mesher.md#editing-a-topology)).
 
 <a id="triangle-split"></a>
 ## 71. Split a flat corner into three blocks

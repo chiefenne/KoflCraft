@@ -109,7 +109,9 @@ grid with wall sliding).
   its nodes slide along the curve through them. So where a block is
   thicker between its edges than at them (a ring under an arc, a pipe's
   O-grid between its core corners) the first cell off the wall keeps the
-  spacing asked for. Clustering toward a face between two blocks, or along
+  spacing asked for. The same holds at a contact between two
+  [zones](#zones-and-materials). Clustering toward a face between two
+  blocks of one zone, or along
   a wall (an airfoil's leading and trailing edge), and blocks whose edges
   are all uniform, are as before.
 - `{"kind": "elliptic"}`: TFI, then Thompson–Thames–Mastin smoothing of
@@ -444,6 +446,56 @@ cell at the axis corner has a face on each cut plane and would be its own
 neighbour across the pair. Mesh such a sector as the whole part
 (`output.full_part`).
 
+## Zones and materials
+
+A block's `domain` names the cell zone its cells go to. A topology whose
+blocks have several domains is one conformal mesh of several zones, water,
+a metal wall and air for example: the cells on the two sides of a contact
+share its faces, and the solver mesh has one named zone per domain. What
+each zone is stands in `zones` (MD-07); a topology with it has the version
+1.2 (it may have periodic pairs too):
+
+```json
+{"format": "koflcraft.block-topology", "format_version": "1.2", ...
+ "zones": [
+  {"name": "water", "kind": "fluid", "material": "water"},
+  {"name": "metal", "kind": "solid", "material": "aluminium"},
+  {"name": "air", "kind": "fluid", "material": "air"}]}
+```
+
+`kind` is `fluid`, `solid` or `porous`, `material` a name FoehnCraft gives
+properties to (KoflCraft sets none). `block.set_zone` sets both, and puts
+blocks into a zone:
+
+```json
+{"topology": "tubes.json", "output": "tubes-2.json",
+ "name": "metal", "kind": "solid", "material": "aluminium", "blocks": [4, 5, 6, 7]}
+```
+
+**Contacts keep their shape.** The faces between two domains are surfaces
+of the part, like its boundary. TFI puts their nodes on the topology's
+edge curves; the elliptic grid leaves them there; the variational grid
+slides them along the contact: in the plane of a flat piece, on the
+cylinder of a round one, both to rounding, on other curved pieces as on a
+curved wall made by edge curves. Where two pieces meet (the root of a fin
+on a pipe) the nodes slide along their intersection, and corners stay. This
+needs no `zones`: different `domain` names are enough.
+
+**Thin cells at a contact.** A spacing an edge law sets at a contact holds
+on every grid line that leaves it, on that edge's side, as at a wall. With
+`zones`, the variational grid also takes a contact between a solid and a
+fluid for a wall of the fluid: orthogonal first cells of the height asked.
+
+**What the report says.** `summary.zones` gives each zone's cells, volume,
+kind and material, `summary.contacts` each contact of two zones with its
+faces and area (one number: every face is shared, so both sides have it),
+`smoothing.contacts` the surfaces and nodes held, and
+`undeclared_fluid_contacts` every contact between two fluid zones (MD-08):
+right for two parts of one fluid, a leak between two separate ones.
+`mesh-evidence.json` carries the same summary, and the solver mesh the
+field data `zone_kinds` and `zone_materials` (`name=value`, separated by
+`;`).
+
 ## Editing a topology
 
 Each edit tool reads a topology and writes a new, checked one, or refuses
@@ -462,6 +514,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.optimize_layout` | move inner vertices and bend inner edges toward orthogonal cells |
 | `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role (a [periodic pair](#periodic-pairs) is kept by a rename and ended by another role) |
+| `block.set_zone` | say what a [zone](#zones-and-materials) is (kind, material) and put blocks into it |
 
 For example, split the core block of a pipe halfway along its axis:
 
@@ -545,5 +598,8 @@ too, with the same keep rule as the prism splits.
   (`split_triangle`, `optimize_layout`).
 - The block mesher writes `foehncraft.vtu`, not yet the blocked
   `foehncraft.vtkhdf` of the polyhedral bundles.
+- A contact between two zones is held on its TFI shape in the elliptic
+  grid, without the wall terms there; contacts across a T-junction keep
+  their shape too, but a spacing holds only on the block edges there.
 - Joining a block region to a polyhedral one (MD-23) is decided but not
   built.

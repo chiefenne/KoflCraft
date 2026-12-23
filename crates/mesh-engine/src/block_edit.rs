@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 use mesh_algorithms::block as algo;
 use mesh_core::block::{BLOCK_FACES, block_edges, corner_slot, face_corner_slot, face_key};
 use mesh_core::geometry::Vec3;
-use mesh_io::handoff::PatchRole;
+use mesh_io::handoff::{PatchRole, ZoneKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::block::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, PatchFile, SurfaceFile,
-    SurfaceShape, TopologyFile, check,
+    SurfaceShape, TOPOLOGY_ZONE_VERSION, TopologyFile, ZoneFile, check,
 };
 use crate::{EngineError, ErrorCode};
 
@@ -125,6 +125,18 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<PatchRole>,
     },
+    /// Say what the zone `name` is (MD-07): its kind and its material, and
+    /// with `blocks` put those blocks into it (a new zone needs them).
+    /// What is left out stays.
+    SetZone {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<ZoneKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocks: Option<Vec<usize>>,
+    },
 }
 
 /// What an edit changed.
@@ -156,6 +168,12 @@ pub struct Change {
     /// without a role (BC-04).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unpaired: Vec<String>,
+    /// Zones the edit set, and zones left without blocks, whose kind and
+    /// material it removed (MD-07).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_zones: Vec<String>,
 }
 
 pub(crate) fn refused(message: impl std::fmt::Display) -> EngineError {
@@ -970,6 +988,70 @@ fn split_block(
     Ok(())
 }
 
+/// [`Edit::SetZone`].
+fn set_zone(
+    out: &mut TopologyFile,
+    name: &str,
+    kind: Option<ZoneKind>,
+    material: Option<&str>,
+    blocks: Option<&[usize]>,
+    change: &mut Change,
+) -> Result<(), EngineError> {
+    if kind.is_none() && material.is_none() && blocks.is_none() {
+        return Err(refused("give `kind`, `material`, `blocks` or several"));
+    }
+    for &b in blocks.unwrap_or_default() {
+        let count = out.blocks.len();
+        let Some(block) = out.blocks.get_mut(b) else {
+            return Err(refused(format!(
+                "block {b} does not exist (the file has {count})"
+            )));
+        };
+        if block.domain != name {
+            block.domain = name.into();
+            change.blocks.push(b);
+        }
+    }
+    if !out.blocks.iter().any(|b| b.domain == name) {
+        let mut known: Vec<&str> = out.blocks.iter().map(|b| b.domain.as_str()).collect();
+        known.sort_unstable();
+        known.dedup();
+        return Err(refused(format!(
+            "no block is in the zone `{name}` (zones: {}); give `blocks` for a new one",
+            known.join(", ")
+        )));
+    }
+    change.zones.push(name.into());
+    if kind.is_none() && material.is_none() {
+        return Ok(());
+    }
+    let i = match (out.zones.iter().position(|z| z.name == name), kind) {
+        (Some(i), _) => i,
+        (None, Some(kind)) => {
+            out.zones.push(ZoneFile {
+                name: name.into(),
+                kind,
+                material: None,
+            });
+            out.zones.len() - 1
+        }
+        (None, None) => {
+            return Err(refused(format!(
+                "give the zone `{name}` a `kind` (fluid, solid or porous) with its material"
+            )));
+        }
+    };
+    let zone = &mut out.zones[i];
+    if let Some(k) = kind {
+        zone.kind = k;
+    }
+    if let Some(m) = material {
+        zone.material = Some(m.into());
+    }
+    out.format_version = TOPOLOGY_ZONE_VERSION.into();
+    Ok(())
+}
+
 /// Apply one edit; the result is checked (BS-05) or refused.
 pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change), EngineError> {
     // the input must be a valid topology, so a refusal names this edit
@@ -979,6 +1061,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             edit,
             Edit::MoveVertex { .. }
                 | Edit::SetPatch { .. }
+                | Edit::SetZone { .. }
                 | Edit::SetDistribution { .. }
                 | Edit::SetCurve { .. }
                 | Edit::SplitTriangle { .. }
@@ -1173,7 +1256,28 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             }
             change.patches.push(out.patches[i].name.clone());
         }
+        Edit::SetZone {
+            name,
+            kind,
+            material,
+            blocks,
+        } => set_zone(
+            &mut out,
+            name,
+            *kind,
+            material.as_deref(),
+            blocks.as_deref(),
+            &mut change,
+        )?,
     }
+    // a zone whose last block went has nothing to be said about
+    out.zones.retain(|z| {
+        let used = out.blocks.iter().any(|b| b.domain == z.name);
+        if !used {
+            change.removed_zones.push(z.name.clone());
+        }
+        used
+    });
     // a triangle or tet split replaces blocks by pieces that the meridian
     // lattice of a revolution does not follow
     if matches!(edit, Edit::SplitTriangle { .. } | Edit::SplitTet { .. })

@@ -763,6 +763,7 @@ pub fn import(
         interfaces: Vec::new(),
         revolutions: Vec::new(),
         reference: None,
+        zones: Vec::new(),
         proposal: None,
         meshes: Vec::new(),
         exact: Vec::new(),

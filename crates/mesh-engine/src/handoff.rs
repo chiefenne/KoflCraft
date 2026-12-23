@@ -14,10 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::{EngineError, ErrorCode};
 
 pub const EVIDENCE_FORMAT: &str = "koflcraft.mesh-evidence";
+/// 1.3 (2026-12-23): `summary.contacts` and the `kind` and `material` of
+/// `summary.zones` (MD-07, MD-14), added keys that only a mesh of several
+/// zones has.
 /// 1.2 (2026-12-04): `summary.tangled_cells` (CORE-09), an added key.
 /// 1.1 (2026-11-24): `files` holds BLAKE3 hashes, named by `file_hash`;
 /// 1.0 had SHA-256 and no `file_hash`.
-pub const EVIDENCE_FORMAT_VERSION: &str = "1.2";
+pub const EVIDENCE_FORMAT_VERSION: &str = "1.3";
 
 /// The name of the FoehnCraft VTU in a bundle.
 pub const FOEHNCRAFT_VTU: &str = "foehncraft.vtu";

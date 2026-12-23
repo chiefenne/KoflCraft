@@ -265,6 +265,33 @@ impl CellFaces {
     }
 }
 
+/// The kind of a cell zone (MD-07): FoehnCraft's region kinds (its D112).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneKind {
+    Fluid,
+    Solid,
+    Porous,
+}
+
+impl ZoneKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fluid => "fluid",
+            Self::Solid => "solid",
+            Self::Porous => "porous",
+        }
+    }
+}
+
+/// The kind and the material tag of a cell zone (MD-07). The tag is a name
+/// such as `water`; KoflCraft never sets a material property.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZoneTag {
+    pub kind: Option<ZoneKind>,
+    pub material: Option<String>,
+}
+
 /// The face-based hand-off mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandoffMesh {
@@ -280,6 +307,9 @@ pub struct HandoffMesh {
     pub patches: Vec<Patch>,
     pub cell_zone: Vec<usize>,
     pub zones: Vec<String>,
+    /// What each zone is made of, one entry per zone, or empty when nothing
+    /// is said (MD-07).
+    pub zone_tags: Vec<ZoneTag>,
     /// Faces of KoflCraft's mesh that were merged into their neighbours
     /// because two cells shared more than one face (see [`merge_shared`]).
     pub merged_faces: usize,
@@ -331,6 +361,9 @@ pub struct HandoffSummary {
     pub tangled_cells: usize,
     pub patches: Vec<PatchSummary>,
     pub zones: Vec<ZoneSummary>,
+    /// The faces between each two zones (MD-14), empty for one zone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -348,6 +381,18 @@ pub struct ZoneSummary {
     pub name: String,
     pub cells: usize,
     pub volume: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ZoneKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+}
+
+/// The contact of two zones: the interior faces with one cell in each.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ContactSummary {
+    pub zones: [String; 2],
+    pub faces: usize,
+    pub area: f64,
 }
 
 /// Vector area of a closed polygon (exact for any ring, planar or not).
@@ -558,6 +603,7 @@ impl HandoffMesh {
             patches,
             cell_zone: cells.iter().map(|c| c.zone).collect(),
             zones,
+            zone_tags: Vec::new(),
             merged_faces,
         };
         for (lo, hi, ring) in interior {
@@ -664,6 +710,7 @@ impl HandoffMesh {
             patches,
             cell_zone,
             zones,
+            zone_tags: Vec::new(),
             merged_faces: 0,
         };
         if mesh.owner.iter().zip(&mesh.neighbour).any(|(a, b)| a == b) {
@@ -912,16 +959,67 @@ impl HandoffMesh {
         Ok(())
     }
 
+    /// The kinds and materials of the zones as field data of the solver
+    /// mesh (`zone_kinds`, `zone_materials`: `name=value` separated by
+    /// `;`), for [`write_foehncraft_vtu`] and the VTKHDF writer; nothing
+    /// when no zone has any.
+    pub fn zone_metadata(&self) -> Vec<(&'static str, String)> {
+        let list = |value: &dyn Fn(&ZoneTag) -> Option<String>| {
+            self.zones
+                .iter()
+                .zip(&self.zone_tags)
+                .filter_map(|(z, tag)| value(tag).map(|v| format!("{z}={v}")))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        [
+            ("zone_kinds", list(&|t| t.kind.map(|k| k.name().into()))),
+            ("zone_materials", list(&|t| t.material.clone())),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect()
+    }
+
+    /// The contacts of the zones, in the order of the zones. Every interior
+    /// face has one cell on each side and is written once, so the areas of
+    /// a contact's two sides are the same number.
+    pub fn contacts(&self) -> Vec<ContactSummary> {
+        let mut found: BTreeMap<[usize; 2], (usize, f64)> = BTreeMap::new();
+        for (f, (&a, &b)) in self.owner.iter().zip(&self.neighbour).enumerate() {
+            let (a, b) = (self.cell_zone[a], self.cell_zone[b]);
+            if a != b {
+                let sum = found.entry([a.min(b), a.max(b)]).or_default();
+                sum.0 += 1;
+                sum.1 += ring_area(&self.points, self.face(f)).length();
+            }
+        }
+        found
+            .into_iter()
+            .map(|(z, (faces, area))| ContactSummary {
+                zones: z.map(|z| self.zones[z].clone()),
+                faces,
+                area,
+            })
+            .collect()
+    }
+
     /// Counts, volumes and areas.
     pub fn summary(&self) -> HandoffSummary {
         let measures = self.cell_measures();
         let mut zones: Vec<ZoneSummary> = self
             .zones
             .iter()
-            .map(|n| ZoneSummary {
-                name: n.clone(),
-                cells: 0,
-                volume: 0.0,
+            .enumerate()
+            .map(|(z, n)| {
+                let tag = self.zone_tags.get(z).cloned().unwrap_or_default();
+                ZoneSummary {
+                    name: n.clone(),
+                    cells: 0,
+                    volume: 0.0,
+                    kind: tag.kind,
+                    material: tag.material,
+                }
             })
             .collect();
         for (c, &(v, _, _, _)) in measures.iter().enumerate() {
@@ -957,6 +1055,7 @@ impl HandoffMesh {
             tangled_cells: self.tangled_cells().len(),
             patches,
             zones,
+            contacts: self.contacts(),
         }
     }
 

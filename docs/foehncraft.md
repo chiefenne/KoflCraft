@@ -17,7 +17,7 @@ files between them and an index. Its format has a page of its own,
 | `foehncraft.vtkhdf` | every bundle of `kofl mesh` (the default since PR #43, the maintainer's choice once FoehnCraft read it); `export ARTIFACT foehncraft-vtkhdf OUT.vtkhdf` | The primary hand-off: the same mesh, names and roles as a blocked binary VTKHDF file (see [Blocked VTKHDF](#blocked-vtkhdf)), which FoehnCraft and MurmelCraft read block by block and ParaView 5.13 or later opens as a partitioned data set. |
 | `*.msh` | bundles of `kofl mesh` with `--gmsh` (`mesh.msh`); `export ARTIFACT gmsh OUT.msh` | Gmsh MSH 4.1 ASCII (FC-01): a tetrahedral subdivision of the polyhedra (prisms and pyramids where the mesh has them), one physical surface group per patch and the volume group `fluid`. `gmsh-2.2` writes the older version. |
 | `export ARTIFACT openfoam DIR` | box meshes | An OpenFOAM `polyMesh` directory (`points`, `faces`, `owner`, `neighbour`, `boundary`, `cellZones`) of the same face-based mesh (FC-03, so far for box meshes only), with `mesh-evidence.json`. FoehnCraft reads the directory as it stands. |
-| `mesh-evidence.json` | every bundle and OpenFOAM export | `koflcraft.mesh-evidence` 1.2: KoflCraft version, generator, the summary below, the patches with their roles and source names, `file_hash` (`blake3`) and the BLAKE3 hash of every other file, and the limitations (FC-05). Version 1.2 added `summary.tangled_cells` and changed nothing else. Version 1.0 had no `file_hash` and SHA-256 hashes; readers check either (see [File hashes](#file-hashes)). |
+| `mesh-evidence.json` | every bundle and OpenFOAM export | `koflcraft.mesh-evidence` 1.3: KoflCraft version, generator, the summary below, the patches with their roles and source names, `file_hash` (`blake3`) and the BLAKE3 hash of every other file, and the limitations (FC-05). Version 1.3 added `summary.contacts` and the `kind` and `material` of `summary.zones`, which only a mesh of several zones has ([zones](block-mesher.md#zones-and-materials)); 1.2 added `summary.tangled_cells`. Neither changed anything else. Version 1.0 had no `file_hash` and SHA-256 hashes; readers check either (see [File hashes](#file-hashes)). |
 
 `foehncraft.vtu` of a box export carries the artifact's
 `koflcraft_mesh_digest`, `koflcraft_topology_digest`,
@@ -88,7 +88,9 @@ Formats", VTKHDF section) in HDF5 written by KoflCraft's own writer
   `GlobalPointIds` (the point index of `foehncraft.vtu`) and `vtkGhostType`
   (1 where a lower block owns the point). `FieldData`: `BlockOwnedCells`,
   `BlockBounds` (x, y, z minimum then maximum of each block's owned cells)
-  and `zone_names` (`id=name`).
+  and `zone_names` (`id=name`); for a block mesh whose topology says what
+  its zones are, also `zone_kinds` and `zone_materials` (one string each,
+  `name=value` separated by `;`).
 - Each patch with faces is a `PolyData` block named after the patch
   (`Index` 1, 2, … in patch order), with the attribute `role` (`wall`,
   `inlet`, `outlet`, `symmetry`, `interface`; none when unspecified), its
