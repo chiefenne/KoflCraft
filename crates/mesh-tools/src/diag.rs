@@ -267,6 +267,15 @@ pub const CODES: &[Code] = &[
         ),
     ),
     code(
+        "FLOW001",
+        "invalid_flow_space",
+        Error,
+        "A flow space file (`koflcraft.flow-space`, NAME.flow.toml) cannot be used: not TOML, an unknown or missing field, a name used twice, or the STEP file beside it is not the one it was made from.",
+        Some(
+            "The message names the line or the field. `flow.propose` writes a file; for a changed STEP file write it again.",
+        ),
+    ),
+    code(
         "IO001",
         "unsupported_format",
         Error,

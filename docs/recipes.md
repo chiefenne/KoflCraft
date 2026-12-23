@@ -64,4 +64,5 @@ its gallery entry.
 | 247 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 249 | [See how the bodies of a STEP assembly touch](recipes/polyhedral.md#bodies) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 252 | [Mesh a STEP assembly of solids and fluids](recipes/polyhedral.md#assembly) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 253 | [Mesh the flow inside a housing drawn as metal](recipes/polyhedral.md#flow-space) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 254 | [Mesh a shell and tube heat exchanger with its materials](recipes/polyhedral.md#heat-exchanger) | [Polyhedral and layered meshes](recipes/polyhedral.md) |

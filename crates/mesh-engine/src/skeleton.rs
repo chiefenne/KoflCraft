@@ -3,7 +3,7 @@
 //! leaves every physical value to FoehnCraft. KoflCraft never writes a
 //! value (no velocity, no pressure, no fluid): the lines that need one are
 //! comments marked `TODO`, and a patch without a role gets an empty table,
-//! so `foehn case check` refuses the file until a person or an agent has
+//! so `foehn flow --check` refuses the file until a person or an agent has
 //! decided. This keeps one source of truth for physics (FoehnCraft) and one
 //! for geometry and names (KoflCraft). The skeleton of a block topology also
 //! names the regions of a mesh with several materials (MD-07).
@@ -79,7 +79,7 @@ fn todo(role: PatchRole) -> &'static [(&'static str, &'static str)] {
     match role {
         PatchRole::Inlet => &[(
             "normal_velocity",
-            "m/s into the domain; or `velocity`, `profile`, `table` (foehn case schema)",
+            "m/s into the domain; or `velocity`, `profile`, `table` (foehn schema)",
         )],
         PatchRole::Outlet => &[(
             "pressure",
@@ -114,7 +114,7 @@ fn header(mesh: &str, source: &str) -> String {
         "# FoehnCraft boundary-condition skeleton, written by KoflCraft {} (BC-05).\n\
          #\n\
          # KoflCraft names the patches and their types; it sets no physical value.\n\
-         # Fill in every TODO with FoehnCraft (`foehn case check` lists what is missing).\n\
+         # Fill in every TODO with FoehnCraft (`foehn flow CASE.toml --check` names what is missing).\n\
          # {source}\n\
          \n\
          case_format = {}\n\

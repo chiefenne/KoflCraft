@@ -19,6 +19,7 @@ mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
 mesh-porous = { path = "crates/mesh-porous" }
 mesh-step = { path = "crates/mesh-step" }
+mesh-flow = { path = "crates/mesh-flow" }
 mesh-geometry = { path = "crates/mesh-geometry" }
 mesh-algorithms = { path = "crates/mesh-algorithms" }
 mesh-blocking = { path = "crates/mesh-blocking" }

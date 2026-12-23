@@ -42,7 +42,7 @@ fn write(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
 
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     let i: ProposeInput = decode(input)?;
-    let stl = ctx.read(&i.surface)?;
+    let stl = crate::flow::read_geometry(ctx, &i.surface)?;
     let map: Value = serde_json::from_slice(&ctx.read(&i.patches)?)
         .map_err(|e| Diagnostic::new("invalid_patch_map", e).with_path(&i.patches))?;
     let d = RegionOptions::default();

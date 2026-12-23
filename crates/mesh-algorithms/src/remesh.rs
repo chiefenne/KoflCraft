@@ -221,9 +221,13 @@ impl ClosestSet {
         if self.nodes.is_empty() {
             return None;
         }
-        let mut stack = vec![0usize];
-        while let Some(i) = stack.pop() {
-            let node = self.nodes[i];
+        // the halves of a tree over n items lie at most log2(n) deep, and
+        // one box waits per level: no heap in the innermost loop
+        let mut stack = [0usize; usize::BITS as usize + 1];
+        let mut waiting = 1;
+        while waiting > 0 {
+            waiting -= 1;
+            let node = self.nodes[stack[waiting]];
             if box_sq(p, node.min, node.max) >= best_sq {
                 continue;
             }
@@ -243,13 +247,10 @@ impl ClosestSet {
                         box_sq(p, self.nodes[l].min, self.nodes[l].max),
                         box_sq(p, self.nodes[r].min, self.nodes[r].max),
                     );
-                    if dl <= dr {
-                        stack.push(r);
-                        stack.push(l);
-                    } else {
-                        stack.push(l);
-                        stack.push(r);
-                    }
+                    let (near, far) = if dl <= dr { (l, r) } else { (r, l) };
+                    stack[waiting] = far;
+                    stack[waiting + 1] = near;
+                    waiting += 2;
                 }
             }
         }
@@ -981,6 +982,20 @@ impl Work<'_> {
         }
     }
 
+    /// The distance from the source that facet `f` has from the rim of the
+    /// kept facets: the straight edges there cut across the round rim of an
+    /// exact face, and as they stay, no split of the facet takes that away
+    /// (it only made needles beside the rim, down to the last pass).
+    fn rim_deviation(&self, f: usize) -> f64 {
+        let t = self.t[f];
+        (0..3)
+            .map(|i| (t[i], t[(i + 1) % 3]))
+            .filter(|&(a, b)| self.locked[a] && self.locked[b])
+            .filter_map(|(a, b)| self.surface.closest((self.p[a] + self.p[b]) * 0.5))
+            .map(|(_, d)| d)
+            .fold(0.0, f64::max)
+    }
+
     fn facet_deviation(&self, f: usize) -> f64 {
         samples(self.corners_of(f))
             .into_iter()
@@ -1046,6 +1061,19 @@ pub fn remesh_lines(
         None,
         &[],
     )
+}
+
+/// The target length on the exact line behind the source edge from `a` to
+/// `b` for pieces that turn by about
+/// [`RIM_TURN`](crate::cap_mesh::RIM_TURN); `None` on a straight one. An arc
+/// that turns by t stands t / 8 of its chord off the chord. Edges stay up
+/// to 4/3 of their target long, which is why it asks for four fifths.
+fn round_size(a: Vec3, b: Vec3, lines: &dyn Closest) -> Option<f64> {
+    let length = (b - a).length();
+    let (_, off) = lines.closest((a + b) * 0.5)?;
+    let turn = 8.0 * off / length;
+    let size = 0.8 * length * crate::cap_mesh::RIM_TURN / turn;
+    (turn < 1.0 && size.is_finite()).then_some(size)
 }
 
 /// The wall spacing the chord tolerance asks for on every source facet
@@ -1180,6 +1208,21 @@ pub fn remesh_exact(
             line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
             // a group border is a rim too: an opening flush with the wall
             // keeps its outline (and area) as a kept cap would
+            // the area of a patch of exact faces is held to theirs: a round
+            // border between two patches gets pieces short enough for it (the
+            // bodies of an assembly are held to no area: their lines stay
+            // as long as the cells)
+            if let Some(h) = exact
+                .filter(|_| group[f] != group[g] && !opts.complex)
+                .and_then(|x| round_size(vertices[a], vertices[b], x.lines))
+                && h < opts.max_size
+            {
+                sizes.push(Weighted {
+                    primitive: Primitive::Segment([vertices[a], vertices[b]]),
+                    size: h.max(opts.min_size),
+                    reach: 0.0,
+                });
+            }
             let flush = group[f] != group[g] && e.angle <= opts.feature_angle;
             if let (true, Some(h)) = (flush, opts.rim_size) {
                 sizes.push(Weighted {
@@ -1462,7 +1505,7 @@ pub fn remesh_exact(
             if !w.alive[f] || w.keep[f] || *done {
                 continue;
             }
-            if w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) {
+            if w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) + w.rim_deviation(f) {
                 far.push(f);
             } else {
                 *done = true;

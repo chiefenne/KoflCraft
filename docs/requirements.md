@@ -468,6 +468,7 @@ koflcraft/
     L0 mesh-features/    # feature lines, keep/relax, small features; shared with MurmelCraft, no workspace dependency (FE-13) (exists)
     L0 block-smoother/   # plane block topologies, TFI, the variational energy and its L-BFGS minimiser; shared with FoehnCraft, no dependencies (2026-12-16)
     L0 mesh-step/        # STEP reader, exact CAD faces and edges, trimming; shared with MurmelCraft, only step-io as dependency (STP-01..06) (exists)
+    L0 mesh-flow/        # the flow space of a CAD part: openings, caps, ducts, koflcraft.flow-space; shared with MurmelCraft, on mesh-step only (FS-08..16) (exists)
     L0 mesh-porous/      # porous structures as solid fields: TPMS, honeycombs, koflcraft.porous, unit cells; shared with MurmelCraft, serde and toml only (PS-53) (exists)
     L1 mesh-geometry/    # STL import and surface checks; STEP through mesh-step (exists)
     L1 mesh-quality/     # validation, geometric/FVM quality             (exists)

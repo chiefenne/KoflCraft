@@ -18,7 +18,7 @@ use mesh_step::resolution::MAX_ANGLE_DEG;
 use mesh_step::tessellate::{TessOptions, Tessellation, tessellate};
 
 use crate::block::edges::{ClassifiedEdge, EdgeClass, cad_facts, classify};
-use crate::remesh::Closest;
+use crate::remesh::{Closest, ClosestSet};
 
 /// The trimmed faces of a STEP model.
 pub struct ExactFaces(pub FaceSet);
@@ -70,6 +70,21 @@ impl ExactCurves {
     pub fn is_empty(&self) -> bool {
         self.curves.is_empty()
     }
+
+    /// The curves within `reach` of `p`.
+    pub fn at(&self, p: Vec3, reach: f64) -> Vec<usize> {
+        (0..self.curves.len())
+            .filter(|&i| {
+                let (_, lo, hi) = &self.curves[i];
+                box_distance(p, *lo, *hi) <= reach && (self.closest_on(i, p) - p).length() <= reach
+            })
+            .collect()
+    }
+
+    /// The closest point of curve `i`.
+    pub fn closest_on(&self, i: usize, p: Vec3) -> Vec3 {
+        to_core(self.curves[i].0.closest(to_step(p)).point)
+    }
 }
 
 fn box_distance(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
@@ -99,6 +114,93 @@ impl Closest for ExactCurves {
             }
         }
         best
+    }
+}
+
+/// The walls of a CAD model of which some openings moved in along the flow
+/// (the slabs of [`crate::duct::opening_slab`]): the exact faces of the
+/// walls and the triangles of the moved openings, which lie inside the
+/// model on no face of it.
+pub struct MovedOpenings {
+    /// The exact faces without those of the moved openings.
+    pub walls: ExactFaces,
+    /// The moved openings.
+    pub openings: ClosestSet,
+    /// The exact curves without the old rims of the moved openings.
+    pub curves: ExactCurves,
+    /// The new rims, as chords of the wall.
+    pub rims: ClosestSet,
+}
+
+/// The exact faces and curves along which the points of an opening's slab
+/// move, by patch id.
+pub struct Rails {
+    /// The exact faces of every patch.
+    pub faces: std::collections::HashMap<usize, ExactFaces>,
+    /// The curves the wall follows, without the rims of the openings.
+    pub curves: ExactCurves,
+    /// A point this close to a curve lies on it.
+    pub tol: f64,
+}
+
+/// Most alternating projections onto the faces and the curve of a point.
+const SETTLE_ROUNDS: usize = 40;
+
+impl Rails {
+    /// `p` moved onto the exact faces of every patch of `on`, and onto the
+    /// curve the point lay on at `from`, before it moved: a point on a CAD
+    /// edge stays on it. The second value says whether it did lie on one.
+    pub fn settle(&self, from: Vec3, p: Vec3, on: &[usize]) -> (Vec3, bool) {
+        let curves = self.curves.at(from, self.tol);
+        let mut q = p;
+        for _ in 0..SETTLE_ROUNDS {
+            let before = q;
+            for &c in &curves {
+                q = self.curves.closest_on(c, q);
+            }
+            for set in on.iter().filter_map(|k| self.faces.get(k)) {
+                q = set.closest(q).map_or(q, |(x, _)| x);
+            }
+            if (q - before).length() <= 0.01 * self.tol {
+                break;
+            }
+        }
+        (q, !curves.is_empty())
+    }
+}
+
+/// The closest point on a surface of [`MovedOpenings`].
+pub struct MovedSurface<'a>(pub &'a MovedOpenings);
+
+/// The closest point on a line of [`MovedOpenings`].
+pub struct MovedLines<'a>(pub &'a MovedOpenings);
+
+type Found = Option<(Vec3, f64)>;
+
+fn nearer(a: Found, b: Found) -> Found {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.1 < x.1 { y } else { x }),
+        (a, b) => a.or(b),
+    }
+}
+
+impl Closest for MovedSurface<'_> {
+    fn closest(&self, p: Vec3) -> Found {
+        nearer(self.0.walls.closest(p), self.0.openings.closest(p))
+    }
+}
+
+impl Closest for MovedLines<'_> {
+    fn closest(&self, p: Vec3) -> Found {
+        // a new rim lies on the wall, not on the chord between two of its
+        // points: else no split of a facet beside it brings it to the wall
+        let rim = self.0.rims.closest(p).map(|(q, d)| {
+            self.0
+                .walls
+                .closest(q)
+                .map_or((q, d), |(w, _)| (w, (w - p).length()))
+        });
+        nearer(self.0.curves.closest(p), rim)
     }
 }
 

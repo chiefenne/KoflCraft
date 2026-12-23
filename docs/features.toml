@@ -661,6 +661,25 @@ commands = ["cargo run --release -p mesh-step --example tessellate -- test-fixtu
 gaps = "Faces refused in the parameter plane are not meshed (topology-first method not built), so the result then has holes; edges of two faces that the file does not share (the closed heat exchanger's caps) are not matched; a face with more than two loops wrapping its surface is refused; refinement stops at 200,000 points per face, and the faces that stay coarser than asked show only in their deviation; single-threaded"
 
 [[feature]]
+id = "step-flow-space"
+title = "The flow space of a CAD part: openings with a rank and a reason, caps, ducts, leaks, and the file koflcraft.flow-space (mesh_flow, flow.find, flow.propose, flow.check)"
+requirements = ["STP-05", "MD-19"]
+grade = "partial"
+how = "Works on CAD faces and edges, not triangles, so the choices hold at every resolution. The smooth faces of the solid are grouped; every loop of edges between two groups gets two signs from the triangles beside it: whether its face looks at the middle (a hole in it) and whether the wall beside it looks inwards (the end of a tube). Openings are tried from the outside in, each closed with a cap, until every room of the part is told from the outside; a room whose walls all turn about one axis beside a much larger one is a drilled hole (unlikely). The flow space is the walk over the CAD faces from the inside of the openings across shared edges, never over a marked rim; reaching the other side of a rim is a leak, answered with the shortest path and the open holes along it. The faces are turned round, caps are planes, surface bodies of the file on the same edges, or a thin plate spline through the edges; a duct is the edges swept along the way out to a plane. Rim areas, centres and diameters come from Gauss points on the exact curves. The result is a closed body of exact faces that the tessellator, the wall remesh and the checks take as any STEP solid. Seven made parts (test-fixtures/flow-parts) give the fluid volume of the CAD kernel to 0.002 %, with ducts to 0.05 %; the housing of the heat exchanger 4 openings, 11 of 30 faces, 3.1095 litres (Open CASCADE 3.1097). kofl mesh holds the mesh to the exact volume and patch areas (two start meshes at 7.5 and 3.75 degrees, Richardson) instead of those of the start mesh. Opening slabs keep to the exact faces and edges where they are asked for."
+tests = [
+  "crates/mesh-flow/tests/parts.rs::what_is_proposed_closes_to_the_fluid_of_the_cad_kernel",
+  "crates/mesh-flow/tests/parts.rs::a_duct_adds_its_length_and_ends_flat",
+  "crates/mesh-flow/tests/parts.rs::the_heat_exchanger_housing_has_its_four_nozzles",
+  "crates/mesh-flow/tests/parts.rs::one_edge_or_the_end_face_marks_the_whole_opening",
+  "crates/mesh-flow/tests/parts.rs::a_forgotten_opening_is_shown",
+  "crates/mesh-flow/tests/parts.rs::the_choices_survive_the_file",
+  "crates/mesh-cli/tests/flow.rs::a_valve_body_drawn_as_metal_is_meshed_for_its_flow",
+  "crates/mesh-cli/tests/flow.rs::a_part_with_a_short_side_port_needs_a_duct",
+]
+commands = ["kofl flow find test-fixtures/heat-exchanger/SHELL_TUBE_HX.step --part housing"]
+gaps = "One solid part and one space at a time: touching parts, STL housings, the space round a body and the metal as a region of its own are not built; an opening that is not flat needs a duct (opening slabs on a port in a round wall fail the cell checks); opening layers of a STEP file are off by default, and on the heat exchanger's nozzles they fail the cell checks; a duct is straight and may run into the part, which only the closed-shell check sees"
+
+[[feature]]
 id = "step-heal-items"
 title = "STEP problems as heal items: unshared, unmatched and non-manifold edges, edge gaps, narrow faces, short edges, open solids, faces not meshed, skipped entities (mesh_step::check, mesh_features::heal_step, codes HEAL14 to HEAL22)"
 requirements = ["STP-06", "GEO-05"]
