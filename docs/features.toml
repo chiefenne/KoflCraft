@@ -1495,7 +1495,24 @@ tests = [
   "crates/mesh-algorithms/src/remesh.rs::a_cap_is_not_folded_onto_the_sheet_below_it",
 ]
 commands = ["cargo run --release -p mesh-algorithms --example assembly_wall -- part.step 0.015 wall.vtk"]
-gaps = "No tool and no volume mesh yet: `kofl mesh` does not mesh an assembly; the scaffold with a region on each side of every triangle is the next step of M5b. STEP assemblies only. The thickness of a wall or gap does not set a size (the thickness measure reads the normals of one closed surface); a body thinner than a cell gets one triangle across its rim."
+gaps = "STEP assemblies only. The thickness of a wall or gap does not set a size (the thickness measure reads the normals of one closed surface); a body thinner than a cell gets one triangle across its rim."
+
+[[feature]]
+id = "assembly-volume-mesh"
+title = "`kofl mesh` on a STEP assembly: solids and closed spaces as cell zones with shared contacts (M5b step 2c)"
+requirements = ["MD-06", "MD-10", "MD-13", "MD-14", "MD-19", "MD-21"]
+grade = "partial"
+how = "A STEP file with two or more solids is read as its joined bodies (`mesh_engine::step_input::Joined`): every solid is a region of kind solid named after its body, every closed space a fluid named after its caps; the start mesh is the outer boundary with a patch per cap and per body's outside. The scaffold takes the one surface mesh of `assembly_wall` as it is: the outer faces as its boundary, the faces between two regions as inner surfaces, one per pair of regions. The flood of the scaffold takes the region of every part from the bodies on the two sides of its surface triangles (`domains::label_known`) and checks that no two regions run together; crack, layers (on the fluid's side of every wall between a fluid and a solid), zones and the contact check are those of `domains`. Where three or more regions meet along a line, the weld joins all copies of a point. Block assemblies come out with exact zone volumes and contact areas."
+tests = [
+  "crates/mesh-cli/tests/assembly.rs::two_solids_that_touch_are_two_zones_with_a_shared_contact",
+  "crates/mesh-cli/tests/assembly.rs::the_room_between_six_plates_is_a_fluid_with_wall_layers",
+  "crates/mesh-cli/tests/assembly.rs::a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet",
+  "crates/mesh-cli/tests/assembly.rs::settings_that_do_not_fit_an_assembly_are_refused",
+  "crates/mesh-step/tests/step_file.rs::the_fixture_files_are_what_the_writer_writes",
+  "crates/mesh-step/tests/step_file.rs::the_reader_takes_the_written_files_as_solids_and_caps",
+]
+commands = ["kofl mesh test-fixtures/step-assemblies/duct.step out"]
+gaps = "Verified on assemblies of boxes only; the heat exchanger is the next step. Kind and material of a region cannot be set in the settings (a fluid the file holds as a solid body is meshed as a solid). One solid with caps is meshed as one region, as before. No sheet inside a region (a baffle as a surface body). The thickness of a wall sets no size, and a wall thinner than a cell gets one cell across. Median-dual core only; not with zones, shells, yield_on, opening layers or auto."
 
 [[feature]]
 id = "step-assembly-contacts"

@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use mesh_geometry::assembly::{Side, assemble};
+use mesh_geometry::assembly::{Side, Sides, assemble};
 use mesh_geometry::resolution::{Resolution, model_size};
-use mesh_geometry::step::read_step;
+use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
@@ -36,6 +36,21 @@ fn stem(caps: &[&str]) -> Option<String> {
     };
     let first = cut(caps.first()?);
     (!first.is_empty() && caps.iter().all(|c| cut(c) == first)).then_some(first)
+}
+
+/// The names of the spaces of a joined model: the word their caps share
+/// (`water` for `water_inlet` and `water_outlet`), else `space_<n>`.
+pub fn space_names(brep: &StepBrep, sides: &Sides) -> Vec<String> {
+    let name = |b: usize| brep.bodies.get(b).map_or("?", |b| b.name.as_str());
+    let mut names: Vec<String> = Vec::new();
+    for (k, s) in sides.spaces.iter().enumerate() {
+        let caps: Vec<&str> = s.caps.iter().map(|&b| name(b)).collect();
+        let wanted = stem(&caps).filter(|w| {
+            !names.contains(w) && !brep.bodies.iter().any(|b| b.name.eq_ignore_ascii_case(w))
+        });
+        names.push(wanted.unwrap_or_else(|| format!("space_{}", k + 1)));
+    }
+    names
 }
 
 /// What a STEP file's bodies are and how they touch (`domain.bodies`):
@@ -89,15 +104,7 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
             }
         }
     }
-    // the names of the spaces: the word their caps share, else a number
-    let mut space_names: Vec<String> = Vec::new();
-    for (k, s) in sides.spaces.iter().enumerate() {
-        let caps: Vec<&str> = s.caps.iter().map(|&b| name(b)).collect();
-        let wanted = stem(&caps).filter(|w| {
-            !space_names.contains(w) && !brep.bodies.iter().any(|b| b.name.eq_ignore_ascii_case(w))
-        });
-        space_names.push(wanted.unwrap_or_else(|| format!("space_{}", k + 1)));
-    }
+    let space_names = space_names(brep, &sides);
     let mut touches: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
     for c in &sides.contacts {
         for (me, other) in [(c.bodies[0], c.bodies[1]), (c.bodies[1], c.bodies[0])] {

@@ -19,6 +19,7 @@ use mesh_step::tessellate::{TessOptions, tessellate};
 
 use crate::exact_source::step_complex;
 use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, remesh_exact};
+use crate::sizing::SizeField;
 
 /// The faces of an assembly with the same two sides: one wall of the
 /// volume mesh (the outside of a body, the wall between a body and a
@@ -32,6 +33,9 @@ pub struct WallClass {
     /// The surface body the faces belong to (a cap); `None` for the faces
     /// of solid bodies.
     pub cap: Option<usize>,
+    /// The part of the wall the caller put the faces in (a boundary patch;
+    /// 0 from [`assembly_wall`]).
+    pub part: usize,
     /// The CAD faces (numbers of the joined model).
     pub faces: Vec<usize>,
     /// The area of the triangles.
@@ -83,6 +87,20 @@ pub fn assembly_wall(
     tess: &TessOptions,
     opts: RemeshOptions,
 ) -> Result<AssemblyWall, String> {
+    assembly_wall_in_parts(assembly, tess, opts, &|_| 0, None)
+}
+
+/// [`assembly_wall`] with the faces split further by `part` (the boundary
+/// patch of each CAD face: faces of one pair of sides in two parts are two
+/// classes, and the line between them is followed), and with the sizes of
+/// `field` where it asks for smaller triangles than `opts`.
+pub fn assembly_wall_in_parts(
+    assembly: &Assembly,
+    tess: &TessOptions,
+    opts: RemeshOptions,
+    part: &dyn Fn(usize) -> usize,
+    field: Option<&SizeField>,
+) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
     }
@@ -106,8 +124,8 @@ pub fn assembly_wall(
     if let Some(problem) = sides.problems.first() {
         return Err(format!("the sides of the faces are not clear: {problem}"));
     }
-    // a class per pair of sides; a cap is a class of its own
-    let mut index: BTreeMap<(Side, Side, Option<usize>), usize> = BTreeMap::new();
+    // a class per pair of sides and part; a cap is a class of its own
+    let mut index: BTreeMap<(Side, Side, Option<usize>, usize), usize> = BTreeMap::new();
     let mut classes: Vec<WallClass> = Vec::new();
     let mut class_of = vec![0usize; brep.faces.len()];
     for (f, face) in brep.faces.iter().enumerate() {
@@ -117,11 +135,13 @@ pub fn assembly_wall(
             .get(face.body)
             .is_some_and(|b| !b.solid)
             .then_some(face.body);
-        let c = *index.entry((behind, front, cap)).or_insert_with(|| {
+        let part = part(f);
+        let c = *index.entry((behind, front, cap, part)).or_insert_with(|| {
             classes.push(WallClass {
                 behind,
                 front,
                 cap,
+                part,
                 faces: Vec::new(),
                 area: 0.0,
             });
@@ -155,7 +175,7 @@ pub fn assembly_wall(
             complex: true,
             ..opts
         },
-        None,
+        field,
         &[],
         Some(&wall.features),
         &[],
