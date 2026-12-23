@@ -132,6 +132,23 @@ impl Surfaces {
     }
 }
 
+impl Surfaces {
+    /// `n` surfaces that are in the scaffold already (the contacts of a
+    /// STEP assembly).
+    pub fn given(n: usize, interface: InterfaceMode) -> Self {
+        Self {
+            shells: Vec::new(),
+            revolved: ZonesConfig {
+                rotors: Vec::new(),
+                stator: String::new(),
+                interface,
+            },
+            regions: Vec::new(),
+            number: (1..=n).collect(),
+        }
+    }
+}
+
 impl DomainsConfig {
     /// Check the names, points and surfaces; return the surfaces for the
     /// scaffold.
@@ -311,6 +328,30 @@ pub fn label(
     surfaces: &Surfaces,
     taken: &[String],
 ) -> Result<Labels, EngineError> {
+    label_with(scaffold, cfg, surfaces, taken, None)
+}
+
+/// [`label`] for the regions of a STEP assembly, which are known from its
+/// bodies instead of from points: `known[k]` are the regions in front of
+/// surface `k` and behind it. The flood then checks that the scaffold
+/// keeps the regions apart.
+pub fn label_known(
+    scaffold: &mut Scaffold,
+    cfg: &DomainsConfig,
+    surfaces: &Surfaces,
+    taken: &[String],
+    known: &[(usize, usize)],
+) -> Result<Labels, EngineError> {
+    label_with(scaffold, cfg, surfaces, taken, Some(known))
+}
+
+fn label_with(
+    scaffold: &mut Scaffold,
+    cfg: &DomainsConfig,
+    surfaces: &Surfaces,
+    taken: &[String],
+    known: Option<&[(usize, usize)]>,
+) -> Result<Labels, EngineError> {
     let p = &scaffold.points;
     let tets = &scaffold.tetrahedra;
     let shell: HashMap<[usize; 3], usize> = scaffold
@@ -359,23 +400,50 @@ pub fn label(
     for &r in &root {
         *part_cells.entry(r).or_default() += 1;
     }
-    // each region's part: the one whose tetrahedron holds its point
     let mut part_region: BTreeMap<usize, usize> = BTreeMap::new();
-    for (ri, r) in cfg.regions.iter().enumerate() {
-        let x = Vec3::new(r.point[0], r.point[1], r.point[2]);
-        let Some(ti) = tets.iter().position(|t| in_tet(t.map(|v| p[v]), x)) else {
-            return Err(invalid(format!(
-                "region {}: its point {:?} is not inside the model",
-                r.name, r.point
-            )));
-        };
-        if let Some(&other) = part_region.get(&root[ti]) {
-            return Err(invalid(format!(
-                "regions {} and {} are not separated: no contact surface closes the part of the model between their points (does every contact reach the walls all round?)",
-                cfg.regions[other].name, r.name
-            )));
+    match known {
+        // each region's part: the one whose tetrahedron holds its point
+        None => {
+            for (ri, r) in cfg.regions.iter().enumerate() {
+                let x = Vec3::new(r.point[0], r.point[1], r.point[2]);
+                let Some(ti) = tets.iter().position(|t| in_tet(t.map(|v| p[v]), x)) else {
+                    return Err(invalid(format!(
+                        "region {}: its point {:?} is not inside the model",
+                        r.name, r.point
+                    )));
+                };
+                if let Some(&other) = part_region.get(&root[ti]) {
+                    return Err(invalid(format!(
+                        "regions {} and {} are not separated: no contact surface closes the part of the model between their points (does every contact reach the walls all round?)",
+                        cfg.regions[other].name, r.name
+                    )));
+                }
+                part_region.insert(root[ti], ri);
+            }
         }
-        part_region.insert(root[ti], ri);
+        // each part's region: the one its surface triangles name
+        Some(known) => {
+            for (i, (t, k)) in scaffold.shells.iter().enumerate() {
+                let Some(&(front, back)) = known.get(*k) else {
+                    return Err(failed("a surface triangle of an unknown contact"));
+                };
+                for (tet, region) in [(owners[i][0], front), (owners[i][1], back)] {
+                    if tet == usize::MAX {
+                        continue;
+                    }
+                    match part_region.insert(root[tet], region) {
+                        Some(seen) if seen != region => {
+                            let c = (p[t[0]] + p[t[1]] + p[t[2]]) * (1.0 / 3.0);
+                            return Err(failed(format!(
+                                "the volume mesh does not keep {} and {} apart: the surface between two bodies has a hole near ({:.6}, {:.6}, {:.6})",
+                                cfg.regions[seen].name, cfg.regions[region].name, c.x, c.y, c.z
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     if let Some((&part, &n)) = part_cells
         .iter()
@@ -383,15 +451,28 @@ pub fn label(
     {
         let at = tets[part].map(|v| p[v]);
         let c = (at[0] + at[1] + at[2] + at[3]) * 0.25;
-        return Err(invalid(format!(
-            "a part of the model closed off by the contacts has no region ({n} scaffold tetrahedra, one of them at ({:.6}, {:.6}, {:.6})); add a region with a point inside it",
-            c.x, c.y, c.z
-        )));
+        return Err(invalid(if known.is_some() {
+            format!(
+                "a part of the model touches no other body and no closed space ({n} scaffold tetrahedra, one of them at ({:.6}, {:.6}, {:.6}))",
+                c.x, c.y, c.z
+            )
+        } else {
+            format!(
+                "a part of the model closed off by the contacts has no region ({n} scaffold tetrahedra, one of them at ({:.6}, {:.6}, {:.6})); add a region with a point inside it",
+                c.x, c.y, c.z
+            )
+        }));
     }
     let region_of = |t: usize| part_region[&root[t]];
     let mut tetrahedra = vec![0usize; cfg.regions.len()];
     for t in 0..tets.len() {
         tetrahedra[region_of(t)] += 1;
+    }
+    if let Some(r) = tetrahedra.iter().position(|&n| n == 0) {
+        return Err(failed(format!(
+            "region {} has no tetrahedra in the volume mesh",
+            cfg.regions[r].name
+        )));
     }
     // the regions on the two sides of each surface
     let mut sides: Vec<Option<(usize, usize)>> = vec![None; surfaces.len()];

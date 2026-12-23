@@ -57,6 +57,7 @@ route yet. **helper**: prepares input or checks.
 | Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
 | Bodies of a STEP assembly | the solids of a STEP file joined on their CAD faces: every contact with its area, every closed space between them (a fluid) with volume and caps, what does not join | STEP | `domain.bodies` | helper (read only) |
 | Flow space of a CAD part | the space the fluid fills inside a part drawn as metal: openings with a rank and a reason, caps over them, straight ducts in front, leaks shown; kept in a TOML file beside the STEP file | STEP | `kofl flow find`, `propose`, `check`, then `kofl mesh PART.flow.toml OUT` | helper |
+| STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only | STEP with two or more solids | `kofl mesh part.step out` (no settings) | automatic for such a file |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
 | Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/body` | experimental |
@@ -200,12 +201,18 @@ For a STEP assembly, `kofl call domain.bodies` (input `{"file":
 and lists the solids, the contacts between them with their areas, and the
 closed spaces between solids and caps, which are the fluids (`water`
 between `water_inlet` and `water_outlet`). Bodies that run into each other
-or do not close are listed as problems. The mesh itself still needs the
-`domains` settings above. Meshing straight from the joined bodies is being
-built in steps (M5b): the surface mesh that all bodies share exists in the
-engine (every contact meshed once, closed for every solid and fluid;
-[research/assembly-surface-mesh.md](../research/assembly-surface-mesh.md)),
-the volume mesh from it does not yet, so there is no command for it.
+or do not close are listed as problems.
+
+`kofl mesh part.step out` then meshes the assembly without `domains`
+settings: a STEP file with two or more solids is read as its joined
+bodies. Every solid is a `solid` zone named after its body, every closed
+space a `fluid` zone (`water`, else `space_1`); every contact is meshed
+once on its exact CAD face and shared by the cells of both sides; each
+cap is a boundary patch with the role its name says, and the outside of
+every solid a wall patch `<body>_wall`. The wall layers grow on the
+fluid's side of the walls. The surface mesh that all bodies share is
+described in
+[research/assembly-surface-mesh.md](../research/assembly-surface-mesh.md).
 
 ### Block-structured mesher ([reference](block-mesher.md))
 
@@ -622,7 +629,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
-| check a STEP assembly before a mesh with several regions | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap |
+| mesh a STEP assembly of solids and fluids | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap → `kofl mesh part.step out` → read `domains` in report.json (zones, contacts) |
 | porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
 | porous core inside a housing, as one part to print | `porous.new` → `porous.house` → check kind and ports → `porous.body` (STL + report) |
 | fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |
@@ -636,7 +643,8 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translated and turned pairs (a turn for steady laminar flow so far, and not in a sector that reaches its axis: write the whole part there) | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
-| the bodies of a STEP or STL assembly as regions, with their contacts found from the bodies | in work (M5b): `domain.bodies` finds the contacts and the fluid spaces of a STEP assembly; `kofl mesh` does not read them yet; contacts on cones, spheres, tori and free-form faces are not joined; STL assemblies are not joined | `domains` with the outer hull as STL and the contacts given as planes and surfaces of revolution, or a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)) |
+| the bodies of a STEP assembly as regions, with their contacts found from the bodies | `kofl mesh part.step out` (two or more solids): solids and closed spaces are the zones, contacts shared; contacts on cones, spheres, tori and free-form faces are not joined; kind and material of a region cannot be set yet; not with `domains`, `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto | `domain.bodies` first; `domains` with the outer hull as STL for what the bodies do not give |
+| the bodies of an STL assembly as regions | not built | `domains` with the outer hull as STL and the contacts given as planes and surfaces of revolution, or a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)) |
 | `domains` with `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto; flat contacts that touch each other; contacts of another shape | refused (opening layers are left off) | median dual; planes that do not meet, surfaces of revolution |
 | thin solids as swept prisms; layers where two fluids touch | not built | the solid is meshed with polyhedra at the local size |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |

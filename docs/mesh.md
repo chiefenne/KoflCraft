@@ -368,8 +368,8 @@ zones with volume, kind and material and the contacts between them.
 The STL has to carry a patch edge where a contact meets the outer hull:
 split the hull there (the end ring of a tube wall as its own solid, apart
 from the two ports beside it), as for a rotor interface. Limits for now:
-contacts are given by hand as planes and surfaces of revolution (the
-contacts between the bodies of a STEP assembly are the next step), flat
+contacts are given by hand as planes and surfaces of revolution (a STEP
+assembly brings its own, see below), flat
 contacts must not touch each other, and `domains` needs the median-dual
 core and does not combine with `zones`, `shells`, `layers.yield_on`, the
 layers of openings (they are left off), the Voronoi or hex core, mesher
@@ -406,8 +406,46 @@ plane or the same cylinder are cut along each other's edges, and the
 common area becomes one face with a solid on each side. Areas and volumes
 are measured on triangles at `resolution` (`{"preset": "fine"}` for
 closer numbers). Contacts on cones, spheres, tori and free-form faces are
-not joined yet. `kofl mesh` does not read the joined bodies yet: the mesh
-is still set up with `domains` as above.
+not joined yet.
+
+### A STEP assembly: mesh the bodies
+
+`kofl mesh` reads a STEP file with two or more solids as an assembly: the
+bodies are the regions, and no `domains` settings are needed (they are
+refused with such a file).
+
+```sh
+kofl mesh exchanger.step mesh
+```
+
+- Every solid is a cell zone of kind `solid`, named after its body, with
+  the material the file names for it.
+- Every space the solids and caps close between them is a zone of kind
+  `fluid`, named as `domain.bodies` names it (`water`, else `space_1`).
+- Where two regions touch, their cells share faces and points
+  (`interface: internal`). A contact is meshed once, on its exact CAD
+  face, for both sides.
+- The outer boundary gets a patch per cap, named after the cap with the
+  role its name says (`water_inlet` is an inlet), and a wall patch
+  `<body>_wall` for the outside of every solid. A patch map made with the
+  `patch.*` tools on the same file replaces these.
+- Wall layers grow on the fluid's side of every wall between a fluid and
+  a solid, and nowhere in a solid.
+
+The report's `domains` section and the evidence list the zones, their
+volumes and the contacts as for `domains`. Check a new file with
+`domain.bodies` first: bodies that do not join, a cap that closes
+nothing, a surface body inside a fluid and a body that touches nothing
+stop the build with the body's name.
+
+Limits for now: the median-dual core only; no `zones`, shells,
+`layers.yield_on`, opening layers or mesher `auto` with an assembly; the
+kind and the material of a region cannot be set in the settings yet (a
+fluid that the CAD file holds as a solid body is meshed as a solid); a
+file with one solid is meshed as before, as one region, whatever caps it
+has; a wall thinner than a cell gets one cell across; sizes follow
+`size` and the curvature as for one body, so a model with many small
+tubes gives a large mesh at the default level.
 
 ## Mesher auto
 

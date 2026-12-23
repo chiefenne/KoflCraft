@@ -20,6 +20,7 @@ not exist yet (IO003: delete or rename the old one).
 | 146 | [Give a rotor its own cell zone](#zones) |
 | 247 | [Mesh a fluid and a solid in one mesh](#domains) |
 | 249 | [See how the bodies of a STEP assembly touch](#bodies) |
+| 252 | [Mesh a STEP assembly of solids and fluids](#assembly) |
 | 253 | [Mesh the flow inside a housing drawn as metal](#flow-space) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
@@ -209,6 +210,30 @@ with 395 mm². A problem reads like "the bodies a and b run into each
 other"; fix it in the CAD. Without caps (`SHELL_TUBE_HX.step`) there is
 no space, and `notes` says that the openings need caps. Reference in
 [mesh.md](../mesh.md#a-step-assembly-look-at-the-bodies-first).
+
+
+<a id="assembly"></a>
+## 252. Mesh a STEP assembly of solids and fluids
+
+A STEP file with two or more solids needs no settings for its regions:
+the bodies are the regions. The test duct has four plates round a channel
+and a cap over each end (`water_inlet`, `water_outlet`).
+
+```
+kofl mesh test-fixtures/step-assemblies/duct.step mesh-duct
+```
+
+The hand-off has the zones `floor`, `roof`, `south` and `north` (kind
+`solid`) and `water` (kind `fluid`, named after its caps). The contacts
+are interior faces: four walls between the water and a plate, four
+between two plates. The boundary has the patches `water_inlet` (inlet),
+`water_outlet` (outlet) and `<plate>_wall` for the outside of every
+plate. Wall layers grow in the water only. `domains` in report.json lists
+the zones and contacts, the evidence their volumes and areas. Look at a
+new file with recipe 249 first; a body that does not join or a cap that
+closes nothing stops the build with its name. The kind and the material
+of a region cannot be set yet. Reference in
+[mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
 
 
 <a id="flow-space"></a>

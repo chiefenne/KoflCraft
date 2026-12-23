@@ -1130,6 +1130,15 @@ fn generate_run(
     let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
     // STP-05: a STEP file's wall is remeshed onto its exact faces
     let step = crate::step_input::read(data, patch_map.resolution())?;
+    // MD-06: the bodies of a STEP assembly are the regions of the mesh
+    let joined = step.as_ref().and_then(|x| x.joined.as_ref());
+    if joined.is_some() && plan.domains.is_some() {
+        return Err(invalid(
+            "the bodies of the STEP file are the regions of the mesh; domains sets the regions of an STL: leave it out",
+        ));
+    }
+    let joined_domains = joined.map(|j| j.domains());
+    let domains = plan.domains.as_ref().or(joined_domains.as_ref());
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1166,7 +1175,7 @@ fn generate_run(
     };
     // several regions: their contact surfaces go into the scaffold as the
     // shells and the rotor interfaces do
-    let domain_surfaces = match &plan.domains {
+    let domain_surfaces = match domains {
         Some(d) => {
             if !median_dual {
                 return Err(invalid(
@@ -1183,7 +1192,11 @@ fn generate_run(
                     "domains with zones or shells in one build are not supported yet",
                 ));
             }
-            Some(d.surfaces()?)
+            Some(match joined {
+                // the contacts of an assembly come with its surface mesh
+                Some(j) => crate::domains::Surfaces::given(j.pairs.len(), d.interface),
+                None => d.surfaces()?,
+            })
         }
         None => None,
     };
@@ -1318,8 +1331,10 @@ fn generate_run(
         WallMeasures::of(s.vertices(), &triangles, p)
     };
     let full_aim = match &step {
-        Some(x) => WallMeasures::exact(x, &full_patches)?,
-        None => measured(&full_source, &full_patches),
+        // of an assembly only the outer faces count, wound outward: its
+        // start mesh holds them
+        Some(x) if x.joined.is_none() => WallMeasures::exact(x, &full_patches)?,
+        _ => measured(&full_source, &full_patches),
     };
     let whole = step.as_ref().map(|input| ExactWall {
         input,
@@ -1437,8 +1452,11 @@ fn generate_run(
         lap("wall deviation");
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
-        let sides: Vec<(usize, usize)> = (0..shell_surfaces.len()
-            + zone_input.map_or(0, |(z, _)| z.rotors.len()))
+        let inner_surfaces = match (joined, &domain_surfaces) {
+            (Some(_), Some(ds)) => ds.len(),
+            _ => shell_surfaces.len() + zone_input.map_or(0, |(z, _)| z.rotors.len()),
+        };
+        let sides: Vec<(usize, usize)> = (0..inner_surfaces)
             .map(|k| {
                 (
                     stl_patches + 1 + 2 * k + duct::SLIP,
@@ -1449,12 +1467,20 @@ fn generate_run(
         // several regions: the flood names the region on each side of
         // every contact and takes the layers off the walls of the solids
         let mut input = input;
-        if let (Some(d), Some(ds)) = (&plan.domains, &domain_surfaces) {
+        if let (Some(d), Some(ds)) = (domains, &domain_surfaces) {
             let taken: Vec<String> = names[..stl_patches]
                 .iter()
                 .map(|(n, _)| n.clone())
                 .collect();
-            let labels = crate::domains::label(&mut input, d, ds, &taken)?;
+            let labels = match joined {
+                Some(j) => {
+                    // an inner triangle's normal points into the second
+                    // region of its pair
+                    let known: Vec<(usize, usize)> = j.pairs.iter().map(|&(a, b)| (b, a)).collect();
+                    crate::domains::label_known(&mut input, d, ds, &taken, &known)?
+                }
+                None => crate::domains::label(&mut input, d, ds, &taken)?,
+            };
             for (k, (front, back)) in labels.names.iter().enumerate() {
                 names[stl_patches + 2 * k].0 = front.clone();
                 names[stl_patches + 2 * k + 1].0 = back.clone();
@@ -1477,7 +1503,7 @@ fn generate_run(
             None => sides,
         };
         let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
-        if let (Some(d), Some(l)) = (&plan.domains, &domain_labels) {
+        if let (Some(d), Some(l)) = (domains, &domain_labels) {
             // a solid's side of a contact stays where it is: only the two
             // sides of a contact between fluids move as one
             let mut together = vec![false; input.points.len()];
@@ -1514,17 +1540,13 @@ fn generate_run(
                 .flat_map(|&(a, b)| [a, b])
                 .collect();
         }
-        if plan
-            .domains
-            .as_ref()
-            .is_some_and(|d| d.interface == crate::zones::InterfaceMode::Internal)
-        {
+        if domains.is_some_and(|d| d.interface == crate::zones::InterfaceMode::Internal) {
             input.weld_sides = sides.iter().flat_map(|&(a, b)| [a, b]).collect();
         }
         shell_report = shell_surfaces
             .iter()
             .enumerate()
-            .filter(|_| plan.domains.is_none())
+            .filter(|_| domains.is_none())
             .map(|(k, st)| {
                 let s = &plan.shells[k];
                 let sizes = s.sizes(&spec.build, surface.bounds().min(), surface.bounds().max())?;
@@ -1743,7 +1765,7 @@ fn generate_run(
     // the cell zones: each side of the interface its zone, the interface
     // welded into interior faces or kept as two patches
     let mut zone_tags = Vec::new();
-    let split = match (&plan.zones, &plan.domains, &domain_labels) {
+    let split = match (&plan.zones, domains, &domain_labels) {
         (Some(z), _, _) => {
             let first = stl_patches + 2 * plan.shells.len();
             let sides: Vec<(usize, usize)> = (0..z.rotors.len())
@@ -1831,8 +1853,8 @@ fn generate_run(
         "schema_version": 1,
         "grading": grading,
         "shells": shells,
-        "zones": split.as_ref().filter(|_| plan.domains.is_none()).map(|s| &s.report),
-        "domains": split.as_ref().filter(|_| plan.domains.is_some()).map(|s| &s.report),
+        "zones": split.as_ref().filter(|_| domains.is_none()).map(|s| &s.report),
+        "domains": split.as_ref().filter(|_| domains.is_some()).map(|s| &s.report),
         "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
         "config_sha256": digest(&(patch_map, plan))?,
@@ -1948,7 +1970,7 @@ fn generate_run(
         .map_err(|_| crate::handoff::export_error("the hand-off worker stopped"))?
         .map_err(crate::handoff::export_error)?;
     written.map_err(fail)?;
-    if let (Some(d), Some(labels), Some(s)) = (&plan.domains, &domain_labels, &split) {
+    if let (Some(d), Some(labels), Some(s)) = (domains, &domain_labels, &split) {
         // MD-07: kind and material tag of every zone; MD-14: the faces
         // between two zones are exactly the contacts
         handoff.zone_tags = zone_tags;
@@ -3250,6 +3272,9 @@ fn load_scaffold(
     }
     let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
+    if let Some(x) = step.filter(|x| x.input.joined.is_some()) {
+        return load_joined(x.input, surface, patches, spec, field.as_ref(), start);
+    }
     let triangles: Vec<[usize; 3]> = surface
         .facets()
         .iter()
@@ -3765,6 +3790,106 @@ fn load_scaffold(
         });
     }
     Ok((scaffold, report, core, shell_stats))
+}
+
+/// The scaffold of a STEP assembly (MD-10, MD-21): the one surface mesh of
+/// its joined bodies is the boundary (its outer faces) and the inner
+/// surfaces (the faces between two regions), each meshed once on its exact
+/// CAD face. No wall is remeshed from the start mesh.
+fn load_joined(
+    x: &crate::step_input::StepInput,
+    surface: &mesh_geometry::ClosedSurface,
+    patches: &[usize],
+    spec: &ScaffoldConfig,
+    field: Option<&mesh_algorithms::sizing::SizeField>,
+    start: Instant,
+) -> Result<
+    (
+        duct::Scaffold,
+        Value,
+        Option<HexCore>,
+        Vec<shell_surface::ShellSurfaceStats>,
+    ),
+    EngineError,
+> {
+    let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
+    let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
+    let b = &spec.build;
+    if spec.core != CoreKind::MedianDual {
+        return Err(invalid(
+            "a STEP file with several bodies needs the median dual core (mesher.core median_dual)",
+        ));
+    }
+    let by_face = x.face_patches(patches);
+    let options = remesh::RemeshOptions {
+        tolerance: b.tolerance,
+        min_size: b.min_size,
+        max_size: b.max_size,
+        rate: b.rate,
+        feature_angle: b.feature_angle.to_radians(),
+        iterations: b.iterations,
+        rim_size: None,
+        thickness: None,
+        complex: true,
+    };
+    let Some(wall) = x.joined_wall(&by_face, options, field)? else {
+        return Err(invalid("the STEP file is no assembly"));
+    };
+    let remesh_seconds = start.elapsed().as_secs_f64();
+    let w = wall.stats;
+    if mesh_algorithms::trace_enabled() {
+        eprintln!(
+            "kofl trace: surface of the joined bodies {remesh_seconds:.1} s, {} rounds: {} boundary and {} inner triangles, edges {:.3e} to {:.3e}",
+            w.rounds,
+            wall.hull.len(),
+            wall.inner.len(),
+            w.min_edge,
+            w.max_edge,
+        );
+    }
+    let extent = (surface.bounds().max() - surface.bounds().min()).max_abs_component();
+    if w.min_edge < WALL_EDGE_FLOOR * extent {
+        return Err(validated(format!(
+            "the surface mesh of the joined bodies has edges down to {:.2e} (model size {extent:.3}, sizes {} to {}), far below what the volume mesh can follow",
+            w.min_edge, b.min_size, b.max_size
+        )));
+    }
+    let (scaffold, st) = scaffold_build::build_with_shells(
+        &wall.vertices,
+        &wall.hull,
+        &wall.tags,
+        &wall.inner,
+        scaffold_build::ScaffoldOptions {
+            max_size: b.max_size,
+            rate: b.rate,
+            max_points: MAX_SCAFFOLD_POINTS,
+            ..Default::default()
+        },
+        field,
+        None,
+    )
+    .map_err(validated)?;
+    let report = json!({
+        "settings": b,
+        "wall_triangles": wall.tags.iter().filter(|&&t| duct::is_wall(t)).count(),
+        "inner_triangles": wall.inner.len(),
+        "feature_edges": w.feature_edges,
+        "feature_corners": w.corners,
+        "wall_edge_range": [w.min_edge, w.max_edge],
+        "deviation_splits": w.deviation_splits,
+        "remesh_rounds": w.rounds,
+        "short_edges": w.short_edges,
+        "surface_points": st.surface_points,
+        "recovery_points": st.recovery_points,
+        "recovery_flips": st.recovery_flips,
+        "flat_wall_tetrahedra": st.flat_wall_tetrahedra,
+        "interior_points": st.interior_points,
+        "refused_points": st.refused,
+        "tetrahedra": st.tetrahedra,
+        "remesh_seconds": remesh_seconds,
+        "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
+    });
+    Ok((scaffold, report, None, Vec::new()))
 }
 
 /// Split the wall triangles at the wall-line edges a shell split: each
