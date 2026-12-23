@@ -1,4 +1,4 @@
-//! The flow space file (`housing.flow.toml`, FS-16): every choice that
+//! The flow space file (`housing.flow.toml`, FS-18): every choice that
 //! makes a flow space out of a CAD part, in lines one can read and change.
 //! It names CAD faces and edges by their number in the STEP file beside it
 //! and holds that file's BLAKE3, so it never means another model.

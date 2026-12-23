@@ -463,6 +463,10 @@ fn default_wedge_angle() -> f64 {
     45.0
 }
 
+/// How much sharper than the wedge angle a wedge between two CAD faces must
+/// be for its walls to count as a gap (degrees).
+const WEDGE_SLACK: f64 = 2.0;
+
 /// Cells across a gap with `feature_lines` (FE-06).
 const GAP_CELLS: f64 = 3.0;
 
@@ -3400,7 +3404,14 @@ fn load_scaffold(
                 t.across
             },
             min_size: gap_sizes.smallest().min(t.min_size),
-            wedge_angle: t.wedge_angle.to_radians(),
+            // a wedge of exactly this angle (every 45 degree bevel of a CAD
+            // part) is no gap: the facets of its cone turn a little to both
+            // sides of it, and only some would count
+            wedge_angle: if step.is_some() {
+                (t.wedge_angle - WEDGE_SLACK).max(1.0).to_radians()
+            } else {
+                t.wedge_angle.to_radians()
+            },
         }),
         complex: false,
     };

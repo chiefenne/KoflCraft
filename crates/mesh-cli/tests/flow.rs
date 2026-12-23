@@ -1,4 +1,4 @@
-//! The flow space of a CAD part end to end (FS-08 to FS-16): the four
+//! The flow space of a CAD part end to end (FS-09 to FS-14, FS-18): the four
 //! commands a person types, through the `kofl` binary, on two of the parts
 //! of `test-fixtures/flow-parts`.
 
@@ -65,7 +65,7 @@ impl Drop for Work {
     }
 }
 
-/// Keep rule (FS-08 to FS-16). Invariant: find, propose, check and mesh
+/// Keep rule (FS-09 to FS-14, FS-18). Invariant: find, propose, check and mesh
 /// carry one part drawn as metal to a mesh of its flow with three openings:
 /// four bolt holes and a screw hole are told apart, the names written in
 /// the file are the mesh's patches, the wall lies on the exact CAD faces
@@ -118,7 +118,7 @@ fn a_valve_body_drawn_as_metal_is_meshed_for_its_flow() {
     assert_eq!(names, ["branch", "inlet", "outlet_2", "wall"]);
 }
 
-/// Keep rule (FS-12). Invariant: a port cut into a round wall is no flat
+/// Keep rule (FS-13, FS-14). Invariant: a port cut into a round wall is no flat
 /// opening, and the refusal says what to do; with the duct it asks for the
 /// same part is a closed space whose opening lies in one plane, moved out
 /// by the duct's length. Breaks when the refusal comes as a failed cell

@@ -1,4 +1,4 @@
-//! The flow space of a CAD part for the tools (`flow.*`, FS-08 to FS-16):
+//! The flow space of a CAD part for the tools (`flow.*`, FS-09 to FS-14, FS-18):
 //! what openings a part has and why, a flow space file with the likely ones
 //! named, and what such a file makes. The search and the file live in the
 //! shared crate `mesh-flow`, which MurmelCraft uses too.

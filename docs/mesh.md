@@ -108,7 +108,7 @@ kofl mesh part.step out
 ### The flow space of a CAD part
 
 A CAD file usually holds the metal: a housing, a valve body, a manifold.
-The fluid inside it need not be drawn (FS-08 to FS-16):
+The fluid inside it need not be drawn (FS-09 to FS-14, FS-18):
 
 ```sh
 kofl flow find housing.step                       # its openings, each with a reason

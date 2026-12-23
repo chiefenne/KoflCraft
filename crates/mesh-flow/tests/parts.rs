@@ -89,7 +89,7 @@ fn what_is_proposed_closes_to_the_fluid_of_the_cad_kernel() {
     }
 }
 
-// Keep rule (FS-12). Invariant: a duct adds its rim's area times its length
+// Keep rule (FS-14). Invariant: a duct adds its rim's area times its length
 // in front of every opening, also of a ring and an oval, and ends flat in a
 // plane; the CAD faces stay the same. Breaks when a duct starts at the cap
 // instead of the rim, or its end is copied from a curved mouth. Without it
@@ -131,7 +131,7 @@ fn a_duct_adds_its_length_and_ends_flat() {
     }
 }
 
-// Keep rule (FS-09, FS-11). Invariant: the housing of the maintainer's heat
+// Keep rule (FS-09). Invariant: the housing of the maintainer's heat
 // exchanger, a file of a CAD program with other parts in it, has exactly
 // its four nozzles as ends (two of 40 mm, two of 30 mm); its flow space has
 // 11 of the 30 CAD faces and 3.109 litres, and with the file that closes
@@ -202,7 +202,7 @@ fn one_edge_or_the_end_face_marks_the_whole_opening() {
     }
 }
 
-// Keep rule (FS-14, card 9). Invariant: a hole nobody marked is a refusal
+// Keep rule (FS-12, card 9). Invariant: a hole nobody marked is a refusal
 // that names that hole, where it is and the CAD faces the way out goes
 // over, never a space with the part's outside in it; marked as a wall it
 // closes the space without an opening there. Breaks when the walk from the
@@ -236,7 +236,7 @@ fn a_forgotten_opening_is_shown() {
     );
 }
 
-// Keep rule (FS-10, FS-16). Invariant: of a part with two passages the
+// Keep rule (FS-11). Invariant: of a part with two passages the
 // face inside one keeps to that one, and the choices written to the file
 // and read back make the same space, face for face, with the names and
 // roles; a file whose STEP changed, a name used twice or a word that is no

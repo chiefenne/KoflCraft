@@ -5,7 +5,7 @@
 //! projects onto the exact faces and the curves of the CAD edges it
 //! follows instead of onto the start mesh.
 //!
-//! The flow space of a CAD part (`housing.flow.toml`, FS-16) is such an
+//! The flow space of a CAD part (`housing.flow.toml`, FS-18) is such an
 //! input too: its faces are the CAD faces the fluid touches, turned round,
 //! and the caps and ducts of its openings. The tools read that file and the
 //! STEP file beside it and hand both on as one ([`flow_input`]), so nothing

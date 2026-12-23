@@ -1,4 +1,4 @@
-//! The flow space tools (`flow.*`, FS-08 to FS-16): find the openings of a
+//! The flow space tools (`flow.*`, FS-09 to FS-14, FS-18): find the openings of a
 //! CAD part, write a flow space file with the likely ones, check such a
 //! file. `kofl mesh PART.flow.toml` meshes it: [`read_geometry`] gives the
 //! file and the STEP file beside it to the engine as one input.

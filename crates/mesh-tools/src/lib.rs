@@ -396,7 +396,7 @@ pub static TOOLS: &[Tool] = &[
         id: "flow.propose",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Write a flow space file (`koflcraft.flow-space` 1.0, TOML with comments) for a solid part in a STEP file: its likely openings with a name and a role each (the widest is taken for the inlet, or the names the CAD file gives its caps), small holes in the same walls closed with the role wall, no ducts. `output` ends in .flow.toml and lies beside the STEP file. `result` says what the file makes, `problem` why it is not closed yet, with the holes to mark. One reads and corrects the file, and mesh.build takes it as the geometry (FS-08 to FS-16).",
+        summary: "Write a flow space file (`koflcraft.flow-space` 1.0, TOML with comments) for a solid part in a STEP file: its likely openings with a name and a role each (the widest is taken for the inlet, or the names the CAD file gives its caps), small holes in the same walls closed with the role wall, no ducts. `output` ends in .flow.toml and lies beside the STEP file. `result` says what the file makes, `problem` why it is not closed yet, with the holes to mark. One reads and corrects the file, and mesh.build takes it as the geometry (FS-09 to FS-14, FS-18).",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {

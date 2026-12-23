@@ -47,7 +47,7 @@ pub use mesh_blocking::edit as block_edit;
 pub use mesh_blocking::insert as block_insert;
 pub use mesh_blocking::tet as block_tet;
 pub use mesh_blocking::triangle as block_triangle;
-/// The flow space of a CAD part (FS-08 to FS-16): the shared crate
+/// The flow space of a CAD part (FS-09 to FS-14, FS-18): the shared crate
 /// `mesh-flow`.
 pub use mesh_flow as flow;
 pub use mesh_geometry::resolution::{Preset, Resolution};
