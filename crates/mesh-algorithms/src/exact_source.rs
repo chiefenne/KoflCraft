@@ -16,7 +16,7 @@ use mesh_step::resolution::MAX_ANGLE_DEG;
 use mesh_step::tessellate::{TessOptions, Tessellation, tessellate};
 
 use crate::block::edges::{ClassifiedEdge, EdgeClass, cad_facts, classify};
-use crate::remesh::Closest;
+use crate::remesh::{Closest, ClosestSet};
 
 /// The trimmed faces of a STEP model.
 pub struct ExactFaces(pub FaceSet);
@@ -97,6 +97,56 @@ impl Closest for ExactCurves {
             }
         }
         best
+    }
+}
+
+/// The walls of a CAD model of which some openings moved in along the flow
+/// (the slabs of [`crate::duct::opening_slab`]): the exact faces of the
+/// walls and the triangles of the moved openings, which lie inside the
+/// model on no face of it.
+pub struct MovedOpenings {
+    /// The exact faces without those of the moved openings.
+    pub walls: ExactFaces,
+    /// The moved openings.
+    pub openings: ClosestSet,
+    /// The exact curves without the old rims of the moved openings.
+    pub curves: ExactCurves,
+    /// The new rims, as chords of the wall.
+    pub rims: ClosestSet,
+}
+
+/// The closest point on a surface of [`MovedOpenings`].
+pub struct MovedSurface<'a>(pub &'a MovedOpenings);
+
+/// The closest point on a line of [`MovedOpenings`].
+pub struct MovedLines<'a>(pub &'a MovedOpenings);
+
+type Found = Option<(Vec3, f64)>;
+
+fn nearer(a: Found, b: Found) -> Found {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.1 < x.1 { y } else { x }),
+        (a, b) => a.or(b),
+    }
+}
+
+impl Closest for MovedSurface<'_> {
+    fn closest(&self, p: Vec3) -> Found {
+        nearer(self.0.walls.closest(p), self.0.openings.closest(p))
+    }
+}
+
+impl Closest for MovedLines<'_> {
+    fn closest(&self, p: Vec3) -> Found {
+        // a new rim lies on the wall, not on the chord between two of its
+        // points: else no split of a facet beside it brings it to the wall
+        let rim = self.0.rims.closest(p).map(|(q, d)| {
+            self.0
+                .walls
+                .closest(q)
+                .map_or((q, d), |(w, _)| (w, (w - p).length()))
+        });
+        nearer(self.0.curves.closest(p), rim)
     }
 }
 

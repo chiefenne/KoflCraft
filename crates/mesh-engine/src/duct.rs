@@ -1084,7 +1084,7 @@ pub fn generate_with(
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     if let Ok(text) = crate::run_report::failure(
-        &mesh_io::file_digest(data),
+        &mesh_io::file_digest(crate::step_input::named_by(data)),
         &code,
         &error.message,
         stage.get(),
@@ -1308,24 +1308,39 @@ fn generate_run(
     };
     // Openings with layers along the flow: build on the domain cut at each
     // opening's slab level, then extrude the slabs back out.
-    let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps)?;
     let full_patches = patches.clone();
-    let (surface, patches) = match &slab_setup {
-        Some(s) if !s.slabs.is_empty() => {
-            let (fine, fine_patches) = (&s.wall, &s.wall_patches);
-            let (short, moved) =
-                duct::opening_slab::shorten(fine, fine_patches, &s.field, &s.slabs, &s.projector)
-                    .map_err(|e| invalid(&e))?;
-            if mesh_algorithms::trace_enabled() {
-                eprintln!(
-                    "kofl trace: opening slabs: STL of {} facets remeshed to {}, {moved:?} vertices moved",
-                    surface.facets().len(),
-                    fine.facets().len()
-                );
+    // what the mesh is to enclose: the exact faces of a STEP file, which the
+    // triangles of its start mesh do not hold, else the surface itself
+    let measured = |s: &mesh_geometry::ClosedSurface, p: &[usize]| {
+        let triangles: Vec<_> = s.facets().iter().map(|f| f.triangle.vertices).collect();
+        WallMeasures::of(s.vertices(), &triangles, p)
+    };
+    let full_aim = match &step {
+        Some(x) => WallMeasures::exact(x, &full_patches)?,
+        None => measured(&full_source, &full_patches),
+    };
+    let whole = step.as_ref().map(|input| ExactWall {
+        input,
+        patches: &full_patches,
+        moved: &[],
+        exact: &full_aim,
+    });
+    let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps, whole)?;
+    let (surface, patches) = match &mut slab_setup {
+        Some(s) => match s.shorten()? {
+            Some((short, moved)) => {
+                if mesh_algorithms::trace_enabled() {
+                    eprintln!(
+                        "kofl trace: opening slabs: STL of {} facets remeshed to {}, {moved:?} vertices moved",
+                        surface.facets().len(),
+                        s.wall.facets().len()
+                    );
+                }
+                (short, s.wall_patches.clone())
             }
-            (short, fine_patches.clone())
-        }
-        _ => (surface, patches),
+            None => (surface, patches),
+        },
+        None => (surface, patches),
     };
     lap("opening slab fields");
     // a wall without layers must be planar in each piece; only the cut of
@@ -1340,6 +1355,11 @@ fn generate_run(
             .and_then(|s| s.skipped.iter().find(|(k, _)| *k == id))
             .map(|(_, w)| format!("; its opening slab was not made: {w}"))
             .unwrap_or_default();
+        let why = if crate::step_input::is_flow_space(data) {
+            format!("{why}; a duct in front of the opening (extend_mm in the flow space file) ends flat")
+        } else {
+            why
+        };
         return Err(invalid(&format!(
             "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening_layers){why}",
             names[id - 1].0
@@ -1357,11 +1377,14 @@ fn generate_run(
     let grading_field;
     let mut domain_labels: Option<crate::domains::Labels> = None;
     let mut voronoi: Option<duct::VoronoiStats> = None;
-    let mut source_areas = vec![0.; names.len()];
     let scale = surface.bounds().extent().max_abs_component();
-    for (f, &tag) in surface.facets().iter().zip(&patches) {
-        source_areas[duct::patch_index(tag) - 1] += f.normalized_area * scale * scale;
-    }
+    let aim = if step.is_some() && plan.layers_yield.is_empty() && cut_ids.is_empty() {
+        full_aim.clone()
+    } else {
+        measured(&surface, &patches)
+    };
+    // the mesh is held to the faces of the CAD model, or to the triangles
+    let source_name = if step.is_some() { "CAD faces" } else { "STL" };
     let Some(spec) = &plan.volume_scaffold else {
         return Err(invalid(
             "the partition has no volume_scaffold; kofl mesh writes one from the settings",
@@ -1389,11 +1412,22 @@ fn generate_run(
             shell_configs,
             zone_input,
             stored_marks.as_ref(),
-            step.as_ref(),
+            step.as_ref().map(|input| ExactWall {
+                input,
+                patches: &full_patches,
+                moved: &cut_ids,
+                exact: &full_aim,
+            }),
         )?;
         lap("scaffold");
         let deviation = match &step {
-            Some(x) => exact_wall_deviation(x, &input),
+            Some(x) if cut_ids.is_empty() => exact_wall_deviation(x, &input),
+            // the openings stand inside the model now: the way back is
+            // measured from the moved surface
+            Some(x) => {
+                let [_, back] = wall_deviation(&surface, &patches, &input);
+                [to_exact_walls(x, &input, &cut_ids), back]
+            }
             None => wall_deviation(&surface, &patches, &input),
         };
         lap("wall deviation");
@@ -1589,22 +1623,24 @@ fn generate_run(
         let mut mesh = mesh;
         unmark_slip(&mut mesh, names.len());
         scaffold_volume = Some(shell.volume());
-        let volume_error = shell.volume() / surface.volume() - 1.;
+        let volume_error = shell.volume() / aim.volume - 1.;
         if volume_error.abs() > limit {
             return Err(invalid(&format!(
-                "remeshed volume differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
+                "remeshed volume differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 100. * volume_error,
                 100. * limit
             )));
         }
-        if let Some((i, (a, b))) = source_areas
+        if let Some((i, (a, b))) = mesh
+            .measurements
+            .areas
             .iter()
-            .zip(&mesh.measurements.areas)
             .enumerate()
-            .find(|&(_, (&a, &b))| a > 0. && (b / a - 1.).abs() > limit)
+            .filter_map(|(i, b)| Some((i, (*aim.areas.get(&(i + 1))?, *b))))
+            .find(|&(_, (a, b))| a > 0. && (b / a - 1.).abs() > limit)
         {
             return Err(invalid(&format!(
-                "remeshed area of patch {:?} differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
+                "remeshed area of patch {:?} differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 names[i].0,
                 100. * (b / a - 1.),
                 100. * limit
@@ -1684,10 +1720,10 @@ fn generate_run(
                 names.len(),
             )
             .map_err(validated)?;
-            let volume_error = mesh.measurements.volume / full_source.volume() - 1.;
+            let volume_error = mesh.measurements.volume / full_aim.volume - 1.;
             if volume_error.abs() > limit {
                 return Err(invalid(&format!(
-                    "the mesh with its opening slabs differs from the STL by {:.3}% in volume (limit {:.3}%)",
+                    "the mesh with its opening slabs differs from the {source_name} by {:.3}% in volume (limit {:.3}%)",
                     100. * volume_error,
                     100. * limit
                 )));
@@ -1951,7 +1987,7 @@ fn generate_run(
         Vec::new()
     };
     let run_report = crate::run_report::success(
-        &mesh_io::file_digest(data),
+        &mesh_io::file_digest(crate::step_input::named_by(data)),
         if stored_marks.is_some() {
             "the surface file"
         } else if report["scaffold"]["build"]["feature_lines"].is_object() {
@@ -2054,6 +2090,7 @@ fn opening_slabs(
     names: &Patches,
     plan: &Partition,
     steps: &[f64],
+    step: Option<ExactWall<'_>>,
 ) -> Result<Option<SlabSetup>, EngineError> {
     use duct::opening_slab::{FieldScaffold, PatchProjector, Slab};
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
@@ -2118,7 +2155,7 @@ fn opening_slabs(
         &[],
         None,
         None,
-        None,
+        step,
     )?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
@@ -2137,24 +2174,14 @@ fn opening_slabs(
                 .potential(&tags, id, &others)
                 .map_err(|e| invalid(&format!("opening slab potential: {e}")))?;
             let first = layers.thickness.unwrap_or(potential.edge);
-            let steps: Vec<f64> = (0..layers.layers)
-                .map(|i| first * layers.growth.powi(i as i32))
-                .collect();
-            let d: f64 = steps.iter().sum();
-            match field.level(&potential, d, &projector) {
-                Ok(level) if level.ratio() <= layers.max_thickness_ratio => slabs.push(Slab {
+            // a flat opening does without a slab, a curved one cannot
+            let thinner = curved_slip_patch(surface, patches, &others) == Some(id);
+            match fit_slab(&field, &projector, &layers, &potential, first, thinner) {
+                Ok((level, steps)) => slabs.push(Slab {
                     potential,
                     level,
                     steps,
                 }),
-                Ok(level) => skipped.push((
-                    id,
-                    format!(
-                        "the slab is {:.2} times thicker at its thickest than at its thinnest (limit {:.2}); the opening keeps no slab",
-                        level.ratio(),
-                        layers.max_thickness_ratio
-                    ),
-                )),
                 Err(e) => skipped.push((id, e)),
             }
         }
@@ -2170,6 +2197,103 @@ fn opening_slabs(
         layers,
         seconds: start.elapsed().as_secs_f64(),
     }))
+}
+
+/// The least height of the first opening layer the engine goes down to by
+/// itself where the usual one does not fit, as a part of the opening's cell
+/// size.
+const THINNEST_OPENING_LAYER: f64 = 0.2;
+
+/// The level and the layer heights of the slab of one opening with a first
+/// layer of height `first`; with `thinner` half of it and so on where there
+/// is no room for it and the height was not set.
+fn fit_slab(
+    field: &duct::opening_slab::FieldScaffold,
+    projector: &duct::opening_slab::PatchProjector,
+    layers: &OpeningLayers,
+    potential: &duct::opening_slab::OpeningPotential,
+    first: f64,
+    thinner: bool,
+) -> Result<(duct::opening_slab::SlabLevel, Vec<f64>), String> {
+    let least = if thinner && layers.thickness.is_none() {
+        THINNEST_OPENING_LAYER * potential.edge
+    } else {
+        first
+    };
+    let mut first = first;
+    let mut why: Option<String> = None;
+    loop {
+        let steps: Vec<f64> = (0..layers.layers)
+            .map(|i| first * layers.growth.powi(i as i32))
+            .collect();
+        let e = match field.level(potential, steps.iter().sum(), projector) {
+            Ok(level) if level.ratio() <= layers.max_thickness_ratio => return Ok((level, steps)),
+            Ok(level) => {
+                return Err(format!(
+                    "the slab is {:.2} times thicker at its thickest than at its thinnest (limit {:.2}); the opening keeps no slab",
+                    level.ratio(),
+                    layers.max_thickness_ratio
+                ));
+            }
+            Err(e) => e,
+        };
+        // the reason of the usual height is the one to tell
+        let e = why.take().unwrap_or(e);
+        first *= 0.5;
+        if first < least {
+            return Err(e);
+        }
+        why = Some(e);
+    }
+}
+
+impl SlabSetup {
+    /// The wall with every slab's opening moved in to its cut and the
+    /// vertices moved for each; `None` without a slab. A slab that does not
+    /// fit (its band reaches a corner or another slab) is made half as
+    /// thick, then left out with the reason, unless the height was set.
+    fn shorten(&mut self) -> Result<Option<(mesh_geometry::ClosedSurface, Vec<usize>)>, EngineError> {
+        while !self.slabs.is_empty() {
+            let e = match duct::opening_slab::shorten(
+                &self.wall,
+                &self.wall_patches,
+                &self.field,
+                &self.slabs,
+                &self.projector,
+            ) {
+                Ok(done) => return Ok(Some(done)),
+                Err(e) => e,
+            };
+            let Some(k) = e.slab.filter(|_| self.layers.thickness.is_none()) else {
+                return Err(EngineError::new(ErrorCode::InvalidDomain, e.why));
+            };
+            let slab = &self.slabs[k];
+            let first = slab.steps.first().copied().unwrap_or(0.0) * 0.5;
+            let thinner = if first < THINNEST_OPENING_LAYER * slab.potential.edge {
+                Err(e.why)
+            } else {
+                fit_slab(
+                    &self.field,
+                    &self.projector,
+                    &self.layers,
+                    &slab.potential,
+                    first,
+                    true,
+                )
+            };
+            match thinner {
+                Ok((level, steps)) => {
+                    self.slabs[k].level = level;
+                    self.slabs[k].steps = steps;
+                }
+                Err(why) => {
+                    let slab = self.slabs.remove(k);
+                    self.skipped.push((slab.potential.patch, why));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Most layers of an opening slab.
@@ -2975,6 +3099,77 @@ pub fn cell_count(
         .ok_or_else(|| invalid("cell count overflow"))
 }
 
+/// The exact faces the wall of a STEP file is remeshed onto.
+#[derive(Clone, Copy)]
+struct ExactWall<'a> {
+    input: &'a crate::step_input::StepInput,
+    /// The patch of every facet of the start mesh, as tags.
+    patches: &'a [usize],
+    /// The openings that moved in to their slab's cut, by patch id: the
+    /// surface to mesh has them inside the model.
+    moved: &'a [usize],
+    /// The volume and the patch areas of the exact faces.
+    exact: &'a WallMeasures,
+}
+
+/// The volume a wall encloses and the area of each of its patches, by id.
+#[derive(Clone, Debug, Default)]
+struct WallMeasures {
+    volume: f64,
+    areas: std::collections::BTreeMap<usize, f64>,
+}
+
+impl WallMeasures {
+    fn of(
+        vertices: &[mesh_core::geometry::Vec3],
+        triangles: &[[usize; 3]],
+        group: &[usize],
+    ) -> Self {
+        let mut out = Self::default();
+        for (tri, &tag) in triangles.iter().zip(group) {
+            let [a, b, c] = tri.map(|i| vertices[i]);
+            let n = (b - a).cross(c - a);
+            out.volume += a.dot(n) / 6.0;
+            *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += 0.5 * n.length();
+        }
+        out
+    }
+
+    /// Those of the exact faces of a STEP file, whose start mesh has the
+    /// patches `patches`.
+    fn exact(
+        input: &crate::step_input::StepInput,
+        patches: &[usize],
+    ) -> Result<Self, EngineError> {
+        let m = input.exact_measures()?;
+        let mut out = Self {
+            volume: m.volume,
+            ..Self::default()
+        };
+        for (&tag, area) in input.face_patches(patches).iter().zip(m.areas) {
+            *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += area;
+        }
+        Ok(out)
+    }
+
+    /// The largest relative difference of the volume and a patch area of
+    /// `wall` from these.
+    fn miss(&self, wall: &Self) -> f64 {
+        let mut miss = if self.volume != 0.0 {
+            (wall.volume / self.volume - 1.0).abs()
+        } else {
+            0.0
+        };
+        for (patch, a) in &self.areas {
+            if *a > 0.0 {
+                let w = wall.areas.get(patch).copied().unwrap_or(0.0);
+                miss = miss.max((w / a - 1.0).abs());
+            }
+        }
+        miss
+    }
+}
+
 /// The scaffold of a polyhedral run: the STL wall remeshed onto itself to
 /// the chord tolerance of `build` and tetrahedralized in Rust. Returns the
 /// scaffold, the build's statistics, the hex core (when asked) and the
@@ -2992,7 +3187,7 @@ fn load_scaffold(
         &[mesh_algorithms::revolved_surface::RevolvedRegion],
     )>,
     stored: Option<&crate::features::StoredMarks>,
-    step: Option<&crate::step_input::StepInput>,
+    step: Option<ExactWall<'_>>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -3037,6 +3232,22 @@ fn load_scaffold(
     // laid flat, so the layers can treat it as the plane it stands for
     let flat = flatten_caps(surface.vertices(), &triangles, patches);
     let stl_v = flat.as_deref().unwrap_or(surface.vertices());
+    // the exact faces, patches and curves of a STEP file's wall
+    let exact_wall = match step {
+        Some(x) => {
+            let by_face = x.input.face_patches(x.patches);
+            let wall = x.input.wall_for(&by_face, b.min_size)?;
+            Some((x, by_face, wall))
+        }
+        None => None,
+    };
+    let on_rim = |p: mesh_core::geometry::Vec3| {
+        use mesh_algorithms::remesh::Closest;
+        exact_wall
+            .as_ref()
+            .and_then(|(_, _, w)| w.curves.closest(p))
+            .map_or(p, |(q, _)| q)
+    };
     // planar port caps meshed in their own plane at the rim size, so
     // a cap of a few large STL triangles does not force wall slivers
     let capped = match b.rim_size {
@@ -3054,6 +3265,7 @@ fn load_scaffold(
                 rim,
                 b.rate,
                 &background,
+                step.is_some().then_some(&on_rim as _),
             )
             .map_err(|e| invalid(&e))?;
             if mesh_algorithms::trace_enabled() {
@@ -3159,11 +3371,10 @@ fn load_scaffold(
     // patches and the kept sharp ones (matched in space on the source,
     // whose caps may be meshed in their plane), and every vertex is
     // projected onto the exact faces and those edges' curves
-    let exact = match step {
-        Some(x) => {
-            let by_face = x.face_patches(patches);
-            let wall = x.wall_for(&by_face, b.min_size)?;
-            let tol = 1e-7 * x.size();
+    let exact = match exact_wall {
+        Some((x, by_face, wall)) => {
+            let ExactWall { input, moved, .. } = x;
+            let tol = 1e-7 * input.size();
             let followed =
                 mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
             let relaxed = mesh_algorithms::exact_source::edges_along(
@@ -3172,13 +3383,42 @@ fn load_scaffold(
                 source_t,
                 tol,
             );
-            Some((wall, followed, relaxed))
+            let ids: Vec<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+            let moved = (!moved.is_empty()).then(|| {
+                let (walls, curves) = input.walls_without(&wall, &ids, moved);
+                moved_openings(walls, curves, source_v, source_t, source_group, moved)
+            });
+            Some((wall, followed, relaxed, moved))
         }
         None => None,
     };
+    // what the wall is to enclose: the exact faces where they are the source
+    let aim = match step {
+        Some(x) if x.moved.is_empty() => x.exact.clone(),
+        _ => WallMeasures::of(source_v, source_t, source_group),
+    };
+    // the volume mesh is checked again, and its walls come out a little
+    // different: the exact faces leave it that room
+    let allowed = spec.max_relative_geometry_error * if step.is_some() { 0.9 } else { 1.0 };
     let wall = loop {
         let wall = match &exact {
-            Some((w, followed, relaxed)) => remesh::remesh_exact(
+            Some((_, followed, relaxed, Some(m))) => remesh::remesh_exact(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                Some(followed.as_slice()),
+                &[],
+                Some(remesh::ExactSource {
+                    surface: &mesh_algorithms::exact_source::MovedSurface(m),
+                    lines: &mesh_algorithms::exact_source::MovedLines(m),
+                    relaxed,
+                }),
+            ),
+            Some((w, followed, relaxed, None)) => remesh::remesh_exact(
                 source_v,
                 source_t,
                 source_keep,
@@ -3207,11 +3447,12 @@ fn load_scaffold(
             ),
         }
         .map_err(validated)?;
-        let miss = wall_miss(
-            (source_v, source_t, source_group),
-            (&wall.vertices, &wall.triangles, &wall.group),
-        );
-        if miss <= spec.max_relative_geometry_error || misses.len() == WALL_TOLERANCE_RETRIES {
+        let miss = aim.miss(&WallMeasures::of(
+            &wall.vertices,
+            &wall.triangles,
+            &wall.group,
+        ));
+        if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }
         misses.push(miss);
@@ -3704,40 +3945,6 @@ fn build_field(
         .map_err(|e| EngineError::new(ErrorCode::InvalidSizeField, format!("{e:?}")))
 }
 
-/// How far a remeshed wall misses the surface it was remeshed from: the
-/// larger of the relative volume error and the worst relative area error
-/// of a patch (the tags summed per patch, as the volume mesh's own check
-/// does).
-fn wall_miss(
-    source: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
-    wall: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
-) -> f64 {
-    let measure = |(v, t, g): (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize])| {
-        let mut volume = 0.0;
-        let mut areas = std::collections::BTreeMap::new();
-        for (tri, &tag) in t.iter().zip(g) {
-            let [a, b, c] = tri.map(|i| v[i]);
-            volume += a.dot((b - a).cross(c - a)) / 6.0;
-            *areas.entry(duct::patch_index(tag)).or_insert(0.0) +=
-                0.5 * (b - a).cross(c - a).length();
-        }
-        (volume, areas)
-    };
-    let (v0, a0) = measure(source);
-    let (v1, a1) = measure(wall);
-    let mut miss = if v0 != 0.0 {
-        (v1 / v0 - 1.0).abs()
-    } else {
-        0.0
-    };
-    for (patch, a) in &a0 {
-        if *a > 0.0 {
-            miss = miss.max((a1.get(patch).copied().unwrap_or(0.0) / a - 1.0).abs());
-        }
-    }
-    miss
-}
-
 /// The largest sampled distance from the scaffold wall to the STL wall and
 /// from the STL wall to the scaffold wall (each facet at its centroid,
 /// edge midpoints and three interior points).
@@ -3769,6 +3976,60 @@ fn wall_deviation(
             .fold(0.0, f64::max)
     };
     [one_way(&wall, &stl), one_way(&stl, &wall)]
+}
+
+/// The openings of `moved` (patch ids) in a surface whose slabs took them in,
+/// with the walls they stand on.
+fn moved_openings(
+    walls: mesh_algorithms::exact_source::ExactFaces,
+    curves: mesh_algorithms::exact_source::ExactCurves,
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    group: &[usize],
+    moved: &[usize],
+) -> mesh_algorithms::exact_source::MovedOpenings {
+    use mesh_algorithms::sizing::surface::Primitive;
+    let of = |f: usize| duct::patch_index(group[f]);
+    let mut ahead = std::collections::HashMap::new();
+    for (f, t) in triangles.iter().enumerate() {
+        for i in 0..3 {
+            ahead.insert((t[i], t[(i + 1) % 3]), f);
+        }
+    }
+    let mut openings = Vec::new();
+    let mut rims = Vec::new();
+    for (f, t) in triangles.iter().enumerate().filter(|(f, _)| moved.contains(&of(*f))) {
+        openings.push(Primitive::Triangle(t.map(|v| vertices[v])));
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            if ahead.get(&(b, a)).is_some_and(|&g| of(g) != of(f)) {
+                rims.push(Primitive::Segment([vertices[a], vertices[b]]));
+            }
+        }
+    }
+    mesh_algorithms::exact_source::MovedOpenings {
+        walls,
+        openings: remesh::ClosestSet::new(openings),
+        curves,
+        rims: remesh::ClosestSet::new(rims),
+    }
+}
+
+/// The largest sampled distance from the scaffold's walls to the exact faces
+/// where the openings `moved` have left them.
+fn to_exact_walls(
+    step: &crate::step_input::StepInput,
+    scaffold: &duct::Scaffold,
+    moved: &[usize],
+) -> f64 {
+    use mesh_algorithms::remesh::Closest;
+    scaffold
+        .boundary
+        .iter()
+        .filter(|(_, p)| !duct::is_hex(*p) && !moved.contains(&duct::patch_index(*p)))
+        .flat_map(|(t, _)| remesh::samples(t.map(|v| scaffold.points[v])))
+        .map(|x| step.wall.faces.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max)
 }
 
 /// [`wall_deviation`] of a STEP file's wall: from the scaffold wall to

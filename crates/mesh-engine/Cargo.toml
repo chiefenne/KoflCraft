@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 mesh-core.workspace = true
 mesh-features = { workspace = true, features = ["step"] }
+mesh-flow.workspace = true
 mesh-porous.workspace = true
 mesh-geometry.workspace = true
 mesh-algorithms.workspace = true

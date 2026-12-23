@@ -22,6 +22,9 @@ const LAYERS: &[(&str, u8)] = &[
     // optional mesh-step (feature `step`, see ALLOWED)
     ("mesh-features", 0),
     ("mesh-step", 0),
+    // shared with MurmelCraft (FS-01): the flow space of a CAD part, on
+    // mesh-step alone (see ALLOWED)
+    ("mesh-flow", 0),
     // shared with MurmelCraft (pinned by a commit): porous structures as
     // solid fields (PS-53); serde and toml only, no workspace dependency
     ("mesh-porous", 0),
@@ -49,6 +52,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "mesh-features",
         "mesh-step",
         "optional feature `step`: STEP problems as heal items in the one heal report (maintainer card 2026-12-11)",
+    ),
+    (
+        "mesh-flow",
+        "mesh-step",
+        "the flow space is found on the faces and edges the STEP reader gives (FS-01)",
     ),
     (
         "mesh-quality",
@@ -95,6 +103,7 @@ const SHARED: &[(&str, &[&str])] = &[(
 const FRONT_ENDS: &[&str] = &["mesh-cli", "mesh-mcp"];
 const BELOW_TOOLS: &[&str] = &[
     "mesh-core",
+    "mesh-flow",
     "mesh-porous",
     "mesh-geometry",
     "mesh-quality",

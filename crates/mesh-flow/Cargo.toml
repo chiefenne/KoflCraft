@@ -1,0 +1,12 @@
+[package]
+name = "mesh-flow"
+description = "The flow space of a CAD part: its openings, the CAD faces the fluid touches, caps and ducts, and the file that keeps the choices (shared by KoflCraft and MurmelCraft; mesh-step is the only KoflCraft crate it depends on)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3.workspace = true
+mesh-step = { workspace = true, features = ["serde"] }
+serde.workspace = true
+toml.workspace = true

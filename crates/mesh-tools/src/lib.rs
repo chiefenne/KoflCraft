@@ -16,6 +16,7 @@ pub mod diag;
 mod domain;
 mod edge;
 mod estimate;
+mod flow;
 mod grading;
 pub mod journal;
 mod markdown;
@@ -372,6 +373,52 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: schemas::open_object,
         run: edge::small,
+    },
+    Tool {
+        id: "flow.find",
+        version: 1,
+        action: Action::Read,
+        summary: "Find the openings of a solid part in a STEP file (FS-09): the CAD edges round each, its centre, diameter and direction out of the part (metres), a rank (likely, possible, unlikely) with the reason, for example a straight drilled hole beside a much larger passage, and the spaces behind them with their volume and CAD faces. `part` names the solid when the file has several. With `edge` or `face` (CAD numbers) only the opening there (FS-10).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"step": schemas::path(), "part": {"type": "string"},
+                       "edge": {"type": "integer", "minimum": 0},
+                       "face": {"type": "integer", "minimum": 0}}),
+                &["part", "edge", "face"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: flow::find,
+    },
+    Tool {
+        id: "flow.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Write a flow space file (`koflcraft.flow-space` 1.0, TOML with comments) for a solid part in a STEP file: its likely openings with a name and a role each (the widest is taken for the inlet, or the names the CAD file gives its caps), small holes in the same walls closed with the role wall, no ducts. `output` ends in .flow.toml and lies beside the STEP file. `result` says what the file makes, `problem` why it is not closed yet, with the holes to mark. One reads and corrects the file, and mesh.build takes it as the geometry (FS-08 to FS-16).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"step": schemas::path(), "part": {"type": "string"},
+                       "output": schemas::path(), "resolution": schemas::resolution()}),
+                &["part", "resolution"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: flow::propose,
+    },
+    Tool {
+        id: "flow.check",
+        version: 1,
+        action: Action::Read,
+        summary: "Check a flow space file: the spaces its openings lead to with the CAD faces the fluid touches, the patches with their roles, and the volume and triangles of the start mesh; or `problem` with the holes through which one still gets outside, their edges, centre and width, and the CAD faces along the way (FS-11, FS-12).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || schemas::input(json!({"flow": schemas::path()}), &[]),
+        output_schema: schemas::open_object,
+        run: flow::check,
     },
     Tool {
         id: "porous.new",

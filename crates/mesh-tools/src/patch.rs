@@ -24,7 +24,7 @@ fn surface(
     path: &str,
     resolution: Option<Resolution>,
 ) -> Result<PatchSurface, Diagnostic> {
-    let bytes = ctx.read(path)?;
+    let bytes = crate::flow::read_geometry(ctx, path)?;
     // the file size limit bounds the import; the facet limit follows
     let surface = PatchSurface::import_at(&bytes, resolution, None)?;
     ctx.limit("patch facets", surface.facet_count(), |l| {
@@ -44,7 +44,7 @@ pub(crate) fn patch_map(
     if let Some(p) = patches {
         return json_file(ctx, p);
     }
-    let bytes = ctx.read(surface)?;
+    let bytes = crate::flow::read_geometry(ctx, surface)?;
     mesh_engine::surface::embedded_patch_map(&bytes)?.ok_or_else(|| {
         Diagnostic::new(
             "invalid_arguments",

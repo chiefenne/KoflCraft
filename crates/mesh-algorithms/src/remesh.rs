@@ -942,6 +942,20 @@ impl Work<'_> {
         }
     }
 
+    /// The distance from the source that facet `f` has from the rim of the
+    /// kept facets: the straight edges there cut across the round rim of an
+    /// exact face, and as they stay, no split of the facet takes that away
+    /// (it only made needles beside the rim, down to the last pass).
+    fn rim_deviation(&self, f: usize) -> f64 {
+        let t = self.t[f];
+        (0..3)
+            .map(|i| (t[i], t[(i + 1) % 3]))
+            .filter(|&(a, b)| self.locked[a] && self.locked[b])
+            .filter_map(|(a, b)| self.surface.closest((self.p[a] + self.p[b]) * 0.5))
+            .map(|(_, d)| d)
+            .fold(0.0, f64::max)
+    }
+
     fn facet_deviation(&self, f: usize) -> f64 {
         samples(self.corners_of(f))
             .into_iter()
@@ -1376,7 +1390,9 @@ pub fn remesh_exact(
     for _ in 0..8 {
         let bad: Vec<(usize, usize)> = (0..w.t.len())
             .filter(|&f| {
-                w.alive[f] && !w.keep[f] && w.facet_deviation(f) > w.tolerance_at(w.corners_of(f))
+                w.alive[f]
+                    && !w.keep[f]
+                    && w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) + w.rim_deviation(f)
             })
             .map(|f| {
                 let t = w.t[f];

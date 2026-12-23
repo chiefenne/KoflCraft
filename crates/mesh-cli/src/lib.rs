@@ -22,7 +22,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
-  kofl mesh GEOMETRY.stl|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
+  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--plan] [--confirm]
@@ -35,6 +35,9 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
   kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
+  kofl flow find PART.step [--part NAME] [--edge N|--face N]
+  kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME] [--resolution coarse|normal|fine]
+  kofl flow check PART.flow.toml
   kofl porous new tpms|honeycomb OUTPUT.toml
   kofl porous inspect STRUCTURE.toml
   kofl porous cell STRUCTURE.toml OUTPUT.stl [--zone NAME] [--cells N|NX,NY,NZ]
@@ -272,6 +275,15 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, old, new, output, flags @ ..]) if verb == "transfer" => {
             C("motion.transfer", transfer_input(old, new, output, flags)?)
         }
+        ("flow", [verb, step, flags @ ..]) if verb == "find" => {
+            C("flow.find", flow_find_input(step, flags)?)
+        }
+        ("flow", [verb, step, rest @ ..]) if verb == "propose" => {
+            C("flow.propose", flow_propose_input(step, rest)?)
+        }
+        ("flow", [verb, flow]) if verb == "check" => {
+            C("flow.check", json!({ "flow": text(flow)? }))
+        }
         ("porous", [verb, family, output]) if verb == "new" => C(
             "porous.new",
             json!({ "family": text(family)?, "output": text(output)? }),
@@ -294,6 +306,59 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         _ => return Err(usage()),
     };
     Ok(request)
+}
+
+/// The input of `flow.find` from `kofl flow find STEP [--part NAME]
+/// [--edge N|--face N]`.
+fn flow_find_input(step: &OsString, flags: &[OsString]) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "step": text(step)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--part" => input["part"] = json!(value),
+            key @ ("--edge" | "--face") => {
+                input[&key[2..]] = json!(value.parse::<usize>().map_err(|_| usage())?);
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// The input of `flow.propose` from `kofl flow propose STEP [OUTPUT]
+/// [--part NAME] [--resolution R]`: without an output the file gets the
+/// name of the STEP file.
+fn flow_propose_input(step: &OsString, rest: &[OsString]) -> Result<Value, Diagnostic> {
+    let step = text(step)?;
+    let mut input = json!({ "step": step });
+    let mut rest = rest;
+    if let [output, tail @ ..] = rest
+        && !text(output)?.starts_with("--")
+    {
+        input["output"] = json!(text(output)?);
+        rest = tail;
+    } else {
+        let stem = Path::new(step).with_extension("flow.toml");
+        input["output"] = json!(stem.to_string_lossy());
+    }
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--part" => input["part"] = json!(value),
+            "--resolution" => input["resolution"] = json!({ "preset": value }),
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
 }
 
 /// The input of `porous.cell` from `kofl porous cell STRUCTURE OUT.stl

@@ -16,7 +16,7 @@ use crate::mesh::{Run, decode, json_file};
 pub const EDGE_RESULT_FORMAT: &str = "koflcraft.edge-result";
 
 fn open(ctx: &Context, surface: &str, patches: Option<&str>) -> Result<SurfaceFile, Diagnostic> {
-    let bytes = ctx.read(surface)?;
+    let bytes = crate::flow::read_geometry(ctx, surface)?;
     let map = match patches {
         Some(p) => Some(json_file(ctx, p)?),
         None => None,

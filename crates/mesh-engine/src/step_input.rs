@@ -4,22 +4,136 @@
 //! on it), every patch is snapped to whole CAD faces, and the wall remesh
 //! projects onto the exact faces and the curves of the CAD edges it
 //! follows instead of onto the start mesh.
+//!
+//! The flow space of a CAD part (`housing.flow.toml`, FS-16) is such an
+//! input too: its faces are the CAD faces the fluid touches, turned round,
+//! and the caps and ducts of its openings. The tools read that file and the
+//! STEP file beside it and hand both on as one ([`flow_input`]), so nothing
+//! after them needs to know.
 
-use mesh_algorithms::exact_source::{StepWall, step_wall};
+use std::borrow::Cow;
+
+use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_geometry::ClosedSurface;
 use mesh_geometry::resolution::{Resolution, model_size};
+use mesh_geometry::trimmed::FaceSet;
 use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::step_exact::to_core;
 
-use crate::patches::{PatchMap, version_of};
+use crate::flow::{Domain, FlowFile, Refusal, Role};
+use crate::patches::{PatchDef, PatchMap, PatchRole, version_of};
 use crate::{EngineError, ErrorCode};
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
 }
 
-/// Whether `data` is a STEP file (ISO 10303-21).
+/// The start of a flow space file and its STEP file held as one.
+const FLOW_INPUT: &[u8] = b"koflcraft flow space file and STEP file\n";
+
+/// The flow space file `text` and the STEP file `step` it names as one
+/// input, in memory only.
+pub fn flow_input(text: &str, step: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(FLOW_INPUT.len() + 8 + text.len() + step.len());
+    out.extend_from_slice(FLOW_INPUT);
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(step);
+    out
+}
+
+/// The text of the flow space file and the STEP file in `data`.
+fn flow_parts(data: &[u8]) -> Option<(&str, &[u8])> {
+    let rest = data.strip_prefix(FLOW_INPUT)?;
+    let (n, rest) = rest.split_first_chunk::<8>()?;
+    let n = usize::try_from(u64::from_le_bytes(*n)).ok()?;
+    let (text, step) = rest.split_at_checked(n)?;
+    Some((std::str::from_utf8(text).ok()?, step))
+}
+
+/// Whether `data` is the flow space of a CAD part ([`flow_input`]).
+pub fn is_flow_space(data: &[u8]) -> bool {
+    data.starts_with(FLOW_INPUT)
+}
+
+/// The bytes whose digest names the geometry in `data`: the file itself,
+/// and of a flow space the text of its file, which holds the BLAKE3 of the
+/// STEP file.
+pub fn named_by(data: &[u8]) -> &[u8] {
+    flow_parts(data).map_or(data, |(text, _)| text.as_bytes())
+}
+
+/// The resolution a flow space file asks for; `None` for another file.
+pub fn own_resolution(data: &[u8]) -> Result<Option<Resolution>, EngineError> {
+    let Some((text, _)) = flow_parts(data) else {
+        return Ok(None);
+    };
+    Ok(Some(FlowFile::read(text).map_err(invalid)?.resolution))
+}
+
+/// Why a flow space cannot be meshed.
+fn refused(e: &Refusal) -> EngineError {
+    invalid(format!("the flow space: {e}"))
+}
+
+/// The patch role of an opening or a named wall.
+pub fn patch_role(role: Role) -> PatchRole {
+    match role {
+        Role::Inlet => PatchRole::Inlet,
+        Role::Outlet => PatchRole::Outlet,
+        Role::Wall => PatchRole::Wall,
+        Role::Symmetry => PatchRole::Symmetry,
+    }
+}
+
+/// The STEP model in `data`, or the flow space its choices make.
+fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
+    let Some((text, step)) = flow_parts(data) else {
+        return Ok((read_step(data).map_err(invalid)?, None));
+    };
+    let file = FlowFile::read(text).map_err(invalid)?;
+    file.source.check(step).map_err(invalid)?;
+    let brep = read_step(step).map_err(invalid)?;
+    let domain = file.domain(&brep).map_err(|e| refused(&e))?;
+    let spaces = &domain.space.openings;
+    if spaces.len() > 1 {
+        let of = |s: &Vec<usize>| {
+            let names: Vec<&str> = s
+                .iter()
+                .map(|&i| file.openings[i].opening.name.as_str())
+                .collect();
+            names.join(", ")
+        };
+        let list: Vec<Cow<str>> = spaces
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let face = domain.space.brep.bodies[k]
+                    .faces
+                    .iter()
+                    .find_map(|&f| match domain.space.source[f] {
+                        crate::flow::Source::Cad(c) => Some(c),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                Cow::Owned(format!("inside = [{face}] for the one behind {}", of(s)))
+            })
+            .collect();
+        return Err(invalid(format!(
+            "the openings lead to {} separate flow spaces, and one mesh holds one of them; write {}",
+            spaces.len(),
+            list.join(", or ")
+        )));
+    }
+    Ok((domain.space.brep.clone(), Some(domain)))
+}
+
+/// Whether `data` is a STEP file (ISO 10303-21) or the flow space of a part
+/// in one ([`flow_input`]).
 pub fn is_step(data: &[u8]) -> bool {
+    if is_flow_space(data) {
+        return true;
+    }
     let start = data
         .iter()
         .position(|b| !b.is_ascii_whitespace())
@@ -50,6 +164,8 @@ pub struct StepInput {
     /// The start mesh with every face in its own patch; its triangles are
     /// the facets of [`StepInput::surface`], in the same order.
     pub wall: StepWall,
+    /// Of a flow space: its patches and where every face comes from.
+    pub domain: Option<Domain>,
 }
 
 impl StepInput {
@@ -57,10 +173,23 @@ impl StepInput {
     /// `resolution`: the same file at the same resolution gives the same
     /// facet numbers in every tool (FS-06).
     pub fn read(data: &[u8], resolution: Resolution) -> Result<Self, EngineError> {
-        let brep = read_step(data).map_err(invalid)?;
+        let (brep, domain) = model(data)?;
         if brep.faces.is_empty() {
             return Err(invalid("the STEP file has no faces"));
         }
+        Self::cut(brep, domain, resolution)
+    }
+
+    /// The same model with its start mesh at another resolution.
+    pub fn at(&self, resolution: Resolution) -> Result<Self, EngineError> {
+        Self::cut(self.brep.clone(), self.domain.clone(), resolution)
+    }
+
+    fn cut(
+        brep: StepBrep,
+        domain: Option<Domain>,
+        resolution: Resolution,
+    ) -> Result<Self, EngineError> {
         let options = resolution.options(model_size(&brep)).map_err(|e| {
             EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}"))
         })?;
@@ -70,7 +199,25 @@ impl StepInput {
             brep,
             resolution,
             wall,
+            domain,
         })
+    }
+
+    /// The patches a flow space file names and the patch of every facet.
+    pub fn named_patches(&self) -> Option<(Vec<PatchDef>, Vec<usize>)> {
+        let d = self.domain.as_ref()?;
+        let patches = d
+            .patches
+            .iter()
+            .map(|p| PatchDef {
+                name: p.name.clone(),
+                role: patch_role(p.role),
+                source_name: None,
+                periodic: None,
+            })
+            .collect();
+        let of = self.wall.face_of.iter().map(|&f| d.patch_of[f]).collect();
+        Some((patches, of))
     }
 
     /// The start mesh as a closed shell, one facet per start triangle.
@@ -135,6 +282,30 @@ impl StepInput {
         .map_err(invalid)
     }
 
+    /// The walls of the model without the faces of the patches `moved` and
+    /// the curves of their rims: what is left of the exact geometry where
+    /// those openings moved in along the flow.
+    pub fn walls_without(
+        &self,
+        wall: &StepWall,
+        by_face: &[usize],
+        moved: &[usize],
+    ) -> (ExactFaces, ExactCurves) {
+        let gone = |f: &usize| moved.contains(&by_face[*f]);
+        let faces: Vec<usize> = (0..self.brep.faces.len()).filter(|f| !gone(f)).collect();
+        let curves = wall
+            .followed
+            .iter()
+            .map(|&e| &self.brep.edges[e])
+            .filter(|e| !e.faces.iter().any(gone))
+            .map(|e| e.curve.clone())
+            .collect();
+        (
+            ExactFaces(FaceSet::new(&self.brep, &faces)),
+            ExactCurves::new(curves),
+        )
+    }
+
     /// The size of the model (metres).
     pub fn size(&self) -> f64 {
         model_size(&self.brep)
@@ -164,6 +335,68 @@ pub fn read(data: &[u8], resolution: Option<Resolution>) -> Result<Option<StepIn
         StepInput::read(data, resolution).map(Some)
     } else {
         Ok(None)
+    }
+}
+
+/// The angles of the two finer start meshes the exact measures are taken from
+/// (degrees).
+const MEASURE_ANGLES: [f64; 2] = [7.5, 5.0];
+
+/// The volume and the area of every face of a STEP model.
+pub struct Measures {
+    pub volume: f64,
+    pub areas: Vec<f64>,
+}
+
+impl Measures {
+    fn of(wall: &StepWall, faces: usize) -> Self {
+        let mut volume = 0.0;
+        let mut areas = vec![0.0; faces];
+        for (t, &f) in wall.triangles.iter().zip(&wall.face_of) {
+            let [a, b, c] = t.map(|i| wall.vertices[i]);
+            let n = (b - a).cross(c - a);
+            volume += a.dot(n) / 6.0;
+            areas[f] += 0.5 * n.length();
+        }
+        Self { volume, areas }
+    }
+}
+
+impl StepInput {
+    /// The volume and the face areas of the exact faces. The start mesh does
+    /// not hold them: a circle in steps of 15 degrees has an area 1.1 % too
+    /// small, five times what a mesh on the exact faces may miss, which
+    /// would refine such a mesh in vain. They come from two finer start
+    /// meshes: the error of a polygon falls with the square of its angle, so
+    /// the two together take it out (Richardson).
+    pub fn exact_measures(&self) -> Result<Measures, EngineError> {
+        let normal = Resolution::default()
+            .options(self.size())
+            .map_err(invalid)?;
+        let faces = self.brep.faces.len();
+        let at = |angle: f64| {
+            let options = mesh_geometry::tessellate::TessOptions {
+                angle_deg: angle,
+                chord: normal.chord * (angle / normal.angle_deg).powi(2),
+                ..normal
+            };
+            step_wall(&self.brep, &[], &options, 1.0, &|f| f, &[], &[])
+                .map(|w| Measures::of(&w, faces))
+                .map_err(invalid)
+        };
+        let [coarse, fine] = MEASURE_ANGLES;
+        let share = (coarse / fine).powi(2) - 1.0;
+        let (a, b) = (at(coarse)?, at(fine)?);
+        let limit = |a: f64, b: f64| b + (b - a) / share;
+        Ok(Measures {
+            volume: limit(a.volume, b.volume),
+            areas: a
+                .areas
+                .iter()
+                .zip(&b.areas)
+                .map(|(&a, &b)| limit(a, b))
+                .collect(),
+        })
     }
 }
 

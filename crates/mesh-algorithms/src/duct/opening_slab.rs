@@ -690,6 +690,15 @@ pub fn boundary_surface(
     Ok((surface, tags))
 }
 
+/// Why the openings could not be moved in to their cuts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Misfit {
+    /// The slab that does not fit, by its place in the list; `None`: the
+    /// surface as a whole.
+    pub slab: Option<usize>,
+    pub why: String,
+}
+
 /// Move the openings of `slabs` in to their cut (see the module doc).
 /// Returns the shortened surface (same facets and patches) and the number
 /// of vertices moved for each slab.
@@ -699,7 +708,11 @@ pub fn shorten(
     field: &FieldScaffold,
     slabs: &[Slab],
     projector: &PatchProjector,
-) -> Result<(ClosedSurface, Vec<usize>), String> {
+) -> Result<(ClosedSurface, Vec<usize>), Misfit> {
+    let misfit = |slab: usize, why: String| Misfit {
+        slab: Some(slab),
+        why,
+    };
     let original = surface.vertices();
     let at = vertex_patches(surface, patches);
     let mut vertices = original.to_vec();
@@ -729,17 +742,23 @@ pub fn shorten(
                 continue;
             }
             if owner[v] != usize::MAX {
-                return Err(
+                // the thicker one gives way
+                let other = owner[v];
+                let thick = |k: usize| slabs[k].level.thickness[1];
+                return Err(misfit(
+                    if thick(other) > thick(k) { other } else { k },
                     "the slabs of two openings overlap; fewer or thinner opening layers help"
                         .into(),
-                );
+                ));
             }
             owner[v] = k;
             let target = level.cut + phi * (level.band - level.cut) / level.band;
             let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
             let project = |y: Vec3| projector.project(projector.inside(field, y), &keep);
             let step = 0.2 * field.h().min(level.thickness[1]);
-            let (line, _) = field.trace(&slab.potential, x, target, true, None, step, &project)?;
+            let (line, _) = field
+                .trace(&slab.potential, x, target, true, None, step, &project)
+                .map_err(|e| misfit(k, e))?;
             vertices[v] = line[line.len() - 1];
             moved[k] += 1;
         }
@@ -784,7 +803,8 @@ pub fn shorten(
         let [p, q, r] = t.map(|v| original[v]);
         let turn = (b - a).cross(c - a).dot((q - p).cross(r - p));
         if turn.is_nan() || turn <= 0.0 {
-            return Err(format!(
+            let slab = t.iter().map(|&v| owner[v]).find(|&k| k != usize::MAX);
+            let why = format!(
                 "facet {f} folds where an opening moves in to its slab; thinner opening layers help (corners ({:.3}, {:.3}, {:.3}), ({:.3}, {:.3}, {:.3}), ({:.3}, {:.3}, {:.3}) moved to ({:.3}, {:.3}, {:.3}), ({:.3}, {:.3}, {:.3}), ({:.3}, {:.3}, {:.3}))",
                 p.x,
                 p.y,
@@ -804,12 +824,16 @@ pub fn shorten(
                 c.x,
                 c.y,
                 c.z
-            ));
+            );
+            return Err(Misfit { slab, why });
         }
     }
     let triangles: Vec<SurfaceTriangle> = surface.facets().iter().map(|f| f.triangle).collect();
     let short = ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
-        .map_err(|e| format!("shortened surface: {e:?}"))?;
+        .map_err(|e| Misfit {
+            slab: None,
+            why: format!("shortened surface: {e:?}"),
+        })?;
     Ok((short, moved))
 }
 

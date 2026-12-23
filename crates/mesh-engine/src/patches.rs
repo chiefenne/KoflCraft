@@ -19,6 +19,7 @@ use mesh_io::handoff::{handoff_name, patches_from_names};
 use serde::{Deserialize, Serialize};
 
 use crate::artifact::{point, vector};
+use crate::step_input::StepInput;
 use crate::{EngineError, ErrorCode};
 
 pub const PATCH_MAP_FORMAT: &str = "koflcraft.patch-map";
@@ -114,6 +115,8 @@ pub struct PatchSurface {
     pub(crate) sha256: String,
     /// The resolution of a STEP file where it is not the normal one.
     pub(crate) resolution: Option<Resolution>,
+    /// The patches a flow space file names and the patch of every facet.
+    named: Option<(Vec<PatchDef>, Vec<usize>)>,
 }
 
 fn err(code: ErrorCode, message: impl std::fmt::Display) -> EngineError {
@@ -133,13 +136,26 @@ impl PatchSurface {
         resolution: Option<Resolution>,
         facet_limit: Option<usize>,
     ) -> Result<Self, EngineError> {
-        let (surface, sha256) = crate::surface::import_closed_at(data, resolution, facet_limit)?;
+        // a flow space file asks for a resolution and names its patches
+        let resolution = match resolution {
+            None => crate::step_input::own_resolution(data)?,
+            some => some,
+        };
+        let (surface, sha256, named) = if crate::step_input::is_flow_space(data) {
+            let input = StepInput::read(data, resolution.unwrap_or_default())?;
+            let digest = crate::surface::source_digest(data)?;
+            (input.surface(facet_limit)?, digest, input.named_patches())
+        } else {
+            let (s, d) = crate::surface::import_closed_at(data, resolution, facet_limit)?;
+            (s, d, None)
+        };
         let geometry = FacetGeometry::new(&surface);
         Ok(Self {
             surface,
             geometry,
             sha256,
             resolution: resolution.and_then(Resolution::unusual),
+            named,
         })
     }
 
@@ -155,8 +171,19 @@ impl PatchSurface {
 
     /// A map from the STL solid names: one patch per solid (binary STL and
     /// unnamed solids: `surface`), names made hand-off names, roles from
-    /// the names.
+    /// the names. Of a flow space the patches its file names.
     pub fn initial_map(&self) -> PatchMap {
+        if let Some((patches, facet_patch)) = &self.named {
+            return PatchMap {
+                format: PATCH_MAP_FORMAT.into(),
+                format_version: version_of(patches, self.resolution).into(),
+                resolution: self.resolution,
+                source_sha256: self.sha256.clone(),
+                facet_count: self.facet_count(),
+                patches: patches.clone(),
+                facet_patch: facet_patch.clone(),
+            };
+        }
         let patches: Vec<PatchDef> = patches_from_names(self.surface.patch_names())
             .into_iter()
             .map(|p| PatchDef {

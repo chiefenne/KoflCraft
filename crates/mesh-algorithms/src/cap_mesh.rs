@@ -23,7 +23,9 @@
 //!
 //! All new points lie in the cap's plane (to rounding), and the cap keeps
 //! its outline and area exactly, since the rim points lie on the rim
-//! edges. A cap whose triangles are not planar within `PLANAR` of its size
+//! edges. Where the rim is known exactly (the curves of a CAD file) they
+//! move onto it, and a rim edge that cuts a round rim too short is cut into
+//! more pieces ([`RIM_TURN`]), whatever the rim size. A cap whose triangles are not planar within `PLANAR` of its size
 //! is left as it was.
 
 #![allow(clippy::needless_range_loop)] // parallel per-vertex arrays
@@ -47,6 +49,12 @@ const CLEARANCE: f64 = 0.45;
 /// A cap is meshed only when a rim edge is longer than this multiple of
 /// the rim size; finer rims (the polygonal caps of tubes) stay as given.
 pub const COARSE_RIM: f64 = 2.0;
+/// The largest turn of an exact rim within one piece (radians): 64 pieces
+/// round a circle, whose area is then 0.16 % too small.
+const RIM_TURN: f64 = std::f64::consts::TAU / 64.0;
+/// A rim point is moved onto the exact rim up to this share of its edge's
+/// length; farther off there is another curve.
+const RIM_REACH: f64 = 0.15;
 /// Upper bound of points per cap.
 const MAX_POINTS: usize = 2_000_000;
 
@@ -107,6 +115,28 @@ fn winding(p: P2, rim: &[(P2, P2)]) -> f64 {
     total / std::f64::consts::TAU
 }
 
+/// `p` on a rim edge of length `length`, moved onto the exact rim.
+fn on_exact(p: Vec3, length: f64, on_rim: Option<&dyn Fn(Vec3) -> Vec3>) -> Vec3 {
+    on_rim
+        .map(|f| f(p))
+        .filter(|q| (*q - p).length() <= RIM_REACH * length)
+        .unwrap_or(p)
+}
+
+/// How many pieces the rim edge from `a` to `b` needs for the exact rim to
+/// turn by no more than [`RIM_TURN`] in each: an arc that turns by t stands
+/// t / 8 of its chord's length off it.
+fn pieces_of_turn(a: Vec3, b: Vec3, on_rim: Option<&dyn Fn(Vec3) -> Vec3>) -> usize {
+    let length = (b - a).length();
+    let mid = (a + b) * 0.5;
+    let off = (on_exact(mid, length, on_rim) - mid).length();
+    if length > 0.0 {
+        ((8.0 * off / length / RIM_TURN - 0.01).ceil() as usize).max(1)
+    } else {
+        1
+    }
+}
+
 fn smallest_angle(p: [Vec3; 3]) -> f64 {
     (0..3)
         .map(|i| {
@@ -137,7 +167,9 @@ impl Plane {
 /// group) of the closed surface in its plane: rim pieces of about `rim`,
 /// inside the size grows from `rim` by `rate` per unit distance from the
 /// rim, up to `size` (the background length at a point). Triangles that are not kept stay as they are,
-/// except the fans along split rim edges.
+/// except the fans along split rim edges. `on_rim`: the closest point of the
+/// exact rims, where they are known.
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_caps(
     vertices: &[Vec3],
     triangles: &[[usize; 3]],
@@ -146,6 +178,7 @@ pub fn mesh_caps(
     rim: f64,
     rate: f64,
     background: &dyn Fn(Vec3) -> f64,
+    on_rim: Option<&dyn Fn(Vec3) -> Vec3>,
 ) -> Result<CapMesh, String> {
     if keep.len() != triangles.len() || group.len() != triangles.len() {
         return Err("cap mesh: one keep flag and one group per triangle".into());
@@ -272,7 +305,10 @@ pub fn mesh_caps(
             .iter()
             .map(|&(a, b)| (vertices[a] - vertices[b]).length())
             .fold(0.0, f64::max);
-        if longest <= COARSE_RIM * rim {
+        let turns = rim_edges
+            .iter()
+            .any(|&(a, b)| pieces_of_turn(vertices[a], vertices[b], on_rim) > 1);
+        if longest <= COARSE_RIM * rim && !turns {
             stats.fine += 1;
             continue;
         }
@@ -283,11 +319,14 @@ pub fn mesh_caps(
             #[allow(clippy::map_entry)] // the new points also go into out_v
             if !rim_points.contains_key(&k) {
                 let (lo, hi) = (out_v[k.0], out_v[k.1]);
-                let count = ((hi - lo).length() / rim).round().max(1.0) as usize;
+                let length = (hi - lo).length();
+                let count =
+                    ((length / rim).round().max(1.0) as usize).max(pieces_of_turn(lo, hi, on_rim));
                 let mut ids = Vec::with_capacity(count.saturating_sub(1));
                 for j in 1..count {
                     ids.push(out_v.len());
-                    out_v.push(lo + (hi - lo) * (j as f64 / count as f64));
+                    let p = lo + (hi - lo) * (j as f64 / count as f64);
+                    out_v.push(on_exact(p, length, on_rim));
                 }
                 stats.rim_points += ids.len();
                 rim_points.insert(k, ids);
@@ -541,7 +580,7 @@ mod tests {
         let (v, t) = cube();
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
-        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1, None).unwrap();
         assert_eq!(m.stats.caps, 1);
         assert_eq!(m.stats.rim_points, 4 * 9);
         assert!(m.stats.interior_points > 50, "{:?}", m.stats);
@@ -576,7 +615,7 @@ mod tests {
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group = vec![0; t.len()];
         v[3].z = 0.01;
-        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1, None).unwrap();
         assert_eq!(m.stats.caps, 0);
         assert_eq!(m.stats.not_planar, 1);
         assert_eq!(m.triangles.len(), t.len());
@@ -590,7 +629,7 @@ mod tests {
         let (v, t) = cube();
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
-        let m = mesh_caps(&v, &t, &keep, &group, 0.6, 0.4, &|_| 0.6).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.6, 0.4, &|_| 0.6, None).unwrap();
         assert_eq!((m.stats.caps, m.stats.fine), (0, 1));
         let corners = |vs: &[Vec3], ts: &[[usize; 3]]| -> Vec<[[u64; 3]; 3]> {
             ts.iter()
