@@ -1548,6 +1548,59 @@ mod tests {
         }
     }
 
+    /// Invariant: a point on a face has its closest point of that face at
+    /// itself. On the heat exchanger the blend between an air nozzle and
+    /// the housing is a B-spline closed round the nozzle whose loop starts
+    /// on the seam and is unwrapped a period on: its starts for the
+    /// inversion were evaluated there, clamped to the seam, and the closest
+    /// point of the face came out up to 31 mm away, on the seam. Broken by
+    /// evaluating a closed B-spline outside its domain without wrapping. No
+    /// other test asks a closed B-spline face with such a loop for a
+    /// closest point.
+    #[test]
+    fn a_point_of_a_heat_exchanger_face_is_its_own_closest_point() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/heat-exchanger/SHELL_TUBE_HX.step"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            panic!("fixture {path} missing");
+        };
+        let brep = crate::step::read_step(&bytes).unwrap();
+        let options = crate::tessellate::TessOptions {
+            chord: 2e-4,
+            angle_deg: 15.0,
+            max_edge: Some(0.02),
+        };
+        let mesh = crate::tessellate::tessellate(&brep, &[], &options);
+        let mut worst: (f64, usize) = (0.0, 0);
+        let mut splines = 0;
+        for f in 0..brep.faces.len() {
+            let set = FaceSet::new(&brep, &[f]);
+            splines += usize::from(brep.faces[f].surface.kind() == "bspline");
+            for (k, t) in mesh.triangles.iter().enumerate() {
+                if mesh.face_of[k] != f {
+                    continue;
+                }
+                let c = (mesh.points[t[0]] + mesh.points[t[1]] + mesh.points[t[2]]) / 3.0;
+                let d = set
+                    .closest_point(c)
+                    .map_or(f64::INFINITY, |q| (q.point - c).length());
+                if d > worst.0 {
+                    worst = (d, f);
+                }
+            }
+        }
+        assert!(splines > 0 && mesh.triangles.len() > 10_000);
+        // a centroid lies off its face by the chord of its triangle at most
+        assert!(
+            worst.0 <= 2.0 * options.chord,
+            "face {}: {}",
+            worst.1,
+            worst.0
+        );
+    }
+
     /// Invariant: on the heat-exchanger STEP, every face holds the side of
     /// each of its edges that it lies on and not the other: a point just off
     /// the middle of an edge, across it within the face's surface, is
