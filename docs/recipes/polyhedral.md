@@ -18,7 +18,7 @@ not exist yet (IO003: delete or rename the old one).
 | 64 | [Refine where you say](#grading) |
 | 70 | [Add a baffle or a plate](#shells) |
 | 146 | [Give a rotor its own cell zone](#zones) |
-| 246 | [Mesh a fluid and a solid in one mesh](#domains) |
+| 247 | [Mesh a fluid and a solid in one mesh](#domains) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -147,7 +147,7 @@ settings in [mesh.md](../mesh.md#rotor-and-stator-zones).
 
 
 <a id="domains"></a>
-## 246. Mesh a fluid and a solid in one mesh
+## 247. Mesh a fluid and a solid in one mesh
 
 For conjugate heat transfer the water, the metal and the air are cell zones
 of one mesh that share the faces of their contacts. The STL is the outer

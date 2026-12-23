@@ -15,7 +15,7 @@ its gallery entry.
 | Page | What it covers | Recipes |
 |---|---|---|
 | [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232 |
-| [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a fluid and a solid in one mesh, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, 246, STEP |
+| [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a fluid and a solid in one mesh, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, 247, STEP |
 | [Porous structures](recipes/porous.md) | make a TPMS or honeycomb unit cell and read its numbers; join a structure into a housing | 237, 243 |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
@@ -61,4 +61,4 @@ its gallery entry.
 | 237 | [Make a TPMS or honeycomb unit cell and read its numbers](recipes/porous.md#porous-cell) | [Porous structures](recipes/porous.md) |
 | 242 | [Mesh a finned pipe with water, metal and air, and solve it](recipes/block.md#finned-pipe-cht) | [Block-structured meshes](recipes/block.md) |
 | 243 | [Join a structure into a housing](recipes/porous.md#porous-housing) | [Porous structures](recipes/porous.md) |
-| 246 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 247 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
