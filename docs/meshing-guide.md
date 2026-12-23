@@ -54,7 +54,7 @@ route yet. **helper**: prepares input or checks.
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
-| Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` | helper |
+| Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
 | Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers (stage 1 of 9: no housing or mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell` | experimental |
 | Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
@@ -84,6 +84,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | sector or half of a ring (a ring chamber, a gallery: a part of revolution that does not reach its axis), as a bare STL | `patch.propose`, `patch.set_role` to make its two cut faces `symmetry`, then `kofl mesh part.stl plan --mesher block --plan` | the cut faces of a ring are not told from the ends of a bent pipe, so you name them; the ring is blocked round its axis, a round section with the O-grid |
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
+| finned pipe with water, metal and air (conjugate heat transfer) | `block.template` `finned_pipe` with `case`, then `kofl mesh pipe.json out` | three zones with exact contacts, periodic ends, the FoehnCraft case beside it ([details](block-mesher.md#finned-pipe)) |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
 | an ICEM CFD hexa blocking (`.blk` + `.tin`) | `icem.import`, then `kofl mesh topo.json out` | blocks, counts, bunching and patches taken over; edges straight for now |
 | ready-made meshes of a machine's parts (Fluent `.msh`: casing, one vane passage, one runner passage, draft tube) | `mesh.connect` with the parts, their copies round the axis, the rotating part and the interfaces (`join`: `imprint`, `sliding` or `patches`) | one mesh: passages copied and welded into rings, one zone per part; imprinted interfaces make one conformal mesh for `[[mrf]]`, sliding ones FoehnCraft's `[[sliding]]` pair, patches a pair whose faces need not match (recipe 234) |
@@ -181,7 +182,8 @@ interface patches (sliding mesh).
 ### Block-structured mesher ([reference](block-mesher.md))
 
 Topology (`block.template`: `channel`, `pipe_ogrid`, `elbow`,
-`airfoil_cgrid`, `multi_element_airfoil`, `triangle`, `tetrahedron`) →
+`airfoil_cgrid`, `multi_element_airfoil`, `finned_pipe`, `triangle`,
+`tetrahedron`) →
 geometry (`block.set_surface` on a cylinder, torus, STL or STEP faces;
 `block.set_edges` keeps or relaxes CAD edges) → edits (`block.set_count`,
 `set_distribution`, `move_vertex`, `split_block`, `split_triangle`,

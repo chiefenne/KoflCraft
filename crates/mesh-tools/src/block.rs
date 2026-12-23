@@ -12,6 +12,7 @@ use mesh_engine::block::{
 };
 use mesh_engine::block_edit::{self, Edit};
 use mesh_engine::patches::PatchRole;
+use mesh_engine::skeleton::topology_skeleton;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -26,6 +27,12 @@ pub const BLOCK_RESULT_FORMAT: &str = "koflcraft.block-result";
 pub struct TemplateInput {
     pub config: TemplateConfig,
     pub output: String,
+    /// Also write the FoehnCraft case skeleton of the topology (BC-05).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<String>,
+    /// The mesh file that case reads (default `foehncraft.vtkhdf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -75,7 +82,28 @@ pub(crate) fn template(input: Value, ctx: &Context) -> Run {
         texts.insert(path.to_string(), text);
     }
     let file = block::template_with(&i.config, &texts)?;
-    write_topology(ctx, &i.output, &file)
+    let Some(case) = &i.case else {
+        return write_topology(ctx, &i.output, &file);
+    };
+    if *case == i.output {
+        return Err(
+            Diagnostic::new("invalid_arguments", "case and output are the same file")
+                .with_path(case),
+        );
+    }
+    let mesh = i.mesh.as_deref().unwrap_or(crate::patch::BLOCK_MESH);
+    let skeleton = topology_skeleton(&file, mesh)?;
+    // the target first: no topology is left behind a case that has no place
+    let (dir, name) = ctx.target(case)?;
+    let mut result = write_topology(ctx, &i.output, &file)?;
+    let bytes = skeleton.text.as_bytes();
+    dir.write_new(&name, bytes)
+        .map_err(|e| Diagnostic::new("io_error", e).with_path(case))?;
+    if let Some(files) = result["files"].as_array_mut() {
+        files.push(json!({ "path": case, "blake3": mesh_engine::file_digest(bytes) }));
+    }
+    result["case"] = json!(skeleton);
+    Ok(result)
 }
 
 #[derive(Deserialize, Serialize)]

@@ -48,7 +48,8 @@ kofl mesh pipe.json pipe-mesh --paraview --gmsh
 `report.json`, `mesh-evidence.json` and `settings.json`; `--gmsh` adds
 `mesh.msh` and `--paraview` adds `volume.vtu` (with the cell fields
 `BlockId`, `I`, `J`, `K`). Templates: `channel`, `pipe_ogrid`,
-`elbow`, `airfoil_cgrid`, `multi_element_airfoil`, `triangle`,
+`elbow`, `airfoil_cgrid`, `multi_element_airfoil`, `finned_pipe` (water,
+metal and air in one mesh, with its FoehnCraft case), `triangle`,
 `tetrahedron` ([block-mesher.md](../block-mesher.md#templates)).
 
 What to read in `report.json`: `summary.inverted_faces` (must be 0),

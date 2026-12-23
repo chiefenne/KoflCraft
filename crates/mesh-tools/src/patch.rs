@@ -7,6 +7,7 @@
 use mesh_engine::patches::{
     self, Contain, Motion, PatchMap, PatchRole, PatchSurface, Selection, Target,
 };
+use mesh_engine::skeleton::topology_skeleton;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -523,7 +524,11 @@ fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkeletonInput {
-    pub surface: String,
+    /// The surface of the patches, or in its place a block topology.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<String>,
     pub output: String,
@@ -533,12 +538,28 @@ pub struct SkeletonInput {
 }
 
 /// Write the FoehnCraft boundary-condition skeleton of a patch map (BC-05).
+/// The mesh file of a block mesh bundle.
+pub(crate) const BLOCK_MESH: &str = "foehncraft.vtkhdf";
+
 pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let i: SkeletonInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
-    let mesh = i.mesh.unwrap_or_else(|| "foehncraft.vtu".to_string());
-    let k = s.bc_skeleton(&map, &mesh)?;
+    let k = match (&i.surface, &i.topology) {
+        (Some(path), None) => {
+            let s = surface(ctx, path)?;
+            let map: PatchMap = patch_map(ctx, path, i.patches.as_deref())?;
+            s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"))?
+        }
+        (None, Some(path)) if i.patches.is_none() => topology_skeleton(
+            &crate::block::topology(ctx, path)?,
+            i.mesh.as_deref().unwrap_or(BLOCK_MESH),
+        )?,
+        _ => {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                "give either a surface (with its patch map, `patches`) or a block topology, whose patches are in the file",
+            ));
+        }
+    };
     let bytes = k.text.as_bytes();
     let (dir, name) = ctx.target(&i.output)?;
     dir.write_new(&name, bytes)

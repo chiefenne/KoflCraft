@@ -276,7 +276,13 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let mut settings = r.settings.clone();
     let mut why = None;
     let mut algorithm = r.algorithm.clone();
-    if r.defaulted && !block::has_wall(&p.file) {
+    if r.defaulted && block::laid_out_for_tfi(&p.file) {
+        algorithm = VolumeAlgorithm::Tfi;
+        settings.mesher.block = Some(algorithm.clone());
+        why = Some(
+            "the template lays its lines out for the interpolated grid (TFI), so the grid is not smoothed; name an algorithm in mesher.block for another".to_string(),
+        );
+    } else if r.defaulted && !block::has_wall(&p.file) {
         // Without a wall the default grid has no wall spacing to keep:
         // smoothing only.
         algorithm = VolumeAlgorithm::Variational {

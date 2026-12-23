@@ -12,7 +12,7 @@ use mesh_algorithms::block::variational::{
     Twins, VariationalOptions, reference_faces, smooth_variational_with, wall_angles,
 };
 use mesh_algorithms::block::{
-    self as algo, BlockGrid, Issue, multi_element, templates, tri_center,
+    self as algo, BlockGrid, Issue, finned_pipe, multi_element, templates, tri_center,
 };
 use mesh_core::block::{
     BlockSpec, BlockTopology, CadSelection, Curve, Distribution, EdgeEnd, EdgeSpec, Exact,
@@ -20,7 +20,7 @@ use mesh_core::block::{
 };
 use mesh_core::geometry::Vec3;
 pub use mesh_io::handoff::ZoneKind;
-use mesh_io::handoff::{Pairing, PatchRole, ZoneTag, patches_from_names};
+use mesh_io::handoff::{Motion, Pairing, PatchRole, ZoneTag, patches_from_names};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -38,6 +38,7 @@ pub const ALGORITHM: &str = "block_tfi_v1";
 pub const ELLIPTIC_ALGORITHM: &str = "block_elliptic_v1";
 pub const VARIATIONAL_ALGORITHM: &str = "block_variational_v1";
 const MULTI_ELEMENT_TEMPLATE: &str = "multi_element_airfoil";
+const FINNED_PIPE_TEMPLATE: &str = "finned_pipe";
 /// The control decay the elliptic smoother uses on a multi-element airfoil.
 const MULTI_ELEMENT_DECAY: f64 = 0.8;
 /// The sweeps the elliptic smoother may take on a multi-element airfoil.
@@ -601,6 +602,11 @@ pub enum TemplateConfig {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trailing_edge_thickness: Option<f64>,
     },
+    /// One piece of a finned pipe along +z with a fluid inside and one
+    /// flowing across it (+x), the pipe and its fins between them: three
+    /// materials in one mesh (MD-01), the ends of each a periodic pair
+    /// (MD-17).
+    FinnedPipe(FinnedPipeInput),
     /// A triangle extruded along +z as three hexahedra around its centroid
     /// (tri-center, MB1h); sides `walls`, ends `symmetry_low` and
     /// `symmetry_high`.
@@ -626,6 +632,208 @@ pub enum TemplateConfig {
         /// `cells[i] + cells[j]`.
         cells: [usize; 4],
     },
+}
+
+/// A finned pipe: its sizes, the fins, the box of the outer fluid, and how
+/// fine the grid is. Lengths in metres, angles in degrees.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FinnedPipeInput {
+    pub outer_diameter: f64,
+    pub wall_thickness: f64,
+    /// Length of the piece along the pipe.
+    pub length: f64,
+    pub fins: FinsInput,
+    pub air_box: AirBoxInput,
+    /// One number for a finer or coarser grid (default 1): 2 halves every
+    /// cell of the section. The cells along the pipe stay.
+    #[serde(default = "one")]
+    pub refine: f64,
+    /// First cell on the walls outside (default a 200th of the outer
+    /// diameter) and inside (default a 400th), at `refine` 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_spacing: Option<f64>,
+    /// Ratio of neighbouring cells off the walls at `refine` 1 (default
+    /// 1.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
+    /// Cells through the pipe wall (default 4), across each fin (default 6)
+    /// and along the pipe (default 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_cells: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fin_cells: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_cells: Option<usize>,
+    /// The material names of the zones.
+    #[serde(default)]
+    pub materials: FinnedPipeMaterials,
+    /// Give the pipe and every fin a zone of its own (`pipe`, `fin_1`, …) in
+    /// place of the one zone `metal`: for a value per fin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub separate_fins: bool,
+}
+
+/// The fins: `count` equal ones evenly round the pipe, or a list with an
+/// angle and sizes for each.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum FinsInput {
+    Equal(EqualFins),
+    Each(Vec<FinInput>),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EqualFins {
+    pub count: usize,
+    pub thickness: f64,
+    /// From the pipe's outer wall to the tip.
+    pub length: f64,
+    /// Angle of the first fin from +x towards +y (default 0).
+    #[serde(default)]
+    pub first_angle: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FinInput {
+    /// From +x (downstream) towards +y.
+    pub angle: f64,
+    pub thickness: f64,
+    pub length: f64,
+}
+
+/// The box of the outer fluid, from the pipe's axis: to the inlet (−x), to
+/// the outlet (+x) and to each side (±y).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AirBoxInput {
+    pub upstream: f64,
+    pub downstream: f64,
+    pub side: f64,
+}
+
+/// Material names of a finned pipe's zones `water`, `metal` and `air`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct FinnedPipeMaterials {
+    pub water: String,
+    pub metal: String,
+    pub air: String,
+}
+
+impl Default for FinnedPipeMaterials {
+    fn default() -> Self {
+        Self {
+            water: "water".into(),
+            metal: "aluminium".into(),
+            air: "air".into(),
+        }
+    }
+}
+
+/// Most fins a finned pipe takes: far beyond what a pipe carries, and
+/// little enough to lay out at once.
+const MAX_FINS: usize = 200;
+
+impl FinnedPipeInput {
+    fn fins(&self) -> Result<Vec<finned_pipe::Fin>, String> {
+        let count = match &self.fins {
+            FinsInput::Equal(e) => e.count,
+            FinsInput::Each(l) => l.len(),
+        };
+        if count > MAX_FINS {
+            return Err(format!("{count} fins; at most {MAX_FINS} are laid out"));
+        }
+        Ok(match &self.fins {
+            FinsInput::Equal(e) => (0..e.count)
+                .map(|k| finned_pipe::Fin {
+                    angle: e.first_angle + 360.0 * k as f64 / e.count as f64,
+                    thickness: e.thickness,
+                    length: e.length,
+                })
+                .collect(),
+            FinsInput::Each(l) => l
+                .iter()
+                .map(|f| finned_pipe::Fin {
+                    angle: f.angle,
+                    thickness: f.thickness,
+                    length: f.length,
+                })
+                .collect(),
+        })
+    }
+
+    fn template(&self) -> Result<templates::Template, String> {
+        let r = self.refine;
+        if !(0.2..=8.0).contains(&r) {
+            return Err("refine must be between 0.2 and 8".into());
+        }
+        let cells = |n: usize| ((n as f64 * r).round() as usize).max(1);
+        finned_pipe::finned_pipe(&finned_pipe::FinnedPipe {
+            outer_diameter: self.outer_diameter,
+            wall_thickness: self.wall_thickness,
+            length: self.length,
+            fins: self.fins()?,
+            upstream: self.air_box.upstream,
+            downstream: self.air_box.downstream,
+            side: self.air_box.side,
+            outer_spacing: self.air_spacing.unwrap_or(self.outer_diameter / 200.0) / r,
+            inner_spacing: self.water_spacing.unwrap_or(self.outer_diameter / 400.0) / r,
+            growth: self.growth.unwrap_or(1.2).powf(1.0 / r),
+            turn: 3.0 / r,
+            wall_cells: cells(self.wall_cells.unwrap_or(4)),
+            fin_cells: cells(self.fin_cells.unwrap_or(6)).next_multiple_of(2),
+            length_cells: self.length_cells.unwrap_or(4),
+            separate_fins: self.separate_fins,
+        })
+    }
+
+    /// The parts of the topology a template does not carry: the zones with
+    /// their kinds and materials, the periodic ends and the sides' role.
+    fn finish(&self, file: &mut TopologyFile) {
+        let mut names: Vec<&str> = Vec::new();
+        for b in &file.blocks {
+            if !names.contains(&b.domain.as_str()) {
+                names.push(&b.domain);
+            }
+        }
+        file.zones = names
+            .into_iter()
+            .map(|n| {
+                let (kind, material) = match n {
+                    finned_pipe::INNER => (ZoneKind::Fluid, &self.materials.water),
+                    finned_pipe::OUTER => (ZoneKind::Fluid, &self.materials.air),
+                    _ => (ZoneKind::Solid, &self.materials.metal),
+                };
+                ZoneFile {
+                    name: n.into(),
+                    kind,
+                    material: Some(material.clone()),
+                }
+            })
+            .collect();
+        file.format_version = TOPOLOGY_ZONE_VERSION.into();
+        for p in &mut file.patches {
+            let pair = |partner: String, z: f64| Pairing {
+                partner,
+                motion: Motion::Translation([0.0, 0.0, z]),
+            };
+            if let Some(zone) = p.name.strip_suffix("_z0") {
+                p.periodic = Some(pair(format!("{zone}_z1"), self.length));
+            } else if let Some(zone) = p.name.strip_suffix("_z1") {
+                p.periodic = Some(pair(format!("{zone}_z0"), -self.length));
+            } else if p.name.starts_with("air_side") {
+                p.role = Some(PatchRole::Symmetry);
+            }
+            if p.periodic.is_some() {
+                p.role = Some(PatchRole::Periodic);
+            }
+        }
+    }
 }
 
 /// An airfoil section: exactly one of a NACA 4-digit designation and a
@@ -1528,6 +1736,7 @@ pub fn template_with(
             ),
             "tetrahedron",
         ),
+        TemplateConfig::FinnedPipe(ref pipe) => (pipe.template(), FINNED_PIPE_TEMPLATE),
         TemplateConfig::Channel {
             length,
             width,
@@ -1593,6 +1802,9 @@ pub fn template_with(
             layout: t.layout.as_ref().map(layout_report),
         }),
     );
+    if let TemplateConfig::FinnedPipe(pipe) = config {
+        pipe.finish(&mut file);
+    }
     if let Some(unoptimised) = &t.unoptimised {
         // split triangle blocks where that measurably helps (MB1h)
         let raw = TopologyFile::from_topology(unoptimised, file.reference.clone());
@@ -1909,6 +2121,16 @@ pub(crate) fn wall_patches(file: &TopologyFile) -> Vec<usize> {
 /// nodes only there.
 pub fn has_wall(file: &TopologyFile) -> bool {
     !wall_patches(file).is_empty()
+}
+
+/// Whether the interpolated grid of this topology is the one its template
+/// was laid out for. The grid of a finned pipe is graded line by line; the
+/// smoothers take minutes for its millimetre fins and thin cells and move
+/// next to nothing.
+pub fn laid_out_for_tfi(file: &TopologyFile) -> bool {
+    file.reference
+        .as_ref()
+        .is_some_and(|r| r.template == FINNED_PIPE_TEMPLATE)
 }
 
 /// The patches with a role (given, or from the name).
