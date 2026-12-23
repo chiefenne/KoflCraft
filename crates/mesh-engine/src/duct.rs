@@ -2169,7 +2169,7 @@ fn opening_slabs(
     }
     let mut projector = PatchProjector::new(surface, patches);
     if let Some(x) = step {
-        projector = projector.on_rails(rails(x, &openings, spec.build.min_size)?);
+        projector = projector.on_rails(rails(x, &openings, spec.build.min_size)?, x.input.size());
     }
     let mut skipped = Vec::new();
     if openings.len() < 2 {
@@ -2197,8 +2197,11 @@ fn opening_slabs(
         &["walls".to_string()],
     )
     .map_err(|e| invalid(&format!("opening slab: {e}")))?;
-    let field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
+    let mut field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
         .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
+    if step.is_some() {
+        field = field.stopping_crawls();
+    }
     let mut slabs = Vec::new();
     if openings.len() >= 2 {
         for &id in &openings {

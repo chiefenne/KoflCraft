@@ -50,7 +50,9 @@ const STALL_SHARE: f64 = 0.1;
 /// A field line crawls when this many steps on end each go less than
 /// [`CRAWL`] of the step asked for: just before the opening, where a step
 /// past it is halved over and over and the wall holds the point back. Such a
-/// line counts as stalled; some went on for a hundred thousand steps.
+/// line counts as stalled where the field asks for it
+/// ([`FieldScaffold::stopping_crawls`], the domain of a CAD file); some went on
+/// for a hundred thousand steps.
 const CRAWL_STEPS: usize = 20;
 /// See [`CRAWL_STEPS`].
 const CRAWL: f64 = 0.05;
@@ -93,6 +95,8 @@ pub struct FieldScaffold {
     cell: f64,
     dims: [usize; 3],
     bins: Vec<Vec<usize>>,
+    /// Whether a field line that crawls ends there (see [`CRAWL_STEPS`]).
+    stop_crawling: bool,
 }
 
 /// The potential of one opening.
@@ -202,7 +206,16 @@ impl FieldScaffold {
             cell,
             dims,
             bins,
+            stop_crawling: false,
         })
+    }
+
+    /// The same field, its traces ending where they crawl.
+    pub fn stopping_crawls(self) -> Self {
+        Self {
+            stop_crawling: true,
+            ..self
+        }
     }
 
     /// Mean edge length of the scaffold.
@@ -473,7 +486,7 @@ impl FieldScaffold {
             }
             line.push(next);
             values.push(phi);
-            if (next - x).length() < CRAWL * step {
+            if self.stop_crawling && (next - x).length() < CRAWL * step {
                 crawled += 1;
             } else {
                 crawled = 0;
@@ -587,7 +600,7 @@ pub struct PatchProjector {
     sets: HashMap<usize, ClosestSet>,
     /// The exact faces behind the facets, of a CAD file.
     rails: Option<Rails>,
-    /// Alternating projections that move a point less than this are done.
+    /// Alternating projections that move a point no more than this are done.
     still: f64,
 }
 
@@ -611,14 +624,17 @@ impl PatchProjector {
                 .map(|(k, v)| (k, ClosestSet::new(v)))
                 .collect(),
             rails: None,
-            still: STILL * surface.bounds().extent().max_abs_component(),
+            still: 0.0,
         }
     }
 
     /// The same projector for a surface whose facets stand for exact faces.
-    pub fn on_rails(self, rails: Rails) -> Self {
+    /// Their numbers have no single precision to hide in, so projections
+    /// that hardly move a point any more are done.
+    pub fn on_rails(self, rails: Rails, size: f64) -> Self {
         Self {
             rails: Some(rails),
+            still: STILL * size,
             ..self
         }
     }
