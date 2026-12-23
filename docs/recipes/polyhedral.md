@@ -19,7 +19,7 @@ not exist yet (IO003: delete or rename the old one).
 | 70 | [Add a baffle or a plate](#shells) |
 | 146 | [Give a rotor its own cell zone](#zones) |
 | 247 | [Mesh a fluid and a solid in one mesh](#domains) |
-| NNN | [See how the bodies of a STEP assembly touch](#bodies) |
+| 249 | [See how the bodies of a STEP assembly touch](#bodies) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -184,7 +184,7 @@ other. Settings in [mesh.md](../mesh.md#several-regions-fluids-and-solids).
 
 
 <a id="bodies"></a>
-## NNN. See how the bodies of a STEP assembly touch
+## 249. See how the bodies of a STEP assembly touch
 
 Before a mesh with several regions, check what the CAD file holds: which
 solids touch, where the fluids are, and whether anything overlaps. The
