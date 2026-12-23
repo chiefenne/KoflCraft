@@ -642,7 +642,16 @@ fn resolve_surface(
         z.regions()?;
         partition.zones = Some(z.clone());
     }
-    if let Some(d) = &s.domains {
+    // MD-06: the bodies of a STEP assembly are the regions of the mesh,
+    // with the kinds and materials of the file or of `domains.regions`
+    let assembly = if crate::step_input::is_assembly(data)? {
+        crate::step_input::read(data, patch_map.resolution())?
+            .and_then(|x| x.joined.map(|j| j.domains(s.domains.as_ref())))
+            .transpose()?
+    } else {
+        None
+    };
+    if let Some(d) = s.domains.as_ref().filter(|_| assembly.is_none()) {
         if s.zones.is_some() || !s.shells.is_empty() {
             return Err(invalid(
                 "domains with zones or shells in one build are not supported yet",
@@ -659,18 +668,15 @@ fn resolve_surface(
         partition.opening_layers = None;
         partition.domains = Some(d.clone());
     }
-    // MD-06: the bodies of a STEP assembly are the regions of the mesh
-    if crate::step_input::is_assembly(data)? {
+    // every region is written out with its kind and material, so the
+    // settings of a run are the list to edit (MD-26)
+    if let Some(d) = assembly {
         let no = |what: &str| {
             Err(invalid(format!(
                 "{what} with a STEP file of several bodies in one build is not supported yet"
             )))
         };
-        if s.domains.is_some() {
-            return Err(invalid(
-                "the bodies of the STEP file are the regions of the mesh; domains sets the regions of an STL: leave it out",
-            ));
-        }
+        partition.domains = Some(d);
         if s.zones.is_some() || !s.shells.is_empty() {
             return no("zones or shells");
         }

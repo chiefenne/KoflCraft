@@ -230,9 +230,53 @@ between two plates. The boundary has the patches `water_inlet` (inlet),
 plate. Wall layers grow in the water only. `domains` in report.json lists
 the zones and contacts, the evidence their volumes and areas. Look at a
 new file with recipe 249 first; a body that does not join or a cap that
-closes nothing stops the build with its name. The kind and the material
-of a region cannot be set yet. Reference in
+closes nothing stops the build with its name. Kind and material of a
+region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
+
+
+<a id="heat-exchanger"></a>
+## 254. Mesh a shell and tube heat exchanger with its materials
+
+The heat exchanger of the fixtures has 13 solids (seven tubes, housing,
+two tube sheets, three baffles) and a cap over each of its four nozzles.
+The file calls every body the same plastic, so the settings say what the
+regions are made of, by name; `*` stands for any run of characters, and
+the longer pattern wins (`tube_sheet_inlet` is steel). The sizes are
+coarse, for a first look that a machine with 16 GB builds in about two
+minutes:
+
+```json
+{
+  "size": {"min": 0.0015, "max": 0.0055},
+  "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
+               "max_relative_geometry_error": 0.005},
+  "domains": {"regions": [
+    {"name": "tube_*", "material": "copper"},
+    {"name": "tube_sheet_*", "material": "steel"},
+    {"name": "baffle_*", "material": "steel"},
+    {"name": "housing", "material": "steel"},
+    {"name": "water", "material": "water"},
+    {"name": "air", "material": "air"}
+  ]}
+}
+```
+
+```
+kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings hx.json --paraview
+```
+
+The mesh has 576,852 cells in 15 zones: `water` (the tube side with both
+headers) and `air` (the shell side) as fluids with three wall layers,
+and every solid as its own zone. The 63 contacts are interior faces
+shared by both zones. The boundary has `water_inlet`, `water_outlet`,
+`air_inlet`, `air_outlet` and `housing_wall`. `mesh-hx/settings.json`
+lists all 15 regions with kind and material: edit that list to change
+one (`"kind": "fluid"` makes a body a fluid). The model is in
+millimetres in the file and in metres in the mesh. Finer sizes follow
+the tubes more closely (the default tolerance is 0.06 mm) and need more
+memory; numbers and what is open are in
+[research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).
 
 
 <a id="step"></a>

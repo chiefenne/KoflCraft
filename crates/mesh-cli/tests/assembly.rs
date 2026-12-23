@@ -13,14 +13,20 @@ fn mesh(name: &str, settings: Option<Value>) -> (bool, Value, std::path::PathBuf
     // tests run side by side and may mesh the same model
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("kofl-assembly-{name}-{}-{run}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "kofl-assembly-{}-{}-{run}",
+        name.replace(['/', '.'], "-"),
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let model = format!(
-        "{}/../../test-fixtures/step-assemblies/{name}.step",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    // a small assembly by its name, another fixture by its path
+    let fixtures = format!("{}/../../test-fixtures", env!("CARGO_MANIFEST_DIR"));
+    let model = if name.contains('/') {
+        format!("{fixtures}/{name}")
+    } else {
+        format!("{fixtures}/step-assemblies/{name}.step")
+    };
     let mut args = vec!["mesh".to_string(), model, "out".to_string()];
     if let Some(s) = settings {
         std::fs::write(dir.join("settings.json"), s.to_string()).unwrap();
@@ -47,15 +53,22 @@ fn read(path: std::path::PathBuf) -> Value {
 /// The summary of the hand-off mesh of a finished build, after the checks
 /// every assembly must pass: no inverted face, no tangled cell.
 fn summary(name: &str) -> (Value, Value) {
-    let (ok, result, dir) = mesh(name, None);
+    let (s, report, _) = summary_with(name, None);
+    (s, report)
+}
+
+/// [`summary`] of a build with settings, and the settings it wrote out.
+fn summary_with(name: &str, settings: Option<Value>) -> (Value, Value, Value) {
+    let (ok, result, dir) = mesh(name, settings);
     assert!(ok, "{name}: {result:#}");
     let report = read(dir.join("out/report.json"));
     let evidence = read(dir.join("out/mesh-evidence.json"));
+    let written = read(dir.join("out/settings.json"));
     let _ = std::fs::remove_dir_all(&dir);
     let s = evidence["summary"].clone();
     assert_eq!(s["inverted_faces"], 0, "{name}: {s}");
     assert_eq!(s["tangled_cells"], 0, "{name}: {s}");
-    (s, report)
+    (s, report, written)
 }
 
 /// (name, kind, volume) of every zone.
@@ -211,34 +224,258 @@ fn a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet() {
     assert_eq!(s["contacts"].as_array().unwrap().len(), 8, "{s}");
 }
 
+/// Invariant (MD-06, MD-13, MD-26): `domains.regions` in the settings
+/// gives a body of a STEP file its kind and material by its name, a
+/// pattern with `*` gives them to every body it fits, and the exact name
+/// goes before the pattern; a body made a fluid grows wall layers on its
+/// own walls and on its side of a contact with a solid. The settings a
+/// build writes out list every region with its kind and material, and
+/// read back they give the same zones. Breaks when the list is ignored,
+/// when the pattern overrides the exact name, when the layers still
+/// follow the kind of the file, or when the written list leaves a body
+/// out. The other tests take kinds and materials from the file only.
+#[test]
+fn kind_and_material_of_a_body_come_from_the_list_in_the_settings() {
+    let list = json!({"domains": {"regions": [
+        {"name": "*", "material": "steel"},
+        {"name": "left", "kind": "fluid", "material": "water"},
+    ]}});
+    let (s, report, written) = summary_with("two_blocks", Some(list));
+    check_zones(&s, &[("left", "fluid", 1.0), ("right", "solid", 1.0)]);
+    let materials: Vec<&str> = s["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|z| z["material"].as_str().unwrap_or("none"))
+        .collect();
+    assert_eq!(materials, ["water", "steel"], "{s}");
+    let layered: Vec<(&str, bool)> = report["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap(), p["layered"] == true))
+        .collect();
+    for (name, grows) in &layered {
+        assert_eq!(*grows, name.starts_with("left_"), "{name}: {layered:?}");
+    }
+    assert_eq!(
+        written["domains"],
+        json!({
+            "regions": [
+                {"name": "left", "kind": "fluid", "material": "water"},
+                {"name": "right", "kind": "solid", "material": "steel"},
+            ],
+            "interface": "internal",
+        })
+    );
+    // the written list is the list of a new run, here with the contact as
+    // two interface patches
+    let mut again = json!({"domains": written["domains"]});
+    again["domains"]["interface"] = json!("patches");
+    let (s, _, _) = summary_with("two_blocks", Some(again));
+    check_zones(&s, &[("left", "fluid", 1.0), ("right", "solid", 1.0)]);
+    for name in ["left_to_right", "right_to_left"] {
+        let p = patch(&s, name);
+        assert_eq!(p["role"], "interface", "{p}");
+        assert!((p["area"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{p}");
+    }
+}
+
+/// Invariant (BC-01, MD-06): a patch map made with the patch tools on an
+/// assembly names its outer boundary in place of the names from the
+/// bodies, so a body that the settings make a fluid gets its inlet. The
+/// map is made on the start mesh of the outer boundary only (the contact
+/// between the bodies is no part of it). Breaks when an assembly ignores
+/// the map, or when the patch tools number the facets of the start mesh
+/// in another way than the build does (the inlet then lands on other
+/// facets, or the map is refused). No other test gives an assembly a
+/// patch map.
+#[test]
+fn a_patch_map_names_the_outer_boundary_of_an_assembly() {
+    let dir = std::env::temp_dir().join(format!("kofl-assembly-map-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = format!(
+        "{}/../../test-fixtures/step-assemblies/two_blocks.step",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(&model, dir.join("two_blocks.step")).unwrap();
+    let kofl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+            .current_dir(&dir)
+            .env_remove("KOFL_JOURNAL")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let write = |name: &str, v: Value| std::fs::write(dir.join(name), v.to_string()).unwrap();
+    write(
+        "init.json",
+        json!({"surface": "two_blocks.step", "output": "p0.json"}),
+    );
+    write(
+        "inlet.json",
+        json!({"surface": "two_blocks.step", "patches": "p0.json", "output": "p1.json",
+            "name": "inlet", "role": "inlet", "point": [0, 0, 0], "normal": [1, 0, 0]}),
+    );
+    write(
+        "settings.json",
+        json!({"domains": {"regions": [{"name": "left", "kind": "fluid"}]}}),
+    );
+    kofl(&["call", "patch.init", "--input", "init.json"]);
+    kofl(&["call", "patch.select_plane", "--input", "inlet.json"]);
+    kofl(&[
+        "mesh",
+        "two_blocks.step",
+        "out",
+        "--patches",
+        "p1.json",
+        "--settings",
+        "settings.json",
+    ]);
+    let s = read(dir.join("out/mesh-evidence.json"))["summary"].clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    check_zones(&s, &[("left", "fluid", 1.0), ("right", "solid", 1.0)]);
+    for (name, role, area) in [
+        ("inlet", "inlet", 1.0),
+        ("left_wall", "wall", 4.0),
+        ("right_wall", "wall", 5.0),
+    ] {
+        let p = patch(&s, name);
+        assert_eq!(p["role"], role, "{p}");
+        assert!((p["area"].as_f64().unwrap() - area).abs() < 1e-9, "{p}");
+    }
+    assert_eq!(s["patches"].as_array().unwrap().len(), 3, "{s}");
+    assert_eq!(
+        (s["inverted_faces"].clone(), s["tangled_cells"].clone()),
+        (json!(0), json!(0))
+    );
+}
+
+/// Invariant (MD-06, MD-10, MD-13, MD-14, MD-21): the shell and tube heat
+/// exchanger of the fixtures (13 solids, caps on its four nozzles) is
+/// one mesh of 15 zones: seven tubes, housing, two tube sheets, three
+/// baffles, and the fluids `water` (tube side with both headers) and
+/// `air` (shell side), every zone with the material of the settings
+/// list, joined by 63 contacts, without an inverted face or a tangled
+/// cell, and with the four caps as inlets and outlets. Run coarse (5.5 mm
+/// cells), so the build fits a machine with 16 GB. Breaks when the
+/// curved outside of a solid is refused as a folded wall without layers
+/// (it failed that way before closed pieces that never move were left
+/// out of that check), when a contact on a cylinder is lost or doubled,
+/// or when a fluid leaks through a tube sheet. The small assemblies have
+/// flat faces only and no body inside another.
+#[test]
+#[ignore = "full run: the heat exchanger assembly (about 3 minutes, 4 GB)"]
+fn the_heat_exchanger_is_one_mesh_of_fifteen_zones() {
+    let settings = json!({
+        "size": {"min": 0.0015, "max": 0.0055},
+        "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
+            "max_relative_geometry_error": 0.005},
+        "domains": {"regions": [
+            {"name": "tube_*", "material": "copper"},
+            {"name": "tube_sheet_*", "material": "steel"},
+            {"name": "baffle_*", "material": "steel"},
+            {"name": "housing", "material": "steel"},
+            {"name": "water", "material": "water"},
+            {"name": "air", "material": "air"},
+        ]},
+    });
+    let (s, _, _) = summary_with(
+        "heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step",
+        Some(settings),
+    );
+    let zones: Vec<(String, String, String, f64)> = s["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|z| {
+            let text = |k: &str| z[k].as_str().unwrap_or("none").to_string();
+            (
+                text("name"),
+                text("kind"),
+                text("material"),
+                z["volume"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(zones.len(), 15, "{zones:?}");
+    for (name, kind, material, volume) in &zones {
+        // the exact volumes: the spaces as `domain.bodies` measures them,
+        // a tube from its radii (7.5 and 10.5 mm) and length (300 mm)
+        let (k, m, exact) = match name.as_str() {
+            "water" => ("fluid", "water", Some(1.467e-3)),
+            "air" => ("fluid", "air", Some(1.170e-3)),
+            n if n.starts_with("tube_sheet_") => ("solid", "steel", None),
+            n if n.starts_with("tube_") => ("solid", "copper", Some(5.0894e-5)),
+            _ => ("solid", "steel", None),
+        };
+        assert_eq!((kind.as_str(), material.as_str()), (k, m), "{name}");
+        if let Some(v) = exact {
+            assert!(
+                (volume / v - 1.0).abs() < 0.015,
+                "{name}: {volume}, not {v}"
+            );
+        }
+    }
+    assert_eq!(
+        zones.iter().filter(|z| z.2 == "copper").count(),
+        7,
+        "{zones:?}"
+    );
+    assert_eq!(s["contacts"].as_array().unwrap().len(), 63, "{s}");
+    for (name, role) in [
+        ("water_inlet", "inlet"),
+        ("water_outlet", "outlet"),
+        ("air_inlet", "inlet"),
+        ("air_outlet", "outlet"),
+        ("housing_wall", "wall"),
+    ] {
+        assert_eq!(patch(&s, name)["role"], role, "{name}");
+    }
+    assert_eq!(s["patches"].as_array().unwrap().len(), 5, "{s}");
+}
+
 /// Invariant (UX-01): settings that do not go with the bodies of a STEP
-/// file are refused with what to do, before anything is meshed: `domains`
-/// (the bodies are the regions already) and the sweep fill. Breaks when a
-/// build quietly ignores `domains` or meshes all bodies as one region
-/// with `auto`; no other test gives such settings with an assembly.
+/// file are refused with what to do, before anything is meshed: a name in
+/// `domains.regions` that no body has (the answer lists the names there
+/// are), a point or contacts (the bodies and their shared faces are known
+/// from the file), and the sweep fill. Breaks when a build quietly ignores
+/// a misspelt name and meshes the body with the file's kind, or meshes
+/// all bodies as one region with `auto`; no other test gives such
+/// settings with an assembly.
 #[test]
 fn settings_that_do_not_fit_an_assembly_are_refused() {
-    let domains = json!({"domains": {
-        "regions": [
-            {"name": "a", "kind": "solid", "point": [0.5, 0.5, 0.5]},
-            {"name": "b", "kind": "solid", "point": [1.5, 0.5, 0.5]},
-        ],
-        "contacts": [{"shape": "plane", "polygon": [[1, -1, -1], [1, 2, -1], [1, 2, 2], [1, -1, 2]]}],
-    }});
-    let (ok, e, dir) = mesh("two_blocks", Some(domains));
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(!ok, "{e:#}");
-    let message = e["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("the bodies of the STEP file are the regions"),
-        "{e:#}"
+    let refused = |settings: Value, words: &str| {
+        let (ok, e, dir) = mesh("two_blocks", Some(settings));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ok, "{e:#}");
+        let message = e["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(words), "{words}: {e:#}");
+    };
+    refused(
+        json!({"domains": {"regions": [{"name": "lef", "kind": "fluid"}]}}),
+        "no body or space named \"lef\"; it has: left, right",
     );
-    let (ok, e, dir) = mesh("two_blocks", Some(json!({"mesher": {"default": "auto"}})));
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(!ok, "{e:#}");
-    let message = e["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("mesher.default auto with a STEP file of several bodies"),
-        "{e:#}"
+    refused(
+        json!({"domains": {"regions": [{"name": "left", "kind": "fluid", "point": [0.5, 0.5, 0.5]}]}}),
+        "leave point out",
+    );
+    refused(
+        json!({"domains": {
+            "regions": [{"name": "left", "kind": "fluid"}],
+            "contacts": [{"shape": "plane", "polygon": [[1, -1, -1], [1, 2, -1], [1, 2, 2], [1, -1, 2]]}],
+        }}),
+        "leave contacts out",
+    );
+    refused(
+        json!({"mesher": {"default": "auto"}}),
+        "mesher.default auto with a STEP file of several bodies",
     );
 }
