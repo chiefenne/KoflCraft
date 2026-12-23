@@ -6,9 +6,10 @@ use mesh_flow::{
     FlowFile, FlowSpace, Marked, Opening, Openings, Part, Rank, Refusal, Role, Source, SourceFile,
     Vec3, propose,
 };
+use mesh_step::measure::measures;
 use mesh_step::resolution::{Resolution, model_size};
 use mesh_step::step::{StepBrep, read_step};
-use mesh_step::tessellate::{TessOptions, tessellate};
+use mesh_step::tessellate::tessellate;
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("../../test-fixtures/{name}")).unwrap()
@@ -30,31 +31,15 @@ fn proposed(part: &Part) -> (Openings, Vec<Opening>, Vec<usize>) {
 }
 
 /// The volume inside every body (mm³), after a check that its triangles
-/// close and look outwards. Two cuts, the second at half the angle, give
-/// the limit: the error of a polygon falls with the square of its angle.
+/// close.
 fn volumes(brep: &StepBrep) -> Vec<f64> {
-    let normal = Resolution::default().options(model_size(brep)).unwrap();
-    let at = |angle: f64| {
-        let options = TessOptions {
-            angle_deg: angle,
-            chord: normal.chord * (angle / normal.angle_deg).powi(2),
-            ..normal
-        };
-        let t = tessellate(brep, &[], &options);
-        assert_eq!(t.refused, [], "every face has triangles");
-        assert_eq!(t.open_edges(), Vec::<[usize; 2]>::new(), "closed");
-        let mut volume = vec![0.0; brep.bodies.len()];
-        for (tri, &f) in t.triangles.iter().zip(&t.face_of) {
-            let [a, b, c] = tri.map(|i| t.points[i]);
-            volume[brep.faces[f].body] += a.dot(b.cross(c)) / 6.0 * 1e9;
-        }
-        volume
-    };
-    let (coarse, fine) = (at(7.5), at(3.75));
-    coarse
+    let options = Resolution::default().options(model_size(brep)).unwrap();
+    let t = tessellate(brep, &[], &options);
+    assert_eq!(t.refused, [], "every face has triangles");
+    assert_eq!(t.open_edges(), Vec::<[usize; 2]>::new(), "closed");
+    brep.bodies
         .iter()
-        .zip(&fine)
-        .map(|(a, b)| b + (b - a) / 3.0)
+        .map(|b| measures(brep, &b.faces).unwrap().volume * 1e9)
         .collect()
 }
 

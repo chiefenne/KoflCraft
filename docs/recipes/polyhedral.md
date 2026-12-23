@@ -20,6 +20,7 @@ not exist yet (IO003: delete or rename the old one).
 | 146 | [Give a rotor its own cell zone](#zones) |
 | 247 | [Mesh a fluid and a solid in one mesh](#domains) |
 | 249 | [See how the bodies of a STEP assembly touch](#bodies) |
+| 253 | [Mesh the flow inside a housing drawn as metal](#flow-space) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -208,6 +209,43 @@ with 395 mm². A problem reads like "the bodies a and b run into each
 other"; fix it in the CAD. Without caps (`SHELL_TUBE_HX.step`) there is
 no space, and `notes` says that the openings need caps. Reference in
 [mesh.md](../mesh.md#a-step-assembly-look-at-the-bodies-first).
+
+
+<a id="flow-space"></a>
+## 253. Mesh the flow inside a housing drawn as metal
+
+The housing of the heat exchanger (`test-fixtures/heat-exchanger/`) is one
+solid of an assembly; the flow inside it is not in the file. Copy
+`SHELL_TUBE_HX.step` to a folder of its own as `housing.step`.
+
+```
+kofl flow propose housing.step housing.flow.toml --part housing
+kofl flow check housing.flow.toml
+```
+
+The file lists four openings: two nozzles of 40 mm and two of 30 mm. The
+widest is taken for the inlet. Change the names and roles in the file to
+what they are, and give the outlets some room:
+
+```toml
+[[opening]]
+name = "outlet"
+role = "outlet"
+extend_mm = 60.0
+```
+
+`check` says that 11 of the CAD faces touch the fluid and that the space
+holds 3.11 litres (without ducts). Then
+
+```
+kofl mesh housing.flow.toml mesh-housing --level coarse
+```
+
+makes about 180,000 cells. Delete one `[[opening]]` and `check` answers with
+the hole: its size, its place and its edges. To mark an opening by hand, ask
+for the edge or the end face you see in the CAD program or in MurmelCraft:
+`kofl flow find housing.step --part housing --edge 57`. Reference in
+[mesh.md](../mesh.md#the-flow-space-of-a-cad-part).
 
 
 <a id="step"></a>

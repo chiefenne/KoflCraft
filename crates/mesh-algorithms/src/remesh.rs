@@ -1209,9 +1209,11 @@ pub fn remesh_exact(
             // a group border is a rim too: an opening flush with the wall
             // keeps its outline (and area) as a kept cap would
             // the area of a patch of exact faces is held to theirs: a round
-            // border between two patches gets pieces short enough for it
+            // border between two patches gets pieces short enough for it (the
+            // bodies of an assembly are held to no area: their lines stay
+            // as long as the cells)
             if let Some(h) = exact
-                .filter(|_| group[f] != group[g])
+                .filter(|_| group[f] != group[g] && !opts.complex)
                 .and_then(|x| round_size(vertices[a], vertices[b], x.lines))
                 && h < opts.max_size
             {

@@ -63,3 +63,4 @@ its gallery entry.
 | 243 | [Join a structure into a housing](recipes/porous.md#porous-housing) | [Porous structures](recipes/porous.md) |
 | 247 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 249 | [See how the bodies of a STEP assembly touch](recipes/polyhedral.md#bodies) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 253 | [Mesh the flow inside a housing drawn as metal](recipes/polyhedral.md#flow-space) | [Polyhedral and layered meshes](recipes/polyhedral.md) |

@@ -168,8 +168,8 @@ fn domain_listing(flow: &FlowFile, d: &Domain) -> Value {
 }
 
 /// What a flow space file (`text`) makes of the STEP file `step` it names:
-/// its spaces and patches, and for one space the volume of its start mesh
-/// (cubic metres); `problem` instead where it is not closed.
+/// its spaces and patches, and for one space its volume (cubic metres) and
+/// the triangles of its start mesh; `problem` instead where it is not closed.
 pub fn check_file(text: &str, step: &[u8]) -> Result<Value, EngineError> {
     let flow = FlowFile::read(text).map_err(invalid)?;
     flow.source.check(step).map_err(invalid)?;
@@ -183,17 +183,8 @@ pub fn check_file(text: &str, step: &[u8]) -> Result<Value, EngineError> {
     v["resolution"] = json!(flow.resolution);
     if domain.space.openings.len() == 1 {
         let input = StepInput::read(&flow_input(text, step), flow.resolution)?;
-        let t = &input.wall;
-        let volume: f64 = t
-            .triangles
-            .iter()
-            .map(|t| {
-                let [a, b, c] = t.map(|i| input.wall.vertices[i]);
-                a.dot(b.cross(c)) / 6.0
-            })
-            .sum();
-        v["volume"] = json!(volume);
-        v["triangles"] = json!(t.triangles.len());
+        v["volume"] = json!(input.exact_measures()?.volume);
+        v["triangles"] = json!(input.wall.triangles.len());
     }
     Ok(v)
 }

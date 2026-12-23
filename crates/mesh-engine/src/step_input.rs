@@ -15,6 +15,7 @@ use std::borrow::Cow;
 
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_geometry::ClosedSurface;
+use mesh_geometry::measure::{Measures, measures};
 use mesh_geometry::resolution::{Resolution, model_size};
 use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::step_exact::to_core;
@@ -340,66 +341,14 @@ pub fn read(data: &[u8], resolution: Option<Resolution>) -> Result<Option<StepIn
     }
 }
 
-/// The angles of the two finer start meshes the exact measures are taken from
-/// (degrees): the second half of the first, since the edges are halved until
-/// they fit, so every edge of the one is two of the other.
-const MEASURE_ANGLES: [f64; 2] = [7.5, 3.75];
-
-/// The volume and the area of every face of a STEP model.
-pub struct Measures {
-    pub volume: f64,
-    pub areas: Vec<f64>,
-}
-
-impl Measures {
-    fn of(wall: &StepWall, faces: usize) -> Self {
-        let mut volume = 0.0;
-        let mut areas = vec![0.0; faces];
-        for (t, &f) in wall.triangles.iter().zip(&wall.face_of) {
-            let [a, b, c] = t.map(|i| wall.vertices[i]);
-            let n = (b - a).cross(c - a);
-            volume += a.dot(n) / 6.0;
-            areas[f] += 0.5 * n.length();
-        }
-        Self { volume, areas }
-    }
-}
-
 impl StepInput {
-    /// The volume and the face areas of the exact faces. The start mesh does
-    /// not hold them: a circle in steps of 15 degrees has an area 1.1 % too
-    /// small, five times what a mesh on the exact faces may miss, which
-    /// would refine such a mesh in vain. They come from two finer start
-    /// meshes: the error of a polygon falls with the square of its angle, so
-    /// the two together take it out (Richardson).
+    /// The volume and the face areas of the exact faces
+    /// ([`mesh_geometry::measure`]). The start mesh does not hold them: a
+    /// circle in steps of 15 degrees has an area 1.1 % too small, five
+    /// times what a mesh on the exact faces may miss, which would refine
+    /// such a mesh in vain.
     pub fn exact_measures(&self) -> Result<Measures, EngineError> {
-        let normal = Resolution::default()
-            .options(self.size())
-            .map_err(invalid)?;
-        let faces = self.brep.faces.len();
-        let at = |angle: f64| {
-            let options = mesh_geometry::tessellate::TessOptions {
-                angle_deg: angle,
-                chord: normal.chord * (angle / normal.angle_deg).powi(2),
-                ..normal
-            };
-            step_wall(&self.brep, &[], &options, 1.0, &|f| f, &[], &[])
-                .map(|w| Measures::of(&w, faces))
-                .map_err(invalid)
-        };
-        let [coarse, fine] = MEASURE_ANGLES;
-        let share = (coarse / fine).powi(2) - 1.0;
-        let (a, b) = (at(coarse)?, at(fine)?);
-        let limit = |a: f64, b: f64| b + (b - a) / share;
-        Ok(Measures {
-            volume: limit(a.volume, b.volume),
-            areas: a
-                .areas
-                .iter()
-                .zip(&b.areas)
-                .map(|(&a, &b)| limit(a, b))
-                .collect(),
-        })
+        measures(&self.brep, &[]).map_err(invalid)
     }
 }
 
