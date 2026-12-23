@@ -322,6 +322,7 @@ fn distance2(p: Point, t: &[Point; 3]) -> f64 {
 }
 
 /// A closed surface, its normals pointing out of it.
+#[derive(Clone)]
 pub struct Body {
     pub(crate) points: Vec<Point>,
     pub(crate) triangles: Vec<[u32; 3]>,
