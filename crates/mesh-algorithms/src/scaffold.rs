@@ -104,6 +104,9 @@ pub struct ScaffoldStats {
     pub interior_points: usize,
     pub tetrahedra: usize,
     pub refused: usize,
+    /// Circumcentres not inserted because they lie in the smallest sphere
+    /// through a surface triangle.
+    pub encroached: usize,
     pub sliver_points: usize,
     pub removed_edges: usize,
     /// Tetrahedra still below the sliver quality.
@@ -121,6 +124,109 @@ const RECOVERY_FLOOR: f64 = 1e-7;
 /// An interior point nearer to a vertex than this share of the local
 /// spacing is not inserted.
 const NEAR_VERTEX: f64 = 1e-3;
+
+/// Centre and radius of the circle through the corners of a triangle
+/// (`None` for a triangle without area).
+fn circumcircle(p: [Vec3; 3]) -> Option<(Vec3, f64)> {
+    let (a, b) = (p[1] - p[0], p[2] - p[0]);
+    let n = a.cross(b);
+    let nn = n.dot(n);
+    if nn <= 0.0 || !nn.is_finite() {
+        return None;
+    }
+    let o = (n.cross(a) * b.dot(b) + b.cross(n) * a.dot(a)) / (2.0 * nn);
+    Some((p[0] + o, o.length()))
+}
+
+/// Balls in a tree of boxes, to ask whether a point lies in any of them.
+struct Balls {
+    balls: Vec<(Vec3, f64)>,
+    nodes: Vec<BallNode>,
+}
+
+#[derive(Clone, Copy)]
+struct BallNode {
+    min: [f64; 3],
+    max: [f64; 3],
+    /// A leaf: the range of its balls. Else: its two children.
+    range: (usize, usize),
+    leaf: bool,
+}
+
+impl Balls {
+    const LEAF: usize = 8;
+
+    fn new(mut balls: Vec<(Vec3, f64)>) -> Self {
+        let mut nodes = Vec::new();
+        if !balls.is_empty() {
+            let n = balls.len();
+            Self::build(&mut balls, &mut nodes, 0, n);
+        }
+        Self { balls, nodes }
+    }
+
+    fn build(
+        balls: &mut [(Vec3, f64)],
+        nodes: &mut Vec<BallNode>,
+        start: usize,
+        end: usize,
+    ) -> usize {
+        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let (mut low, mut high) = (min, max);
+        for &(o, r) in &balls[start..end] {
+            for (k, x) in [o.x, o.y, o.z].into_iter().enumerate() {
+                min[k] = min[k].min(x - r);
+                max[k] = max[k].max(x + r);
+                low[k] = low[k].min(x);
+                high[k] = high[k].max(x);
+            }
+        }
+        let id = nodes.len();
+        nodes.push(BallNode {
+            min,
+            max,
+            range: (start, end),
+            leaf: true,
+        });
+        if end - start > Self::LEAF {
+            // split at the median along the longest spread of the centres
+            let spread = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
+            let axis = (0..3).fold(0, |a, k| if spread[k] > spread[a] { k } else { a });
+            let along = |v: Vec3| [v.x, v.y, v.z][axis];
+            let mid = (start + end) / 2;
+            balls[start..end]
+                .select_nth_unstable_by(mid - start, |a, b| along(a.0).total_cmp(&along(b.0)));
+            let left = Self::build(balls, nodes, start, mid);
+            let right = Self::build(balls, nodes, mid, end);
+            nodes[id].range = (left, right);
+            nodes[id].leaf = false;
+        }
+        id
+    }
+
+    /// Whether `p` lies inside one of the balls.
+    fn holds(&self, p: Vec3) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let x = [p.x, p.y, p.z];
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let node = self.nodes[i];
+            if (0..3).any(|k| x[k] < node.min[k] || x[k] > node.max[k]) {
+                continue;
+            }
+            let (a, b) = node.range;
+            if !node.leaf {
+                stack.push(a);
+                stack.push(b);
+            } else if self.balls[a..b].iter().any(|&(o, r)| (p - o).length() < r) {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 fn sorted(mut f: [usize; 3]) -> [usize; 3] {
     f.sort_unstable();
@@ -626,6 +732,12 @@ pub fn build_with_shells(
         let wall = size.envelope(x, opts.rate, 0.0, opts.max_size);
         field.map_or(wall, |f| wall.min(f.size(x)))
     };
+    let balls = Balls::new(
+        surface
+            .iter()
+            .filter_map(|(t, _, _)| circumcircle(t.map(|v| dt.points[v])))
+            .collect(),
+    );
     let mut queue: VecDeque<usize> = (0..dt.tets.len()).filter(|&t| inside[t]).collect();
     let mut tried: HashSet<[usize; 4]> = HashSet::default();
     while let Some(t) = queue.pop_front() {
@@ -648,6 +760,18 @@ pub fn build_with_shells(
             continue;
         }
         if !tried.insert(tet) {
+            continue;
+        }
+        // Shewchuk's encroachment rule for a surface that is not refined:
+        // a circumcentre inside the smallest sphere through a surface
+        // triangle is not inserted. The circumsphere of a tetrahedron on
+        // a surface triangle is never smaller than the circle through the
+        // triangle, so beside a triangle whose circumradius is above the
+        // local size no point brings the radius below the size, and the
+        // insertions would pile up at one place (from both sides, where
+        // the surface has the domain on both).
+        if balls.holds(c) {
+            stats.encroached += 1;
             continue;
         }
         // inside the domain and clear of the wall
@@ -1082,6 +1206,68 @@ mod tests {
         // `check` holds the tetrahedra to the volume between the two
         let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
         assert!(s.points.iter().all(|p| p.length() > 3.9));
+    }
+
+    // Keep rule (SW-18). Invariant: the refinement of the interior ends
+    // with points about the asked size apart, also beside a surface that
+    // is coarser than that size. A sheet across a 2 x 2 x 6 box, cut into
+    // four triangles with circumradii up to 1.1, and a size of 0.63 or
+    // 0.43: no fourth point gives the tetrahedron on such a triangle a
+    // circumsphere of that size. Without the encroachment rule its
+    // circumcentre falls on the other side of the sheet, the tetrahedron
+    // there sends one back, and the points of both sides pile up over
+    // the triangle (the first case: 1,130 interior points, the nearest
+    // 0.001 apart; on the heat exchanger 1,175 cells of that kind where
+    // two bores meet in obtuse triangles). Breaks when a circumcentre
+    // inside the smallest sphere through a surface triangle is inserted.
+    // The other tests have surfaces finer than their size.
+    #[test]
+    fn a_surface_coarser_than_the_size_does_not_pile_up_points() {
+        let mut v = Vec::new();
+        for z in [0.0, 3.0, 6.0] {
+            for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)] {
+                v.push(Vec3::new(x, y, z));
+            }
+        }
+        let mut t = vec![[0, 2, 1], [0, 3, 2], [8, 9, 10], [8, 10, 11]];
+        for level in [0, 4] {
+            for k in 0..4 {
+                let (a, b) = (level + k, level + (k + 1) % 4);
+                t.push([a, b, b + 4]);
+                t.push([a, b + 4, a + 4]);
+            }
+        }
+        let tags = vec![3; t.len()];
+        // the sheet at z = 3, round a point off its middle
+        let sheet = [
+            ([4, 5, 12], 0),
+            ([5, 6, 12], 0),
+            ([6, 7, 12], 0),
+            ([7, 4, 12], 0),
+        ];
+        for (x, y, size) in [(1.49, 0.46, 0.63), (0.99, 1.44, 0.43)] {
+            let mut v = v.clone();
+            v.push(Vec3::new(x, y, 3.0));
+            let opts = ScaffoldOptions {
+                max_size: size,
+                max_points: 20_000,
+                ..Default::default()
+            };
+            let (s, st) = build_with_shells(&v, &t, &tags, &sheet, opts, None, None).unwrap();
+            let mut shortest = f64::INFINITY;
+            for tet in &s.tetrahedra {
+                for (i, a) in tet.iter().enumerate() {
+                    for b in &tet[i + 1..] {
+                        shortest = shortest.min((s.points[*a] - s.points[*b]).length());
+                    }
+                }
+            }
+            assert!(
+                shortest > 0.25 * size,
+                "size {size}: shortest edge {shortest}, {st:?}"
+            );
+            assert!(st.encroached > 0, "{st:?}");
+        }
     }
 
     // Keep rule (SW-18): a nonconvex L-shaped box (two unit cubes, coarse

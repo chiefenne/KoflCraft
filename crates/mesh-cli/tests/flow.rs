@@ -1,6 +1,7 @@
-//! The flow space of a CAD part end to end (FS-09 to FS-14, FS-18): the four
+//! The flow space of CAD parts end to end (FS-09 to FS-16, FS-18): the four
 //! commands a person types, through the `kofl` binary, on two of the parts
-//! of `test-fixtures/flow-parts`.
+//! of `test-fixtures/flow-parts` and an assembly of
+//! `test-fixtures/flow-assemblies`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,11 +12,16 @@ struct Work(PathBuf);
 
 impl Work {
     fn with(part: &str) -> Self {
+        Self::of("flow-parts", part)
+    }
+
+    fn of(folder: &str, part: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("kofl-flow-{part}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test-fixtures/flow-parts")
+            .join("../../test-fixtures")
+            .join(folder)
             .join(format!("{part}.step"));
         std::fs::copy(fixture, dir.join("part.step")).unwrap();
         Self(dir)
@@ -191,4 +197,85 @@ fn a_part_with_a_short_side_port_needs_a_duct() {
         after["volume"].as_f64().unwrap() > 25229.9e-9 + 0.9 * 0.012 * 1.13e-4,
         "{after}"
     );
+}
+
+/// Keep rule (FS-15, FS-16; card 9). Invariant: a tank with a pipe in two
+/// halves through it and a block that floats in it, all with play of
+/// 0.1 mm, is proposed as two spaces; no mesh is made before every gap is
+/// decided or while nobody has said which of the two is meant; then each is
+/// meshed by its name, with a wall patch per part and the CAD kernel's
+/// volume, the floating block taken off the one it is in. Breaks when a gap
+/// is closed in silence, both fluids end in one mesh, or the inside of the
+/// block is meshed as fluid. The crates' tests see the spaces and never mesh
+/// one with a body in it.
+#[test]
+fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
+    let work = Work::of("flow-assemblies", "loose_pipe");
+    let proposed = work.run(&["flow", "propose", "part.step", "part.flow.toml"]);
+    assert!(proposed["problem"].is_null(), "{proposed}");
+    let refused = work.refused(&["mesh", "part.flow.toml", "mesh", "--space", "fluid_1"]);
+    assert!(refused.contains("3 gaps between parts"), "{refused}");
+    assert!(
+        refused.contains("between tank and pipe_left at (2.5, 20, 20) mm, 0.1 mm wide"),
+        "{refused}"
+    );
+    for _ in 0..3 {
+        work.edit("state = \"ask\"", "state = \"close\"");
+    }
+    work.edit("material = \"\"", "material = \"steel\"");
+    let check = work.run(&["flow", "check", "part.flow.toml"]);
+    assert_eq!(check["gaps_to_decide"], serde_json::json!([]), "{check}");
+    assert_eq!(check["solids"][0]["material"], "steel");
+    let refused = work.refused(&["mesh", "part.flow.toml", "mesh"]);
+    assert!(refused.contains("--space fluid_1"), "{refused}");
+    let refused = work.refused(&["mesh", "part.step", "mesh", "--space", "fluid_1"]);
+    assert!(refused.contains("flow space file"), "{refused}");
+    // the CAD kernel's volumes (mm3, `make.py`)
+    let both = [
+        (
+            "fluid_1",
+            57604.867681,
+            &[
+                "float_wall",
+                "pipe_left_wall",
+                "pipe_right_wall",
+                "tank_wall",
+            ][..],
+        ),
+        (
+            "fluid_2",
+            4021.238597,
+            &["pipe_left_wall", "pipe_right_wall"][..],
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (space, volume, walls) in both {
+            let work = &work;
+            s.spawn(move || {
+                let args = ["mesh", "part.flow.toml", space, "--space", space];
+                let out = work.run(&[&args[..], &["--level", "coarse"]].concat());
+                let report = &out["report"];
+                let mesh = report["volume"].as_f64().unwrap() * 1e9;
+                assert!((mesh / volume - 1.0).abs() < 2e-3, "{mesh} vs {volume}");
+                let mut names: Vec<&str> = (report["patches"].as_array().unwrap().iter())
+                    .map(|p| p["name"].as_str().unwrap())
+                    .filter(|n| n.ends_with("_wall"))
+                    .collect();
+                names.sort_unstable();
+                assert_eq!(names, walls);
+            });
+        }
+    });
+    // the starter case of one of them
+    std::fs::write(
+        work.0.join("case.json"),
+        r#"{"surface": "part.flow.toml", "space": "fluid_2", "output": "case.toml"}"#,
+    )
+    .unwrap();
+    let case = work.run(&["call", "bc.skeleton", "--input", "case.json"]);
+    let names: Vec<&str> = (case["result"]["patches"].as_array().unwrap().iter())
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.contains(&"fluid_2_inlet"), "{names:?}");
 }

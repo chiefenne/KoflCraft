@@ -62,6 +62,72 @@ The columns wall join (PR #24) does not yet build on this wall: on the reproduci
 
 The scaffold code uses hash containers with a fixed hasher. With Rust's per-process random hash seed, the cavity order of the Delaunay insertion changed from run to run, and so did the mesh (smallest core sphericity 0.03 to 0.17 on the same input); two builds now give byte-identical files.
 
+## Points piling up beside a coarse surface triangle (the encroachment rule)
+
+Found on the shell and tube heat exchanger (M5b step 3, 5.5 mm cells): 1,192
+cells with volumes down to 2·10⁻¹⁷ m³ in one spot 7 mm wide, where the bore of
+the outlet nozzle meets the bore of the housing, on both sides of the wall
+between the housing and the water. Most of the mesh's faces above 80°
+non-orthogonality were there.
+
+**Cause.** The refinement inserts the circumcentre of a tetrahedron whose
+circumradius is above the local size. A tetrahedron on a surface triangle
+cannot have a circumradius below the circumradius R of that triangle, and it
+gets near R only with a fourth point at a height of about R over the
+triangle's centre. Where R is close to the local size or above it (the
+triangles along the curve where the two bores meet are obtuse), the
+circumcentre of the tetrahedron falls close to the triangle or on its other
+side. On a contact both sides are inside the domain, so the point is put in
+there, the tetrahedron on that side sends its circumcentre back, and the
+points of both sides pile up over the triangle: traced on the heat exchanger,
+the tetrahedron on one triangle was refined again and again with its
+circumcentre 1 mm, 0.2 mm and 0.06 mm from the nearest point. The short edges
+then set the radius-edge rule going, which refines down to micrometres.
+
+**Candidates.**
+
+| Rule | Tiny cells (below 10⁻¹³ m³) | Smallest cell | Faces above 70° | Skewness above 0.9 | Largest volume ratio | Cells | Build |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| none (before) | 1,192 | 2.2·10⁻¹⁷ m³ | 5,095 | 740 | 6,633 | 576,852 | 116 s |
+| no circumcentre inside the smallest sphere through a surface triangle of its own tetrahedron | 556 | 4.7·10⁻¹⁷ m³ | 4,051 | 499 | 4,641 | 572,594 | |
+| no circumcentre inside the smallest sphere through any surface triangle | 0 | 7.0·10⁻¹² m³ | 2,732 | 301 | 2,146 | 567,581 | 100 s |
+
+(the heat exchanger as in recipe 254; quality as FoehnCraft's `foehn mesh`
+measures it.) A third candidate, no insertion for quality when the radius is
+far below the local size, was not run: it stops the cascade only after the
+points have piled up, and leaves cells several times below the size.
+
+**Built: the third row.** It is the encroachment rule of Delaunay refinement
+(Shewchuk 1998, *Tetrahedral mesh generation by Delaunay refinement*, 14th
+Symposium on Computational Geometry: a circumcentre that lies in the diametral
+sphere of a boundary triangle is not inserted, the triangle is split
+instead). The scaffold's surface is given and not refined, so the point is
+only refused; the tetrahedra beside a coarse triangle stay as coarse as the
+triangle. The balls are kept in a tree of boxes; the test costs nothing
+measurable. The report counts the refused points as
+`scaffold.build.encroached_points` (1,681 on the heat exchanger, where the
+older refusals, too close to the wall or to a vertex, fell from 3,297 to 0).
+A surface triangle of a good shape has R = 0.58 of its edge, and a point
+closer to the wall than half the local size was refused before, so on such
+walls the rule changes little.
+
+**Other meshes** (the pull request ladder and the elbow of the fast tests,
+without the rule and with it; all cases pass both ways):
+
+| Mesh | Cells | Interior points | Refused before, encroached now | Skewness above 0.9 | Lowest core sphericity |
+|---|---:|---:|---:|---:|---:|
+| Elbow, default level | 5,319 to 5,323 | 333 to 336 | 5, 33 | 5 to 6 | 0.21 to 0.47 |
+| Elbow from a bare STL | 14,797 to 14,752 | 1,684 to 1,658 | 26, 74 | 24 to 24 | 0.26 to 0.35 |
+| Manifold from a bare STL | 59,580 to 59,361 | 5,073 to 4,937 | 555, 1,494 | 44 to 42 | 0.18 to 0.14 |
+| 7-tube furnace | 220,759 to 220,332 | 32,213 to 31,969 | 75, 316 | 30 to 11 | |
+| Heat exchanger shell side | 181,302 to 181,238 | 7,130 to 7,079 | 38, 391 | 73 to 63 | |
+
+The meshes change by a fraction of a percent in the cell count, so tests
+that pin a count of the elbow moved by a few cells (`workflow.rs`,
+`kofl.rs`). On the elbow at the default level 6 faces instead of 9 are above
+70° and the largest angle goes from 83.3° to 88.0°; on the elbow from a
+bare STL it goes from 87.9° to 84.0°; on the other three it is the same.
+
 ## Limits
 
 - The ports are kept as they are. A port with few, large triangles (the elbow's unit squares) keeps coarse cells at its rim; remeshing ports in their plane is a follow-up. The elbow keeps its Gmsh scaffold for now.
