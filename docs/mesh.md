@@ -462,8 +462,11 @@ echo '{"file": "exchanger.step"}' > bodies.json
 kofl call domain.bodies --input bodies.json
 ```
 
-- `solids`: every solid body with its volume, its box, the solids it
-  touches (`touches`, with the area) and the spaces it bounds.
+- `solids`: every solid body with its volume, its surface area, its mean
+  thickness (`thickness`: twice the volume over the area, which is the
+  wall thickness of a plate or a tube and a third of the side of a
+  cube), its box, the solids it touches (`touches`, with the area) and
+  the spaces it bounds.
 - `contacts`: every pair of solids that touch, with the area and the
   patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
 - `spaces`: every room closed by solids and caps, with its volume. These

@@ -38,6 +38,16 @@ pub fn space_names(brep: &StepBrep, sides: &Sides) -> Vec<String> {
     names
 }
 
+/// The mean thickness of a solid of the volume `volume` and the surface
+/// area `area`: twice the volume over the area. Of a plate or a tube wall
+/// it is the wall thickness (a plate of the area A and the thickness t has
+/// the volume A t and, t being small, the surface 2 A); of a cube it is a
+/// third of its side. MD-24 calls a solid thin when it is below about four
+/// cells; the proposal of a mesher for a region goes by it.
+pub fn thickness(volume: f64, area: f64) -> Option<f64> {
+    (volume > 0.0 && area > 0.0).then(|| 2.0 * volume / area)
+}
+
 /// What a STEP file's bodies are and how they touch (`domain.bodies`):
 /// every solid with its volume, box and the solids it touches, every cap
 /// (surface body) with its area and the space it closes, every contact
@@ -130,6 +140,8 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
                 "part": body.part,
                 "material": body.material,
                 "volume": sides.body_volume[b],
+                "area": area[b],
+                "thickness": thickness(sides.body_volume[b], area[b]),
                 "box": boxed,
                 "touches": touches.remove(&b).unwrap_or_default(),
                 "spaces": spaces_of(b, false),

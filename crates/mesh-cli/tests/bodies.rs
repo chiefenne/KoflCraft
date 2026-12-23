@@ -74,6 +74,14 @@ fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
     assert_eq!(tube["touches"].as_array().unwrap().len(), 5);
     assert_eq!(tube["spaces"], json!(["water", "air"]));
     assert_eq!(tube["outside"], false);
+    // twice the volume over the surface: the 3 mm of the tube's wall
+    // (radii 7.5 and 10.5 mm), which says the tube is a thin solid
+    let thickness = tube["thickness"].as_f64().unwrap();
+    assert!((thickness / 0.003 - 1.0).abs() < 0.03, "{thickness}");
+    let annulus = std::f64::consts::PI * (0.0105f64.powi(2) - 0.0075f64.powi(2));
+    let around = 2.0 * std::f64::consts::PI * (0.0105 + 0.0075) * 0.3 + 2.0 * annulus;
+    let area = tube["area"].as_f64().unwrap();
+    assert!((area / around - 1.0).abs() < 0.01, "{area} vs {around}");
     let first = &r["contacts"][0];
     let (a, b) = (
         first["bodies"][0].as_str().unwrap(),
