@@ -303,6 +303,11 @@ pub struct ScaffoldConfig {
     /// better; none: no merge. The median dual and hex cores only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_cells_above: Option<f64>,
+    /// Leave the corners of the cells' wall faces on the flat triangles of
+    /// the surface mesh. Otherwise, with a STEP file, they are moved onto
+    /// its faces and edge curves ([`duct::WallLift`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_wall_faces: bool,
 }
 
 /// How the wall layers meet the Voronoi core.
@@ -1881,6 +1886,11 @@ fn generate_run(
             "most_cells_per_merge": duct::MAX_MERGED_PARTS,
             "worst_left": s.left.iter().map(|(at, deg)| json!({"at": at, "deg": deg})).collect::<Vec<_>>(),
         })),
+        "wall_corners": m.wall_corners.as_ref().map(|c| json!({
+            "points_moved": c.points_moved,
+            "put_back": c.put_back,
+            "given_up": c.given_up,
+        })),
         "polyhedron_face_range": (polyhedra > 0).then_some(face_range),
         "prism_core_faces":m.prism_core_faces,
         "prisms": prisms,
@@ -2357,6 +2367,7 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
         merge_cells_above: None,
+        flat_wall_faces: false,
     };
     let (mut input, built, _, _) = load_scaffold(
         surface,
@@ -2786,6 +2797,7 @@ pub fn setup(
             wall_join: WallJoinKind::default(),
             hex_core: None,
             merge_cells_above: None,
+            flat_wall_faces: false,
         }),
         first_thickness: round(first_thickness),
         growth,
@@ -3721,6 +3733,20 @@ fn load_scaffold(
             .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
     )
     .map_err(validated)?;
+    // the wall corners of the cells go onto the exact faces of a STEP part
+    // (not where an opening moved in: its cut is no CAD face)
+    let wall_corners = match &exact {
+        Some((w, _, _, None)) if !spec.flat_wall_faces && spec.core != CoreKind::Voronoi => {
+            let on_faces: Vec<[usize; 3]> = scaffold
+                .boundary
+                .iter()
+                .filter(|(_, tag)| duct::is_wall(*tag))
+                .map(|(t, _)| *t)
+                .collect();
+            Some(lift_wall(&mut scaffold, &w.faces, &w.curves, &on_faces))
+        }
+        _ => None,
+    };
     // FE-06: the layers on a narrow ring fill at most `RING_SHARE` of its
     // width, and grow back to their height along the wall
     let mut ring_limited = 0usize;
@@ -3785,6 +3811,9 @@ fn load_scaffold(
         report["feature_lines"]["line_points"] = crate::run_report::lines_to_json(&k.lines);
         report["feature_lines"]["line_follow"] = json!(2.0 * tolerance);
         report["feature_lines"]["line_reach"] = json!(b.max_size);
+    }
+    if let Some(c) = wall_corners {
+        report["wall_corners"] = c;
     }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({
@@ -3889,7 +3918,7 @@ fn load_joined(
             w.min_edge, b.min_size, b.max_size
         )));
     }
-    let (scaffold, st) = scaffold_build::build_with_shells(
+    let (mut scaffold, st) = scaffold_build::build_with_shells(
         &wall.vertices,
         &wall.hull,
         &wall.tags,
@@ -3904,6 +3933,22 @@ fn load_joined(
         None,
     )
     .map_err(validated)?;
+    // the wall corners of the cells go onto the exact faces: every
+    // triangle of the surface mesh, outside and inside, lies on one
+    let wall_corners = (!spec.flat_wall_faces).then(|| {
+        let on_faces: Vec<[usize; 3]> = scaffold
+            .boundary
+            .iter()
+            .chain(&scaffold.shells)
+            .map(|(t, _)| *t)
+            .collect();
+        lift_wall(
+            &mut scaffold,
+            &wall.exact.faces,
+            &wall.exact.curves,
+            &on_faces,
+        )
+    });
     let mut report = json!({
         "settings": b,
         "wall_triangles": wall.tags.iter().filter(|&&t| duct::is_wall(t)).count(),
@@ -3925,6 +3970,9 @@ fn load_joined(
         "remesh_seconds": remesh_seconds,
         "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
     });
+    if let Some(c) = wall_corners {
+        report["wall_corners"] = c;
+    }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({
             "set": b.tolerance,
@@ -3942,6 +3990,52 @@ fn load_joined(
         });
     }
     Ok((scaffold, report, None, Vec::new()))
+}
+
+/// Vertices on a CAD edge curve lie within this share of an edge's length
+/// of it (the remesh puts them on the curve to rounding).
+const END_ON_CURVE: f64 = 1e-6;
+
+/// Give `scaffold` the moves of its wall corners onto the exact `faces`
+/// and `curves` ([`duct::WallLift`]) for `triangles`, its surface
+/// triangles that lie on them. Returns the report entry.
+fn lift_wall(
+    scaffold: &mut duct::Scaffold,
+    faces: &mesh_algorithms::exact_source::ExactFaces,
+    curves: &mesh_algorithms::exact_source::ExactCurves,
+    triangles: &[[usize; 3]],
+) -> Value {
+    let start = Instant::now();
+    let (lift, st) = mesh_algorithms::exact_source::wall_lift(
+        faces,
+        curves,
+        &scaffold.points,
+        triangles,
+        END_ON_CURVE,
+    );
+    scaffold.lift = lift;
+    if mesh_algorithms::trace_enabled() {
+        eprintln!(
+            "kofl trace: wall corners onto the exact faces: {} of {} move ({} onto edge curves, {} kept as too far), largest {:.3e}, mean {:.3e}, {:.1} s",
+            st.moved,
+            st.corners,
+            st.on_curves,
+            st.kept,
+            st.largest,
+            st.mean,
+            start.elapsed().as_secs_f64()
+        );
+    }
+    json!({
+        "on": "the exact faces and edge curves of the STEP file",
+        "corners": st.corners,
+        "moved": st.moved,
+        "moved_onto_edge_curves": st.on_curves,
+        "kept_too_far": st.kept,
+        "largest_move": st.largest,
+        "mean_move": st.mean,
+        "seconds": start.elapsed().as_secs_f64(),
+    })
 }
 
 /// Split the wall triangles at the wall-line edges a shell split: each

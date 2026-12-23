@@ -334,6 +334,9 @@ pub struct JoinedWall {
     /// region.
     pub inner: Vec<([usize; 3], usize)>,
     pub stats: RemeshStats,
+    /// The exact faces and the curves of the followed edges behind the
+    /// mesh.
+    pub exact: std::sync::Arc<mesh_algorithms::exact_source::Exact>,
 }
 
 /// A STEP model and its start mesh.
@@ -611,6 +614,7 @@ impl StepInput {
             tags: Vec::new(),
             inner: Vec::new(),
             stats: wall.stats,
+            exact: wall.exact,
         };
         for (t, &c) in wall.triangles.iter().zip(&wall.class) {
             let Some(class) = wall.classes.get(c) else {

@@ -980,6 +980,7 @@ pub fn build_with_shells(
             passive_sides: Vec::new(),
             layer_limit: Vec::new(),
             merge_above: None,
+            lift: Default::default(),
         },
         stats,
     ))

@@ -181,15 +181,16 @@ machine.
 | | |
 |---|---|
 | surface mesh | 19,192 outer and 72,817 inner triangles, 26 s |
+| wall corners | 214,430 of 229,629 moved onto the exact faces and edge curves, those of 755 edges and triangles put back ([note](wall-corners-on-exact-faces.md)) |
 | scaffold | 299,662 tetrahedra, 7 s |
-| cells | 567,581 (water 249,634, air 268,972, housing 18,259, a tube about 3,780) |
+| cells | 362,677 (water 79,297, air 234,402, housing 18,259, a tube about 3,780) |
 | zones | 15: seven tubes, housing, two tube sheets, three baffles, water, air |
-| zone volumes | water 1470.0 cm³ (the join: 1467), air 1171.2 cm³ (1170), a tube 50.53 to 50.58 cm³ (exact 50.89) |
+| zone volumes | water 1477.0 cm³ (the CAD: 1483.8), air 1166.9 cm³ (1166.7), a tube 51.13 to 51.15 cm³ (50.89) |
 | contacts | 63, each the same faces for both zones |
 | layers | 3 in the fluids, first height 0.096 mm; none in a solid |
 | checks | 0 inverted faces, 0 tangled cells, 0 cells against the solver rules |
 | wall | 0.27 mm at most from the exact STEP faces |
-| time, hand-off | 100 s generation, 487 MB |
+| time | about 2 minutes |
 
 Two things stopped the first runs, both now fixed:
 
@@ -215,9 +216,14 @@ mesh, whatever the tolerance: 5.5 mm chords on the housing's 51 mm
 radius. The default limit is 0.2 %, so a mesh this coarse needs
 `max_relative_geometry_error` raised, and says so.
 
-FoehnCraft reads the mesh as valid (`foehn mesh`): 437,183 hexahedra, 2
-prisms and 130,396 polyhedra, boundary closed to 2e-16, point location
-without a wrong cell. Its quality numbers are those of a coarse mesh
+FoehnCraft reads the mesh as valid (`foehn mesh`): 188,148 hexahedra and
+174,529 polyhedra, 1,871 of 1,466,556 inner faces above 70°
+non-orthogonality (largest 87.2°), 280 faces with a skewness above 0.9,
+largest volume ratio 2,086.
+
+The same mesh with the wall corners on the flat triangles
+(`advanced.flat_wall_faces`, 567,581 cells: 437,183 hexahedra, 2 prisms
+and 130,396 polyhedra), by zone. These are the numbers of a coarse mesh
 with thin layers next to coarse solids:
 
 | zone | cells | above 70° | above 80° | largest |
@@ -244,16 +250,15 @@ refuses such points
 the numbers above are with that.
 
 **Where the wall is exact.** Every corner of a surface triangle lies on
-its exact CAD face (at the centre tube 1,198 mesh points lie on the
-7.5 mm cylinder and 1,446 on the 10.5 mm cylinder within 0.001 mm, none
-outside). The polyhedral cells are the dual of those triangles: a cell
-is built round each triangle corner, and the corners of its wall face
-are triangle centres and edge midpoints, which lie on the flat
-triangles, up to the tolerance inside a convex wall. In a cut the bends
-of the wall therefore fall inside the cells' wall faces and the cell
-borders on the straight pieces, which looks as if the surface were
-coarser than the cells. Putting those corners on the exact faces too is
-a possible next step.
+its exact CAD face. The polyhedral cells are the dual of those triangles:
+a cell is built round each triangle corner, and the corners of its wall
+face are triangle centres and edge middles. These lie on the exact faces
+and edge curves as well, in every layer row and on both sides of a
+contact (at the centre tube 9,420 of the 9,450 points of its two
+cylinders lie on them within 0.001 mm; with flat wall faces 1,816 of
+11,337). What that gains, and why a zone behind a contact gains less than
+the outer boundary, is in
+[wall-corners-on-exact-faces.md](wall-corners-on-exact-faces.md).
 
 ## Limits
 

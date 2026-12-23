@@ -54,6 +54,9 @@ pub struct AssemblyWall {
     /// contacts.
     pub sides: Sides,
     pub stats: RemeshStats,
+    /// The exact faces and the curves of the followed edges the mesh was
+    /// projected onto.
+    pub exact: std::sync::Arc<crate::exact_source::Exact>,
 }
 
 /// What a check of the mesh found (see [`AssemblyWall::check`]).
@@ -195,6 +198,10 @@ pub fn assembly_wall_in_parts(
         classes,
         sides,
         stats: r.stats,
+        exact: std::sync::Arc::new(crate::exact_source::Exact {
+            faces: wall.faces,
+            curves: wall.curves,
+        }),
     })
 }
 

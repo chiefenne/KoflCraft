@@ -2417,7 +2417,15 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
 /// lets a patch take part of a face (a stray facet of the map), fails
 /// here; the crate tests check the remesher, not the command. The map keeps
 /// the resolution it was made at (FS-06): a mesh that read the file at
-/// another one would put patches on the wrong triangles.
+/// another one would put patches on the wrong triangles. The corners of
+/// the cells' wall faces (edge midpoints and triangle centres of the
+/// surface mesh) lie on the exact faces too, and on the rim circles of
+/// the ports: a port loses less than 0.05 % of its disc, against more
+/// than 0.07 % with `advanced.flat_wall_faces`, which leaves them on the
+/// triangles. Breaks when the engine stops handing the moves to the dual
+/// mesh, or when an edge on a CAD edge is moved onto a face beside it
+/// instead of onto its curve; the sphere test in the algorithms crate
+/// has no STEP file, no ports and no settings.
 #[test]
 fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     let work = WorkDirectory::new();
@@ -2478,14 +2486,50 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     assert_eq!(report["scaffold"]["step"]["words"], "normal");
     let settings = read_json(&work.path().join("mesh/settings.json"));
     assert_eq!(settings["resolution"]["preset"], "coarse");
-    // the ports are discs of radius 0.05: area within the polygon's loss
+    // the corners of the wall faces of the cells lie on the exact faces
+    // and edge curves, so a port (a disc of radius 0.05) loses only what
+    // the chords between corners half an edge apart cut off its rim
+    let corners = &report["scaffold"]["build"]["wall_corners"];
+    assert!(corners["moved"].as_u64().unwrap() > 1_000, "{corners}");
+    assert!(corners["moved_onto_edge_curves"].as_u64().unwrap() > 0);
+    assert!(report["wall_corners"]["points_moved"].as_u64().unwrap() > 1_000);
+    assert!(report["wall_corners"]["given_up"].is_null());
     let disc = std::f64::consts::PI * 0.05 * 0.05;
+    let loss =
+        |report: &Value, port: &str| 1.0 - report["patch_areas"][port].as_f64().unwrap() / disc;
     for port in ["inlet", "outlet"] {
-        let a = report["patch_areas"][port].as_f64().unwrap();
-        assert!((a / disc - 1.0).abs() < 4e-3, "{port}: {a} vs {disc}");
+        let l = loss(report, port);
+        assert!((0.0..5e-4).contains(&l), "{port}: {l}");
     }
     let evidence = read_json(&work.path().join("mesh/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
+    // asked for flat wall faces, the corners stay on the triangles of
+    // the surface mesh: the ports lose the full chord, the pipe some of
+    // its volume
+    fs::write(
+        work.path().join("flat.json"),
+        r#"{"advanced": {"flat_wall_faces": true}}"#,
+    )
+    .unwrap();
+    let flat = work.run(&[
+        "mesh",
+        "elbow.step",
+        "flat",
+        "--level",
+        "coarse",
+        "--settings",
+        "flat.json",
+    ]);
+    let flat = &flat["report"];
+    assert!(flat["scaffold"]["build"]["wall_corners"].is_null());
+    assert!(flat["wall_corners"].is_null());
+    for port in ["inlet", "outlet"] {
+        let l = loss(flat, port);
+        assert!(l > 7e-4, "{port}: {l}");
+    }
+    assert!(flat["volume"].as_f64().unwrap() < 0.9995 * report["volume"].as_f64().unwrap());
+    let settings = read_json(&work.path().join("flat/settings.json"));
+    assert_eq!(settings["advanced"]["flat_wall_faces"], true);
 }
 
 /// Invariant: the porous chain works from the command line: `porous new`
