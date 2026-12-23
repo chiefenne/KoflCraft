@@ -16,13 +16,20 @@
 //! Only opposite walls count: a facet stops the ball when its normal makes an angle
 //! above 180° − `wedge_angle` with n. Without this rule the thickness would
 //! collapse to zero at every sharp edge (the local feature size does), and
-//! the facets of a curved wall next to p would stop the ball early.
+//! the facets of a curved wall next to p would stop the ball early. A wedge
+//! of exactly `wedge_angle` (every 45° bevel of a CAD part) is no opposite
+//! wall either: the facets of its cone turn a little to both sides of that
+//! angle ([`WEDGE_SLACK`]).
 
 #![allow(clippy::needless_range_loop)] // parallel per-facet arrays
 
 use super::surface::{Primitive, SurfaceGeometry, Weighted};
 use mesh_core::geometry::Vec3;
 use mesh_geometry::patches::closest_point;
+
+/// How much sharper than the wedge angle a wedge must be for its walls to
+/// count as opposite (radians, 2 degrees).
+const WEDGE_SLACK: f64 = 2.0 * std::f64::consts::PI / 180.0;
 
 #[derive(Clone, Copy)]
 struct Item {
@@ -167,7 +174,7 @@ impl OrientedSet {
     /// with outward normal `n`), or `None` when the opposite walls leave a
     /// ball of diameter `cap` free.
     pub fn thickness(&self, p: Vec3, n: Vec3, u: Vec3, wedge_angle: f64, cap: f64) -> Option<f64> {
-        let cos_limit = -wedge_angle.cos();
+        let cos_limit = -(wedge_angle - WEDGE_SLACK).max(0.0).cos();
         let mut r = cap / 2.0;
         let mut hit = false;
         for _ in 0..MAX_BALLS {

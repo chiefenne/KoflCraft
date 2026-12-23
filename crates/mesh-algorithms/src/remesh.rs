@@ -1024,6 +1024,17 @@ pub fn remesh_lines(
     )
 }
 
+/// The length at which the exact line behind the source edge from `a` to `b`
+/// turns by [`RIM_TURN`](crate::cap_mesh::RIM_TURN); `None` on a straight
+/// one. An arc that turns by t stands t / 8 of its chord off the chord.
+fn round_size(a: Vec3, b: Vec3, lines: &dyn Closest) -> Option<f64> {
+    let length = (b - a).length();
+    let (_, off) = lines.closest((a + b) * 0.5)?;
+    let turn = 8.0 * off / length;
+    let size = length * crate::cap_mesh::RIM_TURN / turn;
+    (turn < 1.0 && size.is_finite()).then_some(size)
+}
+
 /// The wall spacing the chord tolerance asks for on every source facet
 /// (from its normal-cycle curvature, within `min_size` and `max_size`):
 /// the size the remesh aims at where nothing else is finer.
@@ -1155,6 +1166,19 @@ pub fn remesh_exact(
             line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
             // a group border is a rim too: an opening flush with the wall
             // keeps its outline (and area) as a kept cap would
+            // the area of a patch of exact faces is held to theirs: a round
+            // border between two patches gets pieces short enough for it
+            if let Some(h) = exact
+                .filter(|_| group[f] != group[g])
+                .and_then(|x| round_size(vertices[a], vertices[b], x.lines))
+                && h < opts.max_size
+            {
+                sizes.push(Weighted {
+                    primitive: Primitive::Segment([vertices[a], vertices[b]]),
+                    size: h.max(opts.min_size),
+                    reach: 0.0,
+                });
+            }
             let flush = group[f] != group[g] && e.angle <= opts.feature_angle;
             if let (true, Some(h)) = (flush, opts.rim_size) {
                 sizes.push(Weighted {

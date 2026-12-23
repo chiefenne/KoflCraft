@@ -51,7 +51,7 @@ const CLEARANCE: f64 = 0.45;
 pub const COARSE_RIM: f64 = 2.0;
 /// The largest turn of an exact rim within one piece (radians): 64 pieces
 /// round a circle, whose area is then 0.16 % too small.
-const RIM_TURN: f64 = std::f64::consts::TAU / 64.0;
+pub(crate) const RIM_TURN: f64 = std::f64::consts::TAU / 64.0;
 /// A rim point is moved onto the exact rim up to this share of its edge's
 /// length; farther off there is another curve.
 const RIM_REACH: f64 = 0.15;
