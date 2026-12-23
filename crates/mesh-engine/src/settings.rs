@@ -659,6 +659,32 @@ fn resolve_surface(
         partition.opening_layers = None;
         partition.domains = Some(d.clone());
     }
+    // MD-06: the bodies of a STEP assembly are the regions of the mesh
+    if crate::step_input::is_assembly(data)? {
+        let no = |what: &str| {
+            Err(invalid(format!(
+                "{what} with a STEP file of several bodies in one build is not supported yet"
+            )))
+        };
+        if s.domains.is_some() {
+            return Err(invalid(
+                "the bodies of the STEP file are the regions of the mesh; domains sets the regions of an STL: leave it out",
+            ));
+        }
+        if s.zones.is_some() || !s.shells.is_empty() {
+            return no("zones or shells");
+        }
+        if s.layers.openings.count.is_some_and(|c| c > 0) {
+            return no("layers.openings");
+        }
+        if !s.layers.yield_on.is_empty() {
+            return no("layers.yield_on");
+        }
+        if s.mesher.default == Some(MesherKind::Auto) {
+            return no("mesher.default auto");
+        }
+        partition.opening_layers = None;
+    }
     let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
     let extra = s.output.extra_files();

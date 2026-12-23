@@ -354,34 +354,51 @@ pub(crate) fn weld_map(
             .iter()
             .any(|s| if which == 0 { s.0 == p } else { s.1 == p })
     };
-    let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
-    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 0)) {
-        for &v in &f.nodes {
-            at.insert(key_point(mesh.points[v], h), v);
-        }
-    }
-    let mut map: Vec<usize> = (0..mesh.points.len()).collect();
-    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 1)) {
-        for &v in &f.nodes {
-            if map[v] != v {
-                continue;
-            }
-            let k = key_point(mesh.points[v], h);
-            // the neighbouring keys catch a rounding across a cell edge
-            let mut found = None;
-            'search: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if let Some(&w) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz))
-                            && (mesh.points[w] - mesh.points[v]).length() <= 2.0 * h
-                        {
-                            found = Some(w);
-                            break 'search;
-                        }
+    // the point already known at the place of `v`; the neighbouring keys
+    // catch a rounding across a cell edge
+    let twin = |at: &HashMap<(i64, i64, i64), usize>, v: usize| -> Option<usize> {
+        let k = key_point(mesh.points[v], h);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(&w) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz))
+                        && (mesh.points[w] - mesh.points[v]).length() <= 2.0 * h
+                    {
+                        return Some(w);
                     }
                 }
             }
-            let Some(w) = found else {
+        }
+        None
+    };
+    let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut map: Vec<usize> = (0..mesh.points.len()).collect();
+    let mut seen = vec![false; mesh.points.len()];
+    // where three or more regions meet along a line, two first sides have
+    // a copy of the same point: they become one as well
+    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 0)) {
+        for &v in &f.nodes {
+            if std::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            match twin(&at, v) {
+                Some(w) if w != v => {
+                    map[v] = w;
+                    merged_points += 1;
+                }
+                Some(_) => {}
+                None => {
+                    at.insert(key_point(mesh.points[v], h), v);
+                }
+            }
+        }
+    }
+    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 1)) {
+        for &v in &f.nodes {
+            if std::mem::replace(&mut seen[v], true) {
+                continue;
+            }
+            let Some(w) = twin(&at, v) else {
                 return Err(failed(format!(
                     "an interface point of the second side has no twin on the first side at {:?}",
                     mesh.points[v]

@@ -4,12 +4,27 @@
 //! on it), every patch is snapped to whole CAD faces, and the wall remesh
 //! projects onto the exact faces and the curves of the CAD edges it
 //! follows instead of onto the start mesh.
+//!
+//! A file with two or more solids is an assembly (MD-06, MD-10, MD-19):
+//! its bodies are joined on their CAD faces ([`mesh_geometry::assembly`]),
+//! every solid and every closed space between them is a region, and the
+//! start mesh is the outer boundary of all of them. The faces inside (the
+//! contacts of two solids, the walls between a solid and a space) are
+//! meshed with the boundary as one surface ([`StepInput::joined_wall`]).
 
+use std::collections::BTreeSet;
+
+use mesh_algorithms::assembly_wall::assembly_wall_in_parts;
 use mesh_algorithms::exact_source::{StepWall, step_wall};
+use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
+use mesh_algorithms::sizing::SizeField;
+use mesh_core::patch::{ZoneKind, handoff_name};
 use mesh_geometry::ClosedSurface;
+use mesh_geometry::assembly::{Assembly, Side, Sides, assemble};
 use mesh_geometry::resolution::{Resolution, model_size};
 use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::step_exact::to_core;
+use mesh_geometry::tessellate::tessellate;
 
 use crate::patches::{PatchMap, version_of};
 use crate::{EngineError, ErrorCode};
@@ -42,14 +57,101 @@ pub fn resolution_for(
     Ok(resolution.unwrap_or_default())
 }
 
+/// A region of an assembly: a solid body or a closed space between the
+/// bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JoinedRegion {
+    /// The name of its cell zone: the body's name, or the word the caps
+    /// of the space share (`water` for `water_inlet` and `water_outlet`).
+    pub name: String,
+    pub side: Side,
+    /// A solid body is `solid`, a space `fluid`.
+    pub kind: ZoneKind,
+    /// The material the file names for the body.
+    pub material: Option<String>,
+}
+
+/// The joined bodies of a STEP file with two or more solids.
+pub struct Joined {
+    pub assembly: Assembly,
+    /// What lies on the two sides of every face of the joined model.
+    pub sides: Sides,
+    /// Every solid, then every closed space.
+    pub regions: Vec<JoinedRegion>,
+    /// The pairs of regions that touch, the lower number first: each is
+    /// one inner surface of the volume mesh.
+    pub pairs: Vec<(usize, usize)>,
+    /// For every face on the outer boundary, its patch name: the name of
+    /// its cap, or `<body>_wall`.
+    patch: Vec<Option<String>>,
+}
+
+impl Joined {
+    /// The regions as the mesher takes them. The contacts are the faces
+    /// between the bodies, so the settings name none, and no region needs
+    /// a point.
+    pub fn domains(&self) -> crate::domains::DomainsConfig {
+        crate::domains::DomainsConfig {
+            regions: self
+                .regions
+                .iter()
+                .map(|r| crate::domains::Region {
+                    name: r.name.clone(),
+                    kind: r.kind,
+                    material: r.material.clone(),
+                    point: [0.0; 3],
+                })
+                .collect(),
+            contacts: Vec::new(),
+            interface: crate::zones::InterfaceMode::Internal,
+        }
+    }
+
+    /// The region on `side` of a face (`None` for the open surroundings).
+    pub fn region_of(&self, side: Side) -> Option<usize> {
+        self.regions.iter().position(|r| r.side == side)
+    }
+}
+
+/// The surface mesh of an assembly for the volume mesh (see
+/// [`StepInput::joined_wall`]).
+pub struct JoinedWall {
+    pub vertices: Vec<mesh_core::geometry::Vec3>,
+    /// The outer boundary, wound outward, with the patch tag of every
+    /// triangle.
+    pub hull: Vec<[usize; 3]>,
+    pub tags: Vec<usize>,
+    /// The triangles inside, each with the number of its pair of regions
+    /// ([`Joined::pairs`]); its normal points into the pair's second
+    /// region.
+    pub inner: Vec<([usize; 3], usize)>,
+    pub stats: RemeshStats,
+}
+
 /// A STEP model and its start mesh.
 pub struct StepInput {
+    /// The model; of an assembly, its joined bodies.
     pub brep: StepBrep,
     /// How finely the start mesh is cut.
     pub resolution: Resolution,
     /// The start mesh with every face in its own patch; its triangles are
-    /// the facets of [`StepInput::surface`], in the same order.
+    /// the facets of [`StepInput::surface`], in the same order. Of an
+    /// assembly: the faces of its outer boundary only.
     pub wall: StepWall,
+    /// The bodies of an assembly and their regions.
+    pub joined: Option<Joined>,
+}
+
+/// `name` as a zone or patch name no other of `taken` has.
+fn free_name(name: &str, taken: &[String]) -> String {
+    let base: String = handoff_name(name).chars().take(56).collect();
+    let mut out = base.clone();
+    let mut n = 2;
+    while taken.contains(&out) {
+        out = format!("{base}_{n}");
+        n += 1;
+    }
+    out
 }
 
 impl StepInput {
@@ -61,6 +163,9 @@ impl StepInput {
         if brep.faces.is_empty() {
             return Err(invalid("the STEP file has no faces"));
         }
+        if brep.bodies.iter().filter(|b| b.solid).count() >= 2 {
+            return Self::join(&brep, resolution);
+        }
         let options = resolution.options(model_size(&brep)).map_err(|e| {
             EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}"))
         })?;
@@ -70,16 +175,240 @@ impl StepInput {
             brep,
             resolution,
             wall,
+            joined: None,
         })
+    }
+
+    /// An assembly: join the bodies of `model`, name the regions and cut
+    /// the outer boundary into the start mesh.
+    fn join(model: &StepBrep, resolution: Resolution) -> Result<Self, EngineError> {
+        const LIST: &str =
+            "kofl call domain.bodies lists the bodies, how they touch and every problem";
+        let assembly = assemble(model);
+        if let Some(p) = assembly.problems.first() {
+            return Err(invalid(format!(
+                "the bodies of the STEP file do not join: {p} ({LIST})"
+            )));
+        }
+        let brep = &assembly.brep;
+        let options = resolution.options(model_size(brep)).map_err(|e| {
+            EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}"))
+        })?;
+        let mesh = tessellate(brep, &[], &options);
+        if let Some((f, why)) = mesh.refused.first() {
+            return Err(invalid(format!(
+                "face {f} of the STEP file cannot be cut into triangles: {why}"
+            )));
+        }
+        let sides = assembly.sides(&mesh);
+        if let Some(p) = sides.problems.first() {
+            return Err(invalid(format!(
+                "the bodies of the STEP file do not close their spaces: {p} ({LIST})"
+            )));
+        }
+        // the regions: every solid, then every closed space
+        let mut regions: Vec<JoinedRegion> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for (b, body) in brep.bodies.iter().enumerate() {
+            if !body.solid {
+                continue;
+            }
+            let name = free_name(&body.name, &names);
+            names.push(name.clone());
+            regions.push(JoinedRegion {
+                name,
+                side: Side::Body(b),
+                kind: ZoneKind::Solid,
+                material: body.material.as_deref().map(handoff_name),
+            });
+        }
+        for (k, name) in crate::bodies::space_names(brep, &sides).iter().enumerate() {
+            let name = free_name(name, &names);
+            names.push(name.clone());
+            regions.push(JoinedRegion {
+                name,
+                side: Side::Space(k),
+                kind: ZoneKind::Fluid,
+                material: None,
+            });
+        }
+        if regions.len() > crate::domains::MAX_REGIONS {
+            return Err(invalid(format!(
+                "the STEP file has {} solids and spaces; one mesh takes at most {}",
+                regions.len(),
+                crate::domains::MAX_REGIONS
+            )));
+        }
+        let region_of = |side: Side| regions.iter().position(|r| r.side == side);
+        let body_name = |f: usize| {
+            brep.bodies
+                .get(brep.faces[f].body)
+                .map_or("?", |b| b.name.as_str())
+        };
+        // the faces: on the outer boundary, or between two regions
+        let mut hull: Vec<usize> = Vec::new();
+        let mut turned = vec![false; brep.faces.len()];
+        let mut patch: Vec<Option<String>> = vec![None; brep.faces.len()];
+        let mut patch_names: Vec<String> = Vec::new();
+        let mut cap_patch: std::collections::BTreeMap<usize, String> = Default::default();
+        let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut touched = vec![false; regions.len()];
+        for (f, face) in brep.faces.iter().enumerate() {
+            let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+            let cap = brep.bodies.get(face.body).is_some_and(|b| !b.solid);
+            match (region_of(behind), region_of(front)) {
+                (None, None) => {
+                    return Err(invalid(format!(
+                        "the surface body {} closes no space: a cap lies over an opening of a space that the solids close but for their openings ({LIST})",
+                        body_name(f)
+                    )));
+                }
+                (Some(a), Some(b)) if a == b => {
+                    return Err(invalid(format!(
+                        "the surface body {} lies inside {}: a sheet inside a region is not meshed from a STEP file yet (a zero-thickness shell is set with shells in the settings)",
+                        body_name(f),
+                        regions[a].name
+                    )));
+                }
+                (Some(a), Some(b)) => {
+                    pairs.insert((a.min(b), a.max(b)));
+                    touched[a] = true;
+                    touched[b] = true;
+                }
+                (inside, outside) => {
+                    hull.push(f);
+                    turned[f] = outside.is_some();
+                    let region = inside.or(outside).unwrap_or(0);
+                    let name = if cap {
+                        cap_patch
+                            .entry(face.body)
+                            .or_insert_with(|| {
+                                let n = free_name(body_name(f), &patch_names);
+                                patch_names.push(n.clone());
+                                n
+                            })
+                            .clone()
+                    } else {
+                        format!("{}_wall", regions[region].name)
+                    };
+                    patch[f] = Some(name);
+                }
+            }
+        }
+        if let Some(r) = touched.iter().position(|t| !t) {
+            return Err(invalid(format!(
+                "the body {} touches no other body and no closed space: mesh it on its own, or see what is in the way ({LIST})",
+                regions[r].name
+            )));
+        }
+        if pairs.len() > crate::domains::MAX_REGIONS {
+            return Err(invalid(format!(
+                "the STEP file has {} pairs of regions that touch; one mesh takes at most {}",
+                pairs.len(),
+                crate::domains::MAX_REGIONS
+            )));
+        }
+        let mut wall = step_wall(brep, &hull, &options, 1.0, &|f| f, &[], &[])
+            .map_err(|e| invalid(format!("the STEP file cannot be meshed: {e}")))?;
+        // outward: a cap may face into its space
+        for (t, &f) in wall.triangles.iter_mut().zip(&wall.face_of) {
+            if turned.get(f).copied().unwrap_or(false) {
+                t.swap(1, 2);
+            }
+        }
+        Ok(Self {
+            brep: brep.clone(),
+            resolution,
+            wall,
+            joined: Some(Joined {
+                assembly,
+                sides,
+                regions,
+                pairs: pairs.into_iter().collect(),
+                patch,
+            }),
+        })
+    }
+
+    /// The surface mesh of an assembly for the volume mesh: all faces of
+    /// the joined bodies meshed as one surface on their exact CAD faces,
+    /// so the two regions of a contact share its triangles. `by_face` is
+    /// the patch tag of every face on the outer boundary
+    /// ([`StepInput::face_patches`]). `None` for a single body.
+    pub fn joined_wall(
+        &self,
+        by_face: &[usize],
+        opts: RemeshOptions,
+        field: Option<&SizeField>,
+    ) -> Result<Option<JoinedWall>, EngineError> {
+        let Some(j) = &self.joined else {
+            return Ok(None);
+        };
+        let failed = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
+        let options = self.resolution.options(self.size()).map_err(invalid)?;
+        let wall = assembly_wall_in_parts(
+            &j.assembly,
+            &options,
+            opts,
+            &|f| by_face.get(f).copied().unwrap_or(0),
+            field,
+        )
+        .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
+        let mut out = JoinedWall {
+            vertices: wall.vertices,
+            hull: Vec::new(),
+            tags: Vec::new(),
+            inner: Vec::new(),
+            stats: wall.stats,
+        };
+        for (t, &c) in wall.triangles.iter().zip(&wall.class) {
+            let Some(class) = wall.classes.get(c) else {
+                return Err(failed("a triangle of the surface mesh has no class".into()));
+            };
+            let over = [t[0], t[2], t[1]];
+            match (j.region_of(class.behind), j.region_of(class.front)) {
+                (Some(_), None) => {
+                    out.hull.push(*t);
+                    out.tags.push(class.part);
+                }
+                (None, Some(_)) => {
+                    out.hull.push(over);
+                    out.tags.push(class.part);
+                }
+                (Some(a), Some(b)) => {
+                    let Some(k) = j.pairs.iter().position(|&p| p == (a.min(b), a.max(b))) else {
+                        return Err(failed(
+                            "the surface mesh has a contact the start mesh has not".into(),
+                        ));
+                    };
+                    out.inner.push((if a < b { *t } else { over }, k));
+                }
+                (None, None) => {
+                    return Err(failed(
+                        "a face of the surface mesh has the open surroundings on both sides".into(),
+                    ));
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// The start mesh as a closed shell, one facet per start triangle.
     pub fn surface(&self, facet_limit: Option<usize>) -> Result<ClosedSurface, EngineError> {
         let w = &self.wall;
+        // an assembly: a patch per cap and per body's outside
+        let name = |f: usize| {
+            self.joined
+                .as_ref()
+                .and_then(|j| j.patch.get(f))
+                .and_then(|p| p.as_deref())
+                .unwrap_or("wall")
+        };
         mesh_geometry::closed_surface_from_facets(
             w.triangles
                 .iter()
-                .map(|t| (t.map(|i| w.vertices[i]), "wall")),
+                .zip(&w.face_of)
+                .map(|(t, &f)| (t.map(|i| w.vertices[i]), name(f))),
             facet_limit,
         )
         .map_err(|e| {
@@ -154,6 +483,16 @@ impl StepInput {
             "coarser_faces": (0..t.deviation.len()).filter(|&f| above(t.deviation[f])).collect::<Vec<_>>(),
         })
     }
+}
+
+/// Whether `data` is a STEP file with two or more solids: an assembly,
+/// whose bodies are the regions of the mesh.
+pub fn is_assembly(data: &[u8]) -> Result<bool, EngineError> {
+    if !is_step(data) {
+        return Ok(false);
+    }
+    let brep = read_step(data).map_err(invalid)?;
+    Ok(brep.bodies.iter().filter(|b| b.solid).count() >= 2)
 }
 
 /// The STEP model in `data` at `resolution`, or `None` for an STL or a

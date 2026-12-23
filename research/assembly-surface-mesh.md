@@ -129,10 +129,53 @@ was up to 31 mm off (the blend between an air nozzle and the housing);
 fixed in pull request 250. Before the fix the remesh of the heat exchanger
 left edges of 1.6 µm on that blend and did not come to rest at 5 mm.
 
+## The volume mesh from it (step 2c)
+
+`kofl mesh` takes the surface mesh as it is. No other route was weighed
+here: the scaffold, the crack and the layers of several regions exist
+since step 1 (`domains`), and the surface mesh was built to feed them.
+
+- A STEP file with two or more solids is read as its joined bodies. The
+  regions are the solids and the closed spaces; the start mesh (for
+  sizes, patches and the wall check) is the outer boundary only.
+- The outer triangles are the boundary of the tetrahedral scaffold, the
+  triangles between two regions its inner surfaces, one surface per pair
+  of regions, all turned the same way. The scaffold recovers them like
+  shells; three or four sheets at a line need nothing special, because
+  the crack makes one copy of a point per group of tetrahedra round it.
+- The flood of the scaffold does not start from points: every inner
+  triangle names the region on each of its sides, and a part of the
+  scaffold that two triangles name differently means a hole between two
+  bodies and stops the build with the place.
+- Where three regions meet along a line, a point has three copies. The
+  weld of the contacts joined a copy of a second side to one of a first
+  side by its place, which left two of the three apart when two first
+  sides met there. It now joins every copy at one place.
+
+| Assembly | Zones | Cells | Zone volumes | Contact areas | Inverted or tangled | Time |
+|---|---|---|---|---|---|---|
+| two blocks side by side | 2 solids | 216 | 1, 1 (exact) | 1 (exact) | 0 | 0.6 s |
+| block on a larger block | 2 solids | 276 | 4, 1 (exact) | 1 (exact) | 0 | 0.6 s |
+| six plates round a room | 6 solids, 1 fluid | 854 | all exact, fluid 1 | 18 contacts, exact | 0 | 1.2 s |
+| duct of four plates with two caps | 4 solids, 1 fluid | 1,960 | all exact, fluid 2 | 8 contacts, exact | 0 | 2.3 s |
+
+"Exact" is to rounding (1e-9). The fluids have three wall layers on every
+wall; the solids have none.
+
+The heat exchanger was run once at the default sizes of `kofl mesh`
+(49,414 outer and 263,475 inner triangles, edges 0.28 to 7.7 mm): surface
+mesh 91 s, scaffold 187 s, regions found, layers built in five rounds
+(640 of 126,326 wall points squeezed), then the build ran out of memory
+while the cells were made. The default sizes follow the curvature of the
+tubes and are too fine for a first mesh of this model; the run at sizes
+that fit is the next step.
+
 ## Limits
 
-- No tool yet: `kofl mesh` does not mesh an assembly. The scaffold with a
-  region on each side of every triangle is the next step.
+- `kofl mesh` meshes an assembly of boxes; the heat exchanger has not
+  come out as a mesh yet.
+- Kind and material of a region are not settings yet: a solid body is a
+  solid, a closed space a fluid.
 - STEP assemblies only (the join works on CAD faces).
 - Sizes come from the cell size and the curvature. The thickness of a
   wall or gap does not set a size yet (the thickness measure reads the
