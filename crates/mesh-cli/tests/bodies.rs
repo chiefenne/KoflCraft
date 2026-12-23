@@ -6,18 +6,20 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 fn call(input: &Value) -> (bool, Value) {
-    let dir = std::env::temp_dir().join(format!(
-        "kofl-bodies-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    call_tool("domain.bodies", input)
+}
+
+fn call_tool(tool: &str, input: &Value) -> (bool, Value) {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kofl-bodies-{}-{run}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("input.json");
     std::fs::write(&file, input.to_string()).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env_remove("KOFL_JOURNAL")
-        .args(["call", "domain.bodies", "--input", file.to_str().unwrap()])
+        .args(["call", tool, "--input", file.to_str().unwrap()])
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -33,11 +35,13 @@ fn call(input: &Value) -> (bool, Value) {
 /// water round ten solids (not the baffles), each tube touching five
 /// plates, and no problems. The engine's own tests see the joined faces;
 /// only this one sees the names, the per-body lists and the result an
-/// agent reads. For the table of regions (MD-26) every solid has its mean
-/// thickness and the area each fluid wets: a tube of 3 mm reads as 3 mm,
-/// and its bore as the water's wall. A thickness taken from the box of
-/// the body, or wetted areas that count the contact with a plate, break
-/// this.
+/// agent reads. For the table of regions (MD-26) every solid has its
+/// thickness, measured on its own surface, and the area each fluid wets:
+/// a tube of 3 mm reads as 3 mm, a tube sheet of 6 mm with its seven
+/// holes as 6 mm (twice its volume over its surface says 3.8 mm), and the
+/// bore of a tube as the water's wall. A thickness taken from the box of
+/// the body or from volume and surface alone, or wetted areas that count
+/// the contact with a plate, break this.
 #[test]
 fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
     let (ok, e) = call(&json!({
@@ -78,10 +82,21 @@ fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
     assert_eq!(tube["touches"].as_array().unwrap().len(), 5);
     assert_eq!(tube["spaces"], json!(["water", "air"]));
     assert_eq!(tube["outside"], false);
-    // twice the volume over the surface: the 3 mm of the tube's wall
-    // (radii 7.5 and 10.5 mm), which says the tube is a thin solid
+    // measured on the tube's own surface: the 3 mm of its wall (radii
+    // 7.5 and 10.5 mm), which says the tube is a thin solid
     let thickness = tube["thickness"].as_f64().unwrap();
     assert!((thickness / 0.003 - 1.0).abs() < 0.03, "{thickness}");
+    let sheet = r["solids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "tube_sheet_inlet")
+        .unwrap();
+    let thickness = sheet["thickness"].as_f64().unwrap();
+    assert!((thickness / 0.006 - 1.0).abs() < 0.02, "{thickness}");
+    let mean = sheet["mean_thickness"].as_f64().unwrap();
+    assert!(mean < 0.004, "{mean}");
+    assert_eq!(sheet["region"], "tube_sheet_inlet");
     let annulus = std::f64::consts::PI * (0.0105f64.powi(2) - 0.0075f64.powi(2));
     let around = 2.0 * std::f64::consts::PI * (0.0105 + 0.0075) * 0.3 + 2.0 * annulus;
     let area = tube["area"].as_f64().unwrap();
@@ -147,4 +162,239 @@ fn a_file_that_is_not_step_is_refused() {
     let (ok, e) = call(&json!({"file": "test-fixtures/unit-box.stl"}));
     assert!(!ok);
     assert_eq!(e["status"], "error", "{e}");
+}
+
+fn fixture(name: &str) -> String {
+    format!("test-fixtures/step-assemblies/{name}.step")
+}
+
+fn row<'a>(table: &'a Value, name: &str) -> &'a Value {
+    table["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap_or_else(|| panic!("no row {name}: {table}"))
+}
+
+/// Invariant (MD-23, MD-24, MD-26): the table of regions has one row per
+/// cell zone of the mesh, solids first, each with the default of the
+/// mesher menu and the reason: the two fluids of the heat exchanger get
+/// polyhedra with layers and the material their caps name, every solid
+/// of it is thin at the sizes of `kofl mesh` (tubes of 3 mm, plates of
+/// 6 mm) and gets swept prisms, which are not built yet, so `meshed_as`
+/// says polyhedral; every interface is listed with its area. The note on
+/// the one material of the file goes when the engineer sets materials,
+/// and the answer carries the `domains.regions` list for every region.
+/// Breaks when a fluid is left out, when a row's name is not the zone's,
+/// when thin is judged without the cell size, when a pattern in `regions`
+/// is not applied, or when the list for the settings leaves a region out.
+/// `domain.bodies` has none of this, and the mesh tests take the list
+/// written by hand.
+#[test]
+fn the_table_of_regions_proposes_a_mesher_for_every_region() {
+    let file = "test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step";
+    let (ok, e) = call_tool("domain.propose", &json!({"file": file}));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["format"], "koflcraft.domain-proposal");
+    assert_eq!(
+        r["summary"],
+        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 13})
+    );
+    let names: Vec<&str> = r["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[..2], ["tube_bottom_left", "tube_top_right"]);
+    assert_eq!(names[13..], ["water", "air"]);
+    // the sizes of kofl mesh at the coarse level, from the air openings
+    let max = r["size"]["max"].as_f64().unwrap();
+    assert!((max / 0.00717 - 1.0).abs() < 0.01, "{max}");
+    for (name, openings) in [
+        ("water", ["water_inlet", "water_outlet"]),
+        ("air", ["air_inlet", "air_outlet"]),
+    ] {
+        let x = row(r, name);
+        assert_eq!(x["kind"], "fluid");
+        assert_eq!(x["material"], name);
+        assert_eq!(x["mesher"], "polyhedral_layers");
+        assert_eq!(x["meshed_as"], "polyhedral_layers");
+        assert_eq!(x["layers"], 3);
+        let mut found: Vec<&str> = x["openings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_str().unwrap())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, openings, "{x}");
+    }
+    assert_eq!(row(r, "water")["interfaces"].as_array().unwrap().len(), 10);
+    let tube = row(r, "tube_center");
+    assert_eq!(tube["kind"], "solid");
+    assert_eq!(tube["material"], "Kunststoff");
+    assert_eq!(tube["mesher"], "thin_prisms");
+    assert_eq!(tube["meshed_as"], "polyhedral");
+    assert_eq!(tube["layers"], 0);
+    assert_eq!(tube["changed"], false);
+    let across = tube["cells_across"]["at_largest_size"].as_f64().unwrap();
+    assert!((across - 0.003 / max).abs() < 0.02, "{across}");
+    assert!(
+        tube["reason"].as_str().unwrap().starts_with("A thin solid"),
+        "{tube}"
+    );
+    let with: Vec<&str> = tube["interfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .inspect(|i| assert_eq!(i["connection"], "conformal"))
+        .map(|i| i["with"].as_str().unwrap())
+        .collect();
+    assert_eq!(with.len(), 7, "{with:?}");
+    assert!(with.contains(&"water") && with.contains(&"air") && with.contains(&"baffle_2"));
+    let notes = r["notes"].to_string();
+    assert!(
+        notes.contains("not built yet") && notes.contains("Kunststoff"),
+        "{notes}"
+    );
+    assert_eq!(
+        r["settings"]["domains"]["regions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        15
+    );
+
+    // the engineer sets the materials: a pattern, and one row by its name
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": file, "size": {"min": 0.0015, "max": 0.0055}, "regions": [
+            {"name": "tube_*", "material": "copper"},
+            {"name": "tube_sheet_*", "material": "steel"},
+            {"name": "air", "material": "nitrogen"},
+        ]}),
+    );
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["size"]["thin_below"], 0.022);
+    assert_eq!(row(r, "tube_center")["material"], "copper");
+    assert_eq!(row(r, "tube_center")["changed"], true);
+    assert_eq!(row(r, "tube_sheet_inlet")["material"], "steel");
+    assert_eq!(row(r, "housing")["material"], "Kunststoff");
+    assert_eq!(row(r, "housing")["changed"], false);
+    assert_eq!(row(r, "air")["material"], "nitrogen");
+    assert!(!r["notes"].to_string().contains("Kunststoff"), "{r}");
+    let list = r["settings"]["domains"]["regions"].as_array().unwrap();
+    assert_eq!(list.len(), 15);
+    assert!(list.contains(&json!({"name": "tube_center", "kind": "solid", "material": "copper"})));
+    assert!(list.contains(&json!({"name": "air", "kind": "fluid", "material": "nitrogen"})));
+
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": file, "regions": [{"name": "pipe_*", "material": "copper"}]}),
+    );
+    assert!(!ok, "{e}");
+    let message = e["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("pipe_*") && message.contains("tube_center"),
+        "{message}"
+    );
+}
+
+/// Invariant (MD-24): thin is the thickness of the solid against the
+/// largest cell and against its own length. A cube that the coarse
+/// sizes give three cells is compact, not thin, and keeps polyhedra; a
+/// plate of a fifth of its length is thin until the cells are small
+/// enough for four across; a body made a fluid in `regions` gets layers.
+/// Breaks when the thickness is twice the volume over the surface (a
+/// cube then reads as a third of its side and is called thin), when the
+/// length of the solid is not looked at, or when the kind of the row is
+/// taken from the file after a change. The heat exchanger has thin
+/// solids only.
+#[test]
+fn a_cube_is_compact_and_a_plate_is_thin_until_the_cells_are_small() {
+    let (ok, e) = call_tool("domain.propose", &json!({"file": fixture("two_blocks")}));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["summary"]["thin"], 0, "{r}");
+    assert!(
+        r["size"]["from"].as_str().unwrap().contains("3 V / A"),
+        "{r}"
+    );
+    let left = row(r, "left");
+    assert!(
+        (left["thickness"].as_f64().unwrap() - 1.0).abs() < 1e-6,
+        "{left}"
+    );
+    assert_eq!(left["mesher"], "polyhedral");
+    assert!(left["cells_across"]["at_largest_size"].as_f64().unwrap() < 4.0);
+    assert!(
+        left["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("A compact solid"),
+        "{left}"
+    );
+    assert!(
+        r["notes"]
+            .to_string()
+            .contains("No material for: left, right"),
+        "{r}"
+    );
+
+    let (ok, e) = call_tool("domain.propose", &json!({"file": fixture("duct")}));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["summary"]["thin"], 4, "{r}");
+    let floor = row(r, "floor");
+    assert!(
+        (floor["thickness"].as_f64().unwrap() - 0.2).abs() < 1e-6,
+        "{floor}"
+    );
+    assert_eq!(floor["mesher"], "thin_prisms");
+    assert_eq!(floor["outside"], true);
+
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": fixture("duct"), "size": {"max": 0.04}, "regions": [
+            {"name": "roof", "kind": "fluid", "material": "oil"},
+        ]}),
+    );
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(
+        r["summary"],
+        json!({"regions": 5, "fluids": 2, "solids": 3, "thin": 0})
+    );
+    let floor = row(r, "floor");
+    assert_eq!(floor["mesher"], "polyhedral");
+    assert!(
+        floor["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("A bulky solid"),
+        "{floor}"
+    );
+    let roof = row(r, "roof");
+    assert_eq!(
+        (&roof["kind"], &roof["mesher"]),
+        (&json!("fluid"), &json!("polyhedral_layers"))
+    );
+    assert_eq!(roof["layers"], 3);
+
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": fixture("duct"), "size": {"min": 0.5, "max": 0.04}}),
+    );
+    assert!(!ok, "{e}");
+    assert!(
+        e["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("size.min"),
+        "{e}"
+    );
 }

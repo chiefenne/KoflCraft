@@ -2687,6 +2687,13 @@ impl Default for SetupOptions {
     }
 }
 
+/// The smallest and the largest wall size [`setup`] takes for the length
+/// `h` (the equivalent radius of the smallest opening times the level's
+/// factor): h / 38.5 and h / 4.17.
+pub fn wall_sizes(h: f64) -> (f64, f64) {
+    (h / 38.5, h / 4.17)
+}
+
 /// The partition of a polyhedral duct for an STL and its patch map: a
 /// scaffold built in Rust and wall layers, every length a fixed fraction of
 /// the smaller port's equivalent radius r (the fractions of the Manifold
@@ -2775,8 +2782,8 @@ pub fn setup(
         volume_scaffold: Some(ScaffoldConfig {
             build: ScaffoldBuild {
                 tolerance: round(tolerance),
-                min_size: round(h / 38.5),
-                max_size: round(h / 4.17),
+                min_size: round(wall_sizes(h).0),
+                max_size: round(wall_sizes(h).1),
                 rate: 0.4,
                 rim_size: Some(round(h / 29.4)),
                 feature_angle: default_feature_angle(),

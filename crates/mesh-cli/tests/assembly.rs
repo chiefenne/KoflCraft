@@ -224,6 +224,63 @@ fn a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet() {
     assert_eq!(s["contacts"].as_array().unwrap().len(), 8, "{s}");
 }
 
+/// Invariant (MD-26): what the table of regions answers under `settings`
+/// is a settings file of `kofl mesh`: the mesh has the kinds and
+/// materials of the table's rows, for every region, the fluid too.
+/// Breaks when the table writes a name the mesher does not know (a body
+/// name that is not the zone name), a key the settings refuse, or a
+/// material the hand-off does not take. The table's own tests do not
+/// build a mesh, and the test below writes its list by hand.
+#[test]
+fn the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with() {
+    let dir = std::env::temp_dir().join(format!("kofl-assembly-table-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("input.json");
+    let ask = json!({"file": "test-fixtures/step-assemblies/duct.step", "regions": [
+        {"name": "*", "material": "steel"},
+        {"name": "water", "material": "glycol"},
+    ]});
+    std::fs::write(&input, ask.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .env_remove("KOFL_JOURNAL")
+        .args(["call", "domain.propose", "--input", input.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let table: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let settings = table["result"]["settings"].clone();
+    assert_eq!(settings["domains"]["regions"].as_array().unwrap().len(), 5);
+    let (s, _, _) = summary_with("duct", Some(settings));
+    let found: Vec<(&str, &str, &str)> = s["zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|z| {
+            (
+                z["name"].as_str().unwrap(),
+                z["kind"].as_str().unwrap(),
+                z["material"].as_str().unwrap_or("none"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("floor", "solid", "steel"),
+            ("roof", "solid", "steel"),
+            ("south", "solid", "steel"),
+            ("north", "solid", "steel"),
+            ("water", "fluid", "glycol"),
+        ]
+    );
+}
+
 /// Invariant (MD-06, MD-13, MD-26): `domains.regions` in the settings
 /// gives a body of a STEP file its kind and material by its name, a
 /// pattern with `*` gives them to every body it fits, and the exact name

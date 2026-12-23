@@ -10,9 +10,13 @@
 
 use std::collections::BTreeMap;
 
+use mesh_algorithms::sizing::surface::SurfaceGeometry;
+use mesh_algorithms::sizing::thickness::OrientedSet;
+use mesh_core::geometry::Vec3;
 use mesh_geometry::assembly::{Side, Sides, assemble};
 use mesh_geometry::resolution::{Resolution, model_size};
 use mesh_geometry::step::{StepBrep, read_step};
+use mesh_geometry::step_exact::to_core;
 use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
@@ -41,11 +45,101 @@ pub fn space_names(brep: &StepBrep, sides: &Sides) -> Vec<String> {
 /// The mean thickness of a solid of the volume `volume` and the surface
 /// area `area`: twice the volume over the area. Of a plate or a tube wall
 /// it is the wall thickness (a plate of the area A and the thickness t has
-/// the volume A t and, t being small, the surface 2 A); of a cube it is a
-/// third of its side. MD-24 calls a solid thin when it is below about four
-/// cells; the proposal of a mesher for a region goes by it.
+/// the volume A t and, t being small, the surface 2 A); of a cube it is
+/// only a third of its side, so it tells a thin solid from a bulky one
+/// badly and [`Thickness`] is what the proposal of a mesher goes by.
 pub fn thickness(volume: f64, area: f64) -> Option<f64> {
     (volume > 0.0 && area > 0.0).then(|| 2.0 * volume / area)
+}
+
+/// Opposite walls only stop the medial ball of [`Thickness`]: walls whose
+/// normals are more than 180° less this angle apart (the default of the
+/// thickness size source of the mesher).
+const WEDGE_DEGREES: f64 = 45.0;
+/// The most wall points one solid is measured at.
+const SAMPLES: usize = 4000;
+
+/// The thickness of a solid, measured on its own surface: at a wall point
+/// the diameter of the largest ball inside the solid that touches the
+/// wall there and is stopped by the wall opposite (the two-sided measure
+/// of GRD-04, [`OrientedSet::thickness`]). Of a plate or a tube it is the
+/// wall thickness, of a cube its side, of a ball its diameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thickness {
+    /// Half of the surface is thinner than this, half thicker.
+    pub median: f64,
+    /// A tenth of the surface is thinner than this.
+    pub low: f64,
+    /// A tenth of the surface is thicker than this.
+    pub high: f64,
+}
+
+impl Thickness {
+    /// Measure the closed surface `triangles` (outward normals) on
+    /// `points`; `None` for a surface without area.
+    pub fn of(points: &[Vec3], triangles: &[[usize; 3]]) -> Option<Self> {
+        // the points of this solid only
+        let mut local: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut vertices = Vec::new();
+        let own: Vec<[usize; 3]> = triangles
+            .iter()
+            .map(|t| {
+                t.map(|i| {
+                    *local.entry(i).or_insert_with(|| {
+                        vertices.push(points[i]);
+                        vertices.len() - 1
+                    })
+                })
+            })
+            .collect();
+        let (mut low, mut high) = (*vertices.first()?, *vertices.first()?);
+        for &p in &vertices {
+            low = Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
+            high = Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
+        }
+        let cap = (high - low).length();
+        let geometry = SurfaceGeometry::from_triangles(vertices, own);
+        let set = OrientedSet::new(&geometry);
+        let step = geometry.triangles.len().div_ceil(SAMPLES).max(1);
+        let mut found: Vec<(f64, f64)> = (0..geometry.triangles.len())
+            .step_by(step)
+            .filter(|&f| geometry.areas[f] > 0.0 && geometry.normals[f].is_finite())
+            .map(|f| {
+                let n = geometry.normals[f];
+                let t = set
+                    .thickness(
+                        geometry.centroid(f),
+                        n,
+                        n * -1.0,
+                        WEDGE_DEGREES.to_radians(),
+                        cap,
+                    )
+                    .unwrap_or(cap);
+                (t, geometry.areas[f])
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = found.iter().map(|f| f.1).sum();
+        if !(total > 0.0) {
+            return None;
+        }
+        // the thickness below which the share `q` of the surface lies
+        let at = |q: f64| {
+            let mut sum = 0.0;
+            for &(t, a) in &found {
+                sum += a;
+                if sum >= q * total {
+                    return t;
+                }
+            }
+            found.last().map_or(cap, |f| f.0)
+        };
+        Some(Self {
+            median: at(0.5),
+            low: at(0.1),
+            high: at(0.9),
+        })
+    }
 }
 
 /// What a STEP file's bodies are and how they touch (`domain.bodies`):
@@ -83,6 +177,10 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
     let mut area = vec![0.0f64; n];
     // the area a solid and a space share: the wall the fluid wets
     let mut wetted: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    // the area that faces the surroundings: the hull of the model
+    let mut hull_area = 0.0f64;
+    // the triangles of every solid, turned so that they face out of it
+    let mut skins: Vec<Vec<[usize; 3]>> = vec![Vec::new(); n];
     for (t, tri) in mesh.triangles.iter().enumerate() {
         let f = mesh.face_of[t];
         let [a, b, c] = tri.map(|i| mesh.points[i]);
@@ -91,12 +189,21 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
             Some([Side::Body(b), Side::Space(s)] | [Side::Space(s), Side::Body(b)]) => {
                 *wetted.entry((*b, *s)).or_default() += size;
             }
+            Some(s) if s.contains(&Side::Outside) => hull_area += size,
             _ => {}
         }
         let owners = [
             Some(brep.faces[f].body),
             joined.front.get(f).copied().flatten(),
         ];
+        // the normal of a face points out of its own body, into the one
+        // in front of it
+        if let Some(own) = owners[0].filter(|&o| brep.bodies[o].solid) {
+            skins[own].push(*tri);
+        }
+        if let Some(other) = owners[1] {
+            skins[other].push([tri[0], tri[2], tri[1]]);
+        }
         for body in owners.into_iter().flatten() {
             area[body] += size;
             for p in [a, b, c] {
@@ -108,6 +215,14 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
         }
     }
     let space_names = space_names(brep, &sides);
+    // the names the cell zones get in the mesh
+    let regions = crate::step_input::region_names(brep, &sides);
+    let region = |side: Side| {
+        regions
+            .iter()
+            .find(|(s, _)| *s == side)
+            .map(|(_, name)| name.as_str())
+    };
     let mut touches: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
     for c in &sides.contacts {
         for (me, other) in [(c.bodies[0], c.bodies[1]), (c.bodies[1], c.bodies[0])] {
@@ -138,18 +253,23 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
                 && (brep.faces[f].body == b || joined.front.get(f).copied().flatten() == Some(b))
         })
     };
+    let core: Vec<Vec3> = mesh.points.iter().map(|&p| to_core(p)).collect();
     let mut solids = Vec::new();
     let mut caps = Vec::new();
     for (b, body) in brep.bodies.iter().enumerate() {
         let boxed = json!({"min": low[b], "max": high[b]});
         if body.solid {
+            let measured = Thickness::of(&core, &skins[b]);
             solids.push(json!({
                 "name": body.name,
+                "region": region(Side::Body(b)),
                 "part": body.part,
                 "material": body.material,
                 "volume": sides.body_volume[b],
                 "area": area[b],
-                "thickness": thickness(sides.body_volume[b], area[b]),
+                "thickness": measured.map(|t| t.median),
+                "thickness_range": measured.map(|t| [t.low, t.high]),
+                "mean_thickness": thickness(sides.body_volume[b], area[b]),
                 "box": boxed,
                 "touches": touches.remove(&b).unwrap_or_default(),
                 "spaces": spaces_of(b, false),
@@ -190,6 +310,7 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
         .map(|(k, s)| {
             json!({
                 "name": space_names[k],
+                "region": region(Side::Space(k)),
                 "volume": s.volume,
                 "faces": s.faces.len(),
                 "bodies": s.bodies.iter().map(|&b| name(b)).collect::<Vec<_>>(),
@@ -222,6 +343,11 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
             "faces": {"read": model.faces.len(), "joined": brep.faces.len()},
             "triangles": mesh.triangles.len(),
             "joined": problems.is_empty(),
+        },
+        "hull": {
+            "volume": sides.body_volume.iter().sum::<f64>()
+                + sides.spaces.iter().map(|s| s.volume).sum::<f64>(),
+            "area": hull_area,
         },
         "solids": solids,
         "caps": caps,
