@@ -346,9 +346,13 @@ kofl call domain.propose --input table.json
 fluids get `polyhedral_layers` with three layers and the material their
 caps name. Every solid is thin at these sizes (`size.thin_below` is
 28.7 mm): the tubes are 3.0 mm thick, the housing, the tube sheets and
-the baffles 6.0 mm, each measured on its own surface. They get
+the baffles 6.0 mm, each measured on its own surface. The seven tubes
+(`sweep.shape: tube`, from the bore to the outside) and the five plates
+(`plate`, from one flat face to the other, round their seven holes) get
 `thin_prisms`, and `meshed_as: polyhedral` says that `kofl mesh` fills
-them with polyhedral cells until the thin mesher is built. `notes` says
+them with polyhedral cells until the thin mesher is built. The housing
+with its two nozzles cannot be swept in one go: it keeps `polyhedral`,
+and its `reason` names the CAD face in the way. `notes` says
 that the file gives every body the material `Kunststoff`.
 
 Give the real materials by name, with `*` for any run of characters, and
@@ -407,8 +411,8 @@ name = "tube_center"
 kind = "solid"
 material = "copper"
 mesher = "thin_prisms"
-thickness_mm = 2.988
-note = "A thin solid: about 2.99 mm thick, ..."
+thickness_mm = 3.0
+note = "A thin solid: about 2.99 mm thick, ... A tube wall: swept from the bore to the outside."
 
 [[fluid]]
 name = "water"

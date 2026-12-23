@@ -213,9 +213,12 @@ same input, with `size` and `regions` when wanted) is the second look:
 the table of regions, one row per cell zone with its kind, its material,
 the mesher suggested for it and the reason. A solid counts as thin when
 its measured thickness is under four cells of the largest size and under
-a quarter of its longest side; thin solids are suggested swept prisms,
-which are not built yet, so `kofl mesh` fills them with polyhedra and the
-table says so (`meshed_as`). The `settings` of the answer is the settings
+a quarter of its longest side; a thin solid that can be swept (a plate
+between two parallel planes, a tube wall between two cylinders about one
+axis) is suggested swept prisms, which are not built yet, so `kofl mesh`
+fills it with polyhedra and the table says so (`meshed_as`); one that
+cannot (a housing with nozzles, a tank) keeps polyhedra, and the reason
+names the CAD face in the way. The `settings` of the answer is the settings
 file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.2)
 holds the same table as its `[[solid]]` and `[[fluid]]` rows, with the
 mesher, the measured thickness and the reason; that is the file

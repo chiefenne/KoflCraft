@@ -233,8 +233,9 @@ kofl mesh exchanger.flow.toml air --space fluid_2
   is the one the CAD file names, where it names one.
 - **The table of regions** is the `[[solid]]` and `[[fluid]]` rows
   together (file version 1.2). `flow propose` gives every solid a
-  `mesher` (`polyhedral`, or `thin_prisms` for a thin one), its measured
-  `thickness_mm` and a `note` with the reason, by the rules of
+  `mesher` (`polyhedral`, or `thin_prisms` for a thin one that can be
+  swept), its `thickness_mm` (measured; of a swept one the exact distance
+  of its two faces) and a `note` with the reason, by the rules of
   [the table of regions](#a-step-assembly-the-table-of-regions) at the
   coarse sizes of `kofl mesh`; every space gets a `[[fluid]]` row with
   `material` (the name of the space where its openings name it) and
@@ -485,8 +486,14 @@ kofl call domain.bodies --input bodies.json
   middle value over the surface and `thickness_range` the values a tenth
   of the surface lies below and above. It is the wall thickness of a
   plate or a tube and the side of a cube. `mean_thickness` is twice the
-  volume over the area, which reads a plate with holes too thin. `region`
-  is the name of the body's cell zone in the mesh.
+  volume over the area, which reads a plate with holes too thin. `sweep`
+  says whether the solid can be swept from one face to the face opposite
+  (see [the table of regions](#a-step-assembly-the-table-of-regions)):
+  `shape` (`plate` or `tube`), the exact `thickness` between the two CAD
+  faces, the `direction` (of a plate its normal, of a tube its axis) and
+  how many CAD `faces` it starts from, ends on and runs along; or
+  `refused` with the reason. `region` is the name of the body's cell zone
+  in the mesh.
 - `contacts`: every pair of solids that touch, with the area and the
   patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
 - `spaces`: every room closed by solids and caps, with its volume and
@@ -535,6 +542,7 @@ Each row of `regions` has:
 | `interfaces` | the regions it touches, each with the area; all are `conformal` (shared faces) |
 | `reason` | one sentence on why this mesher |
 | `thickness`, `thickness_range`, `cells_across` | of a solid: its thickness as `domain.bodies` measures it, and how many cells of the largest and of the smallest size fit across |
+| `sweep` | of a solid: how it can be swept (`shape`, `thickness`, `direction`, `faces`), or `refused` with the reason |
 | `openings` | of a fluid: its caps |
 | `changed` | whether an entry of `regions` in the input spoke for this row |
 
@@ -546,6 +554,23 @@ The rules are the defaults of the mesher menu:
   when its thickness is under four cells of the largest cell size and
   under a quarter of its longest side. A cube that the sizes give three
   cells is coarse, not thin, and the reason says so.
+- A thin solid gets swept prisms only when it can be swept: it lies
+  between two faces that are copies of each other one thickness apart,
+  and every other face runs along the sweep. Two shapes are found, on the
+  CAD faces of the body as the file has them:
+  - a **plate** between two parallel planes; its rim, its holes and its
+    cut edges are planes and cylinders that stand upright on it;
+  - a **tube wall** between two cylinders about one axis; its ends are
+    planes across the axis, a cut along it is a plane through the axis.
+
+  A thin solid with a step, a chamfer, a fillet or a branch, or one made
+  of several walls (a housing with nozzles, a tank), cannot be swept in
+  one go. It keeps polyhedral cells, and `reason` ends with the way that
+  came closest and the CAD face that is in the way, for example "As a
+  tube wall 6.00 mm thick it cannot be swept: CAD face 32 (a free-form
+  face) is neither an end nor a cut through its axis." A smaller
+  `size.max` resolves such a wall; cutting the body into a tube and its
+  nozzles in the CAD system makes the pieces sweepable.
 
 The sizes are `size.min` and `size.max` of the input, the same keys as in
 the mesh settings; without them the table takes the sizes of `kofl mesh`

@@ -211,9 +211,20 @@ fn table(flow: &mut FlowFile, model: &StepBrep, d: &Domain) -> Result<(), Engine
             Kind::Fluid => mesh_core::patch::ZoneKind::Fluid,
         };
         let (thickness, extent) = found.map_or((None, 0.0), |(t, e)| (Some(t.median), e));
-        let (mesher, _, note) = crate::domain_table::mesher(kind, thickness, extent, max);
+        let entry = (model.bodies.iter())
+            .position(|b| b.solid && b.name == s.name)
+            .map(|b| crate::thin::entry(model, b));
+        let sweep = entry.as_ref().and_then(crate::thin::verdict);
+        let (mesher, _, note) =
+            crate::domain_table::mesher(kind, thickness, extent, max, sweep.as_ref());
         s.mesher = Some(mesher);
-        s.thickness = thickness;
+        // the prisms go through the distance of the two CAD faces, which
+        // the measure on the triangles only comes close to
+        let swept = entry
+            .as_ref()
+            .filter(|_| mesher == Mesher::ThinPrisms)
+            .and_then(|e| e["thickness"].as_f64());
+        s.thickness = swept.or(thickness);
         s.note = note;
     }
     flow.fluids = (d.space.brep.bodies.iter())
@@ -226,7 +237,14 @@ fn table(flow: &mut FlowFile, model: &StepBrep, d: &Domain) -> Result<(), Engine
                 b.name.clone()
             },
             mesher: Some(Mesher::PolyhedralLayers),
-            note: crate::domain_table::mesher(mesh_core::patch::ZoneKind::Fluid, None, 0.0, max).2,
+            note: crate::domain_table::mesher(
+                mesh_core::patch::ZoneKind::Fluid,
+                None,
+                0.0,
+                max,
+                None,
+            )
+            .2,
         })
         .collect();
     Ok(())

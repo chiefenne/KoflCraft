@@ -19,6 +19,7 @@ use crate::domains::{Region, valid_name};
 use crate::flow::Mesher;
 use crate::settings::Level;
 use crate::step_input::{entry_for, glob};
+use crate::thin::Shape;
 use crate::{EngineError, ErrorCode};
 
 /// A solid thinner than this many cells of the largest size is thin
@@ -65,12 +66,15 @@ fn length(x: f64) -> String {
 /// The mesher of a region of the kind `kind`, the thickness `thickness`,
 /// the longest side `extent` and the largest cell `max`: its name in the
 /// menu of MD-23, the cells the solid has across at `max`, and the reason
-/// in a sentence.
+/// in a sentence. `sweep` is what [`crate::thin::sweep`] found for a
+/// solid (None when it was not looked at): a thin solid that cannot be
+/// swept keeps polyhedral cells, and the reason says why (MD-24).
 pub fn mesher(
     kind: ZoneKind,
     thickness: Option<f64>,
     extent: f64,
     max: f64,
+    sweep: Option<&Result<Shape, String>>,
 ) -> (Mesher, Option<f64>, String) {
     match kind {
         ZoneKind::Fluid => (
@@ -104,12 +108,28 @@ pub fn mesher(
                         length(max)
                     ),
                 )
+            } else if let (true, Some(Err(why))) = (across < THIN_BELOW, sweep) {
+                (
+                    Mesher::Polyhedral,
+                    Some(across),
+                    format!(
+                        "A thin solid that cannot be swept: about {} thick, {:.1} cells of the largest size ({}), under {THIN_BELOW:.0}. Polyhedral cells without layers; a smaller size.max resolves it better. {why}",
+                        length(t),
+                        across,
+                        length(max)
+                    ),
+                )
             } else if across < THIN_BELOW {
+                let shape = match sweep {
+                    Some(Ok(Shape::Plate)) => " A plate: swept from one flat face to the other.",
+                    Some(Ok(Shape::Tube)) => " A tube wall: swept from the bore to the outside.",
+                    _ => "",
+                };
                 (
                     Mesher::ThinPrisms,
                     Some(across),
                     format!(
-                        "A thin solid: about {} thick, {:.1} cells of the largest size ({}), under {THIN_BELOW:.0}. Swept prisms with {THIN_CELLS} cells across resolve the wall without small cells along it.",
+                        "A thin solid: about {} thick, {:.1} cells of the largest size ({}), under {THIN_BELOW:.0}. Swept prisms with {THIN_CELLS} cells across resolve the wall without small cells along it.{shape}",
                         length(t),
                         across,
                         length(max)
@@ -273,7 +293,8 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             at("max") - at("min")
         };
         let extent = side(0).max(side(1)).max(side(2));
-        let (mesher, across, reason) = mesher(kind, thickness, extent, max);
+        let sweep = crate::thin::verdict(&v["sweep"]);
+        let (mesher, across, reason) = mesher(kind, thickness, extent, max, sweep.as_ref());
         let built = mesher != Mesher::ThinPrisms;
         if !built {
             thin += 1;
@@ -306,6 +327,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
                 "at_smallest_size": thickness.map(|t| t / min),
             });
             row["outside"] = v["outside"].clone();
+            row["sweep"] = v["sweep"].clone();
         } else {
             row["openings"] = v["caps"].clone();
         }

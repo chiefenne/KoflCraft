@@ -309,6 +309,12 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
                 "thickness": measured.map(|t| t.median),
                 "thickness_range": measured.map(|t| [t.low, t.high]),
                 "mean_thickness": thickness(sides.body_volume[b], area[b]),
+                // read on the file's own faces: joined faces are cut
+                "sweep": model
+                    .bodies
+                    .iter()
+                    .position(|m| m.solid && m.name == body.name)
+                    .map(|m| crate::thin::entry(&model, m)),
                 "box": boxed,
                 "touches": touches.remove(&b).unwrap_or_default(),
                 "spaces": spaces_of(b, false),

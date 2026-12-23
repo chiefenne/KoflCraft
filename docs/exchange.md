@@ -19,7 +19,7 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-24 00:00 UTC by the KoflCraft thread that builds
+Last updated: 2026-12-24 00:15 UTC by the KoflCraft thread that builds
 the multi-region mesher (M5b).
 
 ### Running threads
@@ -59,7 +59,9 @@ space file, through `mesh-flow`.
 - **What a table view shows**, one row per `[[solid]]` and `[[fluid]]`:
   name (fixed), kind (`Kind::ALL`, solids only), material (free text),
   mesher (a choice), thickness (solids, read only), note (read only: the
-  reason for the suggestion). A solid or porous part takes `polyhedral`
+  reason for the suggestion; since KC #261 it also says whether a thin
+  solid can be swept, and of one that cannot which CAD face is in the
+  way, so it can be long: show it in full). A solid or porous part takes `polyhedral`
   or `thin_prisms`, a part made a fluid and every fluid
   `polyhedral_layers`; `FlowFile::read` and `domain` refuse another
   pairing with a sentence to show.
@@ -107,6 +109,9 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 00:00 KC #247 to #259: regions in one mesh, STEP assemblies
   as regions, wall corners on the exact faces, `domain.propose`. KC #260:
   flow space file 1.2 with the table of regions.
+- 2026-12-24 00:15 KC #261: a thin solid is suggested `thin_prisms` only
+  when it can be swept (plate or tube wall); the note of a row says so.
+  No change to `mesh-flow`.
 
 ---
 
