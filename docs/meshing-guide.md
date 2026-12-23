@@ -56,6 +56,7 @@ route yet. **helper**: prepares input or checks.
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
 | Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
 | Bodies of a STEP assembly | the solids of a STEP file joined on their CAD faces: every contact with its area, every closed space between them (a fluid) with volume and caps, what does not join | STEP | `domain.bodies` | helper (read only) |
+| Flow space of a CAD part | the space the fluid fills inside a part drawn as metal: openings with a rank and a reason, caps over them, straight ducts in front, leaks shown; kept in a TOML file beside the STEP file | STEP | `kofl flow find`, `propose`, `check`, then `kofl mesh PART.flow.toml OUT` | helper |
 | STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
@@ -94,6 +95,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction, or a chamber off the pipe's axis, is only partly blocked: use auto |
 | a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept with the stretch's layout on the cut and welded to it: one grid, no patch at the cuts |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
+| CAD part drawn as metal (a housing, a valve body), flow inside it | `kofl flow propose part.step part.flow.toml`, correct names and roles, `kofl flow check`, `kofl mesh part.flow.toml out` | the fluid is found from the openings; caps, straight ducts in front of openings (`extend_mm`), holes closed with the role `wall`; the walls are the exact CAD faces |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
 | stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
@@ -641,6 +643,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh of a sector or a half of a part of revolution from its bare STL | `patch.propose` → `patch.set_role` (flat ends) → `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` → `kofl mesh plan/blocks.json out --confirm` |
 | block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
+| flow inside a CAD part drawn as metal | `flow.propose` → edit names, roles, ducts in the `.flow.toml` → `flow.check` → `kofl mesh part.flow.toml out` → `bc.skeleton` (`surface` is the `.flow.toml`) → FoehnCraft |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
@@ -672,6 +675,8 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | STEP faces the tessellator refuses; open STEP shells; keep/relax lists for STEP edges in `kofl mesh` | refused with the face number / not built | heal the CAD; the sharp-edge rules choose by themselves |
 | porous structure graded, or meshed with its fluids | the solid in its housing is built (`porous.body`), grading and the mesh are not | `porous.cell` for a periodic cell; mesh it as a closed STL |
 | curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
+| a flow space with an opening that is not flat (a port in a round wall) | refused with the reason; opening layers on it often fail | a duct in front of it: `extend_mm`, about as long as it is wide |
+| the flow space of several touching parts, of an STL, or together with the metal round it | not built | one solid at a time (`--part`); join the solids in the CAD program |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
 
 ## Command card
@@ -698,6 +703,11 @@ kofl call step.inspect | block.set_surface | block.set_edges --input in.json
 kofl mesh topo.json OUT
 kofl mesh PART.stl PLAN --mesher block --plan      # proposed blocks: look at PLAN/blocks.svg
 kofl mesh PLAN/blocks.json OUT --confirm           # confirm and grid (or: kofl call block.confirm)
+
+# the flow space of a CAD part
+kofl flow find PART.step [--part NAME] [--edge N | --face N]
+kofl flow propose PART.step PART.flow.toml [--part NAME] [--resolution coarse|normal|fine]
+kofl flow check PART.flow.toml             kofl mesh PART.flow.toml OUT
 
 # porous structures
 kofl porous new tpms|honeycomb FILE.toml   kofl porous inspect FILE.toml

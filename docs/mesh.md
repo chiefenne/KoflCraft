@@ -105,6 +105,64 @@ kofl mesh part.step out
   that is not closed, is refused with the face number or the count of
   open edges; `kofl call step.inspect` and the heal report list them.
 
+### The flow space of a CAD part
+
+A CAD file usually holds the metal: a housing, a valve body, a manifold.
+The fluid inside it need not be drawn (FS-09 to FS-14, FS-18):
+
+```sh
+kofl flow find housing.step                       # its openings, each with a reason
+kofl flow propose housing.step housing.flow.toml  # the likely ones, in a file
+kofl flow check housing.flow.toml                 # what the file makes
+kofl mesh housing.flow.toml out
+```
+
+- **The openings.** `find` gives every opening a rank and a reason: the
+  ends of the largest passage are `likely`; a straight drilled hole beside
+  a much larger passage (a bolt hole) is `unlikely`. With several solids in
+  the file name one with `--part`.
+- **The file** lies beside the STEP file and names it with its BLAKE3; a
+  changed STEP file is refused. It is TOML with comments, made to be read
+  and changed:
+
+  ```toml
+  inside = []                 # a CAD face inside, where a part has two passages
+
+  [[opening]]
+  name = "water_inlet"
+  role = "inlet"              # inlet, outlet, wall (closed) or symmetry
+  extend_mm = 60.0            # a straight duct in front of it; 0 for none
+  edges = [57]                # the CAD edges round it
+  out = [0.0, 0.0, 1.0]       # the way out of the part
+
+  [[patch]]                   # CAD faces under a name of their own
+  name = "tube_side"
+  role = "wall"
+  faces = [31, 32]
+  ```
+
+  Edges and faces are the numbers of the CAD file, so the choices hold at
+  every `[resolution]`. To add an opening `find` did not list, point at one
+  of its edges or at the end face: `kofl flow find housing.step --edge 57`.
+- **The walls** are the CAD faces the fluid touches, found by walking from
+  the inside of the openings over shared edges. Every opening is closed by
+  a cap: a plane where its edges are flat, the surface of the CAD file
+  that closes it where there is one, else a smooth surface through the
+  edges.
+- **A leak is shown, not closed.** When one can still get outside, `check`
+  and `kofl mesh` name every hole that is open and not marked, with its
+  size and place. Mark it as an opening, or close it with the role `wall`.
+- **A duct** (`extend_mm`) moves the inlet or outlet away from the part. It
+  ends flat, also in front of a curved or slanted mouth. An opening that is
+  not flat, such as a port cut into a round wall, needs one, about as long
+  as it is wide. Its walls are the patch `<name>_duct`.
+- The mesh is held to the volume and the areas of the exact faces. Opening
+  layers are off (`layers.openings.count` turns them on; along short
+  nozzles there is little room for them).
+- One solid part and one space at a time: parts that touch, and a mesh of
+  the metal too, come later. MurmelCraft makes the same file with the
+  mouse.
+
 ## Settings
 
 Every key is optional; a missing key is chosen from the geometry. `{}` is a

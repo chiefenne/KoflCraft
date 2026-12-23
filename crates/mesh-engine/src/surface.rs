@@ -20,6 +20,7 @@ use mesh_io::surface_file::{self, SurfaceFile};
 
 use crate::artifact::sha256;
 use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
+use crate::step_input::named_by;
 use crate::{EngineError, ErrorCode};
 
 /// Whether `data` is a surface file rather than an STL.
@@ -65,7 +66,7 @@ pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
     if is_surface_file(data) {
         Ok(file_digest(&read_surface_file(data)?))
     } else {
-        Ok(sha256(data))
+        Ok(sha256(named_by(data)))
     }
 }
 
@@ -96,7 +97,7 @@ pub fn import_closed_at(
     } else if crate::step_input::is_step(data) {
         // a STEP file: its start mesh stands in for the STL (STP-05)
         let input = crate::step_input::StepInput::read(data, resolution)?;
-        Ok((input.surface(facet_limit)?, sha256(data)))
+        Ok((input.surface(facet_limit)?, sha256(named_by(data))))
     } else {
         let surface = import_closed_stl(
             data,
@@ -155,10 +156,23 @@ pub fn patch_map_of(file: &SurfaceFile) -> PatchMap {
     }
 }
 
-/// The patch map of a surface file in `data`; `None` for an STL.
+/// The patch map a file carries itself: a surface file's, and that of the
+/// flow space of a CAD part at the resolution its file asks for; `None` for
+/// an STL and a STEP file.
 pub fn embedded_patch_map(data: &[u8]) -> Result<Option<PatchMap>, EngineError> {
+    embedded_patch_map_at(data, None)
+}
+
+/// [`embedded_patch_map`] with another resolution for a flow space.
+pub fn embedded_patch_map_at(
+    data: &[u8],
+    resolution: Option<Resolution>,
+) -> Result<Option<PatchMap>, EngineError> {
     if is_surface_file(data) {
         Ok(Some(patch_map_of(&read_surface_file(data)?)))
+    } else if crate::step_input::is_flow_space(data) {
+        let surface = crate::patches::PatchSurface::import_at(data, resolution, None)?;
+        Ok(Some(surface.initial_map()))
     } else {
         Ok(None)
     }

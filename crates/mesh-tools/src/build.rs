@@ -93,13 +93,15 @@ pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }
 
-/// A closed STL or a MurmelCraft surface file (`.vtkhdf`, facets and
-/// patches in one file).
+/// A closed STL, a MurmelCraft surface file (`.vtkhdf`, facets and patches
+/// in one file), a STEP file or the flow space of a part in one
+/// (`.flow.toml`).
 pub(crate) fn is_surface(path: &str) -> bool {
     has_extension(path, "stl")
         || has_extension(path, "vtkhdf")
         || has_extension(path, "step")
         || has_extension(path, "stp")
+        || crate::flow::is_flow_file(path)
 }
 
 /// A `.json` geometry is a block topology (or refused as one).
@@ -457,9 +459,13 @@ pub(crate) fn find_map(
         Some(path) => (path.to_string(), json_file::<PatchMap>(ctx, path)?),
         None => match sibling_map(ctx, geometry, &digest) {
             Some(found) => found,
-            None => match mesh_engine::surface::embedded_patch_map(stl)? {
+            None => match mesh_engine::surface::embedded_patch_map_at(stl, resolution)? {
                 Some(map) => (
-                    "the patches of the surface file".to_string(),
+                    if crate::flow::is_flow_file(geometry) {
+                        "the openings of the flow space file".to_string()
+                    } else {
+                        "the patches of the surface file".to_string()
+                    },
                     PatchMap::Map(map),
                 ),
                 None => {
@@ -495,13 +501,13 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         return Err(Diagnostic::new(
             "invalid_arguments",
             format!(
-                "{}: kofl mesh reads a closed STL, a MurmelCraft surface file (.vtkhdf), a STEP file (.step, .stp) or a block topology (.json, written by block.template)",
+                "{}: kofl mesh reads a closed STL, a MurmelCraft surface file (.vtkhdf), a STEP file (.step, .stp), the flow space of a CAD part (.flow.toml, written by flow.propose) or a block topology (.json, written by block.template)",
                 i.geometry
             ),
         )
         .with_path(&i.geometry));
     }
-    let stl = ctx.read(&i.geometry)?;
+    let stl = crate::flow::read_geometry(ctx, &i.geometry)?;
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),

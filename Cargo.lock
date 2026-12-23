@@ -440,6 +440,7 @@ dependencies = [
  "mesh-blocking",
  "mesh-core",
  "mesh-features",
+ "mesh-flow",
  "mesh-geometry",
  "mesh-io",
  "mesh-porous",
@@ -457,6 +458,16 @@ dependencies = [
  "mesh-step",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mesh-flow"
+version = "0.6.0"
+dependencies = [
+ "blake3",
+ "mesh-step",
+ "serde",
+ "toml",
 ]
 
 [[package]]

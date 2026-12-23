@@ -10,6 +10,7 @@ pub mod domains;
 mod export;
 pub mod features;
 pub mod fill;
+pub mod flow_space;
 pub mod handoff;
 pub mod icem;
 mod icem_curves;
@@ -46,6 +47,9 @@ pub use mesh_blocking::edit as block_edit;
 pub use mesh_blocking::insert as block_insert;
 pub use mesh_blocking::tet as block_tet;
 pub use mesh_blocking::triangle as block_triangle;
+/// The flow space of a CAD part (FS-09 to FS-14, FS-18): the shared crate
+/// `mesh-flow`.
+pub use mesh_flow as flow;
 pub use mesh_geometry::resolution::{Preset, Resolution};
 pub use mesh_io::{FILE_HASH, GmshVersion, MeshDirectory, file_digest};
 /// Porous structures (PS-01 to PS-56): the shared crate `mesh-porous`;

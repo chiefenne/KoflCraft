@@ -5,6 +5,12 @@
 //! projects onto the exact faces and the curves of the CAD edges it
 //! follows instead of onto the start mesh.
 //!
+//! The flow space of a CAD part (`housing.flow.toml`, FS-18) is such an
+//! input too: its faces are the CAD faces the fluid touches, turned round,
+//! and the caps and ducts of its openings. The tools read that file and the
+//! STEP file beside it and hand both on as one ([`flow_input`]), so nothing
+//! after them needs to know.
+//!
 //! A file with two or more solids is an assembly (MD-06, MD-10, MD-19):
 //! its bodies are joined on their CAD faces ([`mesh_geometry::assembly`]),
 //! every solid and every closed space between them is a region, and the
@@ -12,29 +18,137 @@
 //! contacts of two solids, the walls between a solid and a space) are
 //! meshed with the boundary as one surface ([`StepInput::joined_wall`]).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use mesh_algorithms::assembly_wall::assembly_wall_in_parts;
-use mesh_algorithms::exact_source::{StepWall, step_wall};
+use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
 use mesh_algorithms::sizing::SizeField;
 use mesh_core::patch::{ZoneKind, handoff_name};
 use mesh_geometry::ClosedSurface;
 use mesh_geometry::assembly::{Assembly, Side, Sides, assemble};
+use mesh_geometry::measure::{Measures, measures};
 use mesh_geometry::resolution::{Resolution, model_size};
 use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::step_exact::to_core;
 use mesh_geometry::tessellate::tessellate;
+use mesh_geometry::trimmed::FaceSet;
 
-use crate::patches::{PatchMap, version_of};
+use crate::flow::{Domain, FlowFile, Refusal, Role};
+use crate::patches::{PatchDef, PatchMap, PatchRole, version_of};
 use crate::{EngineError, ErrorCode};
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
 }
 
-/// Whether `data` is a STEP file (ISO 10303-21).
+/// The start of a flow space file and its STEP file held as one.
+const FLOW_INPUT: &[u8] = b"koflcraft flow space file and STEP file\n";
+
+/// The flow space file `text` and the STEP file `step` it names as one
+/// input, in memory only.
+pub fn flow_input(text: &str, step: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(FLOW_INPUT.len() + 8 + text.len() + step.len());
+    out.extend_from_slice(FLOW_INPUT);
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(step);
+    out
+}
+
+/// The text of the flow space file and the STEP file in `data`.
+fn flow_parts(data: &[u8]) -> Option<(&str, &[u8])> {
+    let rest = data.strip_prefix(FLOW_INPUT)?;
+    let (n, rest) = rest.split_first_chunk::<8>()?;
+    let n = usize::try_from(u64::from_le_bytes(*n)).ok()?;
+    let (text, step) = rest.split_at_checked(n)?;
+    Some((std::str::from_utf8(text).ok()?, step))
+}
+
+/// Whether `data` is the flow space of a CAD part ([`flow_input`]).
+pub fn is_flow_space(data: &[u8]) -> bool {
+    data.starts_with(FLOW_INPUT)
+}
+
+/// The bytes whose digest names the geometry in `data`: the file itself,
+/// and of a flow space the text of its file, which holds the BLAKE3 of the
+/// STEP file.
+pub fn named_by(data: &[u8]) -> &[u8] {
+    flow_parts(data).map_or(data, |(text, _)| text.as_bytes())
+}
+
+/// The resolution a flow space file asks for; `None` for another file.
+pub fn own_resolution(data: &[u8]) -> Result<Option<Resolution>, EngineError> {
+    let Some((text, _)) = flow_parts(data) else {
+        return Ok(None);
+    };
+    Ok(Some(FlowFile::read(text).map_err(invalid)?.resolution))
+}
+
+/// Why a flow space cannot be meshed.
+fn refused(e: &Refusal) -> EngineError {
+    invalid(format!("the flow space: {e}"))
+}
+
+/// The patch role of an opening or a named wall.
+pub fn patch_role(role: Role) -> PatchRole {
+    match role {
+        Role::Inlet => PatchRole::Inlet,
+        Role::Outlet => PatchRole::Outlet,
+        Role::Wall => PatchRole::Wall,
+        Role::Symmetry => PatchRole::Symmetry,
+    }
+}
+
+/// The STEP model in `data`, or the flow space its choices make.
+fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
+    let Some((text, step)) = flow_parts(data) else {
+        return Ok((read_step(data).map_err(invalid)?, None));
+    };
+    let file = FlowFile::read(text).map_err(invalid)?;
+    file.source.check(step).map_err(invalid)?;
+    let brep = read_step(step).map_err(invalid)?;
+    let domain = file.domain(&brep).map_err(|e| refused(&e))?;
+    let spaces = &domain.space.openings;
+    if spaces.len() > 1 {
+        let of = |s: &Vec<usize>| {
+            let names: Vec<&str> = s
+                .iter()
+                .map(|&i| file.openings[i].opening.name.as_str())
+                .collect();
+            names.join(", ")
+        };
+        let list: Vec<Cow<str>> = spaces
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let face = domain.space.brep.bodies[k]
+                    .faces
+                    .iter()
+                    .find_map(|&f| match domain.space.source[f] {
+                        crate::flow::Source::Cad(c) => Some(c),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                Cow::Owned(format!("inside = [{face}] for the one behind {}", of(s)))
+            })
+            .collect();
+        return Err(invalid(format!(
+            "the openings lead to {} separate flow spaces, and one mesh holds one of them; write {}",
+            spaces.len(),
+            list.join(", or ")
+        )));
+    }
+    Ok((domain.space.brep.clone(), Some(domain)))
+}
+
+/// Whether `data` is a STEP file (ISO 10303-21) or the flow space of a part
+/// in one ([`flow_input`]).
 pub fn is_step(data: &[u8]) -> bool {
+    if is_flow_space(data) {
+        return true;
+    }
     let start = data
         .iter()
         .position(|b| !b.is_ascii_whitespace())
@@ -214,6 +328,8 @@ pub struct StepInput {
     /// the facets of [`StepInput::surface`], in the same order. Of an
     /// assembly: the faces of its outer boundary only.
     pub wall: StepWall,
+    /// Of a flow space: its patches and where every face comes from.
+    pub domain: Option<Domain>,
     /// The bodies of an assembly and their regions.
     pub joined: Option<Joined>,
 }
@@ -256,11 +372,12 @@ impl StepInput {
     /// `resolution`: the same file at the same resolution gives the same
     /// facet numbers in every tool (FS-06).
     pub fn read(data: &[u8], resolution: Resolution) -> Result<Self, EngineError> {
-        let brep = read_step(data).map_err(invalid)?;
+        let (brep, domain) = model(data)?;
         if brep.faces.is_empty() {
             return Err(invalid("the STEP file has no faces"));
         }
-        if brep.bodies.iter().filter(|b| b.solid).count() >= 2 {
+        // the flow space of one part is one body, never an assembly
+        if domain.is_none() && brep.bodies.iter().filter(|b| b.solid).count() >= 2 {
             return Self::join(&brep, resolution);
         }
         let options = resolution.options(model_size(&brep)).map_err(|e| {
@@ -272,8 +389,26 @@ impl StepInput {
             brep,
             resolution,
             wall,
+            domain,
             joined: None,
         })
+    }
+
+    /// The patches a flow space file names and the patch of every facet.
+    pub fn named_patches(&self) -> Option<(Vec<PatchDef>, Vec<usize>)> {
+        let d = self.domain.as_ref()?;
+        let patches = d
+            .patches
+            .iter()
+            .map(|p| PatchDef {
+                name: p.name.clone(),
+                role: patch_role(p.role),
+                source_name: None,
+                periodic: None,
+            })
+            .collect();
+        let of = self.wall.face_of.iter().map(|&f| d.patch_of[f]).collect();
+        Some((patches, of))
     }
 
     /// An assembly: join the bodies of `model`, name the regions and cut
@@ -417,6 +552,7 @@ impl StepInput {
             brep: brep.clone(),
             resolution,
             wall,
+            domain: None,
             joined: Some(Joined {
                 assembly,
                 sides,
@@ -561,6 +697,32 @@ impl StepInput {
         .map_err(invalid)
     }
 
+    /// The walls of the model without the faces of the patches `moved` and
+    /// the curves of their rims: what is left of the exact geometry where
+    /// those openings moved in along the flow.
+    pub fn walls_without(
+        &self,
+        wall: &StepWall,
+        by_face: &[usize],
+        moved: &[usize],
+    ) -> (ExactFaces, ExactCurves) {
+        let gone = |f: &usize| moved.contains(&by_face[*f]);
+        let curves = wall
+            .followed
+            .iter()
+            .map(|&e| &self.brep.edges[e])
+            .filter(|e| !e.faces.iter().any(gone))
+            .map(|e| e.curve.clone())
+            .collect();
+        (self.faces_of(|f| !gone(&f)), ExactCurves::new(curves))
+    }
+
+    /// The exact faces that `chosen` picks, by CAD face.
+    pub fn faces_of(&self, chosen: impl Fn(usize) -> bool) -> ExactFaces {
+        let faces: Vec<usize> = (0..self.brep.faces.len()).filter(|&f| chosen(f)).collect();
+        ExactFaces(FaceSet::new(&self.brep, &faces))
+    }
+
     /// The size of the model (metres).
     pub fn size(&self) -> f64 {
         model_size(&self.brep)
@@ -583,9 +745,10 @@ impl StepInput {
 }
 
 /// Whether `data` is a STEP file with two or more solids: an assembly,
-/// whose bodies are the regions of the mesh.
+/// whose bodies are the regions of the mesh. The flow space of one of its
+/// parts is not.
 pub fn is_assembly(data: &[u8]) -> Result<bool, EngineError> {
-    if !is_step(data) {
+    if !is_step(data) || is_flow_space(data) {
         return Ok(false);
     }
     let brep = read_step(data).map_err(invalid)?;
@@ -600,6 +763,17 @@ pub fn read(data: &[u8], resolution: Option<Resolution>) -> Result<Option<StepIn
         StepInput::read(data, resolution).map(Some)
     } else {
         Ok(None)
+    }
+}
+
+impl StepInput {
+    /// The volume and the face areas of the exact faces
+    /// ([`mesh_geometry::measure`]). The start mesh does not hold them: a
+    /// circle in steps of 15 degrees has an area 1.1 % too small, five
+    /// times what a mesh on the exact faces may miss, which would refine
+    /// such a mesh in vain.
+    pub fn exact_measures(&self) -> Result<Measures, EngineError> {
+        measures(&self.brep, &[]).map_err(invalid)
     }
 }
 

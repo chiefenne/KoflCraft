@@ -21,6 +21,7 @@ not exist yet (IO003: delete or rename the old one).
 | 247 | [Mesh a fluid and a solid in one mesh](#domains) |
 | 249 | [See how the bodies of a STEP assembly touch](#bodies) |
 | 252 | [Mesh a STEP assembly of solids and fluids](#assembly) |
+| 253 | [Mesh the flow inside a housing drawn as metal](#flow-space) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -233,6 +234,50 @@ new file with recipe 249 first; a body that does not join or a cap that
 closes nothing stops the build with its name. Kind and material of a
 region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
+
+
+<a id="flow-space"></a>
+## 253. Mesh the flow inside a housing drawn as metal
+
+The housing of the heat exchanger (`test-fixtures/heat-exchanger/`) is one
+solid of an assembly; the flow inside it is not in the file. Copy
+`SHELL_TUBE_HX.step` to a folder of its own as `housing.step`.
+
+```
+kofl flow propose housing.step housing.flow.toml --part housing
+kofl flow check housing.flow.toml
+```
+
+The file lists four openings: two nozzles of 40 mm and two of 30 mm. The
+widest is taken for the inlet. Change the names and roles in the file to
+what they are, and give the outlets some room:
+
+```toml
+[[opening]]
+name = "outlet"
+role = "outlet"
+extend_mm = 60.0
+```
+
+`check` says that 11 of the CAD faces touch the fluid and that the space
+holds 3.11 litres (without ducts). Then
+
+```
+kofl mesh housing.flow.toml mesh-housing --level coarse
+```
+
+makes about 93,000 cells. The starter case for FoehnCraft takes its names
+and roles from the same file; fill in its TODO lines, then `foehn flow`:
+
+```
+kofl call bc.skeleton --input skeleton.json     # {"surface": "housing.flow.toml", "output": "case.toml", "mesh": "mesh-housing/foehncraft.vtkhdf"}
+```
+
+Delete one `[[opening]]` and `check` answers with
+the hole: its size, its place and its edges. To mark an opening by hand, ask
+for the edge or the end face you see in the CAD program or in MurmelCraft:
+`kofl flow find housing.step --part housing --edge 57`. Reference in
+[mesh.md](../mesh.md#the-flow-space-of-a-cad-part).
 
 
 <a id="heat-exchanger"></a>
