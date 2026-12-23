@@ -255,7 +255,7 @@ mod tests {
         );
         let sound = evidence(&arrowhead_bar(0.4), "test", &[]).unwrap();
         let sound: serde_json::Value = serde_json::from_slice(&sound).unwrap();
-        assert_eq!(sound["format_version"], "1.2");
+        assert_eq!(sound["format_version"], "1.3");
         assert_eq!(sound["summary"]["tangled_cells"], 0);
         assert_eq!(sound["summary"]["cells"], 2);
     }
