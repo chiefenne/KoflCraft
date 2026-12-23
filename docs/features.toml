@@ -1481,6 +1481,30 @@ commands = []
 gaps = "Contacts are given by hand as planes and surfaces of revolution: the bodies of a STEP or STL assembly are not read as regions yet, nothing is imprinted (MD-08 to MD-10) and no fluid volume is found from a housing (M5b, next steps); flat contacts must not touch each other, so no triple lines between three regions on planes; the median-dual core only, not with `zones`, shells, `layers.yield_on`, opening layers (left off), mesher auto or blocks; no layers where two fluids or a fluid and a porous region touch; thin solids are meshed with polyhedra at the local size, not as swept prisms (MD-24); no `domain.*` tools and no proposal table (MD-15, MD-26); the merged contact faces on a curved contact are flat polygons, so the contact area of the tube case is 0.4 % below the cylinder's; the mesh of the tube case was not read back or solved in FoehnCraft yet; a contact with a porous region is built but not covered by a test"
 
 [[feature]]
+id = "step-assembly-contacts"
+title = "Bodies of a STEP assembly joined on their CAD faces: contacts, closed fluid spaces and caps (`domain.bodies`, M5b step 2a)"
+requirements = ["MD-06", "MD-09", "MD-10", "MD-15", "MD-19", "MD-21"]
+grade = "partial"
+how = "`mesh_step::assembly::assemble` joins the bodies of a STEP model on the CAD faces: the edge ends are welded, edges are cut where edges of another body cross them on the same plane or cylinder and at every vertex on them, pieces that lie on each other become one, and the faces of each shared surface are overlaid in a seamless map of it (a constrained Delaunay triangulation separates the regions; the faces that cover a region follow from the boundaries crossed from the outside). A region two solids cover from opposite sides is one face with a solid on each side; the tessellator then cuts every piece once, so the triangles of two bodies meet point by point. `Assembly::sides` sorts the triangles round every edge by angle and names the room on each side of every face: a solid, a closed space (a fluid, with volume, solids and caps) or the outside. Blocks with known contacts are exact to rounding; the heat exchanger with caps gives 13 solids, 40 contacts within 0.2 % of the exact areas and the spaces water and air; a single body comes out triangle for triangle as it went in. `domain.bodies` lists solids, caps, contacts, spaces, problems and notes. Method and numbers: research/assembly-contacts.md."
+tests = [
+  "crates/mesh-step/tests/assembly.rs::two_blocks_that_overlap_in_part_share_one_face",
+  "crates/mesh-step/tests/assembly.rs::a_block_standing_on_a_larger_one_cuts_a_hole",
+  "crates/mesh-step/tests/assembly.rs::three_blocks_meet_along_a_line",
+  "crates/mesh-step/tests/assembly.rs::plates_round_a_room_close_a_space",
+  "crates/mesh-step/tests/assembly.rs::bodies_that_run_into_each_other_are_named",
+  "crates/mesh-step/tests/assembly.rs::a_single_body_is_left_as_it_is",
+  "crates/mesh-step/tests/assembly.rs::the_heat_exchanger_joins_to_two_closed_spaces",
+  "crates/mesh-step/tests/assembly.rs::the_join_is_the_same_in_every_run",
+  "crates/mesh-step/src/cad.rs::a_part_of_a_curve_is_the_same_curve",
+  "crates/mesh-engine/src/bodies.rs::a_space_is_named_by_the_word_its_caps_share",
+  "crates/mesh-cli/tests/bodies.rs::the_heat_exchanger_lists_its_solids_contacts_and_fluids",
+  "crates/mesh-cli/tests/bodies.rs::open_nozzles_leave_no_space_and_the_tool_says_so",
+  "crates/mesh-cli/tests/bodies.rs::a_file_that_is_not_step_is_refused",
+]
+commands = ["kofl call domain.bodies --input bodies.json"]
+gaps = "`kofl mesh` does not read the joined bodies yet: the surface mesh of the joined faces (non-manifold remesh on the exact faces) and the scaffold with a region on each side of every face are the next steps of M5b. Contacts are joined on planes and cylinders only; faces on each other on a cone, a sphere, a torus or a free-form surface are not joined, and edges that touch without crossing between vertices make the overlay refuse the surface (both named in `problems`). Nothing is moved to close a gap (no contact tolerance beyond the file's uncertainty, MD-09). STL assemblies are not joined. The other `domain.*` tools of MD-15 (name, kind, material, merge, split, domain map) and the proposal table (MD-26) are not built. Areas and volumes are measured on triangles (0.2 % at the fine resolution)."
+
+[[feature]]
 id = "feature-lines"
 title = "Feature lines: detection, keep or relax proposal and small features in the shared crate `mesh-features`, used by `kofl mesh` with `advanced.feature_lines` (FE-01 to FE-06, FE-08, FE-13)"
 requirements = ["FE-01", "FE-02", "FE-03", "FE-04", "FE-05", "FE-06", "FE-07", "FE-08", "FE-09", "FE-13"]

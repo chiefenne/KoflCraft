@@ -100,17 +100,24 @@ impl Tessellation {
 }
 
 /// Welds points closer than a tolerance, by a grid of cells of that size.
-struct Welder {
+pub(crate) struct Welder {
     tol: f64,
     cells: HashMap<[i64; 3], Vec<usize>>,
 }
 
 impl Welder {
+    pub(crate) fn new(tol: f64) -> Self {
+        Self {
+            tol,
+            cells: HashMap::default(),
+        }
+    }
+
     fn key(&self, p: Vec3) -> [i64; 3] {
         [p.x, p.y, p.z].map(|c| (c / self.tol).floor() as i64)
     }
 
-    fn find(&self, points: &[Vec3], p: Vec3) -> Option<usize> {
+    pub(crate) fn find(&self, points: &[Vec3], p: Vec3) -> Option<usize> {
         let k = self.key(p);
         let mut best: Option<(f64, usize)> = None;
         for dx in -1..=1 {
@@ -135,7 +142,7 @@ impl Welder {
         best.map(|b| b.1)
     }
 
-    fn add(&mut self, i: usize, p: Vec3) {
+    pub(crate) fn add(&mut self, i: usize, p: Vec3) {
         let k = self.key(p);
         self.cells.entry(k).or_default().push(i);
     }
@@ -156,7 +163,7 @@ const MAX_PIECES: usize = 100_000;
 /// interval is halved until each piece lies within the tolerances. `None`
 /// where that takes more than [`MAX_PIECES`] or leads nowhere: a curve with
 /// a damaged point.
-fn cut_curve(
+pub(crate) fn cut_curve(
     curve: &crate::cad::NurbsCurve,
     t0: f64,
     t1: f64,
@@ -197,6 +204,18 @@ fn cut_curve(
     Some(out)
 }
 
+/// The model's size and the distance below which two points are one: the
+/// file's own uncertainty, at least 1e-9 and at most 1e-3 of the size.
+pub(crate) fn weld_tolerance(brep: &StepBrep) -> (f64, f64) {
+    let diagonal = Some(model_size(brep)).filter(|d| *d > 0.0).unwrap_or(1.0);
+    let tol = brep
+        .precision
+        .unwrap_or(0.0)
+        .max(1e-9 * diagonal)
+        .min(1e-3 * diagonal);
+    (diagonal, tol)
+}
+
 /// Tessellate the faces numbered `faces` of `brep` (all when empty).
 pub fn tessellate(brep: &StepBrep, faces: &[usize], o: &TessOptions) -> Tessellation {
     let chosen: Vec<usize> = if faces.is_empty() {
@@ -209,17 +228,8 @@ pub fn tessellate(brep: &StepBrep, faces: &[usize], o: &TessOptions) -> Tessella
         deviation: vec![0.0; brep.faces.len()],
         ..Default::default()
     };
-    // the model's size, for the weld tolerance
-    let diagonal = Some(model_size(brep)).filter(|d| *d > 0.0).unwrap_or(1.0);
-    let tol = brep
-        .precision
-        .unwrap_or(0.0)
-        .max(1e-9 * diagonal)
-        .min(1e-3 * diagonal);
-    let mut welder = Welder {
-        tol,
-        cells: HashMap::default(),
-    };
+    let tol = weld_tolerance(brep).1;
+    let mut welder = Welder::new(tol);
     // 1. the vertices: the ends of the open edges, welded
     let used: Vec<bool> = {
         let mut u = vec![false; brep.edges.len()];

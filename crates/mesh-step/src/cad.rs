@@ -510,6 +510,86 @@ impl NurbsCurve {
             ..self.clone()
         }
     }
+
+    /// The curve with the knot `u` once more (Boehm 1980, A5.1 of Piegl
+    /// and Tiller): the same points at the same parameters.
+    fn with_knot(&self, u: f64) -> Self {
+        let p = self.degree;
+        let n = self.points.len() - 1;
+        let k = find_span(n, p, u, &self.knots);
+        let h = |i: usize| H {
+            v: self.points[i] * self.weights[i],
+            w: self.weights[i],
+        };
+        let mut hs: Vec<H> = Vec::with_capacity(n + 2);
+        for i in 0..=n + 1 {
+            hs.push(if i + p <= k {
+                h(i)
+            } else if i > k {
+                h(i - 1)
+            } else {
+                let a = (u - self.knots[i]) / (self.knots[i + p] - self.knots[i]);
+                H {
+                    v: h(i - 1).v * (1.0 - a) + h(i).v * a,
+                    w: h(i - 1).w * (1.0 - a) + h(i).w * a,
+                }
+            });
+        }
+        let mut knots = self.knots.clone();
+        knots.insert(k + 1, u);
+        Self {
+            degree: p,
+            points: hs.iter().map(|h| h.v / h.w).collect(),
+            weights: hs.iter().map(|h| h.w).collect(),
+            knots,
+        }
+    }
+
+    /// The part of the curve between the parameters `t0` < `t1` as a curve
+    /// of its own, with the same parameters. `None` where the two do not
+    /// lie in the domain in that order.
+    pub fn between(&self, t0: f64, t1: f64) -> Option<Self> {
+        let (a, b) = self.domain();
+        let near = 1e-12 * (b - a).abs().max(f64::MIN_POSITIVE);
+        // a parameter next to a knot is that knot
+        let snap = |t: f64| {
+            self.knots
+                .iter()
+                .copied()
+                .find(|k| (k - t).abs() <= near)
+                .unwrap_or(t)
+        };
+        let (t0, t1) = (snap(t0.clamp(a, b)), snap(t1.clamp(a, b)));
+        if t0 >= t1 || !t0.is_finite() || !t1.is_finite() {
+            return None;
+        }
+        let p = self.degree;
+        let mut c = self.clone();
+        for t in [t0, t1] {
+            // the ends of the domain are full already
+            if t == a || t == b {
+                continue;
+            }
+            let have = c.knots.iter().filter(|k| **k == t).count();
+            for _ in have..p {
+                c = c.with_knot(t);
+            }
+        }
+        let j0 = c.knots.iter().rposition(|k| *k == t0)?;
+        let j1 = c.knots.iter().position(|k| *k == t1)?;
+        if j0 < p || j1 <= j0 || j1 + p > c.knots.len() {
+            return None;
+        }
+        let mut knots = vec![t0];
+        knots.extend_from_slice(&c.knots[j0 + 1 - p..j1 + p]);
+        knots.push(t1);
+        Self::new(
+            p,
+            c.points[j0 - p..j1].to_vec(),
+            c.weights[j0 - p..j1].to_vec(),
+            knots,
+        )
+    }
 }
 
 /// Point and two derivatives of a rational curve from its homogeneous ones
@@ -1101,6 +1181,77 @@ mod tests {
             vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         )
         .unwrap()
+    }
+
+    /// Invariant: a part of a curve is the same curve between its two
+    /// parameters: a rational circle of four quarter arcs (knots of
+    /// multiplicity two inside) and a cubic with single knots give the same
+    /// points and tangents at the same parameters to 1e-13, whether the cut
+    /// falls on a knot or between two, and the part starts and ends at the
+    /// cut. A part taken without the weights leaves the circle; one whose
+    /// control points start one too early starts at another point.
+    #[test]
+    fn a_part_of_a_curve_is_the_same_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let circle = NurbsCurve::new(
+            2,
+            [
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+                (-1.0, 1.0),
+                (-1.0, 0.0),
+                (-1.0, -1.0),
+                (0.0, -1.0),
+                (1.0, -1.0),
+                (1.0, 0.0),
+            ]
+            .map(|(x, y)| Vec3::new(x, y, 0.5))
+            .to_vec(),
+            vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+            vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let cubic = NurbsCurve::new(
+            3,
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(2.0, -1.0, 1.0),
+                Vec3::new(3.0, 0.5, 0.0),
+                Vec3::new(4.0, 1.0, -1.0),
+                Vec3::new(5.0, 0.0, 0.0),
+            ],
+            vec![1.0, 2.0, 0.5, 1.0, 1.5, 1.0],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0],
+        )
+        .unwrap();
+        for c in [&circle, &cubic] {
+            let (a, b) = c.domain();
+            let at = |x: f64| a + (b - a) * x;
+            for (x0, x1) in [
+                (0.0, 1.0),
+                (0.1, 0.9),
+                (0.25, 0.5),
+                (0.3, 0.31),
+                (0.0, 0.4),
+                (0.6, 1.0),
+            ] {
+                let part = c.between(at(x0), at(x1)).unwrap();
+                assert_eq!(part.domain(), (at(x0), at(x1)));
+                for k in 0..=20 {
+                    let t = at(x0 + (x1 - x0) * k as f64 / 20.0);
+                    let (p, d, _) = c.eval(t);
+                    let (q, e, _) = part.eval(t);
+                    assert!((p - q).length() < 1e-13, "{x0} {x1} {t}");
+                    assert!((d - e).length() < 1e-11 * d.length(), "{x0} {x1} {t}");
+                }
+            }
+            assert!(c.between(at(0.5), at(0.5)).is_none());
+            assert!(c.between(at(0.7), at(0.2)).is_none());
+        }
     }
 
     /// Invariant: the rational quadratic quarter circle is the circle to

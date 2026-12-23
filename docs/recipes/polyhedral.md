@@ -19,6 +19,7 @@ not exist yet (IO003: delete or rename the old one).
 | 70 | [Add a baffle or a plate](#shells) |
 | 146 | [Give a rotor its own cell zone](#zones) |
 | 247 | [Mesh a fluid and a solid in one mesh](#domains) |
+| NNN | [See how the bodies of a STEP assembly touch](#bodies) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -180,6 +181,33 @@ the polygon may reach past the walls. `"interface": "patches"` keeps each
 contact as two boundaries, `water_to_tube` and `tube_to_water`. If a region
 is not closed off, the message names the two regions that run into each
 other. Settings in [mesh.md](../mesh.md#several-regions-fluids-and-solids).
+
+
+<a id="bodies"></a>
+## NNN. See how the bodies of a STEP assembly touch
+
+Before a mesh with several regions, check what the CAD file holds: which
+solids touch, where the fluids are, and whether anything overlaps. The
+heat exchanger of the fixtures has 13 solids and four caps over its
+nozzles.
+
+```json
+{"file": "test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step"}
+```
+
+```
+kofl call domain.bodies --input bodies.json
+```
+
+`summary` says 13 solids, 4 caps, 40 contacts, 2 spaces, `joined: true`.
+`spaces` lists `water` (closed by `water_inlet` and `water_outlet`, 1.47
+litres, round the tubes' bores and the two headers) and `air` (closed by
+`air_inlet` and `air_outlet`, 1.17 litres, round all 13 solids).
+`contacts` has one entry per pair, for example a tube in a tube sheet
+with 395 mm². A problem reads like "the bodies a and b run into each
+other"; fix it in the CAD. Without caps (`SHELL_TUBE_HX.step`) there is
+no space, and `notes` says that the openings need caps. Reference in
+[mesh.md](../mesh.md#a-step-assembly-look-at-the-bodies-first).
 
 
 <a id="step"></a>

@@ -318,6 +318,39 @@ layers of openings (they are left off), the Voronoi or hex core, mesher
 `auto` or blocks. A block topology has its own
 [zones and materials](block-mesher.md#zones-and-materials).
 
+### A STEP assembly: look at the bodies first
+
+`kofl call domain.bodies` reads a STEP file with several bodies and lists
+what a mesh with several regions starts from. It writes nothing.
+
+```sh
+echo '{"file": "exchanger.step"}' > bodies.json
+kofl call domain.bodies --input bodies.json
+```
+
+- `solids`: every solid body with its volume, its box, the solids it
+  touches (`touches`, with the area) and the spaces it bounds.
+- `contacts`: every pair of solids that touch, with the area and the
+  patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
+- `spaces`: every room closed by solids and caps, with its volume. These
+  are the fluids. A space is named after the word its caps share:
+  `water` for the caps `water_inlet` and `water_outlet`.
+- `caps`: the surface bodies of the file (faces over openings) with their
+  area and the space they close.
+- `problems`: bodies that run into each other, bodies that are not
+  closed, faces that could not be joined. `summary.joined` is `false`
+  when there is one. Nothing is moved or closed to make bodies touch.
+- `notes`: for example that no space is closed because the nozzles have
+  no caps.
+
+The contacts are found on the CAD faces themselves: two faces on the same
+plane or the same cylinder are cut along each other's edges, and the
+common area becomes one face with a solid on each side. Areas and volumes
+are measured on triangles at `resolution` (`{"preset": "fine"}` for
+closer numbers). Contacts on cones, spheres, tori and free-form faces are
+not joined yet. `kofl mesh` does not read the joined bodies yet: the mesh
+is still set up with `domains` as above.
+
 ## Mesher auto
 
 `--mesher auto` (`"mesher": {"default": "auto"}`) meshes the pipes of a

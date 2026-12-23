@@ -1,0 +1,233 @@
+//! The bodies of a STEP assembly and how they touch (MD-06, MD-09, MD-10,
+//! MD-15, MD-19): the list a multi-region mesh starts from.
+//!
+//! The bodies are joined on their CAD faces
+//! ([`mesh_geometry::assembly`]): where two solids touch, the common area
+//! becomes one face with a solid on each side, and the room the solids and
+//! the caps (surface bodies over openings) close between them is a space,
+//! a fluid of the model. Nothing is closed or moved to make bodies touch:
+//! what does not join is listed as a problem.
+
+use std::collections::BTreeMap;
+
+use mesh_geometry::assembly::{Side, assemble};
+use mesh_geometry::resolution::{Resolution, model_size};
+use mesh_geometry::step::read_step;
+use mesh_geometry::tessellate::tessellate;
+use serde_json::{Value, json};
+
+use crate::{EngineError, ErrorCode};
+
+fn invalid(e: impl std::fmt::Display) -> EngineError {
+    EngineError::new(ErrorCode::InvalidDomain, e)
+}
+
+/// The word caps of one space share: `water` for `water_inlet` and
+/// `water_outlet`; `None` where they share none.
+fn stem(caps: &[&str]) -> Option<String> {
+    let cut = |name: &str| -> String {
+        let lower = name.to_ascii_lowercase();
+        for end in ["_inlet", "_outlet", "_in", "_out", "-inlet", "-outlet"] {
+            if let Some(s) = lower.strip_suffix(end) {
+                return s.to_string();
+            }
+        }
+        lower
+    };
+    let first = cut(caps.first()?);
+    (!first.is_empty() && caps.iter().all(|c| cut(c) == first)).then_some(first)
+}
+
+/// What a STEP file's bodies are and how they touch (`domain.bodies`):
+/// every solid with its volume, box and the solids it touches, every cap
+/// (surface body) with its area and the space it closes, every contact
+/// with its area, and every closed space between the bodies with its
+/// volume, the solids round it and its caps. Areas and volumes are
+/// measured on triangles cut at `resolution`.
+pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, EngineError> {
+    let model = read_step(bytes).map_err(invalid)?;
+    if model.faces.is_empty() {
+        return Err(invalid("the STEP file has no faces"));
+    }
+    let resolution = resolution.unwrap_or_default();
+    let joined = assemble(&model);
+    let options = resolution
+        .options(model_size(&joined.brep))
+        .map_err(|e| EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}")))?;
+    let mesh = tessellate(&joined.brep, &[], &options);
+    let sides = joined.sides(&mesh);
+    let brep = &joined.brep;
+    let name = |b: usize| brep.bodies.get(b).map_or("?", |b| b.name.as_str());
+    let mut problems: Vec<String> = joined.problems.clone();
+    problems.extend(sides.problems.iter().cloned());
+    for (f, why) in &mesh.refused {
+        problems.push(format!(
+            "face {f} of body {} could not be cut into triangles: {why}",
+            name(brep.faces[*f].body)
+        ));
+    }
+    // box and area of every body, from the triangles of its faces
+    let n = brep.bodies.len();
+    let mut low = vec![[f64::INFINITY; 3]; n];
+    let mut high = vec![[f64::NEG_INFINITY; 3]; n];
+    let mut area = vec![0.0f64; n];
+    for (t, tri) in mesh.triangles.iter().enumerate() {
+        let f = mesh.face_of[t];
+        let [a, b, c] = tri.map(|i| mesh.points[i]);
+        let size = 0.5 * (b - a).cross(c - a).length();
+        let owners = [
+            Some(brep.faces[f].body),
+            joined.front.get(f).copied().flatten(),
+        ];
+        for body in owners.into_iter().flatten() {
+            area[body] += size;
+            for p in [a, b, c] {
+                for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    low[body][k] = low[body][k].min(x);
+                    high[body][k] = high[body][k].max(x);
+                }
+            }
+        }
+    }
+    // the names of the spaces: the word their caps share, else a number
+    let mut space_names: Vec<String> = Vec::new();
+    for (k, s) in sides.spaces.iter().enumerate() {
+        let caps: Vec<&str> = s.caps.iter().map(|&b| name(b)).collect();
+        let wanted = stem(&caps).filter(|w| {
+            !space_names.contains(w) && !brep.bodies.iter().any(|b| b.name.eq_ignore_ascii_case(w))
+        });
+        space_names.push(wanted.unwrap_or_else(|| format!("space_{}", k + 1)));
+    }
+    let mut touches: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
+    for c in &sides.contacts {
+        for (me, other) in [(c.bodies[0], c.bodies[1]), (c.bodies[1], c.bodies[0])] {
+            touches
+                .entry(me)
+                .or_default()
+                .push(json!({"body": name(other), "area": c.area}));
+        }
+    }
+    let spaces_of = |b: usize, caps: bool| -> Vec<&str> {
+        sides
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                if caps {
+                    s.caps.contains(&b)
+                } else {
+                    s.bodies.contains(&b)
+                }
+            })
+            .map(|(k, _)| space_names[k].as_str())
+            .collect()
+    };
+    let outside = |b: usize| {
+        sides.of_face.iter().enumerate().any(|(f, s)| {
+            s.contains(&Side::Outside)
+                && (brep.faces[f].body == b || joined.front.get(f).copied().flatten() == Some(b))
+        })
+    };
+    let mut solids = Vec::new();
+    let mut caps = Vec::new();
+    for (b, body) in brep.bodies.iter().enumerate() {
+        let boxed = json!({"min": low[b], "max": high[b]});
+        if body.solid {
+            solids.push(json!({
+                "name": body.name,
+                "part": body.part,
+                "material": body.material,
+                "volume": sides.body_volume[b],
+                "box": boxed,
+                "touches": touches.remove(&b).unwrap_or_default(),
+                "spaces": spaces_of(b, false),
+                "outside": outside(b),
+            }));
+        } else {
+            caps.push(json!({
+                "name": body.name,
+                "part": body.part,
+                "area": area[b],
+                "box": boxed,
+                "closes": spaces_of(b, true),
+            }));
+        }
+    }
+    let contacts: Vec<Value> = sides
+        .contacts
+        .iter()
+        .map(|c| {
+            let (a, b) = (name(c.bodies[0]), name(c.bodies[1]));
+            json!({
+                "bodies": [a, b],
+                "area": c.area,
+                "faces": c.faces.len(),
+                "patches": [format!("{a}_to_{b}"), format!("{b}_to_{a}")],
+            })
+        })
+        .collect();
+    let spaces: Vec<Value> = sides
+        .spaces
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            json!({
+                "name": space_names[k],
+                "volume": s.volume,
+                "faces": s.faces.len(),
+                "bodies": s.bodies.iter().map(|&b| name(b)).collect::<Vec<_>>(),
+                "caps": s.caps.iter().map(|&b| name(b)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    problems.sort();
+    problems.dedup();
+    let mut notes: Vec<&str> = Vec::new();
+    if spaces.is_empty() && !solids.is_empty() {
+        notes.push(
+            "No closed space between the bodies: a fluid that is open to the outside needs a cap over each opening (a surface body in the CAD file) before it is a region.",
+        );
+    }
+    Ok(json!({
+        "unit": model.unit,
+        "to_metre": model.to_metre,
+        "resolution": resolution,
+        "summary": {
+            "solids": solids.len(),
+            "caps": caps.len(),
+            "contacts": contacts.len(),
+            "spaces": spaces.len(),
+            "faces": {"read": model.faces.len(), "joined": brep.faces.len()},
+            "triangles": mesh.triangles.len(),
+            "joined": problems.is_empty(),
+        },
+        "solids": solids,
+        "caps": caps,
+        "contacts": contacts,
+        "spaces": spaces,
+        "problems": problems,
+        "notes": notes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stem;
+
+    /// Invariant: a space is named by the word its caps share and by
+    /// nothing else: `water_inlet` and `water_outlet` give `water`, caps of
+    /// two fluids or none give no name. A name taken from the first cap
+    /// alone would call a space closed by `air_inlet` and `water_outlet`
+    /// (a leak between the two fluids) `air`.
+    #[test]
+    fn a_space_is_named_by_the_word_its_caps_share() {
+        assert_eq!(
+            stem(&["water_inlet", "water_outlet"]).as_deref(),
+            Some("water")
+        );
+        assert_eq!(stem(&["Air_In", "air_out"]).as_deref(), Some("air"));
+        assert_eq!(stem(&["air_inlet", "water_outlet"]), None);
+        assert_eq!(stem(&[]), None);
+        assert_eq!(stem(&["_inlet"]), None);
+    }
+}

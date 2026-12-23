@@ -13,6 +13,7 @@ mod build;
 mod connect;
 pub mod context;
 pub mod diag;
+mod domain;
 mod edge;
 mod estimate;
 mod grading;
@@ -1206,6 +1207,22 @@ pub static TOOLS: &[Tool] = &[
         input_schema: || schemas::input(json!({"file": schemas::path()}), &[]),
         output_schema: || json!({"type": "object", "description": "`koflcraft.step-result` with unit, to_metre, precision, originating_system, bodies, faces and skipped"}),
         run: block::step_inspect,
+    },
+    Tool {
+        id: "domain.bodies",
+        version: 1,
+        action: Action::Read,
+        summary: "List the bodies of a STEP assembly and how they touch, as the start of a mesh with several regions (MD-06, MD-09, MD-10, MD-15, MD-19). The bodies are joined on their CAD faces: where two solids touch on the same plane or cylinder, the common area is found exactly (edges that lie on each other become one, faces are cut along each other) and listed as a contact with its area and the patch names its two sides get (`<a>_to_<b>`, `<b>_to_<a>`); the room that solids and caps (surface bodies over openings) close between them is a space, a fluid of the model, with its volume, the solids round it and its caps, named after the word its caps share (`water` for `water_inlet` and `water_outlet`). Every solid is listed with volume, box, the solids it touches and the spaces it bounds, every cap with its area and the space it closes. Nothing is moved or closed to make bodies touch: bodies that run into each other, faces that could not be joined (contacts on cones, spheres, tori and free-form faces are not joined yet) and open bodies are listed under `problems`, and `summary.joined` is false then. Areas and volumes are measured on triangles at `resolution` (default normal). Writes nothing.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"file": schemas::path(), "resolution": schemas::resolution()}),
+                &["resolution"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.domain-result` with unit, to_metre, resolution, summary (solids, caps, contacts, spaces, faces read and joined, triangles, joined), solids, caps, contacts, spaces, problems and notes"}),
+        run: domain::bodies,
     },
     Tool {
         id: "motion.build",

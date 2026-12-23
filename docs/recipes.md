@@ -62,3 +62,4 @@ its gallery entry.
 | 242 | [Mesh a finned pipe with water, metal and air, and solve it](recipes/block.md#finned-pipe-cht) | [Block-structured meshes](recipes/block.md) |
 | 243 | [Join a structure into a housing](recipes/porous.md#porous-housing) | [Porous structures](recipes/porous.md) |
 | 247 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| NNN | [See how the bodies of a STEP assembly touch](recipes/polyhedral.md#bodies) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
