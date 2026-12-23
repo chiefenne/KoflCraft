@@ -1,7 +1,7 @@
 - The shell and tube heat exchanger of the fixtures meshes end to end from
   its STEP file (M5b step 3): 13 solids, water and air as 15 zones with 63
   shared contacts, 576,852 cells at 5.5 mm, and FoehnCraft reads the mesh
-  as valid (recipe 253).
+  as valid (recipe 254).
 - `domains.regions` in the settings gives a body or space of a STEP
   assembly its kind and material by name (`tube_*` for every tube; the
   exact name before a pattern, a longer pattern before a shorter one). A

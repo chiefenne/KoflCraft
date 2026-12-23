@@ -176,7 +176,7 @@ machine.
 `size.min` 1.5 mm, `size.max` 5.5 mm, `advanced.tolerance` 0.27 mm,
 `advanced.max_wall_deviation` 0.6 mm and
 `advanced.max_relative_geometry_error` 0.005
-([recipe 253](../docs/recipes/polyhedral.md#heat-exchanger)):
+([recipe 254](../docs/recipes/polyhedral.md#heat-exchanger)):
 
 | | |
 |---|---|

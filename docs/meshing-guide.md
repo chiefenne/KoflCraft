@@ -228,7 +228,7 @@ What an entry leaves out, and every region no entry names, keeps what
 the file says. `settings.json` of a run lists every region with its kind
 and material, ready to edit and pass back. A model with many small tubes
 is large at the default sizes: start with larger `size.min`, `size.max`
-and `advanced.tolerance`, as recipe 253 does for the heat exchanger.
+and `advanced.tolerance`, as recipe 254 does for the heat exchanger.
 
 ### Block-structured mesher ([reference](block-mesher.md))
 

@@ -231,12 +231,12 @@ plate. Wall layers grow in the water only. `domains` in report.json lists
 the zones and contacts, the evidence their volumes and areas. Look at a
 new file with recipe 249 first; a body that does not join or a cap that
 closes nothing stops the build with its name. Kind and material of a
-region are set as in recipe 253. Reference in
+region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
 
 
 <a id="heat-exchanger"></a>
-## 253. Mesh a shell and tube heat exchanger with its materials
+## 254. Mesh a shell and tube heat exchanger with its materials
 
 The heat exchanger of the fixtures has 13 solids (seven tubes, housing,
 two tube sheets, three baffles) and a cap over each of its four nozzles.
