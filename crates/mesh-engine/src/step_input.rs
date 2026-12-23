@@ -292,7 +292,6 @@ impl StepInput {
         moved: &[usize],
     ) -> (ExactFaces, ExactCurves) {
         let gone = |f: &usize| moved.contains(&by_face[*f]);
-        let faces: Vec<usize> = (0..self.brep.faces.len()).filter(|f| !gone(f)).collect();
         let curves = wall
             .followed
             .iter()
@@ -301,9 +300,15 @@ impl StepInput {
             .map(|e| e.curve.clone())
             .collect();
         (
-            ExactFaces(FaceSet::new(&self.brep, &faces)),
+            self.faces_of(|f| !gone(&f)),
             ExactCurves::new(curves),
         )
+    }
+
+    /// The exact faces that `chosen` picks, by CAD face.
+    pub fn faces_of(&self, chosen: impl Fn(usize) -> bool) -> ExactFaces {
+        let faces: Vec<usize> = (0..self.brep.faces.len()).filter(|&f| chosen(f)).collect();
+        ExactFaces(FaceSet::new(&self.brep, &faces))
     }
 
     /// The size of the model (metres).

@@ -2137,7 +2137,10 @@ fn opening_slabs(
             "opening layers with zones or domains in one build are not supported yet; set layers.openings.count to 0",
         ));
     }
-    let projector = PatchProjector::new(surface, patches);
+    let mut projector = PatchProjector::new(surface, patches);
+    if let Some(x) = step {
+        projector = projector.on_rails(rails(x, &openings, spec.build.min_size)?);
+    }
     let mut skipped = Vec::new();
     if openings.len() < 2 {
         for &id in &openings {
@@ -3374,7 +3377,7 @@ fn load_scaffold(
     let exact = match exact_wall {
         Some((x, by_face, wall)) => {
             let ExactWall { input, moved, .. } = x;
-            let tol = 1e-7 * input.size();
+            let tol = ON_CURVE * input.size();
             let followed =
                 mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
             let relaxed = mesh_algorithms::exact_source::edges_along(
@@ -3977,6 +3980,34 @@ fn wall_deviation(
     };
     [one_way(&wall, &stl), one_way(&stl, &wall)]
 }
+
+/// The exact faces of every patch of a STEP file and the curves its wall
+/// follows, without the rims of the openings `openings` (patch ids).
+fn rails(
+    x: ExactWall<'_>,
+    openings: &[usize],
+    cell: f64,
+) -> Result<mesh_algorithms::exact_source::Rails, EngineError> {
+    let by_face = x.input.face_patches(x.patches);
+    let wall = x.input.wall_for(&by_face, cell)?;
+    let ids: Vec<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+    let mut faces = std::collections::HashMap::new();
+    for &id in &ids {
+        if !faces.contains_key(&id) {
+            faces.insert(id, x.input.faces_of(|f| ids[f] == id));
+        }
+    }
+    let (_, curves) = x.input.walls_without(&wall, &ids, openings);
+    Ok(mesh_algorithms::exact_source::Rails {
+        faces,
+        curves,
+        tol: ON_CURVE * x.input.size(),
+    })
+}
+
+/// A point this close to a curve of a STEP file lies on it, as a part of
+/// the model's size.
+const ON_CURVE: f64 = 1e-7;
 
 /// The openings of `moved` (patch ids) in a surface whose slabs took them in,
 /// with the walls they stand on.

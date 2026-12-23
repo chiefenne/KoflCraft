@@ -25,8 +25,14 @@
 //!    opening, the end points projected onto the STL. Under core faces these
 //!    are the opening's own layers; under the wall layer columns they are
 //!    blocks of (wall layer × opening layer) cells, conforming on all sides.
+//!
+//! The domain of a CAD file has exact faces behind the STL ([`Rails`]):
+//! every moved point on a wall ends on them, and one on a CAD edge on that
+//! edge's curve. A band that crosses a CAD edge would drag it along, so
+//! such a slab does not fit.
 
 use super::*;
+use crate::exact_source::Rails;
 use crate::fields::{self, Fem, Role, TetMesh, tet_gradients};
 use crate::remesh::ClosestSet;
 use crate::sizing::surface::Primitive;
@@ -41,6 +47,43 @@ pub const RAMP: f64 = 2.0;
 /// Share of the potential difference left at which a stalled field line
 /// counts as arrived (see [`FieldScaffold::trace`]).
 const STALL_SHARE: f64 = 0.1;
+/// A field line crawls when this many steps on end each go less than
+/// [`CRAWL`] of the step asked for: just before the opening, where a step
+/// past it is halved over and over and the wall holds the point back. Such a
+/// line counts as stalled; some went on for a hundred thousand steps.
+const CRAWL_STEPS: usize = 20;
+/// See [`CRAWL_STEPS`].
+const CRAWL: f64 = 0.05;
+
+/// Largest part of its way that a vertex on a CAD edge may be pulled back by
+/// that edge; more, and the edge runs across the flow.
+const EDGE_PULL: f64 = 0.3;
+
+/// Run `f` for every number below `count` on all cores, in order.
+fn on_threads<T: Send>(count: usize, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 64);
+    if threads == 1 || count < 2 * threads {
+        return (0..count).map(f).collect();
+    }
+    // every thread takes each n-th one: the costly ones lie close together
+    let mut parts: Vec<std::vec::IntoIter<T>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|k| scope.spawn(move || (k..count).step_by(threads).map(f).collect::<Vec<T>>()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| match h.join() {
+                Ok(part) => part.into_iter(),
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    (0..count)
+        .filter_map(|i| parts[i % threads].next())
+        .collect()
+}
 
 /// A tet scaffold of the full domain with a bin locator.
 pub struct FieldScaffold {
@@ -382,6 +425,7 @@ impl FieldScaffold {
             return Ok((line, values));
         }
         let mut length = 0.0;
+        let mut crawled = 0;
         let limit = 200_000;
         for _ in 0..limit {
             let x = *line.last().unwrap_or(&start);
@@ -429,6 +473,14 @@ impl FieldScaffold {
             }
             line.push(next);
             values.push(phi);
+            if (next - x).length() < CRAWL * step {
+                crawled += 1;
+            } else {
+                crawled = 0;
+            }
+            if crawled >= CRAWL_STEPS && ((phi - target) / (phi0 - target)).abs() < STALL_SHARE {
+                return Ok((line, values));
+            }
             if max_length.is_some_and(|m| length >= m) {
                 return Ok((line, values));
             }
@@ -452,8 +504,8 @@ impl FieldScaffold {
         }
         let reach = (1.0 + RAMP) * d * 1.3;
         let step = 0.2 * self.h().min(d);
-        let mut lines = Vec::with_capacity(pot.seeds.len());
-        for (x, w, on) in &pot.seeds {
+        let traced = on_threads(pot.seeds.len(), &|i| -> Result<_, String> {
+            let (x, w, on) = &pot.seeds[i];
             let (x, w) = (*x, *w);
             // a seed on the opening's rim stays on the walls it lies on
             let project = |y: Vec3| projector.project(projector.inside(self, y), on);
@@ -463,8 +515,9 @@ impl FieldScaffold {
             for p in line.windows(2) {
                 s.push(s[s.len() - 1] + (p[1] - p[0]).length());
             }
-            lines.push((values, s, w));
-        }
+            Ok((values, s, w))
+        });
+        let lines = traced.into_iter().collect::<Result<Vec<_>, String>>()?;
         // the distance at potential c along one line (None beyond its end)
         let at = |values: &[f64], s: &[f64], c: f64| -> Option<f64> {
             if c <= values[0] {
@@ -532,7 +585,15 @@ impl FieldScaffold {
 /// [`SLIP`] mark).
 pub struct PatchProjector {
     sets: HashMap<usize, ClosestSet>,
+    /// The exact faces behind the facets, of a CAD file.
+    rails: Option<Rails>,
+    /// Alternating projections that move a point less than this are done.
+    still: f64,
 }
+
+/// [`PatchProjector::still`] as a part of the surface's size: a hundredth of
+/// what the single precision of an STL holds.
+const STILL: f64 = 1e-9;
 
 impl PatchProjector {
     pub fn new(surface: &ClosedSurface, patches: &[usize]) -> Self {
@@ -549,6 +610,26 @@ impl PatchProjector {
                 .into_iter()
                 .map(|(k, v)| (k, ClosestSet::new(v)))
                 .collect(),
+            rails: None,
+            still: STILL * surface.bounds().extent().max_abs_component(),
+        }
+    }
+
+    /// The same projector for a surface whose facets stand for exact faces.
+    pub fn on_rails(self, rails: Rails) -> Self {
+        Self {
+            rails: Some(rails),
+            ..self
+        }
+    }
+
+    /// `y`, where a point at `from` moved to, on the exact faces of the
+    /// patches `on` and the CAD edge it lay on (`true`: it did); `y` itself
+    /// without exact faces.
+    fn settle(&self, from: Vec3, y: Vec3, on: &[usize]) -> (Vec3, bool) {
+        match &self.rails {
+            Some(r) if !on.is_empty() => r.settle(from, y, on),
+            _ => (y, false),
         }
     }
 
@@ -579,6 +660,7 @@ impl PatchProjector {
         }
         let mut y = y;
         for _ in 0..8 {
+            let before = y;
             for &(p, d, side) in offsets {
                 if let Some((q, _)) = self.sets.get(&p).and_then(|s| s.closest(y)) {
                     let mut n = y - q;
@@ -594,6 +676,9 @@ impl PatchProjector {
                 if let Some((q, _)) = self.sets.get(p).and_then(|s| s.closest(y)) {
                     y = q;
                 }
+            }
+            if (y - before).length() <= self.still {
+                break;
             }
         }
         y
@@ -620,10 +705,14 @@ impl PatchProjector {
         let rounds = if on.len() > 1 { 8 } else { 1 };
         let mut x = x;
         for _ in 0..rounds {
+            let before = x;
             for p in on {
                 if let Some((q, _)) = self.sets.get(p).and_then(|s| s.closest(x)) {
                     x = q;
                 }
+            }
+            if (x - before).length() <= self.still {
+                break;
             }
         }
         x
@@ -718,48 +807,58 @@ pub fn shorten(
     let mut vertices = original.to_vec();
     let mut owner = vec![usize::MAX; original.len()];
     let mut moved = vec![0usize; slabs.len()];
-    for (v, &x) in original.iter().enumerate() {
-        for (k, slab) in slabs.iter().enumerate() {
-            let id = slab.potential.patch;
-            let on_opening = at[v].contains(&id);
-            // a vertex of another opening is at potential 1
-            let other = slabs
-                .iter()
-                .any(|s| s.potential.patch != id && at[v].contains(&s.potential.patch));
-            if other && !on_opening {
-                continue;
-            }
-            let phi = if on_opening {
-                0.0
-            } else {
-                match field.value(&slab.potential, x) {
-                    Some(p) => p,
-                    None => continue,
+    let steps = on_threads(
+        original.len(),
+        &|v| -> Result<Option<(usize, Vec3)>, Misfit> {
+            let x = original[v];
+            let mut found: Option<(usize, Vec3)> = None;
+            for (k, slab) in slabs.iter().enumerate() {
+                let id = slab.potential.patch;
+                let on_opening = at[v].contains(&id);
+                // a vertex of another opening is at potential 1
+                let other = slabs
+                    .iter()
+                    .any(|s| s.potential.patch != id && at[v].contains(&s.potential.patch));
+                if other && !on_opening {
+                    continue;
                 }
-            };
-            let level = slab.level;
-            if phi >= level.band {
-                continue;
+                let phi = if on_opening {
+                    0.0
+                } else {
+                    match field.value(&slab.potential, x) {
+                        Some(p) => p,
+                        None => continue,
+                    }
+                };
+                let level = slab.level;
+                if phi >= level.band {
+                    continue;
+                }
+                if let Some((other, _)) = found {
+                    // the thicker one gives way
+                    let thick = |k: usize| slabs[k].level.thickness[1];
+                    return Err(misfit(
+                        if thick(other) > thick(k) { other } else { k },
+                        "the slabs of two openings overlap; fewer or thinner opening layers help"
+                            .into(),
+                    ));
+                }
+                let target = level.cut + phi * (level.band - level.cut) / level.band;
+                let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
+                let project = |y: Vec3| projector.project(projector.inside(field, y), &keep);
+                let step = 0.2 * field.h().min(level.thickness[1]);
+                let (line, _) = field
+                    .trace(&slab.potential, x, target, true, None, step, &project)
+                    .map_err(|e| misfit(k, e))?;
+                found = Some((k, line[line.len() - 1]));
             }
-            if owner[v] != usize::MAX {
-                // the thicker one gives way
-                let other = owner[v];
-                let thick = |k: usize| slabs[k].level.thickness[1];
-                return Err(misfit(
-                    if thick(other) > thick(k) { other } else { k },
-                    "the slabs of two openings overlap; fewer or thinner opening layers help"
-                        .into(),
-                ));
-            }
+            Ok(found)
+        },
+    );
+    for (v, step) in steps.into_iter().enumerate() {
+        if let Some((k, end)) = step? {
             owner[v] = k;
-            let target = level.cut + phi * (level.band - level.cut) / level.band;
-            let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
-            let project = |y: Vec3| projector.project(projector.inside(field, y), &keep);
-            let step = 0.2 * field.h().min(level.thickness[1]);
-            let (line, _) = field
-                .trace(&slab.potential, x, target, true, None, step, &project)
-                .map_err(|e| misfit(k, e))?;
-            vertices[v] = line[line.len() - 1];
+            vertices[v] = end;
             moved[k] += 1;
         }
     }
@@ -792,6 +891,29 @@ pub fn shorten(
             } else {
                 projector.project(moved, &keep)
             };
+        }
+    }
+    if projector.rails.is_some() {
+        let settled = on_threads(original.len(), &|v| {
+            let slab = slabs.get(owner[v])?;
+            let id = slab.potential.patch;
+            let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
+            Some(projector.settle(original[v], vertices[v], &keep))
+        });
+        for (v, found) in settled.into_iter().enumerate() {
+            let Some((q, on_edge)) = found else { continue };
+            let way = (vertices[v] - original[v]).length();
+            if on_edge && (q - vertices[v]).length() > EDGE_PULL * way + 0.05 * field.h() {
+                let x = original[v];
+                return Err(misfit(
+                    owner[v],
+                    format!(
+                        "a CAD edge near ({:.4}, {:.4}, {:.4}) runs across the opening's layers and the band behind them; fewer or thinner opening layers help",
+                        x.x, x.y, x.z
+                    ),
+                ));
+            }
+            vertices[v] = q;
         }
     }
     for (f, facet) in surface.facets().iter().enumerate() {
@@ -928,66 +1050,78 @@ pub fn extrude(
     }
     // the levels of every node on a cut: level 0 is the node itself
     let mut levels = HashMap::<usize, Vec<usize>>::new();
+    let mut on_cut: Vec<(usize, usize)> = Vec::new();
     for (face, k) in &slab {
-        let s = &slabs[*k];
+        for &v in &face.nodes {
+            levels.entry(v).or_insert_with(|| {
+                on_cut.push((v, *k));
+                vec![v]
+            });
+        }
+    }
+    let columns = on_threads(on_cut.len(), &|i| -> Result<(Vec<Vec3>, f64), String> {
+        let (v, k) = on_cut[i];
+        let s = &slabs[k];
         let id = s.potential.patch;
         let frac = fractions(&s.steps);
         let step = 0.2 * field.h().min(s.level.thickness[1]);
-        for &v in &face.nodes {
-            if levels.contains_key(&v) {
-                continue;
-            }
-            let on: Vec<usize> = node_patches[&v]
-                .iter()
-                .copied()
-                .filter(|&p| p != id)
-                .collect();
-            let start = mesh.points[v];
-            let mut skip = on.clone();
-            skip.push(id);
-            let offsets = projector.near(start, &skip, OFFSET_REACH * field.h());
-            let project =
-                |y: Vec3| projector.project_offset(projector.inside(field, y), &on, &offsets);
-            let (line, _) = field.trace(&s.potential, start, 0.0, false, None, step, &project)?;
-            let mut end_on = on.clone();
-            end_on.push(id);
-            let end = projector.project_offset(line[line.len() - 1], &end_on, &offsets);
-            let mut full = line;
-            let n = full.len();
-            full[n - 1] = end;
-            // the steps zigzag a little where the vertex gradients of the
-            // scaffold turn (next to the walls); smoothing the line keeps
-            // its ends and its course and takes out the zigzag, which
-            // would otherwise lengthen it and shift the levels
-            smooth(&mut full, &project);
-            let length: f64 = full.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-            let st = &mut stats[*k];
-            if crate::trace_enabled() && length > 1.2 * s.level.thickness[2] {
-                eprintln!(
-                    "kofl trace: slab of patch {id}: field line from ({:.4}, {:.4}, {:.4}) to ({:.4}, {:.4}, {:.4}) is {length:.4} long (planned {:.4}), {} points, on {on:?}",
-                    start.x,
-                    start.y,
-                    start.z,
-                    end.x,
-                    end.y,
-                    end.z,
-                    s.level.thickness[1],
-                    full.len()
-                );
-            }
-            st.thickness[0] = st.thickness[0].min(length);
-            st.thickness[1] = st.thickness[1].max(length);
-            let mut ids = vec![v];
-            for j in 1..frac.len() {
-                let p = if j + 1 == frac.len() {
-                    end
+        let on: Vec<usize> = node_patches[&v]
+            .iter()
+            .copied()
+            .filter(|&p| p != id)
+            .collect();
+        let start = mesh.points[v];
+        let mut skip = on.clone();
+        skip.push(id);
+        let offsets = projector.near(start, &skip, OFFSET_REACH * field.h());
+        let project = |y: Vec3| projector.project_offset(projector.inside(field, y), &on, &offsets);
+        let (line, _) = field.trace(&s.potential, start, 0.0, false, None, step, &project)?;
+        let mut end_on = on.clone();
+        end_on.push(id);
+        let end = projector.project_offset(line[line.len() - 1], &end_on, &offsets);
+        let mut full = line;
+        let n = full.len();
+        full[n - 1] = end;
+        // the steps zigzag a little where the vertex gradients of the
+        // scaffold turn (next to the walls); smoothing the line keeps
+        // its ends and its course and takes out the zigzag, which
+        // would otherwise lengthen it and shift the levels
+        smooth(&mut full, &project);
+        let length: f64 = full.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        if crate::trace_enabled() && length > 1.2 * s.level.thickness[2] {
+            eprintln!(
+                "kofl trace: slab of patch {id}: field line from ({:.4}, {:.4}, {:.4}) to ({:.4}, {:.4}, {:.4}) is {length:.4} long (planned {:.4}), {} points, on {on:?}",
+                start.x,
+                start.y,
+                start.z,
+                end.x,
+                end.y,
+                end.z,
+                s.level.thickness[1],
+                full.len()
+            );
+        }
+        let points = (1..frac.len())
+            .map(|j| {
+                if j + 1 == frac.len() {
+                    projector.settle(start, end, &end_on).0
                 } else {
-                    project(at_length(&full, frac[j] * length))
-                };
-                mesh.points.push(p);
-                ids.push(mesh.points.len() - 1);
-            }
-            levels.insert(v, ids);
+                    let p = project(at_length(&full, frac[j] * length));
+                    projector.settle(start, p, &on).0
+                }
+            })
+            .collect();
+        Ok((points, length))
+    });
+    for (&(v, k), column) in on_cut.iter().zip(columns) {
+        let (points, length) = column?;
+        let st = &mut stats[k];
+        st.thickness[0] = st.thickness[0].min(length);
+        st.thickness[1] = st.thickness[1].max(length);
+        let ids = levels.entry(v).or_default();
+        for p in points {
+            mesh.points.push(p);
+            ids.push(mesh.points.len() - 1);
         }
     }
     for (face, k) in &slab {

@@ -215,9 +215,13 @@ impl ClosestSet {
         if self.nodes.is_empty() {
             return None;
         }
-        let mut stack = vec![0usize];
-        while let Some(i) = stack.pop() {
-            let node = self.nodes[i];
+        // the halves of a tree over n items lie at most log2(n) deep, and
+        // one box waits per level: no heap in the innermost loop
+        let mut stack = [0usize; usize::BITS as usize + 1];
+        let mut waiting = 1;
+        while waiting > 0 {
+            waiting -= 1;
+            let node = self.nodes[stack[waiting]];
             if box_sq(p, node.min, node.max) >= best_sq {
                 continue;
             }
@@ -237,13 +241,10 @@ impl ClosestSet {
                         box_sq(p, self.nodes[l].min, self.nodes[l].max),
                         box_sq(p, self.nodes[r].min, self.nodes[r].max),
                     );
-                    if dl <= dr {
-                        stack.push(r);
-                        stack.push(l);
-                    } else {
-                        stack.push(l);
-                        stack.push(r);
-                    }
+                    let (near, far) = if dl <= dr { (l, r) } else { (r, l) };
+                    stack[waiting] = far;
+                    stack[waiting + 1] = near;
+                    waiting += 2;
                 }
             }
         }

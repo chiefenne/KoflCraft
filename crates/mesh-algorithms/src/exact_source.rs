@@ -68,6 +68,22 @@ impl ExactCurves {
     pub fn is_empty(&self) -> bool {
         self.curves.is_empty()
     }
+
+    /// The curves within `reach` of `p`.
+    pub fn at(&self, p: Vec3, reach: f64) -> Vec<usize> {
+        (0..self.curves.len())
+            .filter(|&i| {
+                let (_, lo, hi) = &self.curves[i];
+                box_distance(p, *lo, *hi) <= reach
+                    && (self.closest_on(i, p) - p).length() <= reach
+            })
+            .collect()
+    }
+
+    /// The closest point of curve `i`.
+    pub fn closest_on(&self, i: usize, p: Vec3) -> Vec3 {
+        to_core(self.curves[i].0.closest(to_step(p)).point)
+    }
 }
 
 fn box_distance(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
@@ -113,6 +129,43 @@ pub struct MovedOpenings {
     pub curves: ExactCurves,
     /// The new rims, as chords of the wall.
     pub rims: ClosestSet,
+}
+
+/// The exact faces and curves along which the points of an opening's slab
+/// move, by patch id.
+pub struct Rails {
+    /// The exact faces of every patch.
+    pub faces: std::collections::HashMap<usize, ExactFaces>,
+    /// The curves the wall follows, without the rims of the openings.
+    pub curves: ExactCurves,
+    /// A point this close to a curve lies on it.
+    pub tol: f64,
+}
+
+/// Most alternating projections onto the faces and the curve of a point.
+const SETTLE_ROUNDS: usize = 40;
+
+impl Rails {
+    /// `p` moved onto the exact faces of every patch of `on`, and onto the
+    /// curve the point lay on at `from`, before it moved: a point on a CAD
+    /// edge stays on it. The second value says whether it did lie on one.
+    pub fn settle(&self, from: Vec3, p: Vec3, on: &[usize]) -> (Vec3, bool) {
+        let curves = self.curves.at(from, self.tol);
+        let mut q = p;
+        for _ in 0..SETTLE_ROUNDS {
+            let before = q;
+            for &c in &curves {
+                q = self.curves.closest_on(c, q);
+            }
+            for set in on.iter().filter_map(|k| self.faces.get(k)) {
+                q = set.closest(q).map_or(q, |(x, _)| x);
+            }
+            if (q - before).length() <= 0.01 * self.tol {
+                break;
+            }
+        }
+        (q, !curves.is_empty())
+    }
 }
 
 /// The closest point on a surface of [`MovedOpenings`].
