@@ -53,3 +53,4 @@ number.
 | 143 | [A round T-junction: TFI against the variational grid](gallery/block.md#tee-variational) | [Block-structured meshes](gallery/block.md) |
 | 144 | [KoflCraft chooses the meshes of a valve cycle](gallery/motion.md#engine-planner) | [Meshes that move](gallery/motion.md) |
 | 154 | [A chamber under a barrel roof, on the faces of a STEP file](gallery/block.md#barrel-step) | [Block-structured meshes](gallery/block.md) |
+| 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](gallery/block.md#finned-pipe) | [Block-structured meshes](gallery/block.md) |

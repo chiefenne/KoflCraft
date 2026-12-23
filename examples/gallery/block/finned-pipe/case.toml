@@ -1,0 +1,120 @@
+# Water in a finned aluminium pipe, warm air across: conjugate heat transfer
+# on the mesh of KoflCraft's template `finned_pipe` (gallery 242).
+#
+# case-skeleton.toml (written by the template) with its TODO lines filled in.
+# The water flows at 0.5 m/s and 20 °C, the air comes in at 2 m/s. Its
+# temperature of 60 °C and the alloy 6061 are assumptions: change them below.
+
+case_format = "0.7"
+
+[mesh]
+file = "pipe-mesh/foehncraft.vtkhdf"
+
+[fluid]
+material = "air"
+temperature = 333.15
+
+[materials."aluminium"]            # alloy 6061 (assumed)
+kind = "solid"
+density = 2700.0
+specific_heat = 896.0
+conductivity = 167.0
+
+[regions.water]
+kind = "fluid"
+zones = ["water"]
+material = "water"
+temperature = 293.15
+
+[regions.metal]
+kind = "solid"
+zones = ["metal"]
+material = "aluminium"
+
+[regions.air]
+kind = "fluid"
+zones = ["air"]
+material = "air"
+
+[energy]
+initial = 293.15
+temperature_dependent = false
+
+[boundary.water_z0]
+type = "periodic"
+partner = "water_z1"
+translation = [0.000000e0, 0.000000e0, 6.000000e-2]
+mass_flow = 0.1003               # kg/s: 0.5 m/s in the bore of 16 mm
+[boundary.water_z0.energy]
+periodic = "heat-flux"
+bulk_temperature = 293.15
+
+[boundary.water_z1]
+type = "periodic"
+partner = "water_z0"
+# the motion of the pair is given on water_z0
+
+[boundary.metal_z0]
+type = "periodic"
+partner = "metal_z1"
+translation = [0.000000e0, 0.000000e0, 6.000000e-2]
+
+[boundary.metal_z1]
+type = "periodic"
+partner = "metal_z0"
+# the motion of the pair is given on metal_z0
+
+[boundary.air_z0]
+type = "periodic"
+partner = "air_z1"
+translation = [0.000000e0, 0.000000e0, 6.000000e-2]
+
+[boundary.air_z1]
+type = "periodic"
+partner = "air_z0"
+# the motion of the pair is given on air_z0
+
+[boundary.air_outlet]
+type = "static-pressure-outlet"
+pressure = 101325.0
+turbulence_intensity = 0.02
+turbulence_length_scale = 0.002
+
+[boundary.air_side_y1]
+type = "symmetry"
+
+[boundary.air_inlet]
+type = "velocity-inlet"
+normal_velocity = 2.0            # m/s
+turbulence_intensity = 0.02
+turbulence_length_scale = 0.002
+[boundary.air_inlet.energy]
+temperature = 333.15              # 60 °C (assumed)
+
+[boundary.air_side_y0]
+type = "symmetry"
+
+[turbulence]
+model = "k-omega-sst"
+wall_treatment = "automatic"
+
+[solver]
+algorithm = "coupled"
+tolerance = 1e-6
+max_iterations = 400
+
+[solver.momentum]
+scheme = "upwind"                 # first order: with second order the wake swings and the run does not settle
+
+[solver.energy]
+tolerance = 1e-10
+max_iter = 300
+relaxation = 1.0                  # with less the metal warms far too slowly
+
+[output]
+vtkhdf = true
+
+[initial]                         # at rest
+velocity = [0.0, 0.0, 0.0]
+k = 0.001
+omega = 50.0

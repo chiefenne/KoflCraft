@@ -59,3 +59,4 @@ its gallery entry.
 | 232 | [Take over an ICEM CFD blocking](recipes/block.md#icem-import) | [Block-structured meshes](recipes/block.md) |
 | 234 | [Connect ready-made meshes of a machine's parts (a whole turbine)](recipes/block.md#mesh-connect) | [Block-structured meshes](recipes/block.md) |
 | 237 | [Make a TPMS or honeycomb unit cell and read its numbers](recipes/porous.md#porous-cell) | [Porous structures](recipes/porous.md) |
+| 242 | [Mesh a finned pipe with water, metal and air, and solve it](recipes/block.md#finned-pipe-cht) | [Block-structured meshes](recipes/block.md) |

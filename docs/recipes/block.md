@@ -24,6 +24,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
 | 209 | [Block a whole part of revolution: no opening, no cut face](#propose-whole-part) |
 | 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](#propose-revolved-stretch) |
+| 242 | [Mesh a finned pipe with water, metal and air, and solve it](#finned-pipe-cht) |
 
 ---
 
@@ -976,3 +977,44 @@ transient `[[sliding]]` run. FoehnCraft's memory model (about 2 kB per
 interior face) says what a run needs before it starts:
 `foehn flow case.toml --check` prints the estimate without running.
 
+
+<a id="finned-pipe-cht"></a>
+## 242. Mesh a finned pipe with water, metal and air, and solve it
+
+One call writes the blocks and the FoehnCraft case, a second one the mesh:
+
+```
+cd examples/gallery/block/finned-pipe
+kofl call block.template --input template.json   # pipe.json, case-skeleton.toml
+kofl mesh pipe.json pipe-mesh                    # 165,168 cells in about 2 s
+foehn flow case.toml --check
+foehn flow case.toml --out result
+```
+
+`case.toml` is `case-skeleton.toml` with its `TODO` lines filled in and
+the usual settings for a steady case of this kind added:
+
+- `[turbulence]` k-ω SST with the automatic wall treatment: the water is
+  turbulent (Re 8,000), and so is the wake of the air.
+- `[solver] algorithm = "coupled"`, started from rest, with first-order
+  convection of momentum (`scheme = "upwind"`). Second order
+  (`linear-upwind`) does not settle on this mesh: the residuals grow again
+  and the heat balance does not close, most likely because the wake behind
+  the pipe sheds vortices, which a steady run cannot follow. First order
+  smears the flow, so take the heat flow as a first estimate.
+- `[solver.energy] relaxation = 1.0`, `tolerance = 1e-10`, `max_iter = 300`.
+  With the default relaxation of 0.9 the metal, which holds far more heat
+  than the air, warms too slowly: a run may call itself converged while
+  30 times more heat enters the metal than leaves it.
+
+**Check the heat first.** In the log's block "Energy balance, first law:
+domain", `interface-metal into metal` (from the air) and
+`interface-water-metal into water` are the same number, or the
+temperature is not finished (ENE007 says so too).
+
+**Change it.** Sizes, fins and air box are in `template.json`: give `fins`
+a list to size each fin on its own, `refine` 0.5 or 1.5 for a mesh study
+([template](../block-mesher.md#finned-pipe)). The mesh file, the zones and
+the patches keep their names, so `case.toml` stays as it is, but for the
+water's `mass_flow` when the bore changes. The solved case with its
+numbers: [gallery 242](../gallery/block.md#finned-pipe).
