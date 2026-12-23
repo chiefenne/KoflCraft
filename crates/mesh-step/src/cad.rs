@@ -726,10 +726,30 @@ impl NurbsSurface {
         [s, su_, sv_, suu, suv, svv]
     }
 
+    /// Parameters brought into the domain along a closed direction: a
+    /// loop that runs once round a closed surface is unwrapped to
+    /// parameters a period on (see `trimmed`), where the evaluation would
+    /// clamp them to the seam.
+    pub fn within(&self, u: f64, v: f64) -> (f64, f64) {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let turn = |x: f64, lo: f64, hi: f64, closed: bool| {
+            if closed && hi > lo && (x < lo || x > hi) {
+                lo + (x - lo).rem_euclid(hi - lo)
+            } else {
+                x
+            }
+        };
+        (
+            turn(u, u0, u1, self.closed[0]),
+            turn(v, v0, v1, self.closed[1]),
+        )
+    }
+
     /// The closest point of the surface to `q` and the unit normal there
     /// (S_u × S_v), with the parameters.
     pub fn closest(&self, q: Vec3, hint: Option<(f64, f64)>) -> Option<(Vec3, Vec3, (f64, f64))> {
         let ((u0, u1), (v0, v1)) = self.domain();
+        let hint = hint.map(|(u, v)| self.within(u, v));
         let mut best = (u0, v0, f64::INFINITY);
         // the evaluation at the best start, for Newton's first step and the
         // fallback (evaluated once)
@@ -1106,6 +1126,7 @@ impl CadSurface {
                 ))
             }
             Self::Nurbs(s) => {
+                let (u, v) = s.within(u, v);
                 let [p, du, dv, ..] = s.eval(u, v);
                 Some((p, s.normal(u, v, du, dv)?))
             }
