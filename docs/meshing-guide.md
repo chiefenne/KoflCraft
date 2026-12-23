@@ -216,7 +216,11 @@ its measured thickness is under four cells of the largest size and under
 a quarter of its longest side; thin solids are suggested swept prisms,
 which are not built yet, so `kofl mesh` fills them with polyhedra and the
 table says so (`meshed_as`). The `settings` of the answer is the settings
-file of `kofl mesh`.
+file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.2)
+holds the same table as its `[[solid]]` and `[[fluid]]` rows, with the
+mesher, the measured thickness and the reason; that is the file
+MurmelCraft shows and edits. The solids of a flow space file are not
+meshed yet.
 
 `kofl mesh part.step out` then meshes the assembly without `domains`
 settings: a STEP file with two or more solids is read as its joined

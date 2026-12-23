@@ -398,14 +398,26 @@ the names they have for you: change `space = "fluid_1"` to `space =
 "water"` and `fluid_1_inlet` to `water_inlet`, and so on. The file from the
 CAD program with caps named `water_inlet`, `air_outlet`
 (`SHELL_TUBE_HX_closed_fluid_domains.step`) gives these names by itself.
-At its end the file lists the 13 parts with kind and material:
+At its end the file holds the table of regions: the 13 parts with kind,
+material, the mesher suggested for each and why, and a row for each fluid.
 
 ```toml
 [[solid]]
 name = "tube_center"
 kind = "solid"
 material = "copper"
+mesher = "thin_prisms"
+thickness_mm = 2.988
+note = "A thin solid: about 2.99 mm thick, ..."
+
+[[fluid]]
+name = "water"
+material = "water"
+mesher = "polyhedral_layers"
 ```
+
+Set the materials there. A fluid row goes by the name of its space, so
+rename `fluid_1` in it too. The solids are not meshed from this file yet.
 
 Then mesh each fluid. With these coarse sizes (`hx.json`)
 

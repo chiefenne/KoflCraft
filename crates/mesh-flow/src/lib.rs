@@ -20,8 +20,8 @@ mod part;
 pub mod space;
 
 pub use file::{
-    Domain, FlowFile, GapChoice, Kind, Marked, NamedWall, Patch, Solid, SourceFile, is_flow_file,
-    propose, solid_parts,
+    Domain, FlowFile, Fluid, GapChoice, Kind, Marked, Mesher, NamedWall, Patch, Solid, SourceFile,
+    is_flow_file, propose, solid_parts,
 };
 pub use gaps::{Gap, GapState, gaps};
 pub use mesh_step::Vec3;

@@ -11,8 +11,8 @@ use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
 use crate::flow::{
-    Domain, FlowFile, Found, Gap, GapChoice, GapState, Openings, Part, Refusal, Rim, Source,
-    SourceFile, Vec3, gaps, propose, solid_parts, solids,
+    Domain, FlowFile, Fluid, Found, Gap, GapChoice, GapState, Kind, Mesher, Openings, Part,
+    Refusal, Rim, Source, SourceFile, Vec3, gaps, propose, solid_parts, solids,
 };
 use crate::{EngineError, ErrorCode};
 
@@ -160,7 +160,7 @@ pub fn propose_file(
     }
     let names: Vec<&str> = part.names().iter().map(String::as_str).collect();
     let several = names.len() > 1;
-    let flow = FlowFile {
+    let mut flow = FlowFile {
         source: SourceFile::of(file, step, part.names()),
         resolution: resolution.unwrap_or_default(),
         inside,
@@ -172,11 +172,94 @@ pub fn propose_file(
         ..FlowFile::default()
     };
     let mut report = match flow.domain_of(&part) {
-        Ok(d) => json!({ "result": domain_listing(&flow, &part, &d)? }),
+        Ok(d) => {
+            table(&mut flow, &brep, &d)?;
+            json!({ "result": domain_listing(&flow, &part, &d)? })
+        }
         Err(e) => json!({ "problem": problem(&e) }),
     };
     report["found"] = openings_listing(&part, &found);
+    report["solids"] = solids_listing(&flow);
+    report["fluids"] = fluids_listing(&flow);
     Ok((flow.write(), report))
+}
+
+/// Fill in the table of regions of a proposed file (MD-26): the mesher of
+/// every solid with its measured thickness and the reason, and a row for
+/// every fluid. Thin is judged at the sizes `kofl mesh` takes at its
+/// coarse level, from the smallest opening
+/// ([`crate::domain_table::mesher`]).
+fn table(flow: &mut FlowFile, model: &StepBrep, d: &Domain) -> Result<(), EngineError> {
+    let smallest = (d.space.rims.iter())
+        .map(|r| r.area)
+        .filter(|a| *a > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if !smallest.is_finite() {
+        return Ok(());
+    }
+    let basis = (smallest / std::f64::consts::PI).sqrt();
+    let level = crate::settings::Level::default();
+    let (_, max) = crate::duct::wall_sizes(basis * level.factor());
+    let sizes = crate::bodies::sizes_of_bodies(model, flow.resolution)?;
+    for s in &mut flow.solids {
+        let found = (model.bodies.iter())
+            .position(|b| b.solid && b.name == s.name)
+            .and_then(|b| sizes[b]);
+        let kind = match s.kind {
+            Kind::Solid => mesh_core::patch::ZoneKind::Solid,
+            Kind::Porous => mesh_core::patch::ZoneKind::Porous,
+            Kind::Fluid => mesh_core::patch::ZoneKind::Fluid,
+        };
+        let (thickness, extent) = found.map_or((None, 0.0), |(t, e)| (Some(t.median), e));
+        let (mesher, _, note) = crate::domain_table::mesher(kind, thickness, extent, max);
+        s.mesher = Some(mesher);
+        s.thickness = thickness;
+        s.note = note;
+    }
+    flow.fluids = (d.space.brep.bodies.iter())
+        .map(|b| Fluid {
+            name: b.name.clone(),
+            // a space named by its openings is named after the fluid in it
+            material: if b.name == "fluid" || b.name.starts_with("fluid_") {
+                String::new()
+            } else {
+                b.name.clone()
+            },
+            mesher: Some(Mesher::PolyhedralLayers),
+            note: crate::domain_table::mesher(mesh_core::patch::ZoneKind::Fluid, None, 0.0, max).2,
+        })
+        .collect();
+    Ok(())
+}
+
+/// The solid rows of the table of regions of a file.
+fn solids_listing(flow: &FlowFile) -> Value {
+    (flow.solids.iter())
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "kind": s.kind,
+                "material": s.material,
+                "mesher": s.mesher,
+                "thickness": s.thickness,
+                "note": s.note,
+            })
+        })
+        .collect()
+}
+
+/// The fluid rows of the table of regions of a file.
+fn fluids_listing(flow: &FlowFile) -> Value {
+    (flow.fluids.iter())
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "material": f.material,
+                "mesher": f.mesher,
+                "note": f.note,
+            })
+        })
+        .collect()
 }
 
 /// Why there is no flow space, with the holes one gets outside through, or
@@ -268,8 +351,17 @@ pub fn check_file(text: &str, step: &[u8]) -> Result<Value, EngineError> {
     v["part"] = json!(part.name());
     v["parts"] = json!(part.names());
     v["gaps"] = gaps_listing(&part);
-    v["solids"] = (flow.solids.iter())
-        .map(|s| json!({ "name": s.name, "kind": s.kind, "material": s.material }))
-        .collect();
+    v["solids"] = solids_listing(&flow);
+    v["fluids"] = fluids_listing(&flow);
+    // rows of the table that name no space, where all spaces are taken
+    if let (Some(spaces), true) = (v["spaces"].as_array(), flow.keep.is_empty()) {
+        let lost: Vec<&str> = (flow.fluids.iter())
+            .map(|f| f.name.as_str())
+            .filter(|n| !spaces.iter().any(|s| s["name"] == *n))
+            .collect();
+        if !lost.is_empty() {
+            v["fluids_without_space"] = json!(lost);
+        }
+    }
     Ok(v)
 }

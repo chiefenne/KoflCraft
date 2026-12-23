@@ -16,6 +16,7 @@ use mesh_geometry::resolution::Resolution;
 use serde_json::{Value, json};
 
 use crate::domains::{Region, valid_name};
+use crate::flow::Mesher;
 use crate::settings::Level;
 use crate::step_input::{entry_for, glob};
 use crate::{EngineError, ErrorCode};
@@ -70,22 +71,22 @@ pub fn mesher(
     thickness: Option<f64>,
     extent: f64,
     max: f64,
-) -> (&'static str, Option<f64>, String) {
+) -> (Mesher, Option<f64>, String) {
     match kind {
         ZoneKind::Fluid => (
-            "polyhedral_layers",
+            Mesher::PolyhedralLayers,
             None,
             format!("A fluid: polyhedral cells with {LAYERS} layers on its walls."),
         ),
         ZoneKind::Porous => (
-            "polyhedral",
+            Mesher::Polyhedral,
             None,
             "A porous region: polyhedral cells without layers.".to_string(),
         ),
         ZoneKind::Solid => {
             let Some(t) = thickness else {
                 return (
-                    "polyhedral",
+                    Mesher::Polyhedral,
                     None,
                     "A solid whose thickness could not be measured: polyhedral cells without layers.".to_string(),
                 );
@@ -93,7 +94,7 @@ pub fn mesher(
             let across = t / max;
             if across < THIN_BELOW && t >= SHEET * extent {
                 (
-                    "polyhedral",
+                    Mesher::Polyhedral,
                     Some(across),
                     format!(
                         "A compact solid: about {} thick and {} long, {:.1} cells of the largest size ({}). Polyhedral cells without layers; a smaller size.max resolves it better.",
@@ -105,7 +106,7 @@ pub fn mesher(
                 )
             } else if across < THIN_BELOW {
                 (
-                    "thin_prisms",
+                    Mesher::ThinPrisms,
                     Some(across),
                     format!(
                         "A thin solid: about {} thick, {:.1} cells of the largest size ({}), under {THIN_BELOW:.0}. Swept prisms with {THIN_CELLS} cells across resolve the wall without small cells along it.",
@@ -116,7 +117,7 @@ pub fn mesher(
                 )
             } else {
                 (
-                    "polyhedral",
+                    Mesher::Polyhedral,
                     Some(across),
                     format!(
                         "A bulky solid: about {} thick, {:.1} cells of the largest size ({}). Polyhedral cells without layers.",
@@ -273,7 +274,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
         };
         let extent = side(0).max(side(1)).max(side(2));
         let (mesher, across, reason) = mesher(kind, thickness, extent, max);
-        let built = mesher != "thin_prisms";
+        let built = mesher != Mesher::ThinPrisms;
         if !built {
             thin += 1;
         }
@@ -290,7 +291,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             "material": material,
             "material_from": material.as_ref().map(|_| material_from),
             "mesher": mesher,
-            "meshed_as": if built { mesher } else { "polyhedral" },
+            "meshed_as": if built { mesher } else { Mesher::Polyhedral },
             "layers": if kind == ZoneKind::Fluid { LAYERS } else { 0 },
             "volume": v["volume"],
             "interfaces": interfaces,

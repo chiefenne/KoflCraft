@@ -142,6 +142,45 @@ impl Thickness {
     }
 }
 
+/// The measured thickness and the longest side of the box of every body
+/// of `model` as the file has it, each body by its own faces (`None` for
+/// a surface body or one without area).
+pub fn sizes_of_bodies(
+    model: &StepBrep,
+    resolution: Resolution,
+) -> Result<Vec<Option<(Thickness, f64)>>, EngineError> {
+    let options = resolution
+        .options(model_size(model))
+        .map_err(|e| EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}")))?;
+    let mesh = tessellate(model, &[], &options);
+    let core: Vec<Vec3> = mesh.points.iter().map(|&p| to_core(p)).collect();
+    let mut skins: Vec<Vec<[usize; 3]>> = vec![Vec::new(); model.bodies.len()];
+    for (t, tri) in mesh.triangles.iter().enumerate() {
+        if let Some(skin) = skins.get_mut(model.faces[mesh.face_of[t]].body) {
+            skin.push(*tri);
+        }
+    }
+    Ok(model
+        .bodies
+        .iter()
+        .zip(&skins)
+        .map(|(body, skin)| {
+            if !body.solid {
+                return None;
+            }
+            let first = core[skin.first()?[0]];
+            let (mut low, mut high) = (first, first);
+            for &i in skin.iter().flatten() {
+                let p = core[i];
+                low = Vec3::new(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z));
+                high = Vec3::new(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z));
+            }
+            let side = high - low;
+            Some((Thickness::of(&core, skin)?, side.x.max(side.y).max(side.z)))
+        })
+        .collect())
+}
+
 /// What a STEP file's bodies are and how they touch (`domain.bodies`):
 /// every solid with its volume, box and the solids it touches, every cap
 /// (surface body) with its area and the space it closes, every contact

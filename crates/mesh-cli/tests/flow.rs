@@ -207,12 +207,36 @@ fn a_part_with_a_short_side_port_needs_a_duct() {
 /// volume, the floating block taken off the one it is in. Breaks when a gap
 /// is closed in silence, both fluids end in one mesh, or the inside of the
 /// block is meshed as fluid. The crates' tests see the spaces and never mesh
-/// one with a body in it.
+/// one with a body in it. The proposed file holds the table of regions
+/// (MD-26): the tank's wall of 5 mm and the pipes of 1 mm are thin, the
+/// float is compact, both spaces are fluids with layers, and a file with
+/// the table still meshes. Breaks when the proposal leaves the table out,
+/// measures a part with the faces of another, or calls a small block thin.
 #[test]
 fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     let work = Work::of("flow-assemblies", "loose_pipe");
     let proposed = work.run(&["flow", "propose", "part.step", "part.flow.toml"]);
     assert!(proposed["problem"].is_null(), "{proposed}");
+    let rows: Vec<(&str, &str, f64)> = (proposed["solids"].as_array().unwrap().iter())
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap(),
+                s["mesher"].as_str().unwrap(),
+                (s["thickness"].as_f64().unwrap() * 1e4).round() / 10.0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("tank", "thin_prisms", 5.0),
+            ("pipe_left", "thin_prisms", 1.0),
+            ("pipe_right", "thin_prisms", 1.0),
+            ("float", "polyhedral", 4.0),
+        ]
+    );
+    let note = proposed["solids"][3]["note"].as_str().unwrap();
+    assert!(note.starts_with("A compact solid"), "{note}");
     let refused = work.refused(&["mesh", "part.flow.toml", "mesh", "--space", "fluid_1"]);
     assert!(refused.contains("3 gaps between parts"), "{refused}");
     assert!(
@@ -226,6 +250,17 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     let check = work.run(&["flow", "check", "part.flow.toml"]);
     assert_eq!(check["gaps_to_decide"], serde_json::json!([]), "{check}");
     assert_eq!(check["solids"][0]["material"], "steel");
+    assert_eq!(check["solids"][0]["mesher"], "thin_prisms");
+    let fluids: Vec<(&str, &str)> = (check["fluids"].as_array().unwrap().iter())
+        .map(|f| (f["name"].as_str().unwrap(), f["mesher"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        fluids,
+        [
+            ("fluid_1", "polyhedral_layers"),
+            ("fluid_2", "polyhedral_layers")
+        ]
+    );
     let refused = work.refused(&["mesh", "part.flow.toml", "mesh"]);
     assert!(refused.contains("--space fluid_1"), "{refused}");
     let refused = work.refused(&["mesh", "part.step", "mesh", "--space", "fluid_1"]);
