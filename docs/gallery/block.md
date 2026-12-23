@@ -31,6 +31,7 @@ your own block mesh in MurmelCraft: [recipe 76](../recipes/block.md#explode-bloc
 | 71b | [A triangle and a tetrahedron as hexahedra](#tri-center) | `triangle`, `tetrahedron` | 3, 74; 4, 864 |
 | 143 | [A round T-junction: TFI against the variational grid](#tee-variational) | variational | 29, 61,632 |
 | 154 | [A chamber under a barrel roof, on the faces of a STEP file](#barrel-step) | `step` surface, variational | 2, 6,144 |
+| 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](#finned-pipe) | `finned_pipe` | 118, 165,168 |
 
 Every mesh below passed the block mesher's checks: positive Jacobians at
 every hexahedron corner, conforming faces, the cell volumes summing to the
@@ -243,3 +244,42 @@ Check: 6,144 cells both; largest non-orthogonality 28.6° (TFI) and
 4e-15 m of the exact STEP faces (`report.json`, `surface_deviation`); no
 tangled cell. The fixture and its writer are in `test-fixtures/block-bench/`
 (`make_step_cases.py`).
+
+<a id="finned-pipe"></a>
+## 242. A finned pipe: water, metal and air in one mesh, solved by FoehnCraft
+
+<img src="../figures/gallery/block_finned_pipe.jpg" alt="Left: the whole section, a finned pipe in a box of air, grid lines running from the pipe out to the box. Right: the pipe with its eight fins, water in blue, metal in orange, air in light blue, the grid lines crossing from one material to the next without a gap." width="800" height="250">
+
+A piece of a heat exchanger, 60 mm long and periodic along the pipe: outer
+diameter 20 mm, wall 2 mm, eight fins of 1 × 20 mm, in an air box of
+240 × 160 mm. One call gives the blocks and the FoehnCraft case, with the
+cell zones `water`, `metal` and `air` ([template](../block-mesher.md#finned-pipe)).
+Fins of different sizes go in as a list.
+
+```
+kofl call block.template --input template.json   # finned-pipe/: pipe.json, case-skeleton.toml
+kofl mesh pipe.json pipe-mesh
+foehn flow case.toml --out result                # case.toml: the skeleton filled in
+```
+
+Check: 118 blocks, 165,168 cells (water 72,432, metal 11,904, air 80,832)
+in about 2 s, smallest scaled Jacobian 0.44; the contacts water to metal
+(30.2 cm²) and metal to air (229.8 cm²) share every face; `foehn mesh` calls
+the mesh valid and finds the three periodic pairs.
+
+<img src="../figures/gallery/block_finned_pipe_temperature.jpg" alt="Left: the temperature round the pipe, air at 60 °C from the left, cool pockets of air between the fins, a warm wake to the right. Right: the metal alone on its own scale, coolest at the pipe and warmest at the fins' tips." width="800" height="224">
+
+Result: converged to 1e-6 in 245 iterations (about 10 min on 4 threads).
+9.54 W go from the air into the metal and 9.54 W from the metal into the
+water (9.535 and 9.536 W). The metal is between 21.1 and 23.2 °C, warmest at
+the fins' tips.
+
+What this result is not: the air's 60 °C and the metal (aluminium 6061) are
+assumed values, to be changed in `case.toml`. The flow is solved with the
+first-order scheme; the second-order one did not settle on this mesh. It is
+one mesh in one air box, so there is no mesh study behind the number, and it
+is not compared with a measurement.
+
+The pictures are drawn from FoehnCraft's `fields.vtkhdf` by
+`python3 tools/gallery/finned_pipe_gallery.py result/fields.vtkhdf` (with
+PyVista, not MurmelCraft). The steps in detail: [recipe 242](../recipes/block.md#finned-pipe-cht).

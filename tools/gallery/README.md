@@ -81,3 +81,9 @@ The entry `engine-planner` copies `flat.stl`, its patch map and
 `motion.build` plan a valve cycle from the STL (`"case": "stl"`, about 15
 minutes) and draws the valve lift, the epochs with the angle of each mesh,
 and the cut of three of the meshes at the valve.
+
+[finned_pipe_gallery.py](finned_pipe_gallery.py) draws the mesh and the
+temperature of the finned pipe (gallery 242) from FoehnCraft's result:
+`python3 tools/gallery/finned_pipe_gallery.py result/fields.vtkhdf`
+(PyVista, h5py, matplotlib and Pillow; no MurmelCraft). It does not run
+the solver: recipe 242 does.

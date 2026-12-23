@@ -906,7 +906,7 @@ id = "block-finned-pipe"
 title = "Finned pipe from parameters: water, metal and air in blocks, any fins, periodic ends, with the FoehnCraft case (BS-03, BC-05, MD-01, MD-17)"
 requirements = ["BS-03", "BC-05", "MD-01", "MD-17"]
 grade = "partial"
-how = "`block.template` `finned_pipe` lays a pipe with 1 to 200 fins, each with its own angle, thickness and length, out as rings of blocks round a square core, cut at the fins' sides, the corners of the box and of the core and their mirror lines; the gaps are graded from both fins, a cell turns the pipe's circle by 3° on average. Zones carry kind and material, the ends of each zone are a periodic pair. `case` (and `bc.skeleton` with a `topology`) writes the FoehnCraft case: a region per zone, the pairs, the types, and TODO lines for every value; a fluid without an inlet is driven through its pair. The mesh default of this template is the interpolated grid. Eight equal fins: 118 blocks, 165,168 cells in 2 s, scaled Jacobian at least 0.44; eight different ones: 161 blocks, 151,264 cells, 0.44; the parts' volumes within 0.2 %; FoehnCraft calls the mesh valid and both filled-in cases ready to run (by hand)."
+how = "`block.template` `finned_pipe` lays a pipe with 1 to 200 fins, each with its own angle, thickness and length, out as rings of blocks round a square core, cut at the fins' sides, the corners of the box and of the core and their mirror lines; the gaps are graded from both fins, a cell turns the pipe's circle by 3° on average. Zones carry kind and material, the ends of each zone are a periodic pair. `case` (and `bc.skeleton` with a `topology`) writes the FoehnCraft case: a region per zone, the pairs, the types, and TODO lines for every value; a fluid without an inlet is driven through its pair. The mesh default of this template is the interpolated grid. Eight equal fins: 118 blocks, 165,168 cells in 2 s, scaled Jacobian at least 0.44; eight different ones: 161 blocks, 151,264 cells, 0.44; the parts' volumes within 0.2 %; FoehnCraft calls the mesh valid and both filled-in cases ready to run (by hand). The case with equal fins is solved (gallery 242): 9.54 W from the air into the metal and as much into the water, first-order flow scheme, one mesh, assumed air temperature and metal (by hand)."
 tests = [
   "crates/mesh-algorithms/src/block/finned_pipe.rs::any_set_of_fins_is_blocked_with_the_right_volumes",
   "crates/mesh-algorithms/src/block/finned_pipe.rs::separate_fins_keep_their_numbers",
@@ -917,7 +917,7 @@ tests = [
   "crates/mesh-engine/tests/finned_pipe.rs::the_case_names_regions_pairs_and_what_is_left_open",
 ]
 commands = ["kofl call block.template", "kofl call bc.skeleton", "kofl mesh TOPOLOGY.json DIR"]
-gaps = "Fins are rectangles square to the pipe's wall and run along it; no fillets at their roots; one pipe in a box; the lines of the fins' gaps run through the water too, so the water has more cells than it needs; the pipe's circle is a polygon of its cells (volumes 0.2 % off at `refine` 1); no solved case yet"
+gaps = "Fins are rectangles square to the pipe's wall and run along it; no fillets at their roots; one pipe in a box; the lines of the fins' gaps run through the water too, so the water has more cells than it needs; the pipe's circle is a polygon of its cells (volumes 0.2 % off at `refine` 1); solved by hand, on one mesh (no mesh study), not in the checks"
 
 [[feature]]
 id = "block-passage-stack"

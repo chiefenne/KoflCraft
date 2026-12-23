@@ -110,7 +110,9 @@ One call writes the topology and the FoehnCraft case that goes with it:
 ```
 
 `kofl mesh pipe.json mesh` then builds the mesh: 118 blocks and 165,168
-hexahedra in 2 s, smallest scaled Jacobian 0.44.
+hexahedra in 2 s, smallest scaled Jacobian 0.44. The way on to a solved case
+is in [recipe 242](recipes/block.md#finned-pipe-cht), its result in the
+[gallery](gallery/block.md#finned-pipe).
 
 - **Fins.** `count` equal ones evenly round the pipe (`first_angle` turns
   them), or a list with sizes for each:
