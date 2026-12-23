@@ -39,7 +39,8 @@ use std::sync::Arc;
 use crate::Vec3;
 use crate::exact::{CadEdge, EdgeChain, ExactCurve, ExactSurface, NEAR_PIECES, NearHint};
 
-use crate::cad::{CadSurface, NurbsCurve};
+use crate::cad::{CadSurface, NurbsCurve, NurbsSurface};
+use crate::plane::{Pole, over_poles, poles_of, whole_range};
 use crate::step::StepBrep;
 
 fn vmin(a: Vec3, b: Vec3) -> Vec3 {
@@ -183,6 +184,7 @@ impl TrimmedFace {
     ) -> (Self, Option<String>) {
         let sign = if same_sense { 1.0 } else { -1.0 };
         let periods = Self::periods_of(&surface);
+        let poles = poles_of(&surface);
         let mut boundary: Vec<NurbsCurve> = Vec::new();
         let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut max = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -247,6 +249,25 @@ impl TrimmedFace {
             }
             let (uv, stray) = Self::unwrap(&surface, &pts, periods);
             gap = gap.max(2.0 * stray);
+            // a loop through a pole runs along the pole's whole row
+            let near = |i: usize| {
+                let on = |p: &&Pole| (pts[i % uv.len()] - p.point).length() <= 1e-6 * span;
+                poles.iter().find(on).copied()
+            };
+            let last = uv.len() - 1;
+            let uv = if uv.len() == pts.len() && (0..last).any(|i| near(i).is_some()) {
+                let numbered = uv
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &q)| (if i == last { 0 } else { i }, q))
+                    .collect();
+                over_poles(numbered, &near, periods, sign > 0.0, 5.0)
+                    .into_iter()
+                    .map(|p| p.1)
+                    .collect()
+            } else {
+                uv
+            };
             let d = [
                 uv[uv.len() - 1][0] - uv[0][0],
                 uv[uv.len() - 1][1] - uv[0][1],
@@ -284,15 +305,18 @@ impl TrimmedFace {
             max,
             samples: Vec::new(),
         };
+        let whole = whole_range(&face.surface, periods, &poles);
         if face.loops.is_empty() {
             face.trimmed = false;
-            problem.get_or_insert_with(|| "it has no boundary loop".to_string());
+            if whole.is_none() {
+                problem.get_or_insert_with(|| "it has no boundary loop".to_string());
+            }
         }
         if face.trimmed {
             face.place_loops();
             face.slabs = face.slabs();
         }
-        face.sample_inside();
+        face.sample_inside(whole, &poles);
         (face, problem)
     }
 
@@ -387,7 +411,55 @@ impl TrimmedFace {
             }
             out.push(uv);
         }
+        if let CadSurface::Nurbs(n) = s
+            && out.len() == pts.len()
+        {
+            Self::choose_ends(n, pts, periods, 1e-6 * size, &mut out);
+        }
         (out, stray)
+    }
+
+    /// A B-spline surface can close on itself along a part of its border
+    /// only (a loft from a circle to an open profile). A loop point there
+    /// has two places in the parameter plane, one at either end of the
+    /// domain: it takes the one next to the loop point before it.
+    fn choose_ends(
+        s: &NurbsSurface,
+        pts: &[Vec3],
+        periods: [Option<f64>; 2],
+        tol: f64,
+        uv: &mut [[f64; 2]],
+    ) {
+        let (du, dv) = s.domain();
+        let last = uv.len() - 1;
+        for (i, (lo, hi)) in [du, dv].into_iter().enumerate() {
+            if periods[i].is_some() {
+                continue;
+            }
+            let near = 1e-6 * (hi - lo);
+            for k in 1..=last {
+                let mut other = uv[k];
+                if (uv[k][i] - lo).abs() <= near {
+                    other[i] = hi;
+                } else if (uv[k][i] - hi).abs() <= near {
+                    other[i] = lo;
+                } else {
+                    continue;
+                }
+                let before = uv[k - 1][i];
+                if (other[i] - before).abs() < (uv[k][i] - before).abs()
+                    && (s.eval(other[0], other[1])[0] - pts[k]).length() <= tol
+                {
+                    uv[k] = other;
+                }
+            }
+            // the loop starts where it ends
+            if (pts[0] - pts[last]).length() <= tol
+                && ((uv[0][i] - uv[last][i]).abs() - (hi - lo)).abs() <= 2.0 * near
+            {
+                uv[0] = uv[last];
+            }
+        }
     }
 
     /// Shift loops along a periodic ray direction into one window, and
@@ -573,24 +645,70 @@ impl TrimmedFace {
         })
     }
 
-    /// Fill the box and the start samples from points inside the loops.
-    fn sample_inside(&mut self) {
-        let n = 24;
-        let (lo, hi) = if self.loops.is_empty() {
-            return;
+    /// Whether the face goes on past its loops up to the pole `p` all
+    /// round (a cap).
+    fn reaches(&self, p: &Pole) -> bool {
+        let i = p.across;
+        let far = |x: f64, y: f64| if p.high { x.max(y) } else { x.min(y) };
+        let start = if p.high {
+            f64::NEG_INFINITY
         } else {
-            let mut lo = [f64::INFINITY; 2];
-            let mut hi = [f64::NEG_INFINITY; 2];
-            for l in &self.loops {
-                for p in l {
-                    for i in 0..2 {
-                        lo[i] = lo[i].min(p[i]);
-                        hi[i] = hi[i].max(p[i]);
-                    }
+            f64::INFINITY
+        };
+        let end = self.loops.iter().flatten().map(|q| q[i]).fold(start, far);
+        let Some(first) = self.loops.first().and_then(|l| l.first()) else {
+            return false;
+        };
+        if !end.is_finite() || (end - p.at).abs() <= 1e-9 * (1.0 + p.at.abs()) {
+            return false;
+        }
+        let mut near = *first;
+        near[i] = 0.5 * (end + p.at);
+        self.contains(near[0], near[1])
+    }
+
+    /// Fill the box and the start samples from points inside the loops:
+    /// over the parameters the loops span, and where the face goes on past
+    /// them (a cap up to a pole, a surface that closes on itself but for
+    /// holes) over all it can reach.
+    fn sample_inside(&mut self, whole: Option<[[f64; 2]; 2]>, poles: &[Pole]) {
+        let n = 24;
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in self.loops.iter().flatten() {
+            for i in 0..2 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        if let Some(range) = whole {
+            let inner = |p: &[f64; 2]| (0..2).all(|i| lo[i] <= p[i] && p[i] <= hi[i]);
+            let outside = (0..64)
+                .map(|k| {
+                    let at =
+                        |r: [f64; 2], k: i32| r[0] + (r[1] - r[0]) * (f64::from(k) + 0.5) / 8.0;
+                    [at(range[0], k / 8), at(range[1], k % 8)]
+                })
+                .any(|p| !inner(&p) && self.contains(p[0], p[1]));
+            if outside {
+                for i in 0..2 {
+                    lo[i] = range[i][0];
+                    hi[i] = range[i][1];
                 }
             }
-            (lo, hi)
-        };
+        }
+        for p in poles {
+            let i = p.across;
+            if self.trimmed && self.reaches(p) {
+                if p.high {
+                    hi[i] = p.at;
+                } else {
+                    lo[i] = p.at;
+                }
+            }
+        }
+        if !(lo[0].is_finite() && lo[1].is_finite()) {
+            return;
+        }
         for i in 0..=n {
             for j in 0..=n {
                 let u = lo[0] + (hi[0] - lo[0]) * i as f64 / n as f64;
@@ -628,7 +746,30 @@ impl TrimmedFace {
             .loops
             .iter()
             .any(|l| (l[l.len() - 1][0] - l[0][0]).abs() > 1e-9);
+        // a cap between one wrapping loop and a pole: its area up to the
+        // pole's row; a whole surface but for holes counts as wide
+        let turns = |i: usize| {
+            self.loops
+                .iter()
+                .filter(|l| (l[l.len() - 1][i] - l[0][i]).abs() > 1e-9)
+                .count()
+        };
         let mut area_uv = 0.0;
+        if turns(0) + turns(1) == 1 {
+            let i = usize::from(turns(1) == 1);
+            let tip = poles_of(&self.surface)
+                .into_iter()
+                .find(|p| p.across != i && self.reaches(p));
+            match tip {
+                Some(p) => {
+                    let turn: f64 = self.loops.iter().map(|l| l[l.len() - 1][i] - l[0][i]).sum();
+                    area_uv = if i == 0 { p.at * turn } else { -p.at * turn };
+                }
+                None => return diagonal,
+            }
+        } else if turns(0) + turns(1) == 0 && self.beyond > 0 {
+            return diagonal;
+        }
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for l in &self.loops {
             for w in l.windows(2) {
@@ -695,6 +836,12 @@ impl TrimmedFace {
             return diagonal;
         }
         2.0 * area_uv.abs() * (sum / count as f64) / perimeter
+    }
+
+    /// Points inside the face, on its surface (none for a face whose loops
+    /// were not used).
+    pub fn inside_points(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.samples.iter().map(|s| s.1)
     }
 
     /// A point inside the face (on its surface), if its loops hold one of
@@ -840,16 +987,7 @@ impl FaceSet {
             let Some(face) = brep.faces.get(f) else {
                 continue;
             };
-            let loops: Vec<Vec<(&NurbsCurve, bool)>> = face
-                .loops
-                .iter()
-                .map(|l| {
-                    l.iter()
-                        .map(|&(e, fw)| (&brep.edges[e].curve, fw))
-                        .collect()
-                })
-                .collect();
-            let (t, problem) = TrimmedFace::new(face.surface.clone(), face.same_sense, &loops);
+            let (t, problem) = brep.trimmed(face);
             if let Some(why) = problem {
                 out.warnings.push((f, why));
             }

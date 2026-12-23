@@ -170,4 +170,7 @@ has 19,279 cells at coarse, none failing the solver rules; the wall lies
 within the chord tolerance of the exact CAD faces (`report.json`:
 `scaffold.wall_deviation`, `measured_against` "the exact STEP faces"), and
 the ports keep the area of their faces. Each CAD face goes whole to one
-patch. Details in [mesh.md](../mesh.md#step-files).
+patch. For small roundings or a map to look at in MurmelCraft, make the map
+at a finer resolution: add `"resolution": {"preset": "fine"}` to
+`propose.json`; the map keeps it, and the later calls need nothing more.
+Details in [mesh.md](../mesh.md#step-files).

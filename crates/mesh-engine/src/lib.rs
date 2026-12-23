@@ -44,6 +44,7 @@ pub use mesh_blocking::edit as block_edit;
 pub use mesh_blocking::insert as block_insert;
 pub use mesh_blocking::tet as block_tet;
 pub use mesh_blocking::triangle as block_triangle;
+pub use mesh_geometry::resolution::{Preset, Resolution};
 pub use mesh_io::{FILE_HASH, GmshVersion, MeshDirectory, file_digest};
 /// Porous structures (PS-01 to PS-56): the shared crate `mesh-porous`;
 /// the porous tools reach it through the engine like every other part.

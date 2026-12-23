@@ -12,6 +12,7 @@ use mesh_geometry::step::StepBrep;
 use mesh_geometry::step_exact::{StepExact, to_core, to_step};
 use mesh_geometry::trimmed::FaceSet;
 use mesh_step::cad::NurbsCurve;
+use mesh_step::resolution::MAX_ANGLE_DEG;
 use mesh_step::tessellate::{TessOptions, Tessellation, tessellate};
 
 use crate::block::edges::{ClassifiedEdge, EdgeClass, cad_facts, classify};
@@ -127,39 +128,6 @@ pub struct StepWall {
     pub tessellation: Tessellation,
 }
 
-/// The diagonal of the box around a model's edge ends.
-pub fn diagonal(brep: &StepBrep) -> f64 {
-    let pts: Vec<Vec3> = brep
-        .edges
-        .iter()
-        .flat_map(|e| e.ends)
-        .map(to_core)
-        .collect();
-    let Some(&first) = pts.first() else {
-        return 0.0;
-    };
-    let lo = pts.iter().fold(first, |a, p| {
-        Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z))
-    });
-    let hi = pts.iter().fold(first, |a, p| {
-        Vec3::new(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z))
-    });
-    (hi - lo).length()
-}
-
-/// The start mesh options `kofl mesh` and the patch tools use for a STEP
-/// file: fixed by the file alone, so its facet numbers (which patch maps
-/// name) are the same in every tool. 1/2000 of the diagonal off the faces,
-/// turns of at most [`START_TURN_DEG`], edges at most 1/20 of the diagonal.
-pub fn start_options(brep: &StepBrep) -> TessOptions {
-    let d = diagonal(brep);
-    TessOptions {
-        chord: 5e-4 * d,
-        angle_deg: START_TURN_DEG,
-        max_edge: Some(0.05 * d),
-    }
-}
-
 /// The edges of a triangle mesh that run along `curves`: both ends on a
 /// curve (within `tol`) and the middle within a tenth of the edge's length
 /// (a chord of a curved edge, not a chord across a face between two
@@ -195,9 +163,6 @@ pub fn edges_along(
     out
 }
 
-/// The largest turn between neighbouring start-mesh facets, in degrees.
-pub const START_TURN_DEG: f64 = 15.0;
-
 /// Prepare the faces `faces` of `brep` (all when empty) for the remesh:
 /// tessellate them with `tess`, put CAD face `f` into patch `patch(f)`,
 /// and keep or relax every CAD edge by the block mesher's rules for cells
@@ -226,7 +191,7 @@ pub fn step_wall(
     // start mesh turns at most half of that between neighbours: a coarser
     // turn reads a curved face as flat and sizes it far too coarse.
     let tess = TessOptions {
-        angle_deg: tess.angle_deg.min(START_TURN_DEG),
+        angle_deg: tess.angle_deg.min(MAX_ANGLE_DEG),
         ..*tess
     };
     let t = tessellate(brep, &chosen, &tess);

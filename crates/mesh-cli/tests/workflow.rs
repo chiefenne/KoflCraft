@@ -2411,7 +2411,9 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
 /// tolerance, and the ports keep the area of their faces. A route that
 /// meshes the start mesh as an STL (deviation against its facets), or
 /// lets a patch take part of a face (a stray facet of the map), fails
-/// here; the crate tests check the remesher, not the command.
+/// here; the crate tests check the remesher, not the command. The map keeps
+/// the resolution it was made at (FS-06): a mesh that read the file at
+/// another one would put patches on the wrong triangles.
 #[test]
 fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     let work = WorkDirectory::new();
@@ -2422,7 +2424,7 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     .unwrap();
     fs::write(
         work.path().join("propose.json"),
-        r#"{"surface": "elbow.step", "output": "proposed.json"}"#,
+        r#"{"surface": "elbow.step", "output": "proposed.json", "resolution": {"preset": "coarse"}}"#,
     )
     .unwrap();
     work.run(&["call", "patch.propose", "--input", "propose.json"]);
@@ -2450,6 +2452,15 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
         serde_json::to_vec(&map).unwrap(),
     )
     .unwrap();
+    // the map counts the triangles of its own resolution
+    assert_eq!(map["resolution"]["preset"], "coarse");
+    let other = ["mesh", "elbow.step", "mesh", "--resolution", "fine"];
+    let error = work.fail(&other);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("at the resolution coarse, and fine is asked for"),
+        "{message}"
+    );
     let out = work.run(&["mesh", "elbow.step", "mesh", "--level", "coarse"]);
     let report = &out["report"];
     let deviation = &report["scaffold"]["wall_deviation"];
@@ -2459,6 +2470,10 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
         .unwrap();
     let to_faces = deviation["max_scaffold_to_stl"].as_f64().unwrap();
     assert!(to_faces <= 1.01 * tolerance, "{to_faces} vs {tolerance}");
+    // the wall starts from the normal resolution at least
+    assert_eq!(report["scaffold"]["step"]["words"], "normal");
+    let settings = read_json(&work.path().join("mesh/settings.json"));
+    assert_eq!(settings["resolution"]["preset"], "coarse");
     // the ports are discs of radius 0.05: area within the polygon's loss
     let disc = std::f64::consts::PI * 0.05 * 0.05;
     for port in ["inlet", "outlet"] {

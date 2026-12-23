@@ -5,6 +5,9 @@ crate shared with MurmelCraft. Method chosen by the maintainer on a
 decision card the same day: edges first, then each face in its (u, v) plane
 by constrained Delaunay; faces that method refuses are listed by number and
 get the topology-first method of Zhou et al. (2026) in a later step.
+Extended 2026-12-23 after a trial with 22 everyday CAD shapes: faces round a
+pole, faces that close on themselves, cuts round holes, refinement on the
+surface itself, and a resolution the engineer sets.
 
 ## Why a tessellation at all
 
@@ -18,13 +21,15 @@ or repair.
 ## Method
 
 1. **Vertices.** The ends of every open edge, welded within the file's
-   uncertainty (at least 1e-9 of the model's diagonal).
+   uncertainty (at least 1e-9 of the model's size, the diagonal of the
+   box round its CAD vertices and edges).
 2. **Edges, once.** Each edge curve is halved until each piece lies within
    the chord (measured at the middle and both quarters), turns its tangent
    by at most the angle and is at most the longest piece. A full circle (a
    closed edge) starts at its curve's parameter origin, not at a vertex: it
    is cut at every vertex lying on it, and a loop runs it from the vertex
-   where it enters (the end of the edge before it).
+   where it enters (the end of the edge before it). A curve that needs more
+   than 100,000 pieces or leaves the numbers refuses its faces by name.
 3. **Faces, in their parameter plane.** The loop points get their (u, v) by
    the same closest-point inversion and unwrapping as the trimmed faces
    (`trimmed.rs`). The plane is scaled by the surface's mean stretch along
@@ -37,14 +42,33 @@ or repair.
    between two full circles, a torus segment) is cut along a line of
    constant parameter from a point of one loop to the nearest point of the
    other; that line is cut like an edge, and both sides of the cut use the
-   same points, so the band closes on itself.
-5. **Refinement.** A point is inserted at the centre of every triangle
+   same points, so the band closes on itself. Where a hole lies in the way
+   the cut goes round it: the strip is triangulated with the holes as
+   constraints, and the cut is the shortest way through the middles of the
+   free edges (Dijkstra). A torus without a border is cut along two lines,
+   and holes that the loops place a turn away are moved into the part they
+   belong to. A face that the file cuts at a seam of its own is laid out
+   without it: the seam is a line of the parametrisation, not of the shape.
+5. **Poles.** A row of the parameter plane can be one point in space: the
+   poles of a sphere, the tip of a cone, the collapsed end of a B-spline.
+   Triangles near it are wide in the parameters and narrow in space, and
+   fold. A face that reaches one pole is laid out round it like a map of
+   the arctic: the parameter round the pole is the angle, the other one the
+   distance, and the pole is a point like any other. A surface between two
+   poles is cut into two such caps by a ring between them. On a sphere the
+   frame is turned first, so that one pole lies outside the face wherever
+   the face leaves room for it.
+6. **Refinement.** A point is inserted at the centre of every triangle
    whose centre is farther than the chord from the surface, whose normal
    turns more than the angle from the surface's, or that is longer than
-   the longest piece, until none is (at most 50,000 points a face;
+   the longest piece, until none is (at most 200,000 points a face;
    triangles under 1/100 of the chord are not split again, since near a
-   singular point their normal is noise).
-6. **Orientation and folds.** A counter-clockwise triangle of the plane
+   singular point their normal is noise). Distances are measured from the
+   surface's own point at each corner, not from the corner: a boundary
+   point lies on its edge curve, which may miss the surface by the file's
+   uncertainty, and refining cannot repair that. The deviation a face
+   reports is the distance to its closest point, edges included.
+7. **Orientation and folds.** A counter-clockwise triangle of the plane
    faces S_u × S_v; the sign of the surface normal against S_u × S_v (from
    differences) and the face's sense give the outward order. A triangle
    that faces against its surface is a fold of the parametrisation: the
@@ -54,6 +78,25 @@ Periodic B-spline surfaces clamp their evaluation at the domain: the
 parameters of a closed B-spline (the heat exchanger's face 38) are wrapped
 into the domain first; without that half its triangles folded.
 
+## Resolution (FS-05, FS-06, 2026-12-23)
+
+`mesh_step::resolution` names three presets, as shares of the model's size,
+and takes own values on top of one:
+
+| Preset | chord | angle | longest edge | elbow | heat exchanger | engine head |
+|---|---|---|---|---|---|---|
+| coarse | 1/500 | 15° | 1/10 | 2,006 | 28,870 | 8,304 |
+| normal (default) | 1/2,000 | 15° | 1/20 | 7,068 | 66,568 | 19,112 |
+| fine | 1/10,000 | 5° | 1/40 | 34,846 | 364,228 | 114,452 |
+
+The longest takes 1.2 s (heat exchanger, fine). Own values reach from
+1/1,000,000 of the size for the chord, 1/10,000 for the edge, and 1° to 15°.
+Normal is what `kofl` used before the choice existed, so patch maps made
+then stay valid. Coarser than 15° is refused: the remesher would read a pipe
+as flat (below). The same file at the same resolution gives the same
+triangles in the same order in KoflCraft and MurmelCraft, so a patch map
+made in one can be used in the other.
+
 ## Results (cloud, release build, one core)
 
 | Fixture | chord / diagonal | triangles | open edges | refused | time |
@@ -61,9 +104,17 @@ into the domain first; without that half its triangles folded.
 | elbow.step | 1/500 | 1,986 | 0 | 0 | 8 ms |
 | barrel_chamber.step | 1/500 | 1,060 | 0 | 0 | 3 ms |
 | split_chamber.step | 1/500 | 1,126 | 0 | 0 | 4 ms |
-| SHELL_TUBE_HX.step | 1/500 | 17,236 | 0 | 0 | 0.23 s |
-| SHELL_TUBE_HX.step | 1/10,000 | 288,762 | 0 | 0 | 1.3 s |
-| SHELL_TUBE_HX_closed_fluid_domains.step | 1/500 | 17,292 | 64 | 0 | 0.23 s |
+| SHELL_TUBE_HX.step | 1/500 | 18,318 | 0 | 0 | 0.07 s |
+| SHELL_TUBE_HX.step | 1/10,000 | 304,318 | 0 | 0 | 0.85 s |
+| SHELL_TUBE_HX_closed_fluid_domains.step | 1/500 | 18,374 | 64 | 0 | 0.08 s |
+| head.step (engine head) | 1/500 | 6,288 | 0 | 0 | 0.15 s |
+| head.step (engine head) | 1/10,000 | 70,244 | 0 | 0 | 0.47 s |
+
+Measured 2026-12-23 at 30 degrees. The thirteen shapes of
+`test-fixtures/step-shapes` (sphere, torus, capsule, cone tip, filleted box
+corner, bored and dented spheres, a perforated tube and others) close at
+every preset, both as Open CASCADE writes them and with their seams taken
+out, within the chord and with the volume the CAD kernel gives.
 
 The 64 open edges of the closed-fluid file are where a port cap and its pipe
 each have their own circle in the file: the B-rep does not share that edge.
@@ -88,12 +139,12 @@ faces: open by design, not a problem.
 
 ## Limits
 
-- No front end uses it yet; the polyhedral remesher on exact faces is the
-  next step.
 - Faces refused in the plane leave holes until the topology-first method
   exists (none of the public fixtures has one).
 - More than two loops wrapping a surface, or loops wrapping both ways, are
   refused.
+- A face that would need more than 200,000 points stays coarser than asked;
+  its deviation says so.
 
 ## Sources
 
@@ -133,9 +184,13 @@ Lessons:
   classification, not from the start mesh's angles. With the angle rule
   the elbow kept 23 such edges and missed the tolerance by 3.7 times.
 - Patch maps name facets by number, so the start mesh must be the same in
-  every run: the tessellator uses a fixed hasher, and its options depend
-  on the file alone (1/2000 of the diagonal, 15 degrees, 1/20 of the
-  diagonal).
+  every run: the tessellator uses a fixed hasher, and a patch map keeps
+  the resolution it was made at (since 2026-12-23; before, the options
+  depended on the file alone).
+- A start mesh can be too coarse for the wall to be recovered: at 1/500 the
+  elbow stopped with MESH006. The mesher therefore starts from the normal
+  resolution at least; the patches of a coarser map are carried onto it by
+  their CAD faces.
 - Followed edges are matched in space (both ends on a curve within 1e-7
   of the diagonal, the middle within a tenth of the edge), because the
   source of the remesh is not the start mesh itself (caps meshed in their

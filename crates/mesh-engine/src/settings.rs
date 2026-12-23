@@ -25,6 +25,7 @@ use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
 use crate::{EngineError, ErrorCode};
 use mesh_core::geometry::Vec3;
+use mesh_geometry::resolution::Resolution;
 
 pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
 pub const SETTINGS_VERSION: u32 = 1;
@@ -37,6 +38,10 @@ pub struct MeshSettings {
     pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_version: Option<u32>,
+    /// How finely the faces of a STEP file are cut into the start mesh the
+    /// patches are named on (FS-06); the normal resolution when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub size: SizeSettings,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -1041,6 +1046,7 @@ fn written_out(
     Ok(MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
         format_version: Some(SETTINGS_VERSION),
+        resolution: s.resolution,
         size: SizeSettings {
             level: Some(level),
             min: Some(b.min_size),
@@ -1265,6 +1271,7 @@ mod tests {
             facet_count: 0,
             patches: Vec::new(),
             facet_patch: Vec::new(),
+            resolution: None,
         });
         let e = resolve(b"", &map, &axis).err().unwrap();
         assert!(

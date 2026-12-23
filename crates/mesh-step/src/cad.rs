@@ -688,6 +688,46 @@ impl NurbsSurface {
                 }
             }
         }
+        let (mut u, mut v, mut e) = self.descend(q, (best.0, best.1), at_best);
+        if (e[0] - q).length() > best.2 {
+            u = best.0;
+            v = best.1;
+            e = at_best.unwrap_or_else(|| self.eval(u, v));
+        }
+        // A surface that closes on itself along a part of its border only
+        // (a loft from a circle to an open profile): the way down that ends
+        // there may go on from the other end of the parameter.
+        for (i, (lo, hi)) in [(u0, u1), (v0, v1)].into_iter().enumerate() {
+            let at = [u, v][i];
+            if self.closed[i] || (at != lo && at != hi) {
+                continue;
+            }
+            let mut other = [u, v];
+            other[i] = if at == lo { hi } else { lo };
+            let there = self.eval(other[0], other[1]);
+            let d = (e[0] - q).length();
+            if (there[0] - e[0]).length() <= 1e-6 * d {
+                let (a, b, f) = self.descend(q, (other[0], other[1]), Some(there));
+                if (f[0] - q).length() < (1.0 - 1e-6) * d {
+                    (u, v, e) = (a, b, f);
+                }
+            }
+        }
+        let [s, su, sv, ..] = e;
+        let n = self.normal(u, v, su, sv)?;
+        Some((s, n, (u, v)))
+    }
+
+    /// Newton's method for the closest point to `q` from the parameters
+    /// `from` (whose evaluation is `start`, if it is known): the parameters
+    /// it ends at and the evaluation there.
+    fn descend(
+        &self,
+        q: Vec3,
+        from: (f64, f64),
+        mut start: Option<[Vec3; 6]>,
+    ) -> (f64, f64, [Vec3; 6]) {
+        let ((u0, u1), (v0, v1)) = self.domain();
         // A surface closed in u or v (a swept circle, a revolved profile)
         // has its seam where both ends of that parameter meet: Newton goes
         // on through the seam rather than stop at the clamp.
@@ -701,8 +741,7 @@ impl NurbsSurface {
                 x.clamp(lo, hi)
             }
         };
-        let (mut u, mut v) = (best.0, best.1);
-        let mut start = at_best;
+        let (mut u, mut v) = from;
         for _ in 0..50 {
             let [s, su, sv, suu, suv, svv] = start.take().unwrap_or_else(|| self.eval(u, v));
             let r = s - q;
@@ -734,15 +773,22 @@ impl NurbsSurface {
                 break;
             }
         }
-        let mut e = self.eval(u, v);
-        if (e[0] - q).length() > best.2 {
-            u = best.0;
-            v = best.1;
-            e = at_best.unwrap_or_else(|| self.eval(u, v));
+        (u, v, self.eval(u, v))
+    }
+
+    /// The unit normal at (u, v) from the derivatives `su` and `sv` there.
+    /// Where S_u × S_v is zero (a row of control points that is one point,
+    /// the tip of a rounded cap) it is the normal a little towards the
+    /// middle of the domain, which the surface's normal tends to.
+    fn normal(&self, u: f64, v: f64, su: Vec3, sv: Vec3) -> Option<Vec3> {
+        let n = su.cross(sv);
+        if n.length() > 1e-12 * (su.dot(su) + sv.dot(sv)) {
+            return unit(n);
         }
-        let [s, su, sv, ..] = e;
-        let n = unit(su.cross(sv))?;
-        Some((s, n, (u, v)))
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let to = |x: f64, a: f64, b: f64| x + (0.5 * (a + b) - x) * 1e-5;
+        let [_, du, dv, ..] = self.eval(to(u, u0, u1), to(v, v0, v1));
+        unit(du.cross(dv)).or_else(|| unit(n))
     }
 
     pub fn placed(&self, m: &Placement) -> Self {
@@ -981,7 +1027,7 @@ impl CadSurface {
             }
             Self::Nurbs(s) => {
                 let [p, du, dv, ..] = s.eval(u, v);
-                Some((p, unit(du.cross(dv))?))
+                Some((p, s.normal(u, v, du, dv)?))
             }
         }
     }

@@ -179,7 +179,7 @@ pub fn load_meshes(
             Some(map) => {
                 let map: crate::patches::PatchMap = serde_json::from_slice(&read(map)?)
                     .map_err(|e| invalid(format!("surface {}: patch map: {e}", s.name)))?;
-                let ps = crate::patches::PatchSurface::import(&bytes, None)?;
+                let ps = crate::patches::PatchSurface::import_at(&bytes, map.resolution, None)?;
                 let names = ps.facet_names(&map)?;
                 let facets = ps.surface.facets().iter().map(|f| f.triangle.vertices);
                 (ps.surface.vertices().to_vec(), facets.collect(), names)

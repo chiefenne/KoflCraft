@@ -4,6 +4,7 @@
 //! agent defines the boundary of a FoehnCraft case step by step and the
 //! journal replays every step (AG-13). `patch.list` only reads.
 
+use mesh_engine::Resolution;
 use mesh_engine::patches::{
     self, Contain, Motion, PatchMap, PatchRole, PatchSurface, Selection, Target,
 };
@@ -17,10 +18,15 @@ use crate::mesh::{Run, decode, json_file};
 
 pub const PATCH_RESULT_FORMAT: &str = "koflcraft.patch-result";
 
-fn surface(ctx: &Context, path: &str) -> Result<PatchSurface, Diagnostic> {
+/// The surface in the file `path`; `resolution` is that of a STEP file.
+fn surface(
+    ctx: &Context,
+    path: &str,
+    resolution: Option<Resolution>,
+) -> Result<PatchSurface, Diagnostic> {
     let bytes = ctx.read(path)?;
     // the file size limit bounds the import; the facet limit follows
-    let surface = PatchSurface::import(&bytes, None)?;
+    let surface = PatchSurface::import_at(&bytes, resolution, None)?;
     ctx.limit("patch facets", surface.facet_count(), |l| {
         l.max_patch_facets
     })?;
@@ -77,11 +83,14 @@ fn write(
 pub struct InitInput {
     pub surface: String,
     pub output: String,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 pub(crate) fn init(input: Value, ctx: &Context) -> Run {
     let i: InitInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let map = s.initial_map();
     let created = map.patches.iter().map(|p| p.name.clone()).collect();
     write(
@@ -110,8 +119,8 @@ pub struct ListInput {
 
 pub(crate) fn list(input: Value, ctx: &Context) -> Run {
     let i: ListInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     Ok(json!(s.summary(&map)?))
 }
 
@@ -188,8 +197,8 @@ fn select<S: serde::de::DeserializeOwned>(
 ) -> Run {
     closed(&input, schema())?;
     let i: SelectInput<S> = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     let target = Target {
         name: i.name,
         role: i.role,
@@ -254,8 +263,8 @@ pub struct SplitInput {
 
 pub(crate) fn split(input: Value, ctx: &Context) -> Run {
     let i: SplitInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     let result = s.split(&map, &i.patch, i.feature_angle_deg, i.names.as_deref())?;
     write(ctx, &s, &i.output, result)
 }
@@ -276,8 +285,8 @@ pub struct MergeInput {
 
 pub(crate) fn merge(input: Value, ctx: &Context) -> Run {
     let i: MergeInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = patches::merge(&map, &i.merge, &i.name, i.role)?;
     write(ctx, &s, &i.output, result)
@@ -296,8 +305,8 @@ pub struct RenameInput {
 
 pub(crate) fn rename(input: Value, ctx: &Context) -> Run {
     let i: RenameInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = patches::rename(&map, &i.from, &i.to)?;
     write(ctx, &s, &i.output, result)
@@ -323,8 +332,8 @@ pub struct SetRoleInput {
 
 pub(crate) fn set_role(input: Value, ctx: &Context) -> Run {
     let i: SetRoleInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = match (i.role, &i.partner) {
         (PatchRole::Periodic, Some(partner)) => s.set_periodic(&map, &i.name, partner, i.motion)?,
@@ -362,13 +371,16 @@ pub struct DetectPortsInput {
     pub planar_angle_deg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<usize>,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 /// Find the planar end caps of a bare closed STL and write a map with
 /// `walls`, `inlet` and `outlet` (BC-03, ports).
 pub(crate) fn detect_ports(input: Value, ctx: &Context) -> Run {
     let i: DetectPortsInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let defaults = mesh_engine::ports::PortOptions::default();
     let detection = s.detect_ports(mesh_engine::ports::PortOptions {
         planar_angle_deg: i.planar_angle_deg.unwrap_or(defaults.planar_angle_deg),
@@ -413,6 +425,9 @@ pub struct ProposeInput {
     pub fit_tolerance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_walls: Option<bool>,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 /// Split a bare closed STL into the faces an engineer names (BC-03):
@@ -421,7 +436,7 @@ pub struct ProposeInput {
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     use mesh_engine::proposals::ProposalOptions;
     let i: ProposeInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let d = ProposalOptions::default();
     let proposal = s.propose_patches(ProposalOptions {
         feature_angle_deg: i.feature_angle_deg.unwrap_or(d.feature_angle_deg),
@@ -545,8 +560,8 @@ pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let i: SkeletonInput = decode(input)?;
     let k = match (&i.surface, &i.topology) {
         (Some(path), None) => {
-            let s = surface(ctx, path)?;
             let map: PatchMap = patch_map(ctx, path, i.patches.as_deref())?;
+            let s = surface(ctx, path, map.resolution)?;
             s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"))?
         }
         (None, Some(path)) if i.patches.is_none() => topology_skeleton(

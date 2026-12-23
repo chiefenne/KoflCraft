@@ -113,7 +113,8 @@ written out: edit it and run again with `--settings`). `--paraview` and
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is
    meshed with exactly its marks: [feature-lines.md](feature-lines.md).
    A STEP file is tessellated into a start mesh (the patch tools work on
-   it as on an STL); the wall is then remeshed onto the exact CAD faces,
+   it as on an STL) at the `resolution` you set, coarse, normal, fine or
+   own values; the wall is then remeshed onto the exact CAD faces,
    follows the sharp CAD edges and the edges between patches on their
    exact curves, and the report measures the wall against the exact faces
    (`wall_deviation.measured_against`) ([how](mesh.md#step-files)).
