@@ -1024,14 +1024,16 @@ pub fn remesh_lines(
     )
 }
 
-/// The length at which the exact line behind the source edge from `a` to `b`
-/// turns by [`RIM_TURN`](crate::cap_mesh::RIM_TURN); `None` on a straight
-/// one. An arc that turns by t stands t / 8 of its chord off the chord.
+/// The target length on the exact line behind the source edge from `a` to
+/// `b` for pieces that turn by about
+/// [`RIM_TURN`](crate::cap_mesh::RIM_TURN); `None` on a straight one. An arc
+/// that turns by t stands t / 8 of its chord off the chord. Edges stay up
+/// to 4/3 of their target long, which is why it asks for four fifths.
 fn round_size(a: Vec3, b: Vec3, lines: &dyn Closest) -> Option<f64> {
     let length = (b - a).length();
     let (_, off) = lines.closest((a + b) * 0.5)?;
     let turn = 8.0 * off / length;
-    let size = length * crate::cap_mesh::RIM_TURN / turn;
+    let size = 0.8 * length * crate::cap_mesh::RIM_TURN / turn;
     (turn < 1.0 && size.is_finite()).then_some(size)
 }
 

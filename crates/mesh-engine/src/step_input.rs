@@ -341,8 +341,9 @@ pub fn read(data: &[u8], resolution: Option<Resolution>) -> Result<Option<StepIn
 }
 
 /// The angles of the two finer start meshes the exact measures are taken from
-/// (degrees).
-const MEASURE_ANGLES: [f64; 2] = [7.5, 5.0];
+/// (degrees): the second half of the first, since the edges are halved until
+/// they fit, so every edge of the one is two of the other.
+const MEASURE_ANGLES: [f64; 2] = [7.5, 3.75];
 
 /// The volume and the area of every face of a STEP model.
 pub struct Measures {

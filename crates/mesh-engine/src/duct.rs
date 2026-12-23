@@ -12,6 +12,7 @@ use mesh_algorithms::sizing::surface::SurfaceGeometry;
 use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::time::Instant;
 
@@ -2667,7 +2668,7 @@ pub fn setup(
     let openings = opening_names(patch_map);
     let slip_openings = match options.openings_without_layers {
         Some(v) => v,
-        None => needs_slip_openings(patch_map) || has_curved_opening(data, patch_map)?,
+        None => needs_slip_openings(patch_map) || has_curved_or_ring_opening(data, patch_map)?,
     };
     let no_layers = if slip_openings { openings } else { Vec::new() };
     let (surface, patches, names) = surface_tags(data, patch_map, &no_layers)?;
@@ -2832,16 +2833,27 @@ fn curved_slip_patch(
     })
 }
 
-/// Whether an inlet or outlet of a map is not planar (a far-field dome),
-/// which a cap cannot take.
-fn has_curved_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineError> {
+/// Whether an inlet or outlet of a map is not planar (a far-field dome) or
+/// has a hole in it (the ring between a pipe and its core), which a cap
+/// cannot take.
+fn has_curved_or_ring_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineError> {
     let (surface, patches, _) = surface_tags(data, patch_map, &[])?;
     let facets = surface.facets();
     for cap in 1..duct::WALL {
         let mut first: Option<mesh_core::geometry::Vec3> = None;
+        // corners - edges + facets: 1 for a disc, 0 for a ring
+        let (mut corners, mut edges) = (BTreeSet::new(), BTreeSet::new());
+        let mut count = 0usize;
         for (f, &p) in facets.iter().zip(&patches) {
             if p != cap {
                 continue;
+            }
+            count += 1;
+            let t = f.triangle.vertices;
+            corners.extend(t);
+            for i in 0..3 {
+                let (a, b) = (t[i], t[(i + 1) % 3]);
+                edges.insert((a.min(b), a.max(b)));
             }
             let n = f.plane.normal();
             match first {
@@ -2849,6 +2861,9 @@ fn has_curved_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineE
                 Some(m) if m.dot(n) < 1.0 - 1e-6 => return Ok(true),
                 Some(_) => {}
             }
+        }
+        if count > 0 && corners.len() + count != edges.len() + 1 {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -3465,6 +3480,13 @@ fn load_scaffold(
             &wall.triangles,
             &wall.group,
         ));
+        if mesh_algorithms::trace_enabled() {
+            eprintln!(
+                "kofl trace: wall at tolerance {tolerance:.3e} misses its volume or a patch area by {:.3} % (allowed {:.3} %)",
+                100.0 * miss,
+                100.0 * allowed
+            );
+        }
         if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }

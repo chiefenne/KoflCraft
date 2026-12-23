@@ -30,8 +30,8 @@ fn proposed(part: &Part) -> (Openings, Vec<Opening>, Vec<usize>) {
 }
 
 /// The volume inside every body (mm³), after a check that its triangles
-/// close and look outwards. The two finest cuts give the limit, since the
-/// error of a polygon falls with the square of its angle.
+/// close and look outwards. Two cuts, the second at half the angle, give
+/// the limit: the error of a polygon falls with the square of its angle.
 fn volumes(brep: &StepBrep) -> Vec<f64> {
     let normal = Resolution::default().options(model_size(brep)).unwrap();
     let at = |angle: f64| {
@@ -50,11 +50,11 @@ fn volumes(brep: &StepBrep) -> Vec<f64> {
         }
         volume
     };
-    let (coarse, fine) = (at(7.5), at(5.0));
+    let (coarse, fine) = (at(7.5), at(3.75));
     coarse
         .iter()
         .zip(&fine)
-        .map(|(a, b)| b + (b - a) / 1.25)
+        .map(|(a, b)| b + (b - a) / 3.0)
         .collect()
 }
 
@@ -79,7 +79,7 @@ const PARTS: [(&str, &[f64], usize); 7] = [
 ];
 
 // Keep rule (FS-10, FS-13). Invariant: what the program proposes for a part
-// closes to the fluid the CAD kernel cut out of it, to 0.02 % (0.5 % for the
+// closes to the fluid the CAD kernel cut out of it, to 0.002 % (0.5 % for the
 // port in a curved wall, whose cap is a surface of its own), with as many
 // open ends as the part has: bolt holes and screw holes stay out. Breaks
 // when an opening is taken from the wrong side of its rim, a wall of the
@@ -95,7 +95,7 @@ fn what_is_proposed_closes_to_the_fluid_of_the_cad_kernel() {
         assert_eq!(likely.count(), ends, "{name}: {found:#?}");
         assert_eq!(openings.len(), ends, "{name}");
         let space = part.flow_space(&openings, &[]).unwrap();
-        let limit = if name == "side_port" { 5e-3 } else { 2e-4 };
+        let limit = if name == "side_port" { 5e-3 } else { 2e-5 };
         let volumes = volumes(&space.brep);
         assert_eq!(volumes.len(), fluid.len(), "{name}");
         for (v, f) in volumes.iter().zip(fluid) {
@@ -149,7 +149,7 @@ fn a_duct_adds_its_length_and_ends_flat() {
 // Keep rule (FS-09, FS-11). Invariant: the housing of the maintainer's heat
 // exchanger, a file of a CAD program with other parts in it, has exactly
 // its four nozzles as ends (two of 40 mm, two of 30 mm); its flow space has
-// 11 of the 30 CAD faces and 3.1096 litres, and with the file that closes
+// 11 of the 30 CAD faces and 3.109 litres, and with the file that closes
 // the nozzles by named surfaces the openings take those names. Breaks when
 // one of a nozzle's two circles (bore and outside) is taken for the other,
 // or a part name picks the wrong solid. The made parts have neither parts
@@ -172,7 +172,9 @@ fn the_heat_exchanger_housing_has_its_four_nozzles() {
     let space = part.flow_space(&openings, &[]).unwrap();
     assert_eq!((part.faces().len(), cad_faces(&space)), (30, 11));
     let volume = volumes(&space.brep)[0];
-    assert!((volume / 3.1095e6 - 1.0).abs() < 1e-3, "{volume}");
+    // Open CASCADE, run once: a box less the housing and a plug in every
+    // nozzle leaves 3,109,683 mm³ inside
+    assert!((volume / 3_109_683.0 - 1.0).abs() < 1e-4, "{volume}");
 
     let closed = fixture("heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step");
     let part = Part::new(&read_step(&closed).unwrap(), Some("housing")).unwrap();
