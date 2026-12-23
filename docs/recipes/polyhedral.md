@@ -266,7 +266,7 @@ minutes:
 kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings hx.json --paraview
 ```
 
-The mesh has 576,852 cells in 15 zones: `water` (the tube side with both
+The mesh has 567,581 cells in 15 zones: `water` (the tube side with both
 headers) and `air` (the shell side) as fluids with three wall layers,
 and every solid as its own zone. The 63 contacts are interior faces
 shared by both zones. The boundary has `water_inlet`, `water_outlet`,

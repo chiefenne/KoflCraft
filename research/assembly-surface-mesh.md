@@ -181,15 +181,15 @@ machine.
 | | |
 |---|---|
 | surface mesh | 19,192 outer and 72,817 inner triangles, 26 s |
-| scaffold | 317,310 tetrahedra, 9 s |
-| cells | 576,852 (water 253,839, air 269,721, housing 22,082, a tube about 3,780) |
+| scaffold | 299,662 tetrahedra, 7 s |
+| cells | 567,581 (water 249,634, air 268,972, housing 18,259, a tube about 3,780) |
 | zones | 15: seven tubes, housing, two tube sheets, three baffles, water, air |
 | zone volumes | water 1470.0 cm³ (the join: 1467), air 1171.2 cm³ (1170), a tube 50.53 to 50.58 cm³ (exact 50.89) |
 | contacts | 63, each the same faces for both zones |
 | layers | 3 in the fluids, first height 0.096 mm; none in a solid |
 | checks | 0 inverted faces, 0 tangled cells, 0 cells against the solver rules |
 | wall | 0.27 mm at most from the exact STEP faces |
-| time, hand-off | 116 to 132 s generation, 498 MB |
+| time, hand-off | 100 s generation, 487 MB |
 
 Two things stopped the first runs, both now fixed:
 
@@ -215,25 +215,33 @@ mesh, whatever the tolerance: 5.5 mm chords on the housing's 51 mm
 radius. The default limit is 0.2 %, so a mesh this coarse needs
 `max_relative_geometry_error` raised, and says so.
 
-FoehnCraft reads the mesh as valid (`foehn mesh`): 440,428 hexahedra, 2
-prisms and 136,422 polyhedra, boundary closed to 2e-16, point location
+FoehnCraft reads the mesh as valid (`foehn mesh`): 437,183 hexahedra, 2
+prisms and 130,396 polyhedra, boundary closed to 2e-16, point location
 without a wrong cell. Its quality numbers are those of a coarse mesh
 with thin layers next to coarse solids:
 
 | zone | cells | above 70° | above 80° | largest |
 |---|---|---|---|---|
-| water | 253,839 | 2,481 | 671 | 88.6° |
-| air | 269,721 | 1,374 | 151 | 88.0° |
-| housing | 22,082 | 1,448 | 297 | 89.7° |
-| baffle_2 | 1,167 | 162 | 47 | 85.8° |
+| water | 249,634 | 1,298 | 307 | 88.1° |
+| air | 268,972 | 1,179 | 101 | 87.2° |
+| housing | 18,259 | 351 | 40 | 86.6° |
+| baffle_2 | 769 | 4 | 1 | 80.3° |
 | a tube | about 3,780 | 7 to 15 | 0 | 76° |
 
-(cells with a face of that non-orthogonality; 5,095 of 2,179,376 inner
-faces are above 70°.) 740 faces have a skewness above 0.9, and the
-volume ratio across a face reaches 6,633 where a 0.1 mm layer cell of a
+(cells with a face of that non-orthogonality; 2,732 of 2,130,979 inner
+faces are above 70°.) 301 faces have a skewness above 0.9, and the
+volume ratio across a face reaches 2,146 where a 0.1 mm layer cell of a
 fluid meets a 5 mm cell of a solid. These are open: the solids have no
 layers and no size from their thickness, so a 3 mm tube wall gets one
 cell across.
+
+The first complete mesh (576,852 cells) had 5,095 faces above 70° and
+1,192 cells below 10⁻¹³ m³ in one spot where the bore of the outlet
+nozzle meets the bore of the housing: the interior points of the
+scaffold piled up over an obtuse surface triangle. The scaffold now
+refuses such points
+([research/m4-rust-scaffold.md](m4-rust-scaffold.md#points-piling-up-beside-a-coarse-surface-triangle-the-encroachment-rule));
+the numbers above are with that.
 
 **Where the wall is exact.** Every corner of a surface triangle lies on
 its exact CAD face (at the centre tube 1,198 mesh points lie on the

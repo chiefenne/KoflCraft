@@ -1564,18 +1564,22 @@ fn columns_wall_join_is_valid_on_the_manifold() {
 /// and layer (1,173 per layer on 2026-11-30, three layers), and 1,800 core
 /// cells (1,788 until 2026-12-04, when a tangled cell came to break the
 /// solver rules, CORE-09: four core cells were tangled, and splitting them
-/// until no part is gives 12 more). Dropping the merge of the sub-wedges
-/// into prisms, splitting more cells than fail the solver rules, or a
-/// changed default changes the count.
+/// until no part is gives 12 more). Since 2026-12-23 the scaffold refuses
+/// interior points inside the smallest sphere through a wall triangle: it
+/// has three more interior points (336) and other tetrahedra, the splits
+/// fall differently, and the counts are 1,175 per layer and 1,798 in the
+/// core. Dropping the merge of the sub-wedges into prisms, splitting more
+/// cells than fail the solver rules, or a changed default changes the
+/// count.
 #[test]
 fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let work = fixture_work("elbow", &["elbow.stl", "patches.json"]);
     let report = work.run(&["mesh", "elbow.stl", "median"])["report"].clone();
     assert_eq!(report["algorithm"], "volume_median_dual_v2");
     let layer = report["layer_polyhedra"].as_i64().unwrap();
-    assert_eq!(layer, 3 * 1_173);
+    assert_eq!(layer, 3 * 1_175);
     assert_eq!(report["prisms"], 0);
-    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_800);
+    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_798);
     let evidence = read_json(&work.path().join("median/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
     assert_eq!(evidence["summary"]["tangled_cells"], 0);
