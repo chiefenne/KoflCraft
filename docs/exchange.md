@@ -19,8 +19,8 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-23 15:30 UTC by the KoflCraft thread that brought
-`mesh-blocking` to `main`.
+Last updated: 2026-12-24 00:00 UTC by the KoflCraft thread that builds
+the multi-region mesher (M5b).
 
 ### Running threads
 
@@ -36,6 +36,41 @@ None that touches the blocking editor.
   #231 to #233 `growth` and `tabulated` edge laws and ICEM import; #234,
   #235 `mesh.connect`; #237 to #243 porous structures (`mesh-porous`);
   #240 to #242 zones with materials in block meshes, finned pipe.
+
+### The table of regions in the flow space file (KC #260)
+
+The maintainer decided on 2026-12-23 that the table of regions (kind,
+material and mesher of every solid and fluid, KoflCraft MD-26) lives in
+KoflCraft and is shown and edited in MurmelCraft. Its carrier is the flow
+space file, through `mesh-flow`.
+
+- **Format version 1.2** of `koflcraft.flow-space`. 1.0 and 1.1 are still
+  read; files are written as 1.2. A `mesh-flow` pinned at KC `14d69be`
+  refuses a 1.2 file, so pin a `main` commit from KC #260 on before
+  opening files that a newer `kofl flow propose` wrote.
+- **New fields** in struct literals: `Solid::mesher` (`Option<Mesher>`),
+  `Solid::thickness` (`Option<f64>`, metres; `thickness_mm` in the file),
+  `Solid::note`; `FlowFile::fluids` (`Vec<Fluid>` with `name`,
+  `material`, `mesher`, `note`). `Solid` and `Fluid` have `Default`.
+  `Solid` is no longer `Eq` (it holds a number), only `PartialEq`.
+- **New type** `mesh_flow::Mesher`: `PolyhedralLayers`, `Polyhedral`,
+  `ThinPrisms`, with `Mesher::ALL` and `name()` (`polyhedral_layers`,
+  `polyhedral`, `thin_prisms`).
+- **What a table view shows**, one row per `[[solid]]` and `[[fluid]]`:
+  name (fixed), kind (`Kind::ALL`, solids only), material (free text),
+  mesher (a choice), thickness (solids, read only), note (read only: the
+  reason for the suggestion). A solid or porous part takes `polyhedral`
+  or `thin_prisms`, a part made a fluid and every fluid
+  `polyhedral_layers`; `FlowFile::read` and `domain` refuse another
+  pairing with a sentence to show.
+- **Who fills it.** `mesh-flow` only carries the rows. KoflCraft's
+  `flow.propose` fills mesher, thickness and note (the thickness measure
+  lives in `mesh-algorithms`, which MurmelCraft does not link). A file
+  MurmelCraft writes itself has rows without them, which is valid.
+- **Not yet.** The solids of a flow space file are not meshed, and
+  `thin_prisms` is a suggestion: the thin mesher is not built. For a STEP
+  assembly with caps in the CAD file, `domain.propose` gives the same
+  table with the list `kofl mesh` builds from.
 
 ### What changes for MurmelCraft when it pins the `main` commit
 
@@ -69,6 +104,9 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
   open PRs.
 - 2026-12-23 15:30 KC #245: `mesh-blocking` (K1 to K4) on `main`; open
   questions closed; what a new pin changes for MurmelCraft.
+- 2026-12-24 00:00 KC #247 to #259: regions in one mesh, STEP assemblies
+  as regions, wall corners on the exact faces, `domain.propose`. KC #260:
+  flow space file 1.2 with the table of regions.
 
 ---
 

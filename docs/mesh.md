@@ -231,6 +231,20 @@ kofl mesh exchanger.flow.toml air --space fluid_2
 - **The parts** keep their name, kind and material in `[[solid]]`. They are
   kept for heat transfer in the metal and are not meshed yet; the material
   is the one the CAD file names, where it names one.
+- **The table of regions** is the `[[solid]]` and `[[fluid]]` rows
+  together (file version 1.2). `flow propose` gives every solid a
+  `mesher` (`polyhedral`, or `thin_prisms` for a thin one), its measured
+  `thickness_mm` and a `note` with the reason, by the rules of
+  [the table of regions](#a-step-assembly-the-table-of-regions) at the
+  coarse sizes of `kofl mesh`; every space gets a `[[fluid]]` row with
+  `material` (the name of the space where its openings name it) and
+  `mesher = "polyhedral_layers"`. Change `kind`, `material` and `mesher`
+  as you like; `thickness_mm` and `note` are written by the program and
+  only read back. A part made a fluid takes `polyhedral_layers`. A fluid
+  row is found by the name of its space: rename it with the space.
+  `flow check` lists the rows (`solids`, `fluids`) and names fluid rows
+  without a space. MurmelCraft reads and writes the same file. Files of
+  version 1.0 and 1.1 are read; their solids have no mesher.
 - A part that touches nothing (a ball in a cage) floats in the space and is
   taken out of it.
 - Refused, with the parts and the place: parts that run into each other (a
