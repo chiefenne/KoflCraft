@@ -349,6 +349,51 @@ fn two_solids_share_a_contact() {
     }
 }
 
+/// Invariant (MD-14): three regions in a row (water, a steel wall, air)
+/// with two flat contacts that do not touch are three zones with the
+/// volumes of their slabs and two contacts of the box's section, and no
+/// contact between water and air. A change that mixes up which contact
+/// lies between which regions breaks it; the other box tests have one
+/// contact. The planes at x = 0.7 and 1.4 are also the case whose wall
+/// recovery did not end until 2026-12-23 (CORE-10).
+#[test]
+fn a_wall_between_two_fluids_in_a_row() {
+    let plane = |x: f64| json!({"shape": "plane", "polygon": [[x, -1, -1], [x, 2, -1], [x, 2, 2], [x, -1, 2]]});
+    let domains = json!({
+        "regions": [
+            {"name": "water", "kind": "fluid", "material": "water", "point": [0.3, 0.5, 0.5]},
+            {"name": "wall", "kind": "solid", "material": "steel", "point": [1.0, 0.5, 0.5]},
+            {"name": "air", "kind": "fluid", "material": "air", "point": [1.7, 0.5, 0.5]},
+        ],
+        "contacts": [plane(0.7), plane(1.4)],
+    });
+    let (_, model) = two_boxes();
+    let (ok, result, dir) = mesh("row", domains, model);
+    assert!(ok, "{result:#}");
+    let evidence = read(dir.join("out/mesh-evidence.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = &evidence["summary"];
+    assert_eq!(s["inverted_faces"], 0, "{s}");
+    assert_eq!(s["tangled_cells"], 0, "{s}");
+    let zones = s["zones"].as_array().unwrap();
+    assert_eq!(zones.len(), 3, "{s}");
+    for (z, (name, want)) in zones
+        .iter()
+        .zip([("water", 0.7), ("wall", 0.7), ("air", 0.6)])
+    {
+        assert_eq!(z["name"], name);
+        let v = z["volume"].as_f64().unwrap();
+        assert!((v - want).abs() < 1e-9, "{name}: {v}");
+    }
+    let contacts = s["contacts"].as_array().unwrap();
+    assert_eq!(contacts.len(), 2, "{s}");
+    for (c, pair) in contacts.iter().zip([["water", "wall"], ["wall", "air"]]) {
+        assert_eq!(c["zones"], json!(pair));
+        let area = c["area"].as_f64().unwrap();
+        assert!((area - 1.0).abs() < 1e-9, "{pair:?}: {area}");
+    }
+}
+
 /// Invariant (MD-02, MD-13, MD-14): two fluids with a solid wall between
 /// them (water in a tube, the tube wall, air round it) are three zones
 /// with two welded curved contacts, water to tube and tube to air and none
