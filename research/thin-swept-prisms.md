@@ -170,7 +170,12 @@ shell-side fluid, the bore only the tube-side fluid).
    benchmark is the triangle count and the smallest angle on the heat
    exchanger against today's free triangulation of every face.
 3. Cells: the columns, their side faces from the neighbours' pieces, the
-   weld with the scaffold regions (`verify::check_welded`).
+   weld with the scaffold regions (`verify::check_welded`). To be checked
+   first: the wall layers of a fluid are already poly-prisms per wall
+   vertex and layer (`duct/volume_dual.rs`), so a swept solid may be
+   built as a region that is all layers and no core, its last row of
+   points being the far face; new would then be only the side faces of
+   rule 3.
 4. End to end on the heat exchanger: three cells across every tube wall
    and plate, cell count and time against today's polyhedral fill, and
    FoehnCraft reads the mesh.
