@@ -249,6 +249,16 @@ pub(super) fn advance(
             &on_wall,
             &mut direction,
             &mut slip_rim,
+            &still_pieces(
+                &surface
+                    .facets()
+                    .iter()
+                    .map(|f| f.triangle.vertices)
+                    .collect::<Vec<_>>(),
+                twins,
+                patches,
+                passive,
+            ),
         )?
     };
     let mut frames: Vec<(Vec3, Vec3, f64, Vec<usize>)> = Vec::new();
@@ -796,6 +806,10 @@ type LineVertex = (usize, Vec3, Vec<usize>);
 /// its area; on a border between two planes it slides along their line,
 /// spread from the line's ends ([`spread_on_lines`]), so that the half
 /// disc of an opening keeps its straight edge on the symmetry plane.
+///
+/// The facets of a piece that never moves (`still`, see [`still_pieces`]:
+/// a solid body beside a fluid) are left out: no layers run into them, so
+/// they need no plane and may have any shape.
 fn slip_patches(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -803,10 +817,13 @@ fn slip_patches(
     on_wall: &[bool],
     direction: &mut [Vec3],
     slip_rim: &mut [bool],
+    still: &[bool],
 ) -> Result<(Vec<SlipPatch>, Vec<LineVertex>), String> {
     let original = surface.vertices();
     let facets = surface.facets();
-    let slip: Vec<usize> = (0..facets.len()).filter(|&f| is_slip(patches[f])).collect();
+    let slip: Vec<usize> = (0..facets.len())
+        .filter(|&f| is_slip(patches[f]) && !still.get(f).copied().unwrap_or(false))
+        .collect();
     if slip.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -1428,5 +1445,82 @@ mod direction_tests {
         assert!((d.length() - 1.0).abs() < 1e-9);
         assert!(advance > 0.9 * m.cos(), "{advance}");
         assert!(advance * miter.length() > 2.0);
+    }
+}
+
+#[cfg(test)]
+mod still_tests {
+    use super::*;
+    use mesh_core::geometry::PatchId;
+    use mesh_geometry::SurfaceTriangle;
+
+    // Keep rule (MD-13, M5b step 3): a wall without layers must be flat
+    // or bend gently in each piece, because layers run into it and its
+    // points slide in it. A piece that never moves (a solid body beside a
+    // fluid: no layered facet, no point copies) takes no layers and may
+    // have any shape: a prism whose side wall bends by 20 degrees or less
+    // from edge to edge and folds by 80 at one edge (a drop: an arc and
+    // its two tangents) is refused as a moving wall and left out as a
+    // still one. Breaks when the still pieces go through the
+    // fold check again (the outside of a coarse tube or housing of an
+    // assembly then stops the build). The assembly tests have boxes only,
+    // whose faces are flat.
+    #[test]
+    fn a_piece_that_never_moves_may_fold() {
+        // the tip of the drop, then its arc from 40 to 320 degrees
+        let tip = Vec3::new(1.0 / 40f64.to_radians().cos(), 0.0, 0.0);
+        let ring: Vec<Vec3> = std::iter::once(tip)
+            .chain((2..=16).map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 18.0;
+                Vec3::new(a.cos(), a.sin(), 0.0)
+            }))
+            .collect();
+        let n = ring.len();
+        let mut points = ring.clone();
+        points.extend(ring.iter().map(|&p| p + Vec3::new(0.0, 0.0, 1.0)));
+        let mut triangles: Vec<[usize; 3]> = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            triangles.push([i, j, j + n]);
+            triangles.push([i, j + n, i + n]);
+        }
+        for k in 1..n - 1 {
+            triangles.push([0, k + 1, k]);
+            triangles.push([n, n + k, n + k + 1]);
+        }
+        let tag = WALL + SLIP;
+        let patches = vec![tag; triangles.len()];
+        let surface = ClosedSurface::new(
+            points.clone(),
+            triangles
+                .iter()
+                .map(|&vertices| SurfaceTriangle {
+                    vertices,
+                    patch: PatchId(0),
+                })
+                .collect(),
+            vec!["solid".to_string()],
+        )
+        .unwrap();
+        let on_wall = vec![false; points.len()];
+        let run = |still: &[bool]| {
+            let mut direction = vec![Vec3::ZERO; points.len()];
+            let mut rim = vec![false; points.len()];
+            slip_patches(
+                &surface,
+                &patches,
+                1e-9,
+                &on_wall,
+                &mut direction,
+                &mut rim,
+                still,
+            )
+        };
+        let refused = run(&[]).err().unwrap_or_default();
+        assert!(refused.contains("but not fold"), "{refused}");
+        let still = still_pieces(&triangles, &[], &patches, &[tag]);
+        assert!(still.len() == triangles.len() && still.iter().all(|&s| s));
+        let (pieces, lines) = run(&still).unwrap();
+        assert!(pieces.is_empty() && lines.is_empty());
     }
 }

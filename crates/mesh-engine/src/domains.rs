@@ -34,21 +34,28 @@ pub const MAX_REGIONS: usize = 256;
 /// zones must have in the finished mesh (see [`check_contacts`]).
 const CURVED_AREA_SHARE: f64 = 0.9;
 
-/// A region: the part of the model around `point`, up to the model's
-/// boundary and the contact surfaces.
+/// A region. Of an STL: the part of the model around `point`, up to the
+/// model's boundary and the contact surfaces. Of a STEP assembly: the
+/// body or closed space of that name (`*` stands for any run of
+/// characters, so `tube_*` is every tube), which needs no point.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
     /// The name of its cell zone.
     pub name: String,
-    /// `fluid`, `solid` or `porous` (FoehnCraft's region kinds).
-    pub kind: ZoneKind,
+    /// `fluid`, `solid` or `porous` (FoehnCraft's region kinds). Needed
+    /// for an STL; for a body or space of a STEP assembly the default is
+    /// `solid` for a body and `fluid` for a space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ZoneKind>,
     /// A material tag such as `water` or `copper`; KoflCraft sets no
     /// material property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
-    /// A point inside the region, away from its walls (model units).
-    pub point: [f64; 3],
+    /// A point inside the region, away from its walls (model units):
+    /// needed for an STL, not taken for a STEP assembly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
 }
 
 /// A surface between regions.
@@ -81,7 +88,9 @@ pub enum ContactSurface {
 #[serde(deny_unknown_fields)]
 pub struct DomainsConfig {
     pub regions: Vec<Region>,
-    /// The surfaces that separate the regions.
+    /// The surfaces that separate the regions of an STL. The contacts of
+    /// a STEP assembly are the faces its bodies share, so it names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<ContactSurface>,
     /// How each contact is written: `internal` (default, one conformal
     /// mesh) or `patches`.
@@ -97,7 +106,7 @@ fn failed(m: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::ValidationFailed, m)
 }
 
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 64
         && n.chars()
@@ -184,7 +193,19 @@ impl DomainsConfig {
                     r.name
                 )));
             }
-            if r.point.iter().any(|v| !v.is_finite()) {
+            if r.kind.is_none() {
+                return Err(invalid(format!(
+                    "region {}: kind is missing (fluid, solid or porous)",
+                    r.name
+                )));
+            }
+            let Some(point) = r.point else {
+                return Err(invalid(format!(
+                    "region {}: point is missing (a point inside the region, away from its walls)",
+                    r.name
+                )));
+            };
+            if point.iter().any(|v| !v.is_finite()) {
                 return Err(invalid(format!(
                     "region {}: the point must be finite",
                     r.name
@@ -253,7 +274,7 @@ impl DomainsConfig {
         self.regions
             .iter()
             .map(|r| ZoneTag {
-                kind: Some(r.kind),
+                kind: r.kind,
                 material: r.material.clone(),
             })
             .collect()
@@ -288,7 +309,7 @@ impl Labels {
     /// (a contact between two regions that are not solid).
     pub fn moves_as_one(&self, k: usize, cfg: &DomainsConfig) -> bool {
         let (a, b) = self.sides[k];
-        cfg.regions[a].kind != ZoneKind::Solid && cfg.regions[b].kind != ZoneKind::Solid
+        cfg.regions[a].kind != Some(ZoneKind::Solid) && cfg.regions[b].kind != Some(ZoneKind::Solid)
     }
 }
 
@@ -405,11 +426,14 @@ fn label_with(
         // each region's part: the one whose tetrahedron holds its point
         None => {
             for (ri, r) in cfg.regions.iter().enumerate() {
-                let x = Vec3::new(r.point[0], r.point[1], r.point[2]);
+                let Some(point) = r.point else {
+                    return Err(invalid(format!("region {}: point is missing", r.name)));
+                };
+                let x = Vec3::new(point[0], point[1], point[2]);
                 let Some(ti) = tets.iter().position(|t| in_tet(t.map(|v| p[v]), x)) else {
                     return Err(invalid(format!(
                         "region {}: its point {:?} is not inside the model",
-                        r.name, r.point
+                        r.name, point
                     )));
                 };
                 if let Some(&other) = part_region.get(&root[ti]) {
@@ -542,7 +566,7 @@ fn label_with(
     let solid: Vec<bool> = cfg
         .regions
         .iter()
-        .map(|r| r.kind == ZoneKind::Solid)
+        .map(|r| r.kind == Some(ZoneKind::Solid))
         .collect();
     for (t, tag) in &mut scaffold.boundary {
         if !duct::is_wall(*tag) {

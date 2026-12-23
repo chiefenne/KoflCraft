@@ -166,16 +166,93 @@ The heat exchanger was run once at the default sizes of `kofl mesh`
 (49,414 outer and 263,475 inner triangles, edges 0.28 to 7.7 mm): surface
 mesh 91 s, scaffold 187 s, regions found, layers built in five rounds
 (640 of 126,326 wall points squeezed), then the build ran out of memory
-while the cells were made. The default sizes follow the curvature of the
-tubes and are too fine for a first mesh of this model; the run at sizes
-that fit is the next step.
+(15 GB) while the cells were made. The default sizes follow the curvature
+of the tubes and are too fine for a first mesh of this model on such a
+machine.
+
+## The heat exchanger end to end (step 3)
+
+`SHELL_TUBE_HX_closed_fluid_domains.step` (13 solids, four caps) with
+`size.min` 1.5 mm, `size.max` 5.5 mm, `advanced.tolerance` 0.27 mm,
+`advanced.max_wall_deviation` 0.6 mm and
+`advanced.max_relative_geometry_error` 0.005
+([recipe 253](../docs/recipes/polyhedral.md#heat-exchanger)):
+
+| | |
+|---|---|
+| surface mesh | 19,192 outer and 72,817 inner triangles, 26 s |
+| scaffold | 317,310 tetrahedra, 9 s |
+| cells | 576,852 (water 253,839, air 269,721, housing 22,082, a tube about 3,780) |
+| zones | 15: seven tubes, housing, two tube sheets, three baffles, water, air |
+| zone volumes | water 1470.0 cm³ (the join: 1467), air 1171.2 cm³ (1170), a tube 50.53 to 50.58 cm³ (exact 50.89) |
+| contacts | 63, each the same faces for both zones |
+| layers | 3 in the fluids, first height 0.096 mm; none in a solid |
+| checks | 0 inverted faces, 0 tangled cells, 0 cells against the solver rules |
+| wall | 0.27 mm at most from the exact STEP faces |
+| time, hand-off | 116 to 132 s generation, 498 MB |
+
+Two things stopped the first runs, both now fixed:
+
+- **A curved wall without layers.** A wall without layers must be flat
+  or bend gently in each piece (25 degrees per edge), because the layers
+  of a neighbouring wall run into it and their points slide along it.
+  The check also ran over the outside of the housing and the walls of
+  the solids, which at 5.5 mm turn by more than that per edge, and
+  refused the build. A closed piece of surface that no layered wall
+  touches and that has no copies across a contact never moves in the
+  layer build (`still_pieces`), so nothing slides along it: such pieces
+  are now left out of the check.
+- **The tolerance of the surface mesh.** The assembly's surface mesh is
+  now made again at a smaller tolerance (divided by √2, at most twice)
+  when its outer boundary misses the volume or a patch area of the start
+  mesh by more than `max_relative_geometry_error`, as the wall of a
+  single body is. It has no test of its own (the block fixtures are flat
+  and miss nothing); on the heat exchanger at the default limit it ran
+  twice, down to 0.19 mm, and the report's `wall_tolerance` said so.
+
+At 5.5 mm the outer boundary encloses 0.27 % less volume than the start
+mesh, whatever the tolerance: 5.5 mm chords on the housing's 51 mm
+radius. The default limit is 0.2 %, so a mesh this coarse needs
+`max_relative_geometry_error` raised, and says so.
+
+FoehnCraft reads the mesh as valid (`foehn mesh`): 440,428 hexahedra, 2
+prisms and 136,422 polyhedra, boundary closed to 2e-16, point location
+without a wrong cell. Its quality numbers are those of a coarse mesh
+with thin layers next to coarse solids:
+
+| zone | cells | above 70° | above 80° | largest |
+|---|---|---|---|---|
+| water | 253,839 | 2,481 | 671 | 88.6° |
+| air | 269,721 | 1,374 | 151 | 88.0° |
+| housing | 22,082 | 1,448 | 297 | 89.7° |
+| baffle_2 | 1,167 | 162 | 47 | 85.8° |
+| a tube | about 3,780 | 7 to 15 | 0 | 76° |
+
+(cells with a face of that non-orthogonality; 5,095 of 2,179,376 inner
+faces are above 70°.) 740 faces have a skewness above 0.9, and the
+volume ratio across a face reaches 6,633 where a 0.1 mm layer cell of a
+fluid meets a 5 mm cell of a solid. These are open: the solids have no
+layers and no size from their thickness, so a 3 mm tube wall gets one
+cell across.
+
+**Where the wall is exact.** Every corner of a surface triangle lies on
+its exact CAD face (at the centre tube 1,198 mesh points lie on the
+7.5 mm cylinder and 1,446 on the 10.5 mm cylinder within 0.001 mm, none
+outside). The polyhedral cells are the dual of those triangles: a cell
+is built round each triangle corner, and the corners of its wall face
+are triangle centres and edge midpoints, which lie on the flat
+triangles, up to the tolerance inside a convex wall. In a cut the bends
+of the wall therefore fall inside the cells' wall faces and the cell
+borders on the straight pieces, which looks as if the surface were
+coarser than the cells. Putting those corners on the exact faces too is
+a possible next step.
 
 ## Limits
 
-- `kofl mesh` meshes an assembly of boxes; the heat exchanger has not
-  come out as a mesh yet.
-- Kind and material of a region are not settings yet: a solid body is a
-  solid, a closed space a fluid.
+- The heat exchanger is meshed at coarse sizes only; the default sizes
+  need more than 15 GB.
+- A region cannot be renamed; its kind and material are set by name with
+  `domains.regions`.
 - STEP assemblies only (the join works on CAD faces).
 - Sizes come from the cell size and the curvature. The thickness of a
   wall or gap does not set a size yet (the thickness measure reads the
