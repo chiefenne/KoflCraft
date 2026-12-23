@@ -8,10 +8,10 @@
 //!    every point of another body on it and where it crosses an edge of
 //!    another body on the same surface. Pieces between the same two points
 //!    that lie on each other become one piece.
-//! 2. **Faces.** Faces of different bodies on the same plane or the same
-//!    cylinder are laid over each other in a map of that surface (the plane
-//!    itself; for a cylinder a map round its axis like a map of the
-//!    arctic, which has no seam). The pieces are the constraints of a
+//! 2. **Faces.** Faces of different bodies on the same plane, cylinder,
+//!    cone or sphere are laid over each other in a map of that surface (the
+//!    plane itself; for the round ones a map about the axis like a map of
+//!    the arctic, which has no seam). The pieces are the constraints of a
 //!    constrained Delaunay triangulation ([`crate::planar`]); it only
 //!    serves to find the regions between them. Which faces cover a region
 //!    follows from crossing their boundaries, from the outside inwards: no
@@ -27,9 +27,10 @@
 //! Arrangements of curves in a plane and their overlay are textbook
 //! computational geometry (de Berg, Cheong, van Kreveld, Overmars 2008,
 //! chapter 2); the sorting of faces round a shared edge is the radial edge
-//! idea of Weiler (1988). Faces that lie on each other on a cone, a
-//! sphere, a torus or a free-form surface are not joined yet; their bodies
-//! are named in [`Assembly::problems`] where the result shows it.
+//! idea of Weiler (1988). Faces that lie on each other on a torus or a
+//! free-form surface, and on a sphere that they cover all of, are not joined
+//! yet; their bodies are named in [`Assembly::problems`] where the result
+//! shows it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -38,10 +39,11 @@ type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultH
 type HashSet<T> = std::collections::HashSet<T, BuildHasherDefault<DefaultHasher>>;
 
 use crate::Vec3;
-use crate::cad::{CadSurface, NurbsCurve};
+use crate::cad::{CadSurface, Frame, NurbsCurve};
 use crate::planar::{Cdt, NONE, P2, Refused};
 use crate::step::{StepBrep, StepEdge, StepFace};
 use crate::tessellate::{TessOptions, Tessellation, Welder, cut_curve, weld_tolerance};
+use crate::trimmed::TrimmedFace;
 
 /// An edge of a loop and whether the loop runs it forward.
 type Run = (usize, bool);
@@ -60,6 +62,9 @@ pub struct Assembly {
     /// For every face of [`Assembly::brep`], the faces of the model it is
     /// a part of: one, or one of each body at a contact.
     pub source: Vec<Vec<usize>>,
+    /// For every edge of [`Assembly::brep`], the edges of the model it is a
+    /// piece of (or the whole of), the lowest number first.
+    pub edge_source: Vec<Vec<usize>>,
     /// What could not be joined, by body names; empty when all is well.
     pub problems: Vec<String>,
 }
@@ -136,9 +141,10 @@ fn boxes_meet(a: &(Vec3, Vec3), b: &(Vec3, Vec3), by: f64) -> bool {
         || apart(a.0.z, a.1.z, b.0.z, b.1.z))
 }
 
-/// Whether two surfaces are the same plane or the same cylinder, to `tol`
-/// over a model of the size `reach`.
-fn same_surface(a: &CadSurface, b: &CadSurface, tol: f64, reach: f64) -> bool {
+/// Whether two surfaces are the same plane, cylinder, cone or sphere, to
+/// `tol` over a model of the size `reach`. Other kinds are never the same
+/// here: they are not joined.
+pub fn same_surface(a: &CadSurface, b: &CadSurface, tol: f64, reach: f64) -> bool {
     let parallel = |x: Vec3, y: Vec3| x.cross(y).length() * reach <= tol;
     match (a, b) {
         (CadSurface::Plane { frame: f }, CadSurface::Plane { frame: g }) => {
@@ -157,22 +163,73 @@ fn same_surface(a: &CadSurface, b: &CadSurface, tol: f64, reach: f64) -> bool {
             let d = g.origin - f.origin;
             (r - s).abs() <= tol && parallel(f.z, g.z) && (d - f.z * d.dot(f.z)).length() <= tol
         }
+        (
+            CadSurface::Cone {
+                frame: f,
+                radius: r,
+                semi_angle: x,
+            },
+            CadSurface::Cone {
+                frame: g,
+                radius: s,
+                semi_angle: y,
+            },
+        ) => {
+            // the same tip and the same way to widen
+            let widens = |f: &Frame, angle: f64| f.z * angle.signum();
+            let tip = |f: &Frame, r: f64, angle: f64| f.origin - f.z * (r / angle.tan());
+            let d = tip(g, *s, *y) - tip(f, *r, *x);
+            let along = d.dot(f.z);
+            x.sin().abs() > 1e-6
+                && y.sin().abs() > 1e-6
+                && widens(f, *x).dot(widens(g, *y)) > 0.0
+                && parallel(f.z, g.z)
+                && (x.abs() - y.abs()).abs() * reach <= tol
+                && (d - f.z * along).length() <= tol
+                && (along * x.sin()).abs() <= tol
+        }
+        (
+            CadSurface::Sphere {
+                frame: f,
+                radius: r,
+            },
+            CadSurface::Sphere {
+                frame: g,
+                radius: s,
+            },
+        ) => (r - s).abs() <= tol && (g.origin - f.origin).length() <= tol,
         _ => false,
     }
 }
 
-/// A map of a plane or a cylinder to the plane, without a seam: the
-/// plane's own coordinates; a cylinder round its axis, the radius falling
-/// along the axis (which keeps the sense of rotation seen from outside).
+/// A map of a surface to the plane, without a seam: a plane's own
+/// coordinates; a surface about an axis round it, with the sense of
+/// rotation kept as it is seen from outside.
 struct Chart {
     surface: CadSurface,
-    /// For a cylinder: the map's radius where the axis coordinate is 0.
-    radius: Option<f64>,
+    round: Option<Round>,
+}
+
+/// How a surface about an axis is put round the middle of its map.
+enum Round {
+    /// The way along the axis falls from this value with the distance from
+    /// the middle.
+    Falling(f64),
+    /// A cone that widens along its axis: the distance from the tip.
+    FromTip(f64),
 }
 
 impl Chart {
-    fn new(surface: &CadSurface, on: impl Iterator<Item = Vec3>) -> Self {
-        let radius = match surface {
+    /// The map of `surface` for faces with the points `on` on their edges;
+    /// `far`: a direction in which no face covers it, if it is a sphere.
+    /// `None` where the whole sphere is covered.
+    fn new(
+        surface: &CadSurface,
+        on: impl Iterator<Item = Vec3>,
+        far: impl Fn(Vec3, f64) -> Option<Vec3>,
+    ) -> Option<Self> {
+        let mut surface = surface.clone();
+        let round = match &mut surface {
             CadSurface::Cylinder { frame, radius } => {
                 let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
                 for p in on {
@@ -183,26 +240,75 @@ impl Chart {
                 if low > high {
                     (low, high) = (0.0, 0.0);
                 }
-                Some(high + (high - low).max(*radius))
+                Some(Round::Falling(high + (high - low).max(*radius)))
+            }
+            CadSurface::Cone {
+                radius, semi_angle, ..
+            } => {
+                // the tip is the middle of the map
+                let tip = -*radius / semi_angle.sin();
+                Some(if *semi_angle > 0.0 {
+                    Round::FromTip(tip)
+                } else {
+                    Round::Falling(tip)
+                })
+            }
+            CadSurface::Sphere { frame, radius } => {
+                // the one point the map cannot hold is the pole opposite its
+                // middle
+                let away = far(frame.origin, *radius)?;
+                let side = if away.x.abs() < 0.9 {
+                    Vec3::new(1.0, 0.0, 0.0)
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                *frame = Frame::from_axes(frame.origin, away * -1.0, side)?;
+                Some(Round::Falling(std::f64::consts::FRAC_PI_2))
             }
             _ => None,
         };
-        Self {
-            surface: surface.clone(),
-            radius,
-        }
+        Some(Self { surface, round })
     }
 
     fn to(&self, p: Vec3) -> Option<P2> {
         let (.., (u, v)) = self.surface.locate(p, None)?;
-        Some(match self.radius {
+        Some(match self.round {
             None => [u, v],
-            Some(r0) => {
-                let r = r0 - v;
+            Some(Round::Falling(top)) => {
+                let r = top - v;
                 [r * u.cos(), r * u.sin()]
+            }
+            Some(Round::FromTip(tip)) => {
+                let r = v - tip;
+                [r * u.cos(), -r * u.sin()]
             }
         })
     }
+}
+
+/// The direction from the middle of a sphere in which no face of `faces`
+/// is near; `None` where they cover all of it.
+fn bare(faces: &[TrimmedFace], centre: Vec3, radius: f64) -> Option<Vec3> {
+    let mut best: Option<(f64, Vec3)> = None;
+    for k in 0..27 {
+        let step = |n: i32| f64::from(n % 3 - 1);
+        let d = Vec3::new(step(k / 9), step(k / 3), step(k));
+        let l = d.length();
+        if l <= 0.0 {
+            continue;
+        }
+        let d = d / l;
+        let p = centre + d * radius;
+        let near = faces
+            .iter()
+            .filter_map(|f| f.closest(p))
+            .map(|q| (q.point - p).length())
+            .fold(f64::INFINITY, f64::min);
+        if near.is_finite() && best.is_none_or(|b| near > b.0) {
+            best = Some((near, d));
+        }
+    }
+    best.filter(|b| b.0 > 1e-2 * radius).map(|b| b.1)
 }
 
 /// Whether a curve is a straight line between its ends, to `tol`.
@@ -611,14 +717,17 @@ pub fn assemble(model: &StepBrep) -> Assembly {
             edge_body[e] = f.body;
         }
     }
-    // 2. the faces on one plane or one cylinder, where more than one body
-    // has a face there
+    // 2. the faces on one plane, cylinder, cone or sphere, where more than
+    // one body has a face there
     let mut group_of: Vec<usize> = (0..model.faces.len()).collect();
     let mut firsts: Vec<usize> = Vec::new();
     for (f, face) in model.faces.iter().enumerate() {
         if !matches!(
             face.surface,
-            CadSurface::Plane { .. } | CadSurface::Cylinder { .. }
+            CadSurface::Plane { .. }
+                | CadSurface::Cylinder { .. }
+                | CadSurface::Cone { .. }
+                | CadSurface::Sphere { .. }
         ) {
             continue;
         }
@@ -641,14 +750,21 @@ pub fn assemble(model: &StepBrep) -> Assembly {
     });
     let charts: BTreeMap<usize, Chart> = groups
         .iter()
-        .map(|(&g, faces)| {
+        .filter_map(|(&g, faces)| {
             let on = faces
                 .iter()
                 .flat_map(|&f| model.faces[f].loops.iter().flatten())
                 .flat_map(|&(e, _)| model.edges[e].curve.points.iter().copied());
-            (g, Chart::new(&model.faces[g].surface, on))
+            let far = |centre: Vec3, radius: f64| {
+                let faces: Vec<TrimmedFace> = (faces.iter())
+                    .map(|&f| model.trimmed(&model.faces[f]).0)
+                    .collect();
+                bare(&faces, centre, radius)
+            };
+            Some((g, Chart::new(&model.faces[g].surface, on, far)?))
         })
         .collect();
+    groups.retain(|g, _| charts.contains_key(g));
     // 3. where edges of different bodies cross on such a surface
     let boxes: Vec<(Vec3, Vec3)> = model.edges.iter().map(|e| hull(&e.curve)).collect();
     let fine = TessOptions {
@@ -959,10 +1075,19 @@ pub fn assemble(model: &StepBrep) -> Assembly {
     }
     problems.sort();
     problems.dedup();
+    let mut edge_source: Vec<Vec<usize>> = vec![Vec::new(); brep.edges.len()];
+    for (e, runs) in of_edge.iter().enumerate() {
+        for &(p, _) in runs {
+            if edge_source[p].last() != Some(&e) {
+                edge_source[p].push(e);
+            }
+        }
+    }
     Assembly {
         brep,
         front,
         source,
+        edge_source,
         problems,
     }
 }

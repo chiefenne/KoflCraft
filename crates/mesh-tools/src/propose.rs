@@ -113,7 +113,7 @@ pub(crate) fn prepare(
         )
         .with_path(surface));
     }
-    let stl = crate::flow::read_geometry(ctx, surface)?;
+    let stl = crate::flow::read_geometry(ctx, surface, None)?;
     let mut s: MeshSettings = match settings_path {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),

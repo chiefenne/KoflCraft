@@ -1,7 +1,9 @@
 //! The flow space file (`housing.flow.toml`, FS-18): every choice that
-//! makes a flow space out of a CAD part, in lines one can read and change.
-//! It names CAD faces and edges by their number in the STEP file beside it
-//! and holds that file's BLAKE3, so it never means another model.
+//! makes a flow space out of the parts of a CAD file, in lines one can read
+//! and change. It names CAD faces and edges by their number in the STEP
+//! file beside it and holds that file's BLAKE3, so it never means another
+//! model. Version 1.1 knows several parts, the gaps between them, spaces by
+//! name and the solids beside the flow (FS-15, FS-16); 1.0 is read too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,12 +12,15 @@ use mesh_step::resolution::{Preset, Resolution};
 use mesh_step::step::StepBrep;
 use serde::Deserialize;
 
+use crate::gaps::{Gap, GapState, gaps};
 use crate::openings::{Openings, Rank};
-use crate::part::{Part, Rim, place};
+use crate::part::{Part, Rim, chosen_solids, place};
 use crate::space::{FlowSpace, Opening, Refusal, Role, Source};
 
 pub const FORMAT: &str = "koflcraft.flow-space";
-pub const FORMAT_VERSION: &str = "1.0";
+pub const FORMAT_VERSION: &str = "1.1";
+/// The versions this program reads.
+const READS: [&str; 2] = ["1.0", FORMAT_VERSION];
 /// How the name of a flow space file ends.
 pub const SUFFIX: &str = ".flow.toml";
 /// The patch of every wall without a name of its own.
@@ -27,17 +32,17 @@ pub struct SourceFile {
     /// Its name; it lies beside the flow space file.
     pub file: String,
     pub blake3: String,
-    /// The solid part.
-    pub part: String,
+    /// The solid parts by name; empty: all the file shows.
+    pub parts: Vec<String>,
 }
 
 impl SourceFile {
-    /// The part called `part` of the file `file` that holds `bytes`.
-    pub fn of(file: &str, bytes: &[u8], part: &str) -> Self {
+    /// The parts `parts` of the file `file` that holds `bytes`.
+    pub fn of(file: &str, bytes: &[u8], parts: &[String]) -> Self {
         Self {
             file: file.into(),
             blake3: blake3::hash(bytes).to_hex().to_string(),
-            part: part.into(),
+            parts: parts.to_vec(),
         }
     }
 
@@ -56,9 +61,8 @@ impl SourceFile {
 /// An opening of the file with what is written beside it for the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Marked {
+    /// Its middle ([`Opening::centre`]) is checked against its edges.
     pub opening: Opening,
-    /// Where it is and how wide; checked against its edges.
-    pub centre: Option<Vec3>,
     pub diameter: Option<f64>,
     /// Why it was proposed, or whatever one wants to say about it.
     pub note: String,
@@ -71,9 +75,9 @@ impl Marked {
             opening: Opening {
                 edges: rim.edges(),
                 out: Some(rim.out),
+                centre: Some(rim.centre),
                 ..opening
             },
-            centre: Some(rim.centre),
             diameter: Some(rim.diameter()),
             note: note.into(),
         }
@@ -89,6 +93,79 @@ pub struct NamedWall {
     pub faces: Vec<usize>,
 }
 
+/// What is done with one gap between two parts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GapChoice {
+    /// The two parts, and the CAD faces of each along the gap.
+    pub parts: [String; 2],
+    pub faces: [Vec<usize>; 2],
+    pub state: GapState,
+    /// Its middle (metres): of several gaps between the same faces, it says
+    /// which.
+    pub centre: Option<Vec3>,
+    /// Its smallest and largest width (metres), to be read.
+    pub width: Option<[f64; 2]>,
+}
+
+impl GapChoice {
+    pub fn of(gap: &Gap) -> Self {
+        Self {
+            parts: gap.parts.clone(),
+            faces: gap.faces.clone(),
+            state: gap.state,
+            centre: Some(gap.centre),
+            width: Some(gap.width),
+        }
+    }
+}
+
+/// What a solid part is for a solver (KoflCraft MD-07).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Solid,
+    Porous,
+    Fluid,
+}
+
+impl Kind {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::Porous, Self::Fluid];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Porous => "porous",
+            Self::Fluid => "fluid",
+        }
+    }
+}
+
+/// A solid part beside the flow space (FS-16): it is kept for the heat
+/// transfer in it and not meshed yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Solid {
+    /// The part, by its name in the CAD file.
+    pub name: String,
+    pub kind: Kind,
+    /// The name of its material; empty: none is known.
+    pub material: String,
+}
+
+/// The solids `names` of `model` (without names all the file shows) with
+/// the materials the file gives them.
+pub fn solid_parts(model: &StepBrep, names: &[&str]) -> Result<Vec<Solid>, String> {
+    Ok(chosen_solids(model, names)?
+        .into_iter()
+        .map(|b| &model.bodies[b])
+        .map(|b| Solid {
+            name: b.name.clone(),
+            kind: Kind::Solid,
+            material: b.material.clone().unwrap_or_default(),
+        })
+        .collect())
+}
+
 /// Everything a flow space file holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlowFile {
@@ -96,7 +173,17 @@ pub struct FlowFile {
     pub resolution: Resolution,
     /// CAD faces the fluid touches; empty: every space behind the openings.
     pub inside: Vec<usize>,
+    /// The spaces that are taken, by name ([`Opening::space`]); empty: all.
+    pub keep: Vec<String>,
+    /// The widest gap between two parts that is looked for (metres);
+    /// without a value [`crate::gaps::default_limit`].
+    pub gap_limit: Option<f64>,
+    /// Whether the walls of every part are a patch of their own,
+    /// `<part>_wall`.
+    pub wall_per_part: bool,
     pub openings: Vec<Marked>,
+    pub gaps: Vec<GapChoice>,
+    pub solids: Vec<Solid>,
     pub walls: Vec<NamedWall>,
 }
 
@@ -116,6 +203,18 @@ pub struct Domain {
     pub patches: Vec<Patch>,
     /// The patch of every face of the flow space.
     pub patch_of: Vec<usize>,
+    /// The gaps between the parts that make a difference to it, by their
+    /// place in [`Part::gaps`]: the fluid runs along them.
+    pub gaps: Vec<usize>,
+}
+
+impl Domain {
+    /// The gaps nobody has said close or keep to.
+    pub fn undecided(&self, part: &Part) -> Vec<usize> {
+        (self.gaps.iter().copied())
+            .filter(|&g| part.gaps()[g].state == GapState::Ask)
+            .collect()
+    }
 }
 
 // What the file looks like to the TOML reader: lengths in millimetres.
@@ -127,11 +226,21 @@ struct RawFile {
     format_version: String,
     #[serde(default)]
     inside: Vec<usize>,
+    #[serde(default)]
+    keep: Vec<String>,
+    #[serde(default)]
+    gap_limit_mm: Option<f64>,
+    #[serde(default)]
+    wall_per_part: bool,
     source: RawSource,
     #[serde(default)]
     resolution: RawResolution,
     #[serde(default)]
     opening: Vec<RawOpening>,
+    #[serde(default)]
+    gap: Vec<RawGap>,
+    #[serde(default)]
+    solid: Vec<RawSolid>,
     #[serde(default)]
     patch: Vec<RawPatch>,
 }
@@ -141,7 +250,10 @@ struct RawFile {
 struct RawSource {
     file: String,
     blake3: String,
-    part: String,
+    #[serde(default)]
+    part: Option<String>,
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -158,6 +270,8 @@ struct RawResolution {
 struct RawOpening {
     name: String,
     role: Role,
+    #[serde(default)]
+    space: String,
     edges: Vec<usize>,
     #[serde(default)]
     out: Option<[f64; 3]>,
@@ -169,6 +283,29 @@ struct RawOpening {
     diameter_mm: Option<f64>,
     #[serde(default)]
     note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGap {
+    parts: [String; 2],
+    faces: [Vec<usize>; 2],
+    #[serde(default)]
+    state: GapState,
+    #[serde(default)]
+    at_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    width_mm: Option<[f64; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSolid {
+    name: String,
+    #[serde(default)]
+    kind: Kind,
+    #[serde(default)]
+    material: String,
 }
 
 #[derive(Deserialize)]
@@ -238,24 +375,55 @@ pub fn role_of_name(name: &str) -> Option<Role> {
     Role::ALL.into_iter().find(|r| n.contains(r.name()))
 }
 
+/// The word the caps of one space share: `water` for `water_inlet` and
+/// `water_outlet`; `None` where they share none.
+pub fn stem(caps: &[&str]) -> Option<String> {
+    let cut = |name: &str| -> String {
+        let lower = name.to_ascii_lowercase();
+        for end in ["_inlet", "_outlet", "_in", "_out", "-inlet", "-outlet"] {
+            if let Some(s) = lower.strip_suffix(end) {
+                return s.to_string();
+            }
+        }
+        lower
+    };
+    let first = cut(caps.first()?);
+    (!first.is_empty() && caps.iter().all(|c| cut(c) == first)).then_some(first)
+}
+
 /// The openings proposed for a part (FS-09): the likely ones with a name
 /// and a role each, small holes in the same walls closed. The widest is
 /// taken for the inlet, unless the CAD file names its openings. With several
-/// separate spaces a face of the largest is returned to keep to it.
+/// separate spaces in one part, a face of the largest is returned to keep to
+/// it; of several parts every space is kept and named, for each is one
+/// fluid: `water` where the CAD file calls its openings `water_inlet` and
+/// `water_outlet`, else `fluid_1`, `fluid_2` ...
 pub fn propose(part: &Part, found: &Openings) -> (Vec<Marked>, Vec<usize>) {
     let mut names: BTreeSet<String> = BTreeSet::new();
     names.insert(WALL.into());
     let mut out: Vec<Marked> = Vec::new();
+    let several = part.names().len() > 1;
     let likely = |space: usize| {
         found
             .all
             .iter()
             .any(|f| f.space == space && f.rank == Rank::Likely)
     };
-    let mut spaces = Vec::new();
-    for space in (0..found.spaces.len()).filter(|&s| likely(s)) {
-        spaces.push(space);
+    let spaces: Vec<usize> = (0..found.spaces.len()).filter(|&s| likely(s)).collect();
+    let mut fluids: BTreeSet<String> = BTreeSet::new();
+    for (k, &space) in spaces.iter().enumerate() {
         let mine = || found.all.iter().filter(move |f| f.space == space);
+        let fluid = if several {
+            let caps: Vec<&str> = mine().filter_map(|f| f.named.as_deref()).collect();
+            stem(&caps)
+                .map(|w| clean_name(&w))
+                .or_else(|| (spaces.len() > 1).then(|| format!("fluid_{}", k + 1)))
+                .map(|w| free_name(&w, |n| fluids.contains(n)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        fluids.insert(fluid.clone());
         let has_inlet =
             mine().any(|f| f.named.as_deref().and_then(role_of_name) == Some(Role::Inlet));
         let mut inlet = has_inlet;
@@ -270,31 +438,26 @@ pub fn propose(part: &Part, found: &Openings) -> (Vec<Marked>, Vec<usize>) {
                 Role::Inlet
             };
             inlet |= role == Role::Inlet;
-            let base = match (&f.named, role) {
-                (Some(n), _) => clean_name(n),
-                (None, Role::Wall) => "closed".into(),
-                (None, r) => r.name().into(),
+            let word = match role {
+                Role::Wall => "closed",
+                r => r.name(),
+            };
+            let base = match &f.named {
+                Some(n) => clean_name(n),
+                None if fluid.is_empty() => word.into(),
+                None => format!("{fluid}_{word}"),
             };
             let name = free_name(&base, |n| names.contains(n));
             names.insert(name.clone());
-            out.push(Marked::new(
-                Opening {
-                    name,
-                    role,
-                    edges: Vec::new(),
-                    out: None,
-                    extend: 0.0,
-                },
-                &f.rim,
-                f.reason.clone(),
-            ));
+            let opening = Opening {
+                space: fluid.clone(),
+                ..Opening::new(name, role, Vec::new())
+            };
+            out.push(Marked::new(opening, &f.rim, f.reason.clone()));
         }
     }
     let inside = match spaces[..] {
-        [first, _, ..] => part
-            .largest_face(&found.spaces[first].faces)
-            .into_iter()
-            .collect(),
+        [first, _, ..] if !several => found.spaces[first].wall.into_iter().collect(),
         _ => Vec::new(),
     };
     (out, inside)
@@ -313,18 +476,29 @@ impl FlowFile {
                 raw.format
             ));
         }
-        if raw.format_version != FORMAT_VERSION {
+        if !READS.contains(&raw.format_version.as_str()) {
             return Err(format!(
-                "the flow space file has format_version {:?}; this program reads {FORMAT_VERSION}",
-                raw.format_version
+                "the flow space file has format_version {:?}; this program reads {}",
+                raw.format_version,
+                READS.join(" and ")
             ));
         }
         let metres = |x: Option<f64>| x.map(|x| x * 1e-3);
+        let point = |x: Option<[f64; 3]>| x.map(|c| vec3(c) * 1e-3);
+        let parts = match (raw.source.part, raw.source.parts) {
+            (Some(one), more) if more.is_empty() => vec![one],
+            (None, more) => more,
+            _ => {
+                return Err(
+                    "[source] names its parts twice: use part for one, parts for several".into(),
+                );
+            }
+        };
         let file = Self {
             source: SourceFile {
                 file: raw.source.file,
                 blake3: raw.source.blake3,
-                part: raw.source.part,
+                parts,
             },
             resolution: Resolution {
                 preset: raw.resolution.preset,
@@ -333,6 +507,9 @@ impl FlowFile {
                 max_edge: metres(raw.resolution.edge_mm),
             },
             inside: raw.inside,
+            keep: raw.keep,
+            gap_limit: metres(raw.gap_limit_mm),
+            wall_per_part: raw.wall_per_part,
             openings: raw
                 .opening
                 .into_iter()
@@ -343,10 +520,31 @@ impl FlowFile {
                         edges: o.edges,
                         out: o.out.map(vec3),
                         extend: o.extend_mm * 1e-3,
+                        centre: point(o.centre_mm),
+                        space: o.space,
                     },
-                    centre: o.centre_mm.map(|c| vec3(c) * 1e-3),
                     diameter: metres(o.diameter_mm),
                     note: o.note,
+                })
+                .collect(),
+            gaps: raw
+                .gap
+                .into_iter()
+                .map(|g| GapChoice {
+                    parts: g.parts,
+                    faces: g.faces,
+                    state: g.state,
+                    centre: point(g.at_mm),
+                    width: g.width_mm.map(|w| w.map(|x| x * 1e-3)),
+                })
+                .collect(),
+            solids: raw
+                .solid
+                .into_iter()
+                .map(|s| Solid {
+                    name: s.name,
+                    kind: s.kind,
+                    material: s.material,
                 })
                 .collect(),
             walls: raw
@@ -397,25 +595,77 @@ impl FlowFile {
         for w in &self.walls {
             add(w.name.clone(), "a [[patch]]")?;
         }
+        for m in &self.openings {
+            if !m.opening.space.is_empty() {
+                check_name(&m.opening.space)?;
+            }
+        }
+        for (k, s) in self.solids.iter().enumerate() {
+            if self.solids[..k].iter().any(|o| o.name == s.name) {
+                return Err(format!("two [[solid]] entries name the part {:?}", s.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// The parts of `model` the file names, joined, with its gaps closed as
+    /// it says; the gaps it does not name yet are still to be asked.
+    pub fn part(&self, model: &StepBrep) -> Result<Part, String> {
+        let names: Vec<&str> = self.source.parts.iter().map(String::as_str).collect();
+        let mut found = gaps(model, &names, self.gap_limit)?;
+        self.decide(&mut found)?;
+        Part::with_gaps(model, &names, found)
+    }
+
+    /// Give every gap of `found` the state the file has for it.
+    pub fn decide(&self, found: &mut [Gap]) -> Result<(), String> {
+        for c in &self.gaps {
+            let far = |g: &Gap| c.centre.map_or(0.0, |p| (g.centre - p).length());
+            let hit = found
+                .iter_mut()
+                .filter(|g| g.parts == c.parts && g.faces == c.faces)
+                .min_by(|a, b| far(a).total_cmp(&far(b)));
+            match hit {
+                Some(g) => g.state = c.state,
+                None => {
+                    return Err(format!(
+                        "there is no gap between {} and {} along the CAD faces {:?} and {:?}{}: delete that [[gap]], or correct it",
+                        c.parts[0],
+                        c.parts[1],
+                        c.faces[0],
+                        c.faces[1],
+                        self.gap_limit.map_or_else(String::new, |l| format!(
+                            " that is at most {} mm wide",
+                            number(l * 1e3)
+                        ))
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
     /// The flow space of `model` these choices make, with its patches.
     pub fn domain(&self, model: &StepBrep) -> Result<Domain, Refusal> {
-        let part = Part::new(model, Some(&self.source.part)).map_err(Refusal::Other)?;
-        self.domain_of(&part)
+        self.domain_of(&self.part(model).map_err(Refusal::Other)?)
     }
 
-    /// [`Self::domain`] of a part that is ready.
+    /// [`Self::domain`] of parts that are ready.
     pub fn domain_of(&self, part: &Part) -> Result<Domain, Refusal> {
         let other = |s: String| Err(Refusal::Other(s));
         if let Err(e) = self.check_names() {
             return other(e);
         }
+        if let Some(s) = (self.solids.iter()).find(|s| !part.names().contains(&s.name)) {
+            return other(format!(
+                "[[solid]] names {:?}, which is not one of the parts the flow space is taken out of",
+                s.name
+            ));
+        }
         let openings: Vec<Opening> = self.openings.iter().map(|m| m.opening.clone()).collect();
-        let space = part.flow_space(&openings, &self.inside)?;
+        let space = part.flow_space(&openings, &self.inside, &self.keep)?;
         for (m, rim) in self.openings.iter().zip(&space.rims) {
-            if let Some(c) = m.centre
+            if let Some(c) = m.opening.centre
                 && (c - rim.centre).length() > 0.01 * rim.diameter().max(part.tol)
             {
                 return other(format!(
@@ -446,13 +696,22 @@ impl FlowFile {
                 }
             }
         }
+        // the caps, the ducts, the named walls, the walls of every part
         let n = self.openings.len();
+        let plain = |part_no: Option<usize>| {
+            2 * n + self.walls.len() + part_no.filter(|_| self.wall_per_part).unwrap_or(0)
+        };
         let key = |s: &Source| match *s {
             Source::Cap(i) => i,
             Source::Duct(i) => n + i,
-            Source::Cad(f) => wall_of
-                .get(&f)
-                .map_or(2 * n + self.walls.len(), |&k| 2 * n + k),
+            Source::Cad(f) => match wall_of.get(&f) {
+                Some(&k) => 2 * n + k,
+                None => plain(part.part_of(f)),
+            },
+            Source::Gap(g) => {
+                let first = &part.gaps()[g].parts[0];
+                plain(part.names().iter().position(|p| p == first))
+            }
         };
         let patch = |k: usize| {
             if k < n {
@@ -462,6 +721,9 @@ impl FlowFile {
                 (duct_name(&self.openings[k - n].opening.name), Role::Wall)
             } else if let Some(w) = self.walls.get(k - 2 * n) {
                 (w.name.clone(), w.role)
+            } else if self.wall_per_part {
+                let name = &part.names()[k - 2 * n - self.walls.len()];
+                (wall_name(name), Role::Wall)
             } else {
                 (WALL.to_string(), Role::Wall)
             }
@@ -471,6 +733,12 @@ impl FlowFile {
         let mut number = BTreeMap::new();
         for k in used {
             let (name, role) = patch(k);
+            if let Some(p) = patches.iter().find(|p| p.name == name && p.role != role) {
+                return other(format!(
+                    "{name:?} is the name of the walls of a part and of an opening with the role {}: name the opening differently",
+                    p.role.name()
+                ));
+            }
             let at = patches
                 .iter()
                 .position(|p| p.name == name)
@@ -481,10 +749,28 @@ impl FlowFile {
             number.insert(k, at);
         }
         let patch_of = space.source.iter().map(|s| number[&key(s)]).collect();
+        let wet: BTreeSet<usize> = (space.source.iter())
+            .filter_map(|s| match s {
+                Source::Cad(f) => Some(*f),
+                _ => None,
+            })
+            .collect();
+        let at = |s: &Vec<usize>| s.iter().any(|f| wet.contains(f));
+        let gaps = (part.gaps().iter().enumerate())
+            .filter(|(k, g)| {
+                if g.is_filled() {
+                    g.faces.iter().any(at) || space.source.contains(&Source::Gap(*k))
+                } else {
+                    g.faces.iter().all(at)
+                }
+            })
+            .map(|(k, _)| k)
+            .collect();
         Ok(Domain {
             space,
             patches,
             patch_of,
+            gaps,
         })
     }
 
@@ -505,7 +791,11 @@ impl FlowFile {
             .file
             .rsplit_once('.')
             .map_or(self.source.file.as_str(), |s| s.0);
-        line("# The flow space of a CAD part, for KoflCraft and MurmelCraft.".into());
+        let texts = |v: &[String]| {
+            let v: Vec<String> = v.iter().map(|s| quoted(s)).collect();
+            format!("[{}]", v.join(", "))
+        };
+        line("# The flow space of a CAD file, for KoflCraft and MurmelCraft.".into());
         line("# Lengths are in millimetres. Change a value and mesh it again:".into());
         line(own(&format!("{stem}{SUFFIX}"), "out"));
         line(format!("format = {}", quoted(FORMAT)));
@@ -513,11 +803,29 @@ impl FlowFile {
         line(String::new());
         line("# CAD faces the fluid touches. Empty: every space behind the openings.".into());
         line(format!("inside = {}", numbers(&self.inside)));
+        line("# The spaces to take, by the name their openings give them. Empty: all.".into());
+        line(format!("keep = {}", texts(&self.keep)));
+        line("# Whether the walls of every part are a patch of their own, <part>_wall.".into());
+        line(format!("wall_per_part = {}", self.wall_per_part));
+        if let Some(l) = self.gap_limit {
+            line("# The widest gap between two parts that is asked about.".into());
+            line(format!("gap_limit_mm = {}", number(l * 1e3)));
+        }
         line(String::new());
         line("# The STEP file beside this one; its BLAKE3 says it is still the same.".into());
         line("[source]".into());
         line(format!("file = {}", quoted(&self.source.file)));
-        line(format!("part = {}", quoted(&self.source.part)));
+        match &self.source.parts[..] {
+            [one] => line(format!("part = {}", quoted(one))),
+            [] => line("# parts = [\"housing\", \"pipe\"]   # without: all the file shows".into()),
+            many => {
+                line("parts = [".into());
+                for p in many {
+                    line(format!("  {},", quoted(p)));
+                }
+                line("]".into());
+            }
+        }
         line(format!("blake3 = {}", quoted(&self.source.blake3)));
         line(String::new());
         line("# How finely the faces are cut into triangles: coarse, normal or fine;".into());
@@ -538,18 +846,23 @@ impl FlowFile {
         line("# The openings: the CAD edges round each are closed with a cap.".into());
         line("# role: inlet, outlet, wall (closed) or symmetry.".into());
         line("# extend_mm: the length of a straight duct in front of it, 0 for none.".into());
+        line("# space: the name of the space it leads into; two spaces with different".into());
+        line("# names must not meet.".into());
         for m in &self.openings {
             let o = &m.opening;
             line(String::new());
             line("[[opening]]".into());
             line(format!("name = {}", quoted(&o.name)));
             line(format!("role = {}", quoted(o.role.name())));
+            if !o.space.is_empty() {
+                line(format!("space = {}", quoted(&o.space)));
+            }
             line(format!("extend_mm = {}", number(o.extend * 1e3)));
             line(format!("edges = {}", numbers(&o.edges)));
             if let Some(out) = o.out {
                 line(format!("out = {}", triple(out)));
             }
-            if let Some(c) = m.centre {
+            if let Some(c) = o.centre {
                 line(format!("centre_mm = {}", triple(rounded(c * 1e3))));
             }
             if let Some(d) = m.diameter {
@@ -558,6 +871,44 @@ impl FlowFile {
             if !m.note.is_empty() {
                 line(format!("note = {}", quoted(&m.note)));
             }
+        }
+        if !self.gaps.is_empty() {
+            line(String::new());
+            line(
+                "# Where two parts run along each other and do not touch. state: ask (nobody"
+                    .into(),
+            );
+            line("# has said yet), close (filled), or keep (the fluid is in it).".into());
+        }
+        for g in &self.gaps {
+            line(String::new());
+            line("[[gap]]".into());
+            line(format!("parts = {}", texts(&g.parts)));
+            line(format!("state = {}", quoted(g.state.name())));
+            if let Some([a, b]) = g.width {
+                line(format!(
+                    "width_mm = [{}, {}]",
+                    number(round6(a * 1e3)),
+                    number(round6(b * 1e3))
+                ));
+            }
+            if let Some(c) = g.centre {
+                line(format!("at_mm = {}", triple(rounded(c * 1e3))));
+            }
+            let [a, b] = &g.faces;
+            line(format!("faces = [{}, {}]", numbers(a), numbers(b)));
+        }
+        if !self.solids.is_empty() {
+            line(String::new());
+            line("# The solid parts, for the heat transfer in them. kind: solid, porous or".into());
+            line("# fluid. They are kept here and not meshed yet.".into());
+        }
+        for s in &self.solids {
+            line(String::new());
+            line("[[solid]]".into());
+            line(format!("name = {}", quoted(&s.name)));
+            line(format!("kind = {}", quoted(s.kind.name())));
+            line(format!("material = {}", quoted(&s.material)));
         }
         line(String::new());
         if self.walls.is_empty() {
@@ -581,6 +932,11 @@ impl FlowFile {
         t.push('\n');
         t
     }
+}
+
+/// The patch of the walls of the part `part` where every part has its own.
+pub fn wall_name(part: &str) -> String {
+    format!("{}_{WALL}", clean_name(part))
 }
 
 /// The patch of the walls of the duct in front of an opening.
@@ -614,4 +970,26 @@ fn triple(v: Vec3) -> String {
 
 fn quoted(s: &str) -> String {
     toml::Value::String(s.into()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stem;
+
+    /// Invariant: a space is named by the word its caps share and by
+    /// nothing else: `water_inlet` and `water_outlet` give `water`, caps of
+    /// two fluids or none give no name. A name taken from the first cap
+    /// alone would call a space closed by `air_inlet` and `water_outlet`
+    /// (a leak between the two fluids) `air`.
+    #[test]
+    fn a_space_is_named_by_the_word_its_caps_share() {
+        assert_eq!(
+            stem(&["water_inlet", "water_outlet"]).as_deref(),
+            Some("water")
+        );
+        assert_eq!(stem(&["Air_In", "air_out"]).as_deref(), Some("air"));
+        assert_eq!(stem(&["air_inlet", "water_outlet"]), None);
+        assert_eq!(stem(&[]), None);
+        assert_eq!(stem(&["_inlet"]), None);
+    }
 }

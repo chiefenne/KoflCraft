@@ -1,6 +1,7 @@
-//! One solid of a CAD model with what the search for its flow space needs:
-//! its triangles, which faces meet at every edge, the faces a CAD system
-//! split but that lie on one surface, and the loops round those.
+//! One solid of a CAD model, or several joined to one, with what the search
+//! for its flow space needs: its triangles, which faces meet at every edge,
+//! the faces a CAD system split but that lie on one surface, and the loops
+//! round those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
@@ -11,6 +12,9 @@ use mesh_step::check::match_edges;
 use mesh_step::resolution::{Preset, Resolution, model_size};
 use mesh_step::step::StepBrep;
 use mesh_step::tessellate::{Tessellation, tessellate};
+
+use crate::gaps::Gap;
+use crate::join::{Origin, United, extract};
 
 pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
 
@@ -67,16 +71,32 @@ pub(crate) struct Turn {
     pub length: f64,
 }
 
-/// A solid of a CAD model, ready to look for its flow space.
+/// One solid of a CAD model, or several joined where they touch, ready to
+/// look for its flow space.
+///
+/// Faces and edges go by their number in the CAD file wherever a caller
+/// sees them. Inside, a face or an edge that another part cuts is there in
+/// pieces with numbers of their own.
 pub struct Part {
-    /// The model with the edges of the solid made one where the file has
-    /// them twice.
+    /// The solid and the surfaces of the file, edges that lie on each other
+    /// made one.
     pub(crate) brep: StepBrep,
-    /// The edges that became another one.
-    kept: HashMap<usize, usize>,
-    pub(crate) body: usize,
+    /// Where every face of `brep` comes from.
+    pub(crate) origin: Vec<Origin>,
+    /// The CAD edge every edge of `brep` is a piece of.
+    edge_of: Vec<Option<usize>>,
+    /// The edges of `brep` on every CAD edge.
+    pieces: HashMap<usize, Vec<usize>>,
+    /// The parts by name, and the name of the whole.
+    names: Vec<String>,
+    name: String,
+    gaps: Vec<Gap>,
+    /// The CAD faces of the parts, by their number in the file.
+    cad_faces: Vec<usize>,
+    /// The part every CAD face belongs to, by its place in `names`.
+    part_of: HashMap<usize, usize>,
     /// The solid's faces.
-    pub(crate) faces: Vec<usize>,
+    pub(crate) solid: Vec<usize>,
     /// The faces of all bodies that are no solids (caps the CAD file has).
     pub(crate) sheets: Vec<usize>,
     /// Triangles of the solid and of the sheets.
@@ -89,9 +109,9 @@ pub struct Part {
     pub(crate) group: Vec<usize>,
     pub(crate) groups: Vec<Vec<usize>>,
     pub(crate) loops: Vec<Loop>,
-    /// Six times the volume between every face and `origin`.
+    /// Six times the volume between every face and `origin_point`.
     volume: Vec<f64>,
-    origin: Vec3,
+    origin_point: Vec3,
     /// The size of the solid, and the distance below which points are one.
     pub(crate) size: f64,
     pub(crate) tol: f64,
@@ -107,49 +127,100 @@ pub fn solids(model: &StepBrep) -> Vec<&str> {
         .collect()
 }
 
+/// The solids a flow space is taken out of when nobody names one: all the
+/// file shows, and where it shows none, all it has.
+pub fn shown_solids(model: &StepBrep) -> Vec<&str> {
+    let shown: Vec<&str> = model
+        .bodies
+        .iter()
+        .filter(|b| b.solid && !b.hidden)
+        .map(|b| b.name.as_str())
+        .collect();
+    if shown.is_empty() {
+        solids(model)
+    } else {
+        shown
+    }
+}
+
+/// The numbers of the bodies `names` of `model`, each once; without names
+/// those of [`shown_solids`].
+pub(crate) fn chosen_solids(model: &StepBrep, names: &[&str]) -> Result<Vec<usize>, String> {
+    let all = solids(model);
+    if all.is_empty() {
+        return Err(
+            "the CAD file holds surfaces only: a flow space is taken out of a solid part".into(),
+        );
+    }
+    let names = if names.is_empty() {
+        shown_solids(model)
+    } else {
+        names.to_vec()
+    };
+    let mut out = Vec::with_capacity(names.len());
+    for n in names {
+        let b = model.body(n).ok_or_else(|| {
+            format!(
+                "the CAD file has no part named {n:?}; its solid parts are {}",
+                list(&all)
+            )
+        })?;
+        if !model.bodies[b].solid {
+            return Err(format!(
+                "{n:?} is a surface, not a solid part; the solid parts are {}",
+                list(&all)
+            ));
+        }
+        if out.contains(&b) {
+            return Err(format!("the part {n:?} is named twice"));
+        }
+        out.push(b);
+    }
+    // the order of the file, whoever names them
+    out.sort_unstable();
+    Ok(out)
+}
+
 impl Part {
-    /// The solid called `name` of `model`; without a name the only solid
-    /// there is.
-    pub fn new(model: &StepBrep, name: Option<&str>) -> Result<Self, String> {
-        let names = solids(model);
-        let body = match name {
-            Some(n) => {
-                let b = model.body(n).ok_or_else(|| {
-                    format!(
-                        "the CAD file has no part named {n:?}; its solid parts are {}",
-                        list(&names)
-                    )
-                })?;
-                if !model.bodies[b].solid {
-                    return Err(format!(
-                        "{n:?} is a surface, not a solid part; the solid parts are {}",
-                        list(&names)
-                    ));
-                }
-                b
-            }
-            None => match names.as_slice() {
-                [] => {
-                    return Err(
-                        "the CAD file holds surfaces only: a flow space is taken out of a solid part"
-                            .into(),
-                    );
-                }
-                [_] => model.bodies.iter().position(|b| b.solid).unwrap_or(0),
-                many => {
-                    return Err(format!(
-                        "the CAD file holds {} solid parts; name the one to take the flow space out of: {}",
-                        many.len(),
-                        list(many)
-                    ));
-                }
-            },
-        };
-        let mut brep = model.clone();
-        let kept: HashMap<usize, usize> = match_edges(&mut brep)
-            .into_iter()
-            .map(|(keep, drop)| (drop, keep))
+    /// The solids `names` of `model` as one, joined where they touch;
+    /// without names all the file shows.
+    pub fn new(model: &StepBrep, names: &[&str]) -> Result<Self, String> {
+        Self::with_gaps(model, names, Vec::new())
+    }
+
+    /// [`Self::new`] with the gaps between the parts
+    /// ([`gaps`](crate::gaps::gaps)): each filled unless it is to be kept.
+    pub fn with_gaps(model: &StepBrep, names: &[&str], gaps: Vec<Gap>) -> Result<Self, String> {
+        let bodies = chosen_solids(model, names)?;
+        let names: Vec<String> = (bodies.iter())
+            .map(|&b| model.bodies[b].name.clone())
             .collect();
+        let name = match &names[..] {
+            [one] => one.clone(),
+            many => format!("{} parts", many.len()),
+        };
+        let cad_faces: Vec<usize> = (bodies.iter())
+            .flat_map(|&b| model.bodies[b].faces.iter().copied())
+            .collect();
+        let part_of = (bodies.iter().enumerate())
+            .flat_map(|(k, &b)| model.bodies[b].faces.iter().map(move |&f| (f, k)))
+            .collect();
+        let united = if let [body] = bodies[..] {
+            Self::alone(model, body)
+        } else {
+            let fills = (gaps.iter().enumerate())
+                .filter(|(_, g)| g.is_filled())
+                .map(|(k, g)| Ok((k, g.fill()?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            United::of(model, &bodies, &fills, &name)?
+        };
+        let United {
+            brep,
+            body,
+            origin,
+            edge_of,
+            pieces,
+        } = united;
         let faces = brep.bodies[body].faces.clone();
         let sheets: Vec<usize> = brep
             .bodies
@@ -164,23 +235,27 @@ impl Part {
             }
         }
         // the size of the solid alone: the other parts say nothing about it
-        let alone = alone(&brep, &faces);
-        let size = model_size(&alone);
+        let size = model_size(&extract(&brep, &[body]).0);
         let options = Resolution::from(Preset::Coarse).options(size)?;
         let chosen: Vec<usize> = faces.iter().chain(&sheets).copied().collect();
         let mesh = tessellate(&brep, &chosen, &options);
         if let Some((f, why)) = mesh.refused.iter().find(|r| faces.contains(&r.0)) {
-            return Err(format!(
-                "CAD face {f} of {:?} could not be cut into triangles: {why}",
-                brep.bodies[body].name
-            ));
+            return Err(match origin[*f] {
+                Origin::Cad(f) => {
+                    format!("CAD face {f} of {name:?} could not be cut into triangles: {why}")
+                }
+                Origin::Gap(k) => format!(
+                    "the filling of the gap {} could not be cut into triangles: {why}",
+                    gaps[k].words()
+                ),
+            });
         }
         let tol = brep
             .precision
             .unwrap_or(0.0)
             .max(1e-7 * size)
             .min(1e-4 * size);
-        let origin = mesh.points.first().copied().unwrap_or(Vec3::ZERO);
+        let origin_point = mesh.points.first().copied().unwrap_or(Vec3::ZERO);
         let mut ahead = HashMap::default();
         let mut volume = vec![0.0; brep.faces.len()];
         let mut mine = vec![false; brep.faces.len()];
@@ -195,15 +270,21 @@ impl Part {
             for i in 0..3 {
                 ahead.insert((tri[i], tri[(i + 1) % 3]), t);
             }
-            let [a, b, c] = tri.map(|i| mesh.points[i] - origin);
+            let [a, b, c] = tri.map(|i| mesh.points[i] - origin_point);
             volume[f] += a.dot(b.cross(c));
         }
         let mut part = Self {
             group: vec![NONE; brep.faces.len()],
             brep,
-            kept,
-            body,
-            faces,
+            origin,
+            edge_of,
+            pieces,
+            names,
+            name,
+            gaps,
+            cad_faces,
+            part_of,
+            solid: faces,
             sheets,
             mesh,
             ahead,
@@ -211,7 +292,7 @@ impl Part {
             groups: Vec::new(),
             loops: Vec::new(),
             volume,
-            origin,
+            origin_point,
             size,
             tol,
         };
@@ -220,34 +301,133 @@ impl Part {
         Ok(part)
     }
 
-    /// The name of the part.
+    /// One solid as the file has it, but for the edges it has twice.
+    fn alone(model: &StepBrep, body: usize) -> United {
+        let mut brep = model.clone();
+        let mut edge: Vec<usize> = (0..brep.edges.len()).collect();
+        for (keep, drop) in match_edges(&mut brep) {
+            edge[drop] = keep;
+        }
+        United {
+            body,
+            origin: (0..brep.faces.len()).map(Origin::Cad).collect(),
+            edge_of: (0..brep.edges.len()).map(Some).collect(),
+            pieces: (edge.into_iter().enumerate())
+                .map(|(e, p)| (e, vec![p]))
+                .collect(),
+            brep,
+        }
+    }
+
+    /// The name of the part, of several how many they are.
     pub fn name(&self) -> &str {
-        &self.brep.bodies[self.body].name
+        &self.name
     }
 
-    /// The solid's CAD faces, by their number in the file.
+    /// The names of the parts, in the order of the file.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The gaps between the parts, as they were given.
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
+    /// The CAD faces of the parts, by their number in the file.
     pub fn faces(&self) -> &[usize] {
-        &self.faces
+        &self.cad_faces
     }
 
-    /// The face of `faces` with the largest area.
-    pub(crate) fn largest_face(&self, faces: &[usize]) -> Option<usize> {
-        let mut area: BTreeMap<usize, f64> = faces.iter().map(|&f| (f, 0.0)).collect();
-        for (t, f) in self.mesh.triangles.iter().zip(&self.mesh.face_of) {
-            if let Some(a) = area.get_mut(f) {
+    /// The part CAD face `face` belongs to, by its place in
+    /// [`Self::names`].
+    pub fn part_of(&self, face: usize) -> Option<usize> {
+        self.part_of.get(&face).copied()
+    }
+
+    /// Why nothing can be done with CAD face `face`.
+    pub(crate) fn no_face(&self, face: usize) -> String {
+        if self.part_of.contains_key(&face) {
+            format!("CAD face {face} lies whole between two parts that touch")
+        } else {
+            format!(
+                "CAD face {face} does not belong to the part {:?}",
+                self.name()
+            )
+        }
+    }
+
+    /// A face of the solid in words: its CAD face, and of several parts
+    /// the part it is of.
+    pub(crate) fn face_words(&self, f: usize) -> String {
+        match self.origin[f] {
+            Origin::Cad(c) => match self.part_of(c) {
+                Some(k) if self.names.len() > 1 => format!("CAD face {c} of {}", self.names[k]),
+                _ => format!("CAD face {c}"),
+            },
+            Origin::Gap(_) => "the filling of a gap".into(),
+        }
+    }
+
+    /// The faces of the solid that are CAD face `face` or pieces of it.
+    pub(crate) fn pieces_of_face(&self, face: usize) -> impl Iterator<Item = usize> + '_ {
+        (self.solid.iter().copied()).filter(move |&f| self.origin[f] == Origin::Cad(face))
+    }
+
+    /// The CAD faces the faces `faces` are pieces of, each once.
+    pub(crate) fn cad_faces_of(&self, faces: &[usize]) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for &f in faces {
+            if let Origin::Cad(c) = self.origin[f]
+                && seen.insert(c)
+            {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The largest CAD face that is all in `faces`, but for what lies
+    /// between two parts.
+    pub(crate) fn wall_of(&self, faces: &[usize]) -> Option<usize> {
+        let here: BTreeSet<usize> = faces.iter().copied().collect();
+        let mut area: BTreeMap<usize, f64> = BTreeMap::new();
+        for (t, &f) in self.mesh.triangles.iter().zip(&self.mesh.face_of) {
+            if let Origin::Cad(c) = self.origin[f]
+                && here.contains(&f)
+            {
                 let [p, q, r] = t.map(|i| self.mesh.points[i]);
-                *a += (q - p).cross(r - p).length();
+                *area.entry(c).or_default() += (q - p).cross(r - p).length();
             }
         }
         area.into_iter()
+            .filter(|&(c, _)| self.pieces_of_face(c).all(|f| here.contains(&f)))
             .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
             .map(|x| x.0)
     }
 
-    /// The edge the solid's faces run where the file names `edge`: the
-    /// same one, unless the file has it twice.
-    pub(crate) fn edge(&self, edge: usize) -> usize {
-        self.kept.get(&edge).copied().unwrap_or(edge)
+    /// The edges the solid's faces run where the file names `edge`: one,
+    /// or its pieces that are not between two parts.
+    pub(crate) fn edges_on(&self, edge: usize) -> impl Iterator<Item = usize> + '_ {
+        (self.pieces.get(&edge).into_iter().flatten().copied())
+            .filter(|&e| self.uses.get(e).is_some_and(|u| !u.is_empty()))
+    }
+
+    /// The CAD edges `pieces` lie on, sorted.
+    pub(crate) fn cad_edges(&self, pieces: &[usize]) -> Vec<usize> {
+        let mut out: Vec<usize> = pieces.iter().filter_map(|&e| self.edge_of[e]).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The lines of a rim, edge by edge, as points on the exact curves: of
+    /// a CAD edge that another part cuts, only the piece the rim runs.
+    pub fn lines(&self, rim: &Rim) -> Vec<Vec<Vec3>> {
+        rim.runs()
+            .map(|&r| self.along(r).iter().map(|&i| self.mesh.points[i]).collect())
+            .collect()
     }
 
     /// The points an edge was cut at, as `run` runs it.
@@ -320,7 +500,7 @@ impl Part {
             }
         }
         let mut number: BTreeMap<usize, usize> = BTreeMap::new();
-        for &f in &self.faces {
+        for &f in &self.solid {
             let r = root(&mut parent, f);
             let k = *number.entry(r).or_insert_with(|| {
                 self.groups.push(Vec::new());
@@ -458,19 +638,27 @@ impl Part {
         })
     }
 
-    /// The runs of the edges `edges` as one closed loop, or why they are
+    /// Why nothing can be done with CAD edge `edge`.
+    pub(crate) fn no_edge(&self, edge: usize) -> String {
+        if self.pieces.contains_key(&edge) && self.names.len() > 1 {
+            format!("edge {edge} lies between two parts that touch, or belongs to none of them")
+        } else {
+            format!("edge {edge} does not belong to the part {:?}", self.name())
+        }
+    }
+
+    /// The runs of the CAD edges `edges` as one closed loop, or why they are
     /// none. Which way it turns is open.
     pub(crate) fn close(&self, edges: &[usize]) -> Result<Vec<Run>, String> {
-        let chosen: BTreeSet<usize> = edges.iter().map(|&e| self.edge(e)).collect();
-        if chosen.is_empty() {
+        if edges.is_empty() {
             return Err("no edge is chosen".into());
         }
-        for &e in &chosen {
-            if self.uses.get(e).is_none_or(Vec::is_empty) {
-                return Err(format!(
-                    "edge {e} does not belong to the part {:?}",
-                    self.name()
-                ));
+        let mut chosen: BTreeSet<usize> = BTreeSet::new();
+        for &e in edges {
+            let before = chosen.len();
+            chosen.extend(self.edges_on(e));
+            if chosen.len() == before && self.edges_on(e).next().is_none() {
+                return Err(self.no_edge(e));
             }
         }
         let ends = |e: usize| {
@@ -499,7 +687,7 @@ impl Part {
         } else {
             Err(format!(
                 "the chosen edges form more than one closed line; edge {} is not on the first",
-                left[0]
+                self.edge_of[left[0]].unwrap_or(left[0])
             ))
         }
     }
@@ -537,7 +725,7 @@ impl Part {
             .map(|f| root(&mut parent, f))
             .collect();
         let mut volume: BTreeMap<usize, f64> = BTreeMap::new();
-        for &f in &self.faces {
+        for &f in &self.solid {
             *volume.entry(of[f]).or_default() += self.volume[f] / 6.0;
         }
         for r in rims {
@@ -551,6 +739,79 @@ impl Part {
         Rooms { of, volume }
     }
 
+    /// The rooms of the parts that float in the void `room`: closed round
+    /// matter, no rim on them, and not inside such a part again.
+    pub(crate) fn islands(&self, rooms: &Rooms, room: usize, rims: &[&Rim]) -> Vec<usize> {
+        let beside: BTreeSet<usize> = rims
+            .iter()
+            .flat_map(|r| r.runs())
+            .flat_map(|&run| [true, false].map(|inner| self.beside(run, inner)))
+            .flatten()
+            .map(|f| rooms.of[f])
+            .collect();
+        let found: Vec<usize> = (rooms.volume.iter())
+            .filter(|&(r, v)| *v > 0.0 && !beside.contains(r))
+            .map(|(&r, _)| r)
+            .collect();
+        let at = |r: usize| {
+            (self.mesh.triangles.iter().zip(&self.mesh.face_of))
+                .find(|(_, f)| self.group[**f] != NONE && rooms.of[**f] == r)
+                .map(|(t, _)| self.mesh.points[t[0]])
+        };
+        let inside: Vec<(usize, Vec3)> = found
+            .into_iter()
+            .filter_map(|r| Some((r, at(r)?)))
+            .filter(|&(_, p)| self.turns(rooms, room, rims, p) < -0.5)
+            .collect();
+        inside
+            .iter()
+            .filter(|&&(r, p)| {
+                !inside
+                    .iter()
+                    .any(|&(o, _)| o != r && self.turns(rooms, o, &[], p) > 0.5)
+            })
+            .map(|x| x.0)
+            .collect()
+    }
+
+    /// How often the surface of a room, closed by caps over its rims, turns
+    /// round a point: 1 inside matter, -1 inside a void, 0 outside. The sum
+    /// of the solid angles of its triangles (Van Oosterom and Strackee
+    /// 1983).
+    fn turns(&self, rooms: &Rooms, room: usize, rims: &[&Rim], p: Vec3) -> f64 {
+        let angle = |t: [Vec3; 3]| {
+            let [a, b, c] = t.map(|q| q - p);
+            let (la, lb, lc) = (a.length(), b.length(), c.length());
+            let below = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+            2.0 * a.dot(b.cross(c)).atan2(below)
+        };
+        let mut sum = 0.0;
+        for (t, &f) in self.mesh.triangles.iter().zip(&self.mesh.face_of) {
+            if self.group[f] != NONE && rooms.of[f] == room {
+                sum += angle(t.map(|i| self.mesh.points[i]));
+            }
+        }
+        for r in rims {
+            for (inner, sign) in [(true, -1.0), (false, 1.0)] {
+                let here = r
+                    .runs()
+                    .find_map(|&run| self.beside(run, inner))
+                    .is_some_and(|f| rooms.of[f] == room);
+                if !here {
+                    continue;
+                }
+                for l in &r.loops {
+                    let q = self.round(l);
+                    for i in 0..q.len() {
+                        let (a, b) = (q[i], q[(i + 1) % q.len()]);
+                        sum += sign * angle([r.centre, self.mesh.points[a], self.mesh.points[b]]);
+                    }
+                }
+            }
+        }
+        sum / (4.0 * std::f64::consts::PI)
+    }
+
     /// The face on the flow side of a rim's edge (`inner`) or outside.
     pub(crate) fn beside(&self, run: Run, inner: bool) -> Option<usize> {
         self.uses[run.0]
@@ -561,15 +822,15 @@ impl Part {
 
     /// The volume between a cap spanned over the rim and the origin.
     fn under(&self, rim: &Rim) -> f64 {
-        let apex = rim.centre - self.origin;
+        let apex = rim.centre - self.origin_point;
         rim.loops
             .iter()
             .map(|runs| {
                 let p = self.round(runs);
                 (0..p.len())
                     .map(|i| {
-                        let a = self.mesh.points[p[i]] - self.origin;
-                        let b = self.mesh.points[p[(i + 1) % p.len()]] - self.origin;
+                        let a = self.mesh.points[p[i]] - self.origin_point;
+                        let b = self.mesh.points[p[(i + 1) % p.len()]] - self.origin_point;
                         apex.dot(a.cross(b)) / 6.0
                     })
                     .sum::<f64>()
@@ -593,6 +854,7 @@ impl Part {
             area: area.abs(),
             length: first.length,
             uneven: off,
+            edges: self.cad_edges(&loops.iter().flatten().map(|r| r.0).collect::<Vec<_>>()),
             loops,
         })
     }
@@ -660,7 +922,9 @@ pub struct Rim {
     /// Its closed loops: the first round it, any others round parts of the
     /// solid that end in it. Each runs with the cap to its left seen from
     /// outside.
-    pub loops: Vec<Vec<Run>>,
+    pub(crate) loops: Vec<Vec<Run>>,
+    /// The CAD edges it runs, by their number in the file, sorted.
+    edges: Vec<usize>,
     /// Its middle (metres).
     pub centre: Vec3,
     /// The direction out of the part.
@@ -679,8 +943,19 @@ impl Rim {
         self.loops.iter().flatten()
     }
 
-    /// Its CAD edges, by number, sorted.
+    /// Its CAD edges, by their number in the file, sorted.
     pub fn edges(&self) -> Vec<usize> {
+        self.edges.clone()
+    }
+
+    /// Whether parts of the solid end flush in it, so that it is a ring or
+    /// has holes.
+    pub fn is_ring(&self) -> bool {
+        self.loops.len() > 1
+    }
+
+    /// The edges it runs, by the numbers of the part's own B-rep, sorted.
+    pub(crate) fn pieces(&self) -> Vec<usize> {
         let mut e: Vec<usize> = self.runs().map(|r| r.0).collect();
         e.sort_unstable();
         e.dedup();
@@ -718,26 +993,6 @@ pub(crate) fn root(parent: &mut [usize], mut i: usize) -> usize {
 pub(crate) fn join(parent: &mut [usize], a: usize, b: usize) {
     let (x, y) = (root(parent, a), root(parent, b));
     parent[x.max(y)] = x.min(y);
-}
-
-/// `model` with nothing but `faces` and their edges, for its size.
-fn alone(model: &StepBrep, faces: &[usize]) -> StepBrep {
-    let mut out = StepBrep::default();
-    let mut number: BTreeMap<usize, usize> = BTreeMap::new();
-    for &f in faces {
-        let mut face = model.faces[f].clone();
-        let edges = &mut out.edges;
-        let mut at = |e: &mut usize| {
-            *e = *number.entry(*e).or_insert_with(|| {
-                edges.push(model.edges[*e].clone());
-                edges.len() - 1
-            });
-        };
-        face.edges.iter_mut().for_each(&mut at);
-        face.loops.iter_mut().flatten().for_each(|(e, _)| at(e));
-        out.faces.push(face);
-    }
-    out
 }
 
 /// Names for a sentence, at most twenty.

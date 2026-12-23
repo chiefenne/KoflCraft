@@ -1365,7 +1365,7 @@ fn prepare_within(
     // a shell that touches no wall is a closed piece of its own, and so
     // is each region of a scaffold cracked along closed contact surfaces
     let surface = if scaffold.twins.is_empty() && scaffold.shell_sides.is_empty() {
-        ClosedSurface::new(surface_points, triangles, names)
+        ClosedSurface::with_hollows(surface_points, triangles, names)
     } else {
         ClosedSurface::with_pieces(surface_points, triangles, names)
     }

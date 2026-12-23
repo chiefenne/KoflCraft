@@ -663,11 +663,20 @@ gaps = "Faces refused in the parameter plane are not meshed (topology-first meth
 
 [[feature]]
 id = "step-flow-space"
-title = "The flow space of a CAD part: openings with a rank and a reason, caps, ducts, leaks, and the file koflcraft.flow-space (mesh_flow, flow.find, flow.propose, flow.check)"
-requirements = ["STP-05", "MD-19"]
+title = "The flow spaces of CAD parts: openings with a rank and a reason, caps, ducts, leaks, touching parts cut along their contact, gaps to close or keep, and the file koflcraft.flow-space (mesh_flow, flow.find, flow.propose, flow.check)"
+requirements = ["STP-05", "MD-06", "MD-08", "MD-10", "MD-19"]
 grade = "partial"
-how = "Works on CAD faces and edges, not triangles, so the choices hold at every resolution. The smooth faces of the solid are grouped; every loop of edges between two groups gets two signs from the triangles beside it: whether its face looks at the middle (a hole in it) and whether the wall beside it looks inwards (the end of a tube). Openings are tried from the outside in, each closed with a cap, until every room of the part is told from the outside; a room whose walls all turn about one axis beside a much larger one is a drilled hole (unlikely). The flow space is the walk over the CAD faces from the inside of the openings across shared edges, never over a marked rim; reaching the other side of a rim is a leak, answered with the shortest path and the open holes along it. The faces are turned round, caps are planes, surface bodies of the file on the same edges, or a thin plate spline through the edges; a duct is the edges swept along the way out to a plane. Rim areas, centres and diameters come from Gauss points on the exact curves. The result is a closed body of exact faces that the tessellator, the wall remesh and the checks take as any STEP solid. Seven made parts (test-fixtures/flow-parts) give the fluid volume of the CAD kernel to 0.002 %, with ducts to 0.05 %; the housing of the heat exchanger 4 openings, 11 of 30 faces, 3.1095 litres (Open CASCADE 3.1097). kofl mesh holds the mesh to the exact volume and patch areas (two start meshes at 7.5 and 3.75 degrees, Richardson) instead of those of the start mesh. Opening slabs keep to the exact faces and edges where they are asked for."
+how = "Works on CAD faces and edges, not triangles, so the choices hold at every resolution. The smooth faces of the solid are grouped; every loop of edges between two groups gets two signs from the triangles beside it: whether its face looks at the middle (a hole in it) and whether the wall beside it looks inwards (the end of a tube). Openings are tried from the outside in, each closed with a cap, until every room of the part is told from the outside; a room whose walls all turn about one axis beside a much larger one is a drilled hole (unlikely). The flow space is the walk over the CAD faces from the inside of the openings across shared edges, never over a marked rim; reaching the other side of a rim is a leak, answered with the shortest path and the open holes along it. The faces are turned round, caps are planes, surface bodies of the file on the same edges, or a thin plate spline through the edges; a duct is the edges swept along the way out to a plane. Rim areas, centres and diameters come from Gauss points on the exact curves. The result is a closed body of exact faces that the tessellator, the wall remesh and the checks take as any STEP solid. Seven made parts (test-fixtures/flow-parts) give the fluid volume of the CAD kernel to 0.002 %, with ducts to 0.05 %; the housing of the heat exchanger 4 openings, 11 of 30 faces, 3.1095 litres (Open CASCADE 3.1097). kofl mesh holds the mesh to the exact volume and patch areas (two start meshes at 7.5 and 3.75 degrees, Richardson) instead of those of the start mesh. Opening slabs keep to the exact faces and edges where they are asked for. Several parts are joined first (mesh_step::assembly cuts faces and edges on one plane, cylinder, cone or sphere by each other), and the faces with a part on both sides are dropped: what is left is one solid the same search runs on, answered in the numbers of the file. Gaps are pairs of free faces that run along each other within a limit, on parallel planes or on cylinders about parallel axes; one that is closed gets a filling between the two faces' outlines that joins as a part of its own. Bodies that lie free in a space are its inner shells, and the tetrahedra behind them are told by the way their triangles run. Loose pipe, seat valve and ball valve (test-fixtures/flow-assemblies) give the fluid volumes of the CAD kernel to 0.01 %; the heat exchanger's 13 parts an air side of 1,166,687 mm3 (Gmsh 1,166,661) and a water side of 1,483,856 mm3, the same with and without the caps the CAD file has."
 tests = [
+  "crates/mesh-flow/tests/assemblies.rs::the_heat_exchanger_has_an_air_side_and_a_water_side",
+  "crates/mesh-flow/tests/assemblies.rs::gaps_are_found_and_closing_them_parts_the_fluids",
+  "crates/mesh-flow/tests/assemblies.rs::a_kept_gap_lets_the_fluid_in",
+  "crates/mesh-flow/tests/assemblies.rs::seats_on_a_cone_and_a_sphere_are_tight",
+  "crates/mesh-flow/tests/assemblies.rs::rims_run_over_several_parts_and_edges_may_only_touch",
+  "crates/mesh-flow/tests/assemblies.rs::parts_that_run_into_each_other_are_refused",
+  "crates/mesh-flow/tests/assemblies.rs::the_file_keeps_parts_gaps_spaces_and_solids",
+  "crates/mesh-algorithms/src/scaffold.rs::a_floating_body_is_left_out",
+  "crates/mesh-cli/tests/flow.rs::tank_and_pipe_of_an_assembly_are_meshed_one_by_one",
   "crates/mesh-flow/tests/parts.rs::what_is_proposed_closes_to_the_fluid_of_the_cad_kernel",
   "crates/mesh-flow/tests/parts.rs::a_duct_adds_its_length_and_ends_flat",
   "crates/mesh-flow/tests/parts.rs::the_heat_exchanger_housing_has_its_four_nozzles",
@@ -677,8 +686,8 @@ tests = [
   "crates/mesh-cli/tests/flow.rs::a_valve_body_drawn_as_metal_is_meshed_for_its_flow",
   "crates/mesh-cli/tests/flow.rs::a_part_with_a_short_side_port_needs_a_duct",
 ]
-commands = ["kofl flow find test-fixtures/heat-exchanger/SHELL_TUBE_HX.step --part housing"]
-gaps = "One solid part and one space at a time: touching parts, STL housings, the space round a body and the metal as a region of its own are not built; an opening that is not flat needs a duct (opening slabs on a port in a round wall fail the cell checks); opening layers of a STEP file are off by default, and on the heat exchanger's nozzles they fail the cell checks; a duct is straight and may run into the part, which only the closed-shell check sees"
+commands = ["kofl flow find test-fixtures/heat-exchanger/SHELL_TUBE_HX.step --part housing", "kofl flow find test-fixtures/heat-exchanger/SHELL_TUBE_HX.step"]
+gaps = "One space a mesh: the metal as regions of its own beside the fluids, STL housings and the space round a body are not built; parts that overlap (press fits) and a part that pokes out through an opening are refused; contacts on a torus, a free-form surface or a whole sphere are not cut, and gaps between other surfaces than parallel planes or cylinders cannot be closed; an opening that is not flat needs a duct (opening slabs on a port in a round wall fail the cell checks); opening layers of a STEP file are off by default, and on the heat exchanger's nozzles they fail the cell checks; a duct is straight and may run into the part, which only the closed-shell check sees"
 
 [[feature]]
 id = "step-heal-items"
@@ -1554,7 +1563,7 @@ tests = [
   "crates/mesh-step/tests/assembly.rs::the_heat_exchanger_joins_to_two_closed_spaces",
   "crates/mesh-step/tests/assembly.rs::the_join_is_the_same_in_every_run",
   "crates/mesh-step/src/cad.rs::a_part_of_a_curve_is_the_same_curve",
-  "crates/mesh-engine/src/bodies.rs::a_space_is_named_by_the_word_its_caps_share",
+  "crates/mesh-flow/src/file.rs::a_space_is_named_by_the_word_its_caps_share",
   "crates/mesh-cli/tests/bodies.rs::the_heat_exchanger_lists_its_solids_contacts_and_fluids",
   "crates/mesh-cli/tests/bodies.rs::open_nozzles_leave_no_space_and_the_tool_says_so",
   "crates/mesh-cli/tests/bodies.rs::a_file_that_is_not_step_is_refused",
