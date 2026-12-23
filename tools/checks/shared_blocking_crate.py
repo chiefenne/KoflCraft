@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 WORK = REPO / "target" / "shared-blocking-crate-check"
 
 # every crate mesh-blocking may reach (SHARED in crates/xtask)
-REACHED = {"mesh-blocking", "mesh-algorithms", "mesh-core", "mesh-geometry", "mesh-step",
+REACHED = {"mesh-blocking", "mesh-algorithms", "block-smoother", "mesh-core", "mesh-geometry", "mesh-step",
            "serde", "serde_json", "step-io"}
 # what must stay out: the engine's exact pins and file access
 KEPT_OUT = {"toml", "sha2", "cap-std", "blake3", "mesh-io", "mesh-engine", "mesh-tools"}

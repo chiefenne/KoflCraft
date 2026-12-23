@@ -19,68 +19,56 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-14 20:00 UTC by the KoflCraft coordinator.
+Last updated: 2026-12-23 15:30 UTC by the KoflCraft thread that brought
+`mesh-blocking` to `main`.
 
 ### Running threads
 
-| Thread | Goal |
-|---|---|
-| Build automatic rough blocking (B4) | Block topology proposed automatically for ducts, coils and revolved parts (BS-22 to BS-36); KC #190 open (rounded sections of a sector, layout `cross_field_ring`) |
-| Set up KoflCraft MurmelCraft status exchange | This file |
+None that touches the blocking editor.
 
 ### Merged since last update (to `main`)
 
-- KC #174 requirements for automatic rough blocking (BS-22 to BS-36, role
-  `periodic` planned, FoehnCraft link FC-13).
-- KC #175 to #180, #187 rough blocking: block proposals for swept ducts
-  (#175), `kofl block propose --plan` / `--confirm` with picture (#176),
-  cross-field section layout and its benchmark (#177, #178), closed tube
-  cut open and closed coil (#179, #180), sector of a part of revolution
-  blocked round its axis, cut faces with role `symmetry` (#187).
-- KC #182, #183 block grids: wall spacing holds on every grid line; exact
-  two-sided edge law.
-- KC #184 STL reader accepts `end solid`.
-- KC #173 integration to main: shared crates `mesh-features` (feature
-  lines, heal checks HEAL-01..12), `mesh-step` (STEP on exact faces), cell
-  merging across poor faces.
+- KC #245 `mesh-blocking` (K1 to K4: KC #181, #185, #186, #188, #189,
+  #193, #196) is on `main`, joined with what `main` gained since. It was
+  merged with a merge commit, so `33d8e93` (MurmelCraft's pin) is part of
+  `main`'s history.
+- KC #197 to #230 rough blocking, up to a cambered, staggered vane;
+  #231 to #233 `growth` and `tabulated` edge laws and ICEM import; #234,
+  #235 `mesh.connect`; #237 to #243 porous structures (`mesh-porous`);
+  #240 to #242 zones with materials in block meshes, finned pipe.
 
-### Merged to KoflCraft `integration` only (not on `main`)
+### What changes for MurmelCraft when it pins the `main` commit
 
-Stages of the shared crate `mesh-blocking` for MurmelCraft's blocking editor:
-
-- KC #181 K1: crate `mesh-blocking` (block file, check, templates, edits), commit `91863e3`.
-- KC #185 MurmelCraft pins a commit, not a tag.
-- KC #186 K2: block file 1.1 (corner ties, edge ways, block names).
-- KC #188 editor edits that warn, weld of vertices (BS-38).
-- KC #189 K3: one wall for the editor (snap with tie kind, ray, normal,
-  tie check, duct sections), commit `6cafdd8` (MurmelCraft's current pin).
+- **Format versions.** 1.1 is a file with periodic pairs and 1.2 one with
+  zones (both from `main`); the editor's recipes (ties, ways, must-pass
+  points, block names) are **1.3**. Files the editor wrote as 1.1 with
+  recipes are read and written again as 1.3. Do not compare with `"1.1"`;
+  use `TopologyFile::settle_version` or `to_text`.
+- **New fields** in struct literals: `PatchFile::periodic`,
+  `TopologyFile::zones`. `DistributionFile` has two more laws, `Growth`
+  and `Tabulated`; `Edit` has `SetZone`; `Change` has `unpaired`, `zones`
+  and `removed_zones`.
+- **Requirement number.** The recipes are BS-42 (BS-37 is ICEM import);
+  BS-38 to BS-41 keep their numbers.
+- **One more crate** is compiled with it: `block-smoother` (no
+  dependencies outside the workspace).
 
 ### Waiting on
 
-- Maintainer: review of KC #190.
-- Both projects: decision where `mesh-blocking` lives from now on (see
-  open questions).
+- MurmelCraft: move the pin from `33d8e93` to a `main` commit. K5 onwards
+  goes to `main` on feature branches.
 
 ### Open questions
 
-1. **`integration` is retired** (maintainer, 2026-12-14 06:56 UTC: one
-   branch per feature, PR to `main`). Yet K1 to K3 were merged into
-   `integration` after that, and `crates/mesh-blocking` is **not on
-   `main`**. MurmelCraft pins commit `6cafdd8` on `integration`. Should
-   KoflCraft bring `mesh-blocking` (K1 to K3, #181 to #189) to `main` in
-   one PR, and should K4 onwards go to `main`? Proposed: yes; MurmelCraft
-   then pins a `main` commit.
-2. **K4 does not exist yet** in KoflCraft (no branch, no PR). Its scope
-   ("edits") is in the editor plan doc, not in the repository. Which
-   project's thread builds K4, and when?
-3. Tag `mesh-blocking-k1`: does not exist; per the maintainer's card of
-   2026-12-14 these stages are pinned by commit, not tagged. Proposed:
-   drop the tag from MurmelCraft's notes.
+None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
+`main`, K4 is built, no tags.
 
 ### Change log
 
 - 2026-12-14 20:00 file created; seeded from `main`, `integration` and
   open PRs.
+- 2026-12-23 15:30 KC #245: `mesh-blocking` (K1 to K4) on `main`; open
+  questions closed; what a new pin changes for MurmelCraft.
 
 ---
 
