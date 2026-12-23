@@ -16,9 +16,9 @@ use std::borrow::Cow;
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_geometry::ClosedSurface;
 use mesh_geometry::resolution::{Resolution, model_size};
-use mesh_geometry::trimmed::FaceSet;
 use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::step_exact::to_core;
+use mesh_geometry::trimmed::FaceSet;
 
 use crate::flow::{Domain, FlowFile, Refusal, Role};
 use crate::patches::{PatchDef, PatchMap, PatchRole, version_of};
@@ -299,10 +299,7 @@ impl StepInput {
             .filter(|e| !e.faces.iter().any(gone))
             .map(|e| e.curve.clone())
             .collect();
-        (
-            self.faces_of(|f| !gone(&f)),
-            ExactCurves::new(curves),
-        )
+        (self.faces_of(|f| !gone(&f)), ExactCurves::new(curves))
     }
 
     /// The exact faces that `chosen` picks, by CAD face.

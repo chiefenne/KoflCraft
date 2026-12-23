@@ -17,7 +17,7 @@ mod part;
 pub mod space;
 
 pub use file::{Domain, FlowFile, Marked, NamedWall, Patch, SourceFile, is_flow_file, propose};
+pub use mesh_step::Vec3;
 pub use openings::{Found, Openings, Rank, Void};
 pub use part::{Part, Rim, Run, solids};
-pub use mesh_step::Vec3;
 pub use space::{FlowSpace, Leak, Opening, Refusal, Role, Source};

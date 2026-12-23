@@ -256,9 +256,8 @@ pub fn propose(part: &Part, found: &Openings) -> (Vec<Marked>, Vec<usize>) {
     for space in (0..found.spaces.len()).filter(|&s| likely(s)) {
         spaces.push(space);
         let mine = || found.all.iter().filter(move |f| f.space == space);
-        let has_inlet = mine().any(|f| {
-            f.named.as_deref().and_then(role_of_name) == Some(Role::Inlet)
-        });
+        let has_inlet =
+            mine().any(|f| f.named.as_deref().and_then(role_of_name) == Some(Role::Inlet));
         let mut inlet = has_inlet;
         for f in mine() {
             let role = if f.rank != Rank::Likely {

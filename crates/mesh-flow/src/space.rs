@@ -194,7 +194,30 @@ impl Part {
                 "edge {edge} lies inside a wall (a seam of the CAD face): choose an edge at the end of the wall"
             ));
         };
-        Ok(self.with_islands(if kind == 2 { self.outward(rim) } else { rim }))
+        if kind == 2 {
+            // the inner line of a ring means the ring
+            let ring = self
+                .loops
+                .iter()
+                .filter_map(|l| {
+                    let runs = if l.is_hole() {
+                        reversed(&l.runs)
+                    } else if l.is_tube_end() {
+                        l.runs.clone()
+                    } else {
+                        return None;
+                    };
+                    let whole = self.with_islands(self.rim(vec![runs])?);
+                    let inner = whole.loops.iter().skip(1).flatten().any(|r| r.0 == e);
+                    inner.then_some(whole)
+                })
+                .min_by(|a, b| a.area.total_cmp(&b.area));
+            if let Some(ring) = ring {
+                return Ok(ring);
+            }
+            return Ok(self.with_islands(self.outward(rim)));
+        }
+        Ok(self.with_islands(rim))
     }
 
     /// The rim one means by pointing at CAD face `face`, near `at` where
@@ -218,7 +241,10 @@ impl Part {
             .copied()
             .filter(|&g| g < self.groups.len())
             .ok_or_else(|| {
-                format!("CAD face {face} does not belong to the part {:?}", self.name())
+                format!(
+                    "CAD face {face} does not belong to the part {:?}",
+                    self.name()
+                )
             })?;
         let mut holes: Vec<(f64, Rim)> = self
             .loops
@@ -311,11 +337,7 @@ impl Part {
     /// The flow space behind `openings`. With faces in `inside`, only the
     /// spaces with one of them on their wall, and an opening whose outside
     /// holds one is turned round: "the flow is on this side".
-    pub fn flow_space(
-        &self,
-        openings: &[Opening],
-        inside: &[usize],
-    ) -> Result<FlowSpace, Refusal> {
+    pub fn flow_space(&self, openings: &[Opening], inside: &[usize]) -> Result<FlowSpace, Refusal> {
         if openings.is_empty() {
             return Err(other(
                 "no opening is marked: the flow space is found from its openings",
@@ -484,14 +506,8 @@ impl Part {
     /// edges no rim runs.
     fn way_out(&self, rim: &Rim, rims: &[Rim]) -> Vec<usize> {
         let cut: BTreeSet<usize> = rims.iter().flat_map(Rim::edges).collect();
-        let start: Vec<usize> = rim
-            .runs()
-            .filter_map(|&r| self.beside(r, true))
-            .collect();
-        let goal: BTreeSet<usize> = rim
-            .runs()
-            .filter_map(|&r| self.beside(r, false))
-            .collect();
+        let start: Vec<usize> = rim.runs().filter_map(|&r| self.beside(r, true)).collect();
+        let goal: BTreeSet<usize> = rim.runs().filter_map(|&r| self.beside(r, false)).collect();
         let mut from: HashMap<usize, usize> = start.iter().map(|&f| (f, f)).collect();
         let mut next: VecDeque<usize> = start.into_iter().collect();
         while let Some(f) = next.pop_front() {
@@ -648,11 +664,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn build(
-        mut self,
-        spaces: &[(usize, Vec<usize>)],
-        rooms: &Rooms,
-    ) -> Result<FlowSpace, String> {
+    fn build(mut self, spaces: &[(usize, Vec<usize>)], rooms: &Rooms) -> Result<FlowSpace, String> {
         // a closed curve that is no circle is cut in three where a duct
         // starts at it: its duct wall would close on itself
         let mut split = BTreeSet::new();
@@ -728,8 +740,9 @@ impl<'a> Builder<'a> {
             let new = if split.contains(&e) {
                 let (a, b) = old.curve.domain();
                 let at = |k: usize| a + (b - a) * k as f64 / 3.0;
-                let pieces: Option<Vec<NurbsCurve>> =
-                    (0..3).map(|k| old.curve.between(at(k), at(k + 1))).collect();
+                let pieces: Option<Vec<NurbsCurve>> = (0..3)
+                    .map(|k| old.curve.between(at(k), at(k + 1)))
+                    .collect();
                 pieces
                     .ok_or_else(|| format!("CAD edge {e} cannot be cut in pieces"))?
                     .into_iter()
@@ -916,9 +929,11 @@ impl<'a> Builder<'a> {
         }
         let (p, q) = (curve.point(a), curve.point(b));
         let along = q - p;
-        let straight = curve.points.iter().all(|c| {
-            (*c - p).cross(along).length() <= 0.1 * self.part.tol * along.length()
-        }) && along.length() > 0.0;
+        let straight = curve
+            .points
+            .iter()
+            .all(|c| (*c - p).cross(along).length() <= 0.1 * self.part.tol * along.length())
+            && along.length() > 0.0;
         if straight {
             let d = if fw { along } else { along * -1.0 };
             let normal = unit(d.cross(out)).ok_or_else(bad)?;
@@ -957,8 +972,7 @@ impl<'a> Builder<'a> {
         if nn <= 1e-12 * u.dot(u) * v.dot(v) || unit(n)?.cross(out).length() > 1e-6 {
             return None;
         }
-        let centre = p
-            + (v.cross(n) * u.dot(u) * -1.0 + u.cross(n) * v.dot(v)) * (-0.5 / nn);
+        let centre = p + (v.cross(n) * u.dot(u) * -1.0 + u.cross(n) * v.dot(v)) * (-0.5 / nn);
         let radius = (p - centre).length();
         if radius > 1e3 * self.part.size {
             return None;

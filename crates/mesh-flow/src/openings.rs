@@ -258,8 +258,7 @@ impl Part {
     /// fitting) belongs to the outside: the opening is the hole in it.
     fn skip_recesses(&self, cuts: &mut Vec<Cut>) {
         let rooms = self.rooms(&refs(cuts));
-        let at: Vec<Option<[usize; 2]>> =
-            cuts.iter().map(|c| self.sides(&c.rim, &rooms)).collect();
+        let at: Vec<Option<[usize; 2]>> = cuts.iter().map(|c| self.sides(&c.rim, &rooms)).collect();
         let mut drop = vec![false; cuts.len()];
         for (i, c) in cuts.iter().enumerate() {
             let Some([room, outer]) = at[i] else {
@@ -455,12 +454,14 @@ impl Part {
 
     /// Whether every face turns about one axis or lies square to it.
     fn one_axis(&self, faces: &[usize]) -> bool {
-        let line = faces.iter().find_map(|&f| match &self.brep.faces[f].surface {
-            CadSurface::Cylinder { frame, .. } | CadSurface::Cone { frame, .. } => {
-                Some((frame.origin, frame.z))
-            }
-            _ => None,
-        });
+        let line = faces
+            .iter()
+            .find_map(|&f| match &self.brep.faces[f].surface {
+                CadSurface::Cylinder { frame, .. } | CadSurface::Cone { frame, .. } => {
+                    Some((frame.origin, frame.z))
+                }
+                _ => None,
+            });
         let Some((o, z)) = line else {
             return false;
         };

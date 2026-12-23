@@ -12,8 +12,7 @@ use mesh_step::resolution::{Preset, Resolution, model_size};
 use mesh_step::step::StepBrep;
 use mesh_step::tessellate::{Tessellation, tessellate};
 
-pub(crate) type HashMap<K, V> =
-    std::collections::HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
 
 /// An edge of a loop and whether the loop runs it forward.
 pub type Run = (usize, bool);
@@ -400,10 +399,7 @@ impl Part {
             let (first, mut at) = ends(runs[start]);
             let mut round = vec![runs[start]];
             while at != first {
-                let Some(&next) = from
-                    .get(&at)
-                    .and_then(|l| l.iter().find(|&&i| !used[i]))
-                else {
+                let Some(&next) = from.get(&at).and_then(|l| l.iter().find(|&&i| !used[i])) else {
                     break;
                 };
                 used[next] = true;
@@ -637,9 +633,9 @@ impl Part {
         } else {
             Vec3::ZERO
         };
-        let area = parts.iter().fold(Vec3::ZERO, |s, (p, d)| {
-            s + (*p - centre).cross(*d) * 0.5
-        });
+        let area = parts
+            .iter()
+            .fold(Vec3::ZERO, |s, (p, d)| s + (*p - centre).cross(*d) * 0.5);
         Turn {
             area,
             centre,
@@ -738,10 +734,7 @@ fn alone(model: &StepBrep, faces: &[usize]) -> StepBrep {
             });
         };
         face.edges.iter_mut().for_each(&mut at);
-        face.loops
-            .iter_mut()
-            .flatten()
-            .for_each(|(e, _)| at(e));
+        face.loops.iter_mut().flatten().for_each(|(e, _)| at(e));
         out.faces.push(face);
     }
     out

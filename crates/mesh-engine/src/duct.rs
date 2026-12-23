@@ -75,6 +75,7 @@ pub struct OpeningLayers {
 }
 
 /// Default layers of an opening slab.
+/// None on a STEP file unless asked for (see [`setup`]).
 pub const DEFAULT_OPENING_LAYERS: usize = 3;
 
 fn default_opening_growth() -> f64 {
@@ -1356,12 +1357,14 @@ fn generate_run(
             .map(|(_, w)| format!("; its opening slab was not made: {w}"))
             .unwrap_or_default();
         let why = if crate::step_input::is_flow_space(data) {
-            format!("{why}; a duct in front of the opening (extend_mm in the flow space file) ends flat")
+            format!(
+                "{why}; a duct in front of it ends flat (extend_mm in the flow space file, about as long as it is wide)"
+            )
         } else {
             why
         };
         return Err(invalid(&format!(
-            "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening_layers){why}",
+            "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening layers, layers.openings.count){why}",
             names[id - 1].0
         )));
     }
@@ -2255,7 +2258,9 @@ impl SlabSetup {
     /// vertices moved for each; `None` without a slab. A slab that does not
     /// fit (its band reaches a corner or another slab) is made half as
     /// thick, then left out with the reason, unless the height was set.
-    fn shorten(&mut self) -> Result<Option<(mesh_geometry::ClosedSurface, Vec<usize>)>, EngineError> {
+    fn shorten(
+        &mut self,
+    ) -> Result<Option<(mesh_geometry::ClosedSurface, Vec<usize>)>, EngineError> {
         while !self.slabs.is_empty() {
             let e = match duct::opening_slab::shorten(
                 &self.wall,
@@ -2760,7 +2765,15 @@ pub fn setup(
         no_layers,
         layers_yield: Vec::new(),
         opening_layers: slip_openings.then(|| OpeningLayers {
-            layers: options.opening_layers.unwrap_or(DEFAULT_OPENING_LAYERS),
+            // the openings of a CAD part are flat faces or caps, and its
+            // edges leave little room for layers along short nozzles
+            layers: options
+                .opening_layers
+                .unwrap_or(if crate::step_input::is_step(data) {
+                    0
+                } else {
+                    DEFAULT_OPENING_LAYERS
+                }),
             thickness: options.opening_thickness,
             growth: options
                 .opening_growth
@@ -3140,10 +3153,7 @@ impl WallMeasures {
 
     /// Those of the exact faces of a STEP file, whose start mesh has the
     /// patches `patches`.
-    fn exact(
-        input: &crate::step_input::StepInput,
-        patches: &[usize],
-    ) -> Result<Self, EngineError> {
+    fn exact(input: &crate::step_input::StepInput, patches: &[usize]) -> Result<Self, EngineError> {
         let m = input.exact_measures()?;
         let mut out = Self {
             volume: m.volume,
@@ -3993,9 +4003,9 @@ fn rails(
     let ids: Vec<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
     let mut faces = std::collections::HashMap::new();
     for &id in &ids {
-        if !faces.contains_key(&id) {
-            faces.insert(id, x.input.faces_of(|f| ids[f] == id));
-        }
+        faces
+            .entry(id)
+            .or_insert_with(|| x.input.faces_of(|f| ids[f] == id));
     }
     let (_, curves) = x.input.walls_without(&wall, &ids, openings);
     Ok(mesh_algorithms::exact_source::Rails {
@@ -4029,7 +4039,11 @@ fn moved_openings(
     }
     let mut openings = Vec::new();
     let mut rims = Vec::new();
-    for (f, t) in triangles.iter().enumerate().filter(|(f, _)| moved.contains(&of(*f))) {
+    for (f, t) in triangles
+        .iter()
+        .enumerate()
+        .filter(|(f, _)| moved.contains(&of(*f)))
+    {
         openings.push(Primitive::Triangle(t.map(|v| vertices[v])));
         for i in 0..3 {
             let (a, b) = (t[i], t[(i + 1) % 3]);

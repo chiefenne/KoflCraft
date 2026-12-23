@@ -20,10 +20,7 @@ impl Part {
             return plane(rim).map(|s| (s, true));
         }
         // the hole in the wall of a tube: the cap is the tube's own surface
-        let outside: Vec<usize> = rim
-            .runs()
-            .filter_map(|&r| self.beside(r, false))
-            .collect();
+        let outside: Vec<usize> = rim.runs().filter_map(|&r| self.beside(r, false)).collect();
         let own = outside
             .first()
             .filter(|&&f| outside.iter().all(|&g| self.group[g] == self.group[f]));
@@ -146,26 +143,13 @@ impl Part {
         let mut points = Vec::with_capacity(SHEET * SHEET);
         for i in 0..SHEET {
             for j in 0..SHEET {
-                points.push(frame.global(Vec3::new(
-                    xy[i] * reach,
-                    xy[j] * reach,
-                    z[i][j] * reach,
-                )));
+                points.push(frame.global(Vec3::new(xy[i] * reach, xy[j] * reach, z[i][j] * reach)));
             }
         }
         let weights = vec![1.0; points.len()];
-        NurbsSurface::new(
-            3,
-            3,
-            SHEET,
-            SHEET,
-            points,
-            weights,
-            knots.clone(),
-            knots,
-        )
-        .map(|s| CadSurface::Nurbs(Box::new(s)))
-        .ok_or_else(bad)
+        NurbsSurface::new(3, 3, SHEET, SHEET, points, weights, knots.clone(), knots)
+            .map(|s| CadSurface::Nurbs(Box::new(s)))
+            .ok_or_else(bad)
     }
 }
 
@@ -219,17 +203,16 @@ impl Through {
         };
         // its inverse, column by column
         let base: Vec<Vec<f64>> = (0..n).map(row).collect();
-        let mut inverse = vec![vec![0.0; n]; n];
+        let mut columns = Vec::with_capacity(n);
         for c in 0..n {
             let mut a = base.clone();
             for (r, line) in a.iter_mut().enumerate() {
                 line.push(if r == c { 1.0 } else { 0.0 });
             }
-            for (r, x) in solve(a)?.into_iter().enumerate() {
-                inverse[r][c] = x;
-            }
+            columns.push(solve(a)?);
         }
-        Some(Self(inverse))
+        let row = |r: usize| columns.iter().map(|c| c[r]).collect();
+        Some(Self((0..n).map(row).collect()))
     }
 
     fn controls(&self, values: &[f64]) -> Vec<f64> {

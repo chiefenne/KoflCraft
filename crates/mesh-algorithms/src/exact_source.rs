@@ -74,8 +74,7 @@ impl ExactCurves {
         (0..self.curves.len())
             .filter(|&i| {
                 let (_, lo, hi) = &self.curves[i];
-                box_distance(p, *lo, *hi) <= reach
-                    && (self.closest_on(i, p) - p).length() <= reach
+                box_distance(p, *lo, *hi) <= reach && (self.closest_on(i, p) - p).length() <= reach
             })
             .collect()
     }

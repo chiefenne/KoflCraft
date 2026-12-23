@@ -19,8 +19,8 @@ use mesh_geometry::{ClosedSurface, StlOptions, closed_surface_from_facets, impor
 use mesh_io::surface_file::{self, SurfaceFile};
 
 use crate::artifact::sha256;
-use crate::step_input::named_by;
 use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
+use crate::step_input::named_by;
 use crate::{EngineError, ErrorCode};
 
 /// Whether `data` is a surface file rather than an STL.

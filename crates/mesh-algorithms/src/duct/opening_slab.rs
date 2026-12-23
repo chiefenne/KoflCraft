@@ -807,54 +807,54 @@ pub fn shorten(
     let mut vertices = original.to_vec();
     let mut owner = vec![usize::MAX; original.len()];
     let mut moved = vec![0usize; slabs.len()];
-    let steps = on_threads(
-        original.len(),
-        &|v| -> Result<Option<(usize, Vec3)>, Misfit> {
-            let x = original[v];
-            let mut found: Option<(usize, Vec3)> = None;
-            for (k, slab) in slabs.iter().enumerate() {
-                let id = slab.potential.patch;
-                let on_opening = at[v].contains(&id);
-                // a vertex of another opening is at potential 1
-                let other = slabs
-                    .iter()
-                    .any(|s| s.potential.patch != id && at[v].contains(&s.potential.patch));
-                if other && !on_opening {
-                    continue;
-                }
-                let phi = if on_opening {
-                    0.0
-                } else {
-                    match field.value(&slab.potential, x) {
-                        Some(p) => p,
-                        None => continue,
-                    }
-                };
-                let level = slab.level;
-                if phi >= level.band {
-                    continue;
-                }
-                if let Some((other, _)) = found {
-                    // the thicker one gives way
-                    let thick = |k: usize| slabs[k].level.thickness[1];
-                    return Err(misfit(
-                        if thick(other) > thick(k) { other } else { k },
-                        "the slabs of two openings overlap; fewer or thinner opening layers help"
-                            .into(),
-                    ));
-                }
-                let target = level.cut + phi * (level.band - level.cut) / level.band;
-                let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
-                let project = |y: Vec3| projector.project(projector.inside(field, y), &keep);
-                let step = 0.2 * field.h().min(level.thickness[1]);
-                let (line, _) = field
-                    .trace(&slab.potential, x, target, true, None, step, &project)
-                    .map_err(|e| misfit(k, e))?;
-                found = Some((k, line[line.len() - 1]));
+    let steps = on_threads(original.len(), &|v| -> Result<
+        Option<(usize, Vec3)>,
+        Misfit,
+    > {
+        let x = original[v];
+        let mut found: Option<(usize, Vec3)> = None;
+        for (k, slab) in slabs.iter().enumerate() {
+            let id = slab.potential.patch;
+            let on_opening = at[v].contains(&id);
+            // a vertex of another opening is at potential 1
+            let other = slabs
+                .iter()
+                .any(|s| s.potential.patch != id && at[v].contains(&s.potential.patch));
+            if other && !on_opening {
+                continue;
             }
-            Ok(found)
-        },
-    );
+            let phi = if on_opening {
+                0.0
+            } else {
+                match field.value(&slab.potential, x) {
+                    Some(p) => p,
+                    None => continue,
+                }
+            };
+            let level = slab.level;
+            if phi >= level.band {
+                continue;
+            }
+            if let Some((other, _)) = found {
+                // the thicker one gives way
+                let thick = |k: usize| slabs[k].level.thickness[1];
+                return Err(misfit(
+                    if thick(other) > thick(k) { other } else { k },
+                    "the slabs of two openings overlap; fewer or thinner opening layers help"
+                        .into(),
+                ));
+            }
+            let target = level.cut + phi * (level.band - level.cut) / level.band;
+            let keep: Vec<usize> = at[v].iter().copied().filter(|&p| p != id).collect();
+            let project = |y: Vec3| projector.project(projector.inside(field, y), &keep);
+            let step = 0.2 * field.h().min(level.thickness[1]);
+            let (line, _) = field
+                .trace(&slab.potential, x, target, true, None, step, &project)
+                .map_err(|e| misfit(k, e))?;
+            found = Some((k, line[line.len() - 1]));
+        }
+        Ok(found)
+    });
     for (v, step) in steps.into_iter().enumerate() {
         if let Some((k, end)) = step? {
             owner[v] = k;
@@ -951,10 +951,12 @@ pub fn shorten(
         }
     }
     let triangles: Vec<SurfaceTriangle> = surface.facets().iter().map(|f| f.triangle).collect();
-    let short = ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
-        .map_err(|e| Misfit {
-            slab: None,
-            why: format!("shortened surface: {e:?}"),
+    let short =
+        ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec()).map_err(|e| {
+            Misfit {
+                slab: None,
+                why: format!("shortened surface: {e:?}"),
+            }
         })?;
     Ok((short, moved))
 }
