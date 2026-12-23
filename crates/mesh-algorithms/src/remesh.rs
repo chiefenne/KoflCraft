@@ -53,6 +53,11 @@ pub struct RemeshOptions {
     pub rim_size: Option<f64>,
     /// Size from the local thickness (gaps and thin walls); `None`: off.
     pub thickness: Option<ThicknessSizing>,
+    /// The surface is a complex: sheets may meet three or more at an edge
+    /// (the shared faces of the bodies of an assembly). Such an edge is a
+    /// line of the mesh, split and shortened along its length with all its
+    /// facets. Off, an edge without exactly two facets is left as it is.
+    pub complex: bool,
 }
 
 /// Wall edges follow the local thickness t of the gap or solid wall at
@@ -78,6 +83,7 @@ impl Default for RemeshOptions {
             iterations: 10,
             rim_size: None,
             thickness: None,
+            complex: false,
         }
     }
 }
@@ -331,6 +337,8 @@ struct Work<'a> {
     t: Vec<[usize; 3]>,
     alive: Vec<bool>,
     keep: Vec<bool>,
+    /// The group of every facet: no operation crosses a group border.
+    group: Vec<usize>,
     vf: Vec<Vec<usize>>,
     locked: Vec<bool>,
     corner: Vec<bool>,
@@ -356,6 +364,11 @@ struct Work<'a> {
 
 fn key(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
+}
+
+fn sorted(mut t: [usize; 3]) -> [usize; 3] {
+    t.sort_unstable();
+    t
 }
 
 fn normal(t: [Vec3; 3]) -> Vec3 {
@@ -563,11 +576,19 @@ impl Work<'_> {
         set.closest(x).map_or(x, |(q, _)| q)
     }
 
-    fn add_face(&mut self, t: [usize; 3]) -> usize {
+    /// Whether the edge (a, b) with these facets can be split or
+    /// shortened: two facets, or in a complex a line of three or more.
+    fn workable(&self, a: usize, b: usize, faces: &[usize]) -> bool {
+        faces.len() == 2
+            || (self.opts.complex && faces.len() > 2 && self.feature.contains(&key(a, b)))
+    }
+
+    fn add_face(&mut self, t: [usize; 3], group: usize) -> usize {
         let f = self.t.len();
         self.t.push(t);
         self.alive.push(true);
         self.keep.push(false);
+        self.group.push(group);
         for v in t {
             self.vf[v].push(f);
         }
@@ -590,7 +611,7 @@ impl Work<'_> {
     /// Split edge (a, b) at `mid` projected onto the source; the new vertex.
     fn split_at(&mut self, a: usize, b: usize, mid: Vec3) -> Option<usize> {
         let faces = self.edge_faces(a, b);
-        if faces.len() != 2 || self.touches_keep(&faces) {
+        if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
             return None;
         }
         let is_feature = self.feature.contains(&key(a, b));
@@ -612,9 +633,10 @@ impl Work<'_> {
             let t = self.t[f];
             let i = (0..3).find(|&i| t[i] != a && t[i] != b).unwrap_or(0);
             let (u, v, w) = (t[(i + 1) % 3], t[(i + 2) % 3], t[i]);
+            let g = self.group[f];
             self.remove_face(f);
-            self.add_face([u, m, w]);
-            self.add_face([m, v, w]);
+            self.add_face([u, m, w], g);
+            self.add_face([m, v, w], g);
         }
         let q = self.project(m, mid);
         self.p[m] = q;
@@ -643,7 +665,7 @@ impl Work<'_> {
                 continue;
             }
             let faces = self.edge_faces(a, b);
-            if faces.len() != 2 || self.touches_keep(&faces) {
+            if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
                 continue;
             }
             let (pa, pb) = (self.p[a], self.p[b]);
@@ -685,7 +707,7 @@ impl Work<'_> {
             return false;
         }
         let faces = self.edge_faces(a, b);
-        if faces.len() != 2 || self.touches_keep(&faces) {
+        if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
             return false;
         }
         let edge_feature = self.feature.contains(&key(a, b));
@@ -699,9 +721,20 @@ impl Work<'_> {
         let na = self.neighbours(a);
         let nb = self.neighbours(b);
         let common = na.iter().filter(|v| nb.contains(v)).count();
-        if common != 2 {
+        if common != faces.len() {
             return false;
         }
+        // in a complex a moved facet must not fall onto a facet of another
+        // sheet at b
+        let taken: HashSet<[usize; 3]> = if self.opts.complex {
+            self.vf[b]
+                .iter()
+                .filter(|f| !self.vf[a].contains(f))
+                .map(|&f| sorted(self.t[f]))
+                .collect()
+        } else {
+            HashSet::default()
+        };
         let target = self.p[b];
         let mut new_faces = Vec::new();
         for &f in &self.vf[a] {
@@ -710,6 +743,9 @@ impl Work<'_> {
             }
             let old = self.corners_of(f);
             let t = self.t[f].map(|v| if v == a { b } else { v });
+            if taken.contains(&sorted(t)) {
+                return false;
+            }
             let new = t.map(|v| self.p[v]);
             let (n0, n1) = (normal(old), normal(new));
             if n1.length() <= 1e-12 * old[0].length().max(1.0)
@@ -744,8 +780,9 @@ impl Work<'_> {
             self.remove_face(f);
         }
         for (f, t) in new_faces {
+            let g = self.group[f];
             self.remove_face(f);
-            self.add_face(t);
+            self.add_face(t, g);
         }
         self.stats.collapses += 1;
         true
@@ -809,10 +846,11 @@ impl Work<'_> {
                 return false;
             }
         }
+        let g = self.group[f0];
         self.remove_face(f0);
         self.remove_face(f1);
-        self.add_face(t0);
-        self.add_face(t1);
+        self.add_face(t0, g);
+        self.add_face(t1, g);
         self.stats.flips += 1;
         true
     }
@@ -877,10 +915,11 @@ impl Work<'_> {
                 return false;
             }
         }
+        let g = self.group[f0];
         self.remove_face(f0);
         self.remove_face(f1);
-        self.add_face(t0);
-        self.add_face(t1);
+        self.add_face(t0, g);
+        self.add_face(t1, g);
         self.stats.delaunay_flips += 1;
         true
     }
@@ -1126,6 +1165,7 @@ pub fn remesh_exact(
     {
         return Err("invalid remesh options".into());
     }
+    let clock = std::time::Instant::now();
     let geometry = SurfaceGeometry::from_triangles(vertices.to_vec(), triangles.to_vec());
     // curvature sizes on wall facets
     let kappa = normal_cycle_curvature(&geometry, opts.feature_angle);
@@ -1198,6 +1238,26 @@ pub fn remesh_exact(
             && !feature.contains(&key(a, b))
         {
             relaxed_items.push(Primitive::Segment([vertices[a], vertices[b]]));
+        }
+    }
+    if opts.complex {
+        // the lines where three or more sheets meet
+        let mut count: HashMap<(usize, usize), usize> = HashMap::default();
+        for t in triangles {
+            for k in 0..3 {
+                *count.entry(key(t[k], t[(k + 1) % 3])).or_default() += 1;
+            }
+        }
+        let mut shared: Vec<(usize, usize)> = count
+            .into_iter()
+            .filter(|&(_, n)| n > 2)
+            .map(|(e, _)| e)
+            .collect();
+        shared.sort_unstable();
+        for (a, b) in shared {
+            if feature.insert((a, b)) {
+                line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
+            }
         }
     }
     let mut marked = HashMap::default();
@@ -1295,6 +1355,7 @@ pub fn remesh_exact(
         t: triangles.to_vec(),
         alive: vec![true; triangles.len()],
         keep: keep.to_vec(),
+        group: group.to_vec(),
         vf,
         corner: vec![false; vertices.len()],
         h: Vec::new(),
@@ -1347,6 +1408,12 @@ pub fn remesh_exact(
     // The rounds go on past `iterations` while edges far below their
     // target remain (a strongly graded target needs more rounds than a
     // uniform one), up to four times as many.
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: set up at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     let mut round = 0;
     loop {
         let short = w
@@ -1368,7 +1435,7 @@ pub fn remesh_exact(
         round += 1;
 
         for (a, b) in w.edges() {
-            if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+            if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
             let l = (w.p[a] - w.p[b]).length();
@@ -1377,7 +1444,7 @@ pub fn remesh_exact(
             }
         }
         for (a, b) in w.edges() {
-            if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+            if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
             let l = (w.p[a] - w.p[b]).length();
@@ -1392,9 +1459,15 @@ pub fn remesh_exact(
         }
         w.smooth();
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: rounds done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // flips can leave long diagonals after the last split pass
     for (a, b) in w.edges() {
-        if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+        if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
         let l = (w.p[a] - w.p[b]).length();
@@ -1405,7 +1478,7 @@ pub fn remesh_exact(
     // sliver cleanup: collapse edges far below the target that survived
     // (needles left by the source triangulation) and flip towards valence
     for (a, b) in w.edges() {
-        if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+        if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
         let l = (w.p[a] - w.p[b]).length();
@@ -1413,28 +1486,45 @@ pub fn remesh_exact(
             w.collapse(b, a, hi);
         }
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: cleanup done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // deviation pass: split the longest edge of each facet still too far
+    // a facet within its tolerance stays there: a split moves no vertex
+    // and gives its new facets new numbers, so each facet is measured once
+    let mut within = vec![false; w.t.len()];
     for _ in 0..8 {
-        let bad: Vec<(usize, usize)> = (0..w.t.len())
-            .filter(|&f| {
-                w.alive[f]
-                    && !w.keep[f]
-                    && w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) + w.rim_deviation(f)
-            })
-            .map(|f| {
-                let t = w.t[f];
-                let k = (0..3)
-                    .max_by(|&i, &j| {
-                        let li = (w.p[t[i]] - w.p[t[(i + 1) % 3]]).length();
-                        let lj = (w.p[t[j]] - w.p[t[(j + 1) % 3]]).length();
-                        li.total_cmp(&lj)
-                    })
-                    .unwrap_or(0);
-                key(t[k], t[(k + 1) % 3])
-            })
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        within.resize(w.t.len(), false);
+        let mut far = Vec::new();
+        for (f, done) in within.iter_mut().enumerate() {
+            if !w.alive[f] || w.keep[f] || *done {
+                continue;
+            }
+            if w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) + w.rim_deviation(f) {
+                far.push(f);
+            } else {
+                *done = true;
+            }
+        }
+        // The splits run in the order of this set. It grows from empty, as
+        // it always has: reserving room for all of `far` would change its
+        // order, and with it the numbers of the new vertices.
+        let mut longest = HashSet::default();
+        for f in far {
+            let t = w.t[f];
+            let k = (0..3)
+                .max_by(|&i, &j| {
+                    let li = (w.p[t[i]] - w.p[t[(i + 1) % 3]]).length();
+                    let lj = (w.p[t[j]] - w.p[t[(j + 1) % 3]]).length();
+                    li.total_cmp(&lj)
+                })
+                .unwrap_or(0);
+            longest.insert(key(t[k], t[(k + 1) % 3]));
+        }
+        let bad: Vec<(usize, usize)> = longest.into_iter().collect();
         if bad.is_empty() {
             break;
         }
@@ -1443,6 +1533,12 @@ pub fn remesh_exact(
                 w.stats.deviation_splits += 1;
             }
         }
+    }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: deviation pass done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
     }
     // Delaunay flips (see `delaunay_flip`), then sharp edges: no facet apex
     // in a feature edge's diametral ball; a split can ask for new flips
@@ -1462,11 +1558,20 @@ pub fn remesh_exact(
             break;
         }
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: flips and sharp edges done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // compact
     let mut map = vec![usize::MAX; w.p.len()];
     let mut out_v = Vec::new();
     let mut out_t = Vec::new();
     let mut source = Vec::new();
+    // the group of a new triangle is that of the facet it came from: the
+    // group borders are feature lines, so no operation crosses one
+    let mut out_group = Vec::new();
     let mut origin: HashMap<[usize; 3], usize> = HashMap::default();
     for (f, t) in triangles.iter().enumerate() {
         if keep[f] {
@@ -1485,6 +1590,7 @@ pub fn remesh_exact(
             map[v]
         });
         out_t.push(tt);
+        out_group.push(w.group[f]);
         source.push(if w.keep[f] {
             origin.get(t).copied()
         } else {
@@ -1526,45 +1632,12 @@ pub fn remesh_exact(
     }
     stats.min_edge = min_e;
     stats.max_edge = max_e;
-    // the group of a new triangle: that of the nearest source facet to its
-    // centroid (the group borders are feature lines, so no triangle crosses
-    // one)
-    let mut ids: Vec<usize> = group.to_vec();
-    ids.sort_unstable();
-    ids.dedup();
-    let by_group: Vec<ClosestSet> = ids
-        .iter()
-        .map(|&g| {
-            ClosestSet::new(
-                triangles
-                    .iter()
-                    .enumerate()
-                    .filter(|&(f, _)| !keep[f] && group[f] == g)
-                    .map(|(_, t)| Primitive::Triangle(t.map(|v| vertices[v])))
-                    .collect(),
-            )
-        })
-        .collect();
-    let out_group = out_t
-        .iter()
-        .zip(&source)
-        .map(|(t, s)| match s {
-            Some(f) => group[*f],
-            None if ids.len() == 1 => ids[0],
-            None => {
-                let c = (out_v[t[0]] + out_v[t[1]] + out_v[t[2]]) / 3.0;
-                let mut best = (f64::INFINITY, ids[0]);
-                for (set, &g) in by_group.iter().zip(&ids) {
-                    if let Some((_, d)) = set.closest(c)
-                        && d < best.0
-                    {
-                        best = (d, g);
-                    }
-                }
-                best.1
-            }
-        })
-        .collect();
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: measured at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     Ok(Remeshed {
         vertices: out_v,
         triangles: out_t,
@@ -1858,5 +1931,51 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+    /// Invariant: in a complex no collapse puts a facet onto a facet of
+    /// another sheet. Here a low cap of three facets lies over one flat
+    /// facet with the same three corners (a thin pocket between two
+    /// bodies); every edge is far below its target, and merging the cap's
+    /// top into a corner would leave the cap as a second facet on the same
+    /// three points. Broken by dropping the test for a facet that is
+    /// taken: the link test passes (the two neighbours shared by the top
+    /// and a corner are the apexes of their edge), so nothing else stops
+    /// it, and the assembly tests have no pocket this small.
+    #[test]
+    fn a_cap_is_not_folded_onto_the_sheet_below_it() {
+        let v = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.5, 0.87, 0.0),
+            Vec3::new(0.5, 0.29, 0.05),
+        ];
+        let t = [[3, 0, 1], [3, 1, 2], [3, 2, 0], [0, 2, 1]];
+        let opts = RemeshOptions {
+            tolerance: 0.5,
+            min_size: 2.0,
+            max_size: 4.0,
+            complex: true,
+            ..Default::default()
+        };
+        let r = remesh_exact(
+            &v,
+            &t,
+            &[false; 4],
+            &[0, 0, 0, 1],
+            opts,
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        // folded, two facets are left on the same three points
+        assert!(r.triangles.len() >= 4, "{}", r.triangles.len());
+        let mut seen: Vec<[usize; 3]> = r.triangles.iter().map(|&t| sorted(t)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), r.triangles.len());
+        assert!(r.group.contains(&0) && r.group.contains(&1));
     }
 }

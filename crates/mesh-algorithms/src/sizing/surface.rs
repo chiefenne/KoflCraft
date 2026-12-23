@@ -272,7 +272,8 @@ fn box_distance(q: Vec3, min: Vec3, max: Vec3) -> f64 {
 }
 
 /// One edge of the surface with its two facets and the angle between their
-/// normals (0 for coplanar facets, π/2 for a cube edge).
+/// normals (0 for coplanar facets, π/2 for a cube edge). An edge of three
+/// or more facets names the first two and has the angle π.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edge {
     pub vertices: [usize; 2],
@@ -348,14 +349,20 @@ impl SurfaceGeometry {
         for ((a, b), facets) in slots {
             let [f, g] = [facets[0], *facets.get(1).unwrap_or(&facets[0])];
             let (n, m) = (normals[f], normals[g]);
-            let angle = n.cross(m).length().atan2(n.dot(m));
+            // where three or more sheets meet (a complex) no turn of the
+            // normal is curvature: the edge is as sharp as can be
+            let angle = if facets.len() > 2 {
+                std::f64::consts::PI
+            } else {
+                n.cross(m).length().atan2(n.dot(m))
+            };
             let id = edges.len();
             edges.push(Edge {
                 vertices: [a, b],
                 facets: [f, g],
                 angle,
             });
-            for facet in [f, g] {
+            for facet in facets {
                 if filled[facet] < 3 && !facet_edges[facet][..filled[facet]].contains(&id) {
                     facet_edges[facet][filled[facet]] = id;
                     filled[facet] += 1;

@@ -3377,6 +3377,7 @@ fn load_scaffold(
             min_size: gap_sizes.smallest().min(t.min_size),
             wedge_angle: t.wedge_angle.to_radians(),
         }),
+        complex: false,
     };
     // FE-03: only the lines proposed to keep are feature lines
     let kept_lines = if b.feature_lines || stored.is_some() {

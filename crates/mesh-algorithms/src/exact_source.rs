@@ -6,6 +6,8 @@
 //! edges kept or relaxed by the rules of the block mesher
 //! (`block::edges`, FE-14).
 
+use std::collections::HashMap;
+
 use mesh_core::block::ExactSurface;
 use mesh_core::geometry::Vec3;
 use mesh_geometry::step::StepBrep;
@@ -279,6 +281,37 @@ pub fn step_wall(
     keep: &[usize],
     relax: &[usize],
 ) -> Result<StepWall, String> {
+    prepare(brep, faces, tess, cell, patch, keep, relax, false)
+}
+
+/// [`step_wall`] for the joined bodies of an assembly
+/// (`mesh_step::assembly`): all faces of `brep`, where three or more may
+/// meet at an edge. Such an edge is always followed, and so is every
+/// sharp edge, also of a face narrower than a cell; an edge with one face
+/// only (a body that is not closed) is refused. The remesh of the result
+/// needs [`crate::remesh::RemeshOptions::complex`].
+pub fn step_complex(
+    brep: &StepBrep,
+    tess: &TessOptions,
+    cell: f64,
+    patch: &dyn Fn(usize) -> usize,
+    keep: &[usize],
+    relax: &[usize],
+) -> Result<StepWall, String> {
+    prepare(brep, &[], tess, cell, patch, keep, relax, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    brep: &StepBrep,
+    faces: &[usize],
+    tess: &TessOptions,
+    cell: f64,
+    patch: &dyn Fn(usize) -> usize,
+    keep: &[usize],
+    relax: &[usize],
+    complex: bool,
+) -> Result<StepWall, String> {
     let chosen: Vec<usize> = if faces.is_empty() {
         (0..brep.faces.len()).collect()
     } else {
@@ -302,11 +335,20 @@ pub fn step_wall(
             "face {f} cannot be tessellated in its parameter plane: {why} (left for the topology-first method)"
         ));
     }
-    let open = t.open_edges();
-    if !open.is_empty() {
+    let mut uses: HashMap<(usize, usize), usize> = HashMap::default();
+    for t in &t.triangles {
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let open = uses
+        .values()
+        .filter(|&&n| if complex { n < 2 } else { n != 2 })
+        .count();
+    if open > 0 {
         return Err(format!(
-            "the start mesh of the faces is open at {} edges (a face of the solid is missing, or two faces do not share their edge)",
-            open.len()
+            "the start mesh of the faces is open at {open} edges (a face of the solid is missing, or two faces do not share their edge)"
         ));
     }
     // keep or relax: the block mesher's rules (FE-14), one cell size
@@ -315,7 +357,19 @@ pub fn step_wall(
     let sharp = crate::block::edges::sharp_ids(&cad);
     let facts = cad_facts(&cad, &exact.chains(&sharp));
     let mid = cad.first().map_or(Vec3::ZERO, |e| e.mid);
-    let classified = classify(&facts, &[(mid, cell)], keep, relax);
+    // The bodies of an assembly are thin by nature (tube walls, plates):
+    // a sharp edge of a face narrower than a cell is kept all the same,
+    // or the rim of a plate would be cut to a wedge. The engineer's
+    // `relax` list still wins.
+    let forced: Vec<usize> = if complex {
+        keep.iter()
+            .copied()
+            .chain(sharp.iter().copied().filter(|e| !relax.contains(e)))
+            .collect()
+    } else {
+        keep.to_vec()
+    };
+    let classified = classify(&facts, &[(mid, cell)], &forced, relax);
     let mut followed: Vec<usize> = classified
         .iter()
         .filter(|e| e.class == EdgeClass::Keep)
@@ -323,7 +377,9 @@ pub fn step_wall(
         .collect();
     for (e, edge) in brep.edges.iter().enumerate() {
         let groups: Vec<usize> = edge.faces.iter().map(|&f| patch(f)).collect();
-        if groups.windows(2).any(|w| w[0] != w[1]) && !followed.contains(&e) {
+        if (groups.windows(2).any(|w| w[0] != w[1]) || (complex && edge.faces.len() > 2))
+            && !followed.contains(&e)
+        {
             followed.push(e);
         }
     }
