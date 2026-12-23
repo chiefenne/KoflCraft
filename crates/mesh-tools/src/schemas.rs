@@ -274,8 +274,8 @@ pub(crate) fn patch_result() -> Value {
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": digest })) },
         "change": input(json!({
             "facets_changed": {"type": "integer", "minimum": 0}, "created": names(), "removed": names(),
-            "unpaired": names()
-        }), &["unpaired"]),
+            "unpaired": names(), "zones": names(), "removed_zones": names()
+        }), &["unpaired", "zones", "removed_zones"]),
         "summary": patch_summary()
     }))
 }
@@ -644,6 +644,16 @@ pub(crate) fn block_set_patch() -> Value {
         json!({"topology": path(), "output": path(), "name": {"type": "string"},
                "rename": name(), "role": role()}),
         &["rename", "role"],
+    )
+}
+
+pub(crate) fn block_set_zone() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "name": name(),
+               "kind": {"enum": ["fluid", "solid", "porous"]},
+               "material": {"type": "string", "minLength": 1},
+               "blocks": {"type": "array", "items": index(), "minItems": 1}}),
+        &["kind", "material", "blocks"],
     )
 }
 

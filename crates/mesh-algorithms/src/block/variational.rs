@@ -67,6 +67,9 @@ pub struct VariationalOptions {
     /// Patches whose off-wall grid lines get the orthogonality and spacing
     /// terms.
     pub wall_patches: Vec<usize>,
+    /// Solid domains: where one meets another domain that is not solid,
+    /// the contact is a wall for that other side, with the same terms.
+    pub solid_domains: Vec<String>,
     /// Patches whose nodes slide in their plane (symmetry); a patch that is
     /// not planar keeps its nodes fixed.
     pub sliding_patches: Vec<usize>,
@@ -106,6 +109,7 @@ impl Default for VariationalOptions {
     fn default() -> Self {
         Self {
             wall_patches: Vec::new(),
+            solid_domains: Vec::new(),
             sliding_patches: Vec::new(),
             slide_planar: true,
             slide_curved: true,
@@ -174,6 +178,10 @@ pub struct Variational {
     pub tied_twins: usize,
     pub untied_twins: usize,
     pub wall_lines: usize,
+    /// The surfaces between two domains the grid's nodes were held on, and
+    /// the nodes on them.
+    pub contact_pieces: usize,
+    pub contact_nodes: usize,
     pub threads: usize,
 }
 
@@ -280,8 +288,8 @@ fn freedoms(grid: &BlockGrid, att: &Attachment) -> Vec<Freedom> {
 /// How much finer than the grid the reference faces of curved walls are.
 pub const REFERENCE_FACTOR: usize = 4;
 
-/// The boundary block faces of `grid` that are not on an analytic surface,
-/// gridded [`REFERENCE_FACTOR`] times finer from the topology's edge curves:
+/// The boundary block faces of `grid` that are not on an analytic surface
+/// and its block faces between two domains, gridded [`REFERENCE_FACTOR`] times finer from the topology's edge curves:
 /// the walls curved nodes slide on. Empty when the topology cannot give
 /// them (T-junctions); then the nodes slide on the grid's own wall.
 pub fn reference_faces(t: &mesh_core::block::BlockTopology, grid: &BlockGrid) -> Vec<FineFace> {
@@ -290,6 +298,7 @@ pub fn reference_faces(t: &mesh_core::block::BlockTopology, grid: &BlockGrid) ->
         .zip(&grid.boundary_surfaces)
         .filter(|(_, s)| s.is_none())
         .filter_map(|(f, _)| f)
+        .chain(grid.contacts().quads.iter().map(|c| c.face))
         .collect();
     faces.sort_unstable();
     faces.dedup();
@@ -356,19 +365,48 @@ fn corners(grid: &BlockGrid) -> Vec<Corner> {
     out
 }
 
+/// The wall quads of a grid, wound out of the fluid, with the cell on the
+/// fluid side: the quads of the patches `walls`, and the contacts between
+/// one of the domains `solids` and a domain that is not among them.
+fn wall_quads(grid: &BlockGrid, walls: &[usize], solids: &[String]) -> Vec<([usize; 4], usize)> {
+    let mut out: Vec<([usize; 4], usize)> = grid
+        .boundary
+        .iter()
+        .filter(|(_, patch, _)| walls.contains(patch))
+        .map(|&(q, _, owner)| (q, owner))
+        .collect();
+    if !solids.is_empty() {
+        let contacts = grid.contacts();
+        let solid: Vec<bool> = contacts
+            .domains
+            .iter()
+            .map(|d| solids.contains(d))
+            .collect();
+        for c in &contacts.quads {
+            match c.domains.map(|d| solid[d]) {
+                [false, true] => out.push((c.quad, c.cells[0])),
+                [true, false] => {
+                    let mut q = c.quad;
+                    q.reverse();
+                    out.push((q, c.cells[1]));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// The wall lines: for every node of a wall quad, the hexahedron edge of
-/// the quad's owner that leaves the wall there. The normal is the mean of
-/// the wall quads' normals at the node, turned into the domain.
-fn wall_lines(grid: &BlockGrid, walls: &[usize]) -> Vec<WallLine> {
+/// the cell on its fluid side that leaves the wall there. The normal is the
+/// mean of the wall quads' normals at the node, turned into the fluid.
+fn wall_lines(grid: &BlockGrid, walls: &[([usize; 4], usize)]) -> Vec<WallLine> {
     let x = &grid.points;
     let mut normal: HashMap<usize, Vec3> = HashMap::new();
     let mut quad_normals: HashMap<usize, Vec<Vec3>> = HashMap::new();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for &(q, patch, owner) in &grid.boundary {
-        if !walls.contains(&patch) {
-            continue;
-        }
-        // boundary quads are wound outward
+    for &(q, owner) in walls {
+        // wall quads are wound out of the fluid
         let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
         for &v in &q {
             quad_normals.entry(v).or_default().extend(unit(n));
@@ -417,17 +455,10 @@ fn wall_lines(grid: &BlockGrid, walls: &[usize]) -> Vec<WallLine> {
 }
 
 /// The sum of the inward normals of the wall quads at each of their nodes.
-fn wall_normals(
-    boundary: &[([usize; 4], usize, usize)],
-    x: &[Vec3],
-    walls: &[usize],
-) -> HashMap<usize, Vec3> {
+fn wall_normals(walls: &[([usize; 4], usize)], x: &[Vec3]) -> HashMap<usize, Vec3> {
     let mut normal: HashMap<usize, Vec3> = HashMap::new();
-    for &(q, patch, _) in boundary {
-        if !walls.contains(&patch) {
-            continue;
-        }
-        // boundary quads are wound outward
+    for &(q, _) in walls {
+        // wall quads are wound out of the fluid
         let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
         for &v in &q {
             let sum = normal.entry(v).or_insert(Vec3::ZERO);
@@ -543,9 +574,14 @@ fn tie_twins(freedom: &mut [Freedom], ties: &[Tie], twins: &[Twins]) -> (Vec<Tie
     }
     let mut out = Vec::new();
     let mut untied = 0;
+    let mut seen = std::collections::HashSet::new();
     for set in twins {
         for &(lead, twin) in &set.nodes {
             if lead == twin || lead >= n || twin >= n {
+                continue;
+            }
+            // a node where two zones meet is in the pair of each of them
+            if !seen.insert((lead, twin)) {
                 continue;
             }
             if taken[lead] || taken[twin] {
@@ -629,9 +665,8 @@ struct Problem<'a> {
     /// stays on the same face of an exact surface.
     hints: Vec<NodeHints>,
     scale: Vec<f64>,
-    /// Boundary quads, for the wall normals at the current positions.
-    boundary: &'a [([usize; 4], usize, usize)],
-    wall_patches: &'a [usize],
+    /// The wall quads, for the wall normals at the current positions.
+    wall_quads: &'a [([usize; 4], usize)],
     lambda: f64,
     wall_weight: f64,
     spacing_weight: f64,
@@ -733,7 +768,7 @@ impl Problem<'_> {
                 self.freedom[tie.nodes[1]] = turned(self.freedom[tie.nodes[0]], turn);
             }
         }
-        let normals = wall_normals(self.boundary, &self.x0, self.wall_patches);
+        let normals = wall_normals(self.wall_quads, &self.x0);
         for w in &mut self.walls {
             if let Some(n) = normals.get(&w.wall).copied().and_then(unit) {
                 w.normal = n;
@@ -888,7 +923,8 @@ pub fn smooth_variational_with(
     {
         return Err("a hexahedron of the TFI grid has an edge of zero length".into());
     }
-    let walls = wall_lines(grid, &options.wall_patches);
+    let wall_quads = wall_quads(grid, &options.wall_patches, &options.solid_domains);
+    let walls = wall_lines(grid, &wall_quads);
     let wall_count = walls.len();
     let wall_weight = if walls.is_empty() {
         0.0
@@ -919,8 +955,7 @@ pub fn smooth_variational_with(
         curved,
         hints: Vec::new(),
         scale,
-        boundary: &grid.boundary,
-        wall_patches: &options.wall_patches,
+        wall_quads: &wall_quads,
         lambda: options.lambda,
         wall_weight,
         spacing_weight: options.spacing_weight,
@@ -990,14 +1025,22 @@ pub fn smooth_variational_with(
         tied_twins,
         untied_twins,
         wall_lines: wall_count,
+        contact_pieces: att.contact_pieces,
+        contact_nodes: att.contact_nodes,
         threads,
     })
 }
 
 /// Deviation of the first grid line off a wall from the wall normal, in
 /// degrees (largest, mean), over the wall nodes that touch no boundary
-/// patch other than walls and the `symmetry` patches.
-pub fn wall_angles(grid: &BlockGrid, walls: &[usize], symmetry: &[usize]) -> (f64, f64) {
+/// patch other than walls and the `symmetry` patches. A contact between
+/// one of the domains `solids` and another domain is a wall too.
+pub fn wall_angles(
+    grid: &BlockGrid,
+    walls: &[usize],
+    solids: &[String],
+    symmetry: &[usize],
+) -> (f64, f64) {
     let mut rim = vec![false; grid.points.len()];
     for &(q, patch, _) in &grid.boundary {
         if !walls.contains(&patch) && !symmetry.contains(&patch) {
@@ -1006,7 +1049,7 @@ pub fn wall_angles(grid: &BlockGrid, walls: &[usize], symmetry: &[usize]) -> (f6
     }
     let x = &grid.points;
     let (mut max, mut sum, mut n) = (0.0f64, 0.0, 0usize);
-    for w in wall_lines(grid, walls) {
+    for w in wall_lines(grid, &wall_quads(grid, walls, solids)) {
         if rim[w.wall] {
             continue;
         }
@@ -1034,7 +1077,7 @@ mod tests {
         grid: &'a BlockGrid,
         att: &'a Attachment,
         corners: &'a [Corner],
-        walls: &'a [usize],
+        walls: &'a [([usize; 4], usize)],
     ) -> Problem<'a> {
         let freedom = freedoms(grid, att);
         let (offset, dofs, tie_of) = offsets(&freedom, &[]);
@@ -1054,8 +1097,7 @@ mod tests {
             curved,
             hints: Vec::new(),
             scale: vec![1e-3; grid.points.len()],
-            boundary: &grid.boundary,
-            wall_patches: walls,
+            wall_quads: walls,
             lambda: 0.7,
             wall_weight: 3.0,
             spacing_weight: 2.0,
@@ -1110,7 +1152,8 @@ mod tests {
             },
         );
         let corners = corners(&grid);
-        let problem = problem(&grid, &att, &corners, &[2]);
+        let walls = wall_quads(&grid, &[2], &[]);
+        let problem = problem(&grid, &att, &corners, &walls);
         assert!(!problem.walls.is_empty());
         let u: Vec<f64> = (0..problem.dofs)
             .map(|k| 0.003 * (k as f64 * 0.37).sin())
@@ -1142,6 +1185,7 @@ mod tests {
         let walls: Vec<usize> = (0..t.patches.len())
             .filter(|&p| t.patches[p].name.contains("wall"))
             .collect();
+        let walls = wall_quads(&grid, &walls, &[]);
         let problem = problem(&grid, &att, &corners, &walls);
         let lines = problem
             .freedom
@@ -1190,6 +1234,7 @@ mod tests {
         let walls: Vec<usize> = (0..t.patches.len())
             .filter(|&p| t.patches[p].name.contains("wall"))
             .collect();
+        let walls = wall_quads(&grid, &walls, &[]);
         let mut problem = problem(&grid, &att, &corners, &walls);
         let (ties, untied) = tie_rings(&mut problem.freedom, &grid.points, &[revolution]);
         let (offset, dofs, tie_of) = offsets(&problem.freedom, &ties);

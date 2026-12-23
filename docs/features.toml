@@ -886,6 +886,22 @@ commands = ["kofl mesh PART PLAN --mesher block --plan", "kofl mesh TOPOLOGY.jso
 gaps = "`patch.propose` gives the cut faces of a sector that meet on its axis the role symmetry: the pair is set with `patch.set_role` (those of a vaned passage it proposes as the pair); a half model's one cut face cannot be paired in the map (one patch); the other meshers of a surface refuse periodic patches; a pair split across several proposed regions is not tested; the two sides slide on their own and are closed after the smoother (no periodic stencil); a node on both sides is set onto the axis after the smoother; a pair beside a non-conformal interface is checked but not tested; FoehnCraft pairs a turn for steady laminar flow and refuses a sector that reaches its axis, whose cell there would be its own neighbour across the pair (FC-13: mesh the whole part instead); the whole part is made of turned copies only (no mirrored copies), from one pair, without the Gmsh file (BS-26)"
 
 [[feature]]
+id = "block-zones"
+title = "Several materials in one block mesh: zones with kind and material, contacts held on their shape by every grid algorithm, contact areas in the evidence (MD-01, MD-02, MD-07, MD-08, MD-13, MD-14)"
+requirements = ["MD-01", "MD-02", "MD-07", "MD-08", "MD-13", "MD-14"]
+grade = "partial"
+how = "The domains of the blocks are cell zones of one conformal mesh; `zones` of a topology (version 1.2) says the kind (fluid, solid, porous) and material name of each, set by `block.set_zone`, which also puts blocks into a zone, and checked (a zone without blocks, named twice, with a name the solver mesh cannot carry or in an older version is refused). The faces between two domains are held like the boundary: split into pieces at 30°, flat pieces are planes, pieces on a circular cylinder that cylinder, other curved ones the surface of their edge curves; the variational grid slides nodes on them and along their intersections, the elliptic grid leaves them where TFI put them. A spacing the edge laws set at a contact holds on every grid line that leaves it, and a contact between a solid and another zone is a wall for the other in the variational grid. The report and the evidence (1.3) give each zone's cells, volume, kind and material and each contact's faces and area; contacts between two fluid zones are listed on their own; the solver mesh carries `zone_kinds` and `zone_materials`. Trial of a finned pipe (8 fins, 105 blocks, 107,520 cells, three periodic pairs): the contacts are within 4e-14 mm of the part after the variational grid (0.1 mm before) and FoehnCraft calls the mesh valid."
+tests = [
+  "crates/mesh-algorithms/src/block/tests.rs::contacts_between_domains_keep_their_shape",
+  "crates/mesh-algorithms/src/block/tests.rs::a_spacing_holds_on_every_line_at_a_contact",
+  "crates/mesh-engine/tests/block_zones.rs::zones_and_contacts_have_the_sizes_of_the_part",
+  "crates/mesh-engine/tests/block_zones.rs::touching_fluids_are_named",
+  "crates/mesh-engine/tests/block_zones.rs::zones_are_set_and_checked",
+]
+commands = ["kofl call block.set_zone", "kofl call block.check", "kofl mesh TOPOLOGY.json DIR"]
+gaps = "Blocks only: bodies of an STL or STEP file are not meshed as zones (M5b); no named interface patches per side (the contacts are inner faces, which FoehnCraft couples by itself); a contact on a torus or a freeform surface is held on the surface of its edge curves, not on CAD; no wall terms at contacts in the elliptic grid; `block.set_zone` does not rename a zone"
+
+[[feature]]
 id = "block-passage-stack"
 title = "A blade passage blocked as a stack from hub to shroud: a ring round the vane, H blocks out to the inlet, the outlet and the cut faces, which match when turned (BS-24, BS-26)"
 requirements = ["BS-24", "BS-26"]

@@ -19,7 +19,8 @@ use mesh_core::block::{
     JunctionSpec, MeshSurface, PatchSpec, Surface, SurfaceSpec,
 };
 use mesh_core::geometry::Vec3;
-use mesh_io::handoff::{Pairing, PatchRole, patches_from_names};
+pub use mesh_io::handoff::ZoneKind;
+use mesh_io::handoff::{Pairing, PatchRole, ZoneTag, patches_from_names};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +31,9 @@ pub const TOPOLOGY_FORMAT_VERSION: &str = "1.0";
 /// The version of a topology with periodic pairs (BS-26): a reader of
 /// version 1.0 would take the pair's patches for plain boundaries.
 pub const TOPOLOGY_PAIR_VERSION: &str = "1.1";
+/// The version of a topology that says what its zones are (MD-07); it may
+/// have periodic pairs too.
+pub const TOPOLOGY_ZONE_VERSION: &str = "1.2";
 pub const ALGORITHM: &str = "block_tfi_v1";
 pub const ELLIPTIC_ALGORITHM: &str = "block_elliptic_v1";
 pub const VARIATIONAL_ALGORITHM: &str = "block_variational_v1";
@@ -412,6 +416,10 @@ pub struct TopologyFile {
     /// plane; the report gives the azimuthal deviation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revolutions: Vec<RevolutionFile>,
+    /// What the domains of the blocks are: their kind and their material
+    /// (MD-07). A domain without an entry is a zone nothing is said about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<ZoneFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Reference>,
     /// Set on a topology that `block.propose` wrote: whether the engineer
@@ -427,6 +435,19 @@ pub struct TopologyFile {
     /// points. Not part of the file.
     #[serde(skip)]
     pub exact: Vec<(String, Exact)>,
+}
+
+/// What a domain of the blocks is: a fluid, a solid or porous, and the name
+/// of its material. The material is a tag FoehnCraft gives properties to;
+/// KoflCraft sets none.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneFile {
+    /// The `domain` of the blocks it speaks about.
+    pub name: String,
+    pub kind: ZoneKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 /// Blocks of the file whose grid is rotationally symmetric about an axis
@@ -733,6 +754,67 @@ impl TopologyFile {
         Ok(())
     }
 
+    /// Every zone names a domain of the blocks, each once, and has a
+    /// material name if any that is not empty.
+    fn check_zones(&self) -> Result<(), EngineError> {
+        let mut seen = std::collections::HashSet::new();
+        for z in &self.zones {
+            if !self.blocks.iter().any(|b| b.domain == z.name) {
+                return Err(invalid(format!(
+                    "zone {:?}: no block has this domain",
+                    z.name
+                )));
+            }
+            if !seen.insert(z.name.as_str()) {
+                return Err(invalid(format!("zone {:?} is named twice", z.name)));
+            }
+            if z.name != mesh_io::handoff::handoff_name(&z.name) {
+                return Err(invalid(format!(
+                    "zone {:?}: a zone name has only letters, digits, _ and -, as the solver mesh names it",
+                    z.name
+                )));
+            }
+            let tag = |m: &String| {
+                !m.trim().is_empty()
+                    && !m.contains(|c: char| c == ';' || c == '=' || c.is_control())
+            };
+            if z.material.as_ref().is_some_and(|m| !tag(m)) {
+                return Err(invalid(format!(
+                    "zone {:?}: a material is a name without ; and =, or left out",
+                    z.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The solid domains.
+    pub fn solids(&self) -> Vec<String> {
+        self.zones
+            .iter()
+            .filter(|z| z.kind == ZoneKind::Solid)
+            .map(|z| z.name.clone())
+            .collect()
+    }
+
+    /// The kind and material of each zone of `names`; empty when the file
+    /// says nothing about its zones.
+    fn zone_tags(&self, names: &[String]) -> Vec<ZoneTag> {
+        if self.zones.is_empty() {
+            return Vec::new();
+        }
+        names
+            .iter()
+            .map(|n| match self.zones.iter().find(|z| z.name == *n) {
+                Some(z) => ZoneTag {
+                    kind: Some(z.kind),
+                    material: z.material.clone(),
+                },
+                None => ZoneTag::default(),
+            })
+            .collect()
+    }
+
     /// The grid nodes of every revolution's blocks, as the smoother's
     /// meridian holds.
     pub fn revolutions(&self, grid: &BlockGrid) -> Vec<algo::attach::Revolution> {
@@ -754,16 +836,26 @@ impl TopologyFile {
         let paired = self.patches.iter().any(|p| p.periodic.is_some());
         if self.format_version != TOPOLOGY_FORMAT_VERSION
             && self.format_version != TOPOLOGY_PAIR_VERSION
+            && self.format_version != TOPOLOGY_ZONE_VERSION
         {
             return Err(EngineError::new(
                 ErrorCode::UnsupportedSchema,
                 format!(
-                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION}, or {TOPOLOGY_PAIR_VERSION} with periodic pairs)",
+                    "{TOPOLOGY_FORMAT} version {} is not supported (expected {TOPOLOGY_FORMAT_VERSION}, {TOPOLOGY_PAIR_VERSION} with periodic pairs, or {TOPOLOGY_ZONE_VERSION} with zones)",
                     self.format_version
                 ),
             ));
         }
-        if paired && self.format_version != TOPOLOGY_PAIR_VERSION {
+        if !self.zones.is_empty() && self.format_version != TOPOLOGY_ZONE_VERSION {
+            return Err(EngineError::new(
+                ErrorCode::UnsupportedSchema,
+                format!(
+                    "a {TOPOLOGY_FORMAT} with zones has the version {TOPOLOGY_ZONE_VERSION}, not {}",
+                    self.format_version
+                ),
+            ));
+        }
+        if paired && self.format_version == TOPOLOGY_FORMAT_VERSION {
             return Err(EngineError::new(
                 ErrorCode::UnsupportedSchema,
                 format!(
@@ -773,6 +865,7 @@ impl TopologyFile {
             ));
         }
         self.check_revolutions()?;
+        self.check_zones()?;
         crate::block_periodic::pairs(self)?;
         let edges = self
             .edges
@@ -1058,6 +1151,7 @@ impl TopologyFile {
     pub(crate) fn from_topology(t: &BlockTopology, reference: Option<Reference>) -> Self {
         Self {
             revolutions: Vec::new(),
+            zones: Vec::new(),
             proposal: None,
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_FORMAT_VERSION.into(),
@@ -1558,7 +1652,35 @@ pub fn check(file: &TopologyFile) -> Result<Value, EngineError> {
             })).collect::<Vec<_>>(),
         },
         "surface_edges": surface_edges_json(&t),
+        "zones": zones_json(file),
     }))
+}
+
+/// The domains of the blocks in their order, each with its blocks, its
+/// cells and what the file says it is (MD-07).
+pub(crate) fn zones_json(file: &TopologyFile) -> Value {
+    let mut names: Vec<&str> = Vec::new();
+    for b in &file.blocks {
+        if !names.contains(&b.domain.as_str()) {
+            names.push(&b.domain);
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let blocks: Vec<usize> = (0..file.blocks.len())
+                .filter(|&b| file.blocks[b].domain == name)
+                .collect();
+            let cells: usize = blocks
+                .iter()
+                .map(|&b| file.blocks[b].cells.iter().product::<usize>())
+                .sum();
+            let tag = file.zones.iter().find(|z| z.name == name);
+            json!({"name": name, "kind": tag.map(|z| z.kind),
+                   "material": tag.and_then(|z| z.material.as_ref()),
+                   "cells": cells, "blocks": blocks})
+        })
+        .collect()
 }
 
 /// The keep-or-relax class of every edge of the STL and STEP surfaces
@@ -1746,13 +1868,11 @@ pub fn generate_with(
                 .map_err(fail)?;
         }
     }
+    let mut metadata = vec![("koflcraft_algorithm", algorithm_name(algorithm).to_string())];
+    metadata.extend(handoff.zone_metadata());
     bundle
         .stream(handoff_format.file_name(), |w| {
-            handoff_format.write(
-                &handoff,
-                &[("koflcraft_algorithm", algorithm_name(algorithm).to_string())],
-                w,
-            )
+            handoff_format.write(&handoff, &metadata, w)
         })
         .map_err(fail)?;
     bundle
@@ -2202,16 +2322,30 @@ fn variational_grid(
         ));
     };
     let wall_sliding = wall_sliding.unwrap_or(true);
-    let use_walls = wall_orthogonality.unwrap_or(!walls.is_empty());
-    if use_walls && walls.is_empty() {
+    // a contact between a solid and a fluid is a wall for the fluid
+    let solids = file.solids();
+    let contact_walls = !solids.is_empty() && {
+        let contacts = grid.contacts();
+        let solid = |d: usize| solids.contains(&contacts.domains[d]);
+        let wall = |c: &algo::grid::ContactQuad| solid(c.domains[0]) != solid(c.domains[1]);
+        contacts.quads.iter().any(wall)
+    };
+    let any_wall = !walls.is_empty() || contact_walls;
+    let use_walls = wall_orthogonality.unwrap_or(any_wall);
+    if use_walls && !any_wall {
         // BS-12: a request the algorithm cannot honour is refused
         return Err(EngineError::new(
             ErrorCode::InvalidArguments,
-            "wall_orthogonality needs a patch with the role wall; set wall_orthogonality to false or give a patch that role",
+            "wall_orthogonality needs a patch with the role wall or a solid zone beside a fluid one; set wall_orthogonality to false or give a patch that role",
         ));
     }
     let mut options = VariationalOptions {
         wall_patches: if use_walls { walls.clone() } else { Vec::new() },
+        solid_domains: if use_walls {
+            solids.clone()
+        } else {
+            Vec::new()
+        },
         sliding_patches: role_patches(file, PatchRole::Symmetry),
         slide_curved: wall_sliding,
         fine_faces: if wall_sliding {
@@ -2247,7 +2381,7 @@ fn variational_grid(
     if let Some(n) = max_iterations {
         options.max_iterations = n;
     }
-    let before = wall_angles(&grid, &walls, &options.sliding_patches);
+    let before = wall_angles(&grid, &walls, &solids, &options.sliding_patches);
     let s = match crate::progress::sink() {
         None => smooth_variational_with(&mut grid, &options, &mut |_| {}),
         Some(show) => {
@@ -2288,7 +2422,7 @@ fn variational_grid(
             ),
         ));
     }
-    let after = wall_angles(&grid, &walls, &options.sliding_patches);
+    let after = wall_angles(&grid, &walls, &solids, &options.sliding_patches);
     let report = json!({
         "iterations": s.iterations, "outer_steps": s.outer_steps, "converged": s.converged,
         "energy": {"tfi": s.energy_before, "final": s.energy_after},
@@ -2305,10 +2439,35 @@ fn variational_grid(
         "curved_pieces": s.curved_pieces,
         "curved_pieces_on_fine_faces": s.fine_pieces,
         "wall_lines": s.wall_lines,
+        "contacts": {"surfaces": s.contact_pieces, "nodes": s.contact_nodes},
         "threads": s.threads,
         "wall_angle_deg": {"max_tfi": before.0, "max": after.0, "mean_tfi": before.1, "mean": after.1},
     });
     Ok((grid, report))
+}
+
+/// Contacts between two fluid zones (MD-08): the topology gives the two
+/// zones and a shared face, which is right for two parts of one fluid (a
+/// rotor and its casing) and a leak between two separate ones, so each is
+/// named with its area.
+fn undeclared_fluid_contacts(
+    file: &TopologyFile,
+    summary: &mesh_io::handoff::HandoffSummary,
+) -> Vec<Value> {
+    let fluid = |name: &String| {
+        file.zones
+            .iter()
+            .any(|z| z.name == *name && z.kind == ZoneKind::Fluid)
+    };
+    summary
+        .contacts
+        .iter()
+        .filter(|c| c.zones.iter().all(fluid))
+        .map(|c| {
+            json!({"zones": c.zones, "faces": c.faces, "area": c.area,
+                   "note": "two fluid zones touch: flow passes between them"})
+        })
+        .collect()
 }
 
 /// The overlay snap at non-conformal interfaces, relative to the shortest
@@ -2350,7 +2509,7 @@ pub(crate) fn validate(
             patch.role = role;
         }
     }
-    let (handoff, joins) = if file.interfaces.is_empty() {
+    let (mut handoff, joins) = if file.interfaces.is_empty() {
         let h = mesh_io::block::handoff(grid, patches)
             .map_err(|e| EngineError::new(ErrorCode::InvalidConnectivity, e))?;
         (h, Vec::new())
@@ -2374,6 +2533,7 @@ pub(crate) fn validate(
         mesh_io::block_join::handoff_joined(grid, patches, &interfaces, INTERFACE_SNAP)
             .map_err(|e| EngineError::new(ErrorCode::InvalidConnectivity, e))?
     };
+    handoff.zone_tags = file.zone_tags(&handoff.zones);
     let periodic = crate::block_periodic::check(file, &handoff, &pairs)?;
     let summary = handoff.summary();
     if summary.inverted_faces > 0 {
@@ -2443,6 +2603,7 @@ pub(crate) fn validate(
             }
             entry
         }).collect::<Vec<_>>(),
+        "undeclared_fluid_contacts": undeclared_fluid_contacts(file, &summary),
         "summary": summary,
         "interfaces": joins,
         "periodic": periodic,

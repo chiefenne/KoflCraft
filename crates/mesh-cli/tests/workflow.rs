@@ -1474,7 +1474,7 @@ fn vtkhdf_handoff_is_the_default_and_vtu_an_option() {
     };
     let (ascii, binary) = (evidence("ascii"), evidence("binary"));
     for e in [&ascii, &binary] {
-        assert_eq!(e["format_version"], "1.2");
+        assert_eq!(e["format_version"], "1.3");
         assert_eq!(e["file_hash"], "blake3");
     }
     assert_eq!(ascii["summary"], binary["summary"]);

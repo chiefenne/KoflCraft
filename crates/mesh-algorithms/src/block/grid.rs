@@ -20,7 +20,8 @@
 //! fractions of its edges, so grid lines join matching nodes.
 //!
 //! A spacing that the edge laws (geometric, two-sided) set at a boundary
-//! face, a wall above all, holds on every grid line that leaves that face
+//! face, a wall above all, or at a face between two domains (a contact
+//! between materials) holds on every grid line that leaves that face
 //! between those edges, not on the edges alone: the interpolation blends
 //! fractions, so where a block is thicker between its edges than at them
 //! the first cell of a line would be taller by that ratio. After the
@@ -29,7 +30,8 @@
 //! its fractions with the slope there that the edges set). Lines whose end
 //! cells are already the edges' stay; an end without such a spacing keeps
 //! the cell the interpolation gave it, so ends inside the domain (toward a
-//! block face between two blocks, clustering along a wall) are as before,
+//! block face between two blocks of one domain, clustering along a wall)
+//! are as before,
 //! and faces and blocks whose edges are all uniform are not touched.
 
 use std::collections::HashMap;
@@ -504,15 +506,29 @@ pub fn build(t: &BlockTopology) -> Result<BlockGrid, Vec<Issue>> {
             surface_of.insert(face_key(f), sn);
         }
     }
+    // block faces between two domains: a spacing holds there as at a
+    // boundary face
+    let mut domain_of: HashMap<[usize; 4], &str> = HashMap::new();
+    let mut contact: std::collections::HashSet<[usize; 4]> = std::collections::HashSet::new();
+    for block in &t.blocks {
+        for f in 0..6 {
+            let key = face_key(face_vertices(&block.vertices, f));
+            if *domain_of.entry(key).or_insert(&block.domain) != block.domain {
+                contact.insert(key);
+            }
+        }
+    }
     for (b, block) in t.blocks.iter().enumerate() {
         let n = block.cells;
-        // whether the block's face across `axis` at `side` is a boundary face
+        // whether the block's face across `axis` at `side` is a boundary
+        // face or a contact between two domains
         let on_boundary = |axis: usize, side: usize| {
             BLOCK_FACES
                 .iter()
                 .position(|&(fixed, s, _, _)| fixed == axis && s == side)
                 .is_some_and(|f| {
-                    patch_of.contains_key(&face_key(face_vertices(&block.vertices, f)))
+                    let key = face_key(face_vertices(&block.vertices, f));
+                    patch_of.contains_key(&key) || contact.contains(&key)
                 })
         };
         let idx = |i: usize, j: usize, k: usize| i + (n[0] + 1) * (j + (n[1] + 1) * k);
@@ -1581,6 +1597,95 @@ pub fn fine_faces(
         });
     }
     Ok(out)
+}
+
+/// A grid face between blocks of two domains (a contact between two
+/// materials, or between two zones of one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactQuad {
+    /// The face's nodes, wound outward from the cell in the first domain.
+    pub quad: [usize; 4],
+    /// The two domains (indices into [`Contacts::domains`]), the lower
+    /// first, and the cell on each side.
+    pub domains: [usize; 2],
+    pub cells: [usize; 2],
+    /// The block and block face (order of `BLOCK_FACES`) of the first cell.
+    pub face: (usize, usize),
+}
+
+/// The faces between the domains of a grid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Contacts {
+    /// The domain names in the order of the blocks that first carry them.
+    pub domains: Vec<String>,
+    pub quads: Vec<ContactQuad>,
+}
+
+impl BlockGrid {
+    /// The faces shared by blocks of different domains. Empty for a grid
+    /// of one domain. A domain boundary across non-conformal patches is
+    /// not listed: its faces are boundary faces of this grid.
+    pub fn contacts(&self) -> Contacts {
+        let mut domains: Vec<String> = Vec::new();
+        let mut of_block = Vec::with_capacity(self.blocks.len());
+        for r in &self.blocks {
+            let d = match domains.iter().position(|n| *n == r.domain) {
+                Some(d) => d,
+                None => {
+                    domains.push(r.domain.clone());
+                    domains.len() - 1
+                }
+            };
+            of_block.push(d);
+        }
+        let mut quads = Vec::new();
+        if domains.len() < 2 {
+            return Contacts { domains, quads };
+        }
+        // a face waits under its sorted nodes until its other side comes
+        type Side = ([usize; 4], usize, usize, (usize, usize));
+        let mut open: HashMap<[usize; 4], Side> = HashMap::new();
+        for (b, r) in self.blocks.iter().enumerate() {
+            let n = r.cells;
+            for (f, &(fixed, side, a1, a2)) in BLOCK_FACES.iter().enumerate() {
+                if self.face_patches[b][f].is_some() {
+                    continue;
+                }
+                for c2 in 0..n[a2] {
+                    for c1 in 0..n[a1] {
+                        let mut c = [0; 3];
+                        c[fixed] = side * (n[fixed] - 1);
+                        c[a1] = c1;
+                        c[a2] = c2;
+                        let cell = r.first_cell + c[0] + n[0] * (c[1] + n[1] * c[2]);
+                        let quad = HEX_FACES[f].map(|s| self.hexes[cell][s]);
+                        let mut key = quad;
+                        key.sort_unstable();
+                        let here = (quad, of_block[b], cell, (b, f));
+                        let Some(there) = open.remove(&key) else {
+                            open.insert(key, here);
+                            continue;
+                        };
+                        if there.1 == here.1 {
+                            continue;
+                        }
+                        let (first, second) = if there.1 < here.1 {
+                            (there, here)
+                        } else {
+                            (here, there)
+                        };
+                        quads.push(ContactQuad {
+                            quad: first.0,
+                            domains: [first.1, second.1],
+                            cells: [first.2, second.2],
+                            face: first.3,
+                        });
+                    }
+                }
+            }
+        }
+        Contacts { domains, quads }
+    }
 }
 
 /// The block and block face (order of `BLOCK_FACES`) of each boundary quad.

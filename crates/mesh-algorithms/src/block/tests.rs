@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use mesh_core::block::{BlockSpec, corner_slot};
+use mesh_core::block::{BlockSpec, EdgeEnd, EdgeSpec, PatchSpec, corner_slot};
 
 use super::grid::HEX_FACES;
 use super::templates::{AirfoilCgrid, Naca4, Section, airfoil_cgrid, channel, elbow, pipe_ogrid};
@@ -1426,8 +1426,8 @@ mod variational {
         assert_conforming(&g);
         assert!((g.boundary_volume() / volume - 1.0).abs() < 1e-12);
         assert!((total(&g) / volume - 1.0).abs() < 1e-10);
-        let (max_wall, _) = wall_angles(&g, &walls, &[]);
-        let (max_wall_tfi, _) = wall_angles(&build(&t.topology).unwrap(), &walls, &[]);
+        let (max_wall, _) = wall_angles(&g, &walls, &[], &[]);
+        let (max_wall_tfi, _) = wall_angles(&build(&t.topology).unwrap(), &walls, &[], &[]);
         assert!(
             max_wall < 0.5 && max_wall_tfi > 2.0,
             "{max_wall} {max_wall_tfi}"
@@ -1748,4 +1748,227 @@ mod variational {
             "wall nodes {off:e} off the section (TFI {tfi_off:e})"
         );
     }
+}
+
+/// A quarter of a pipe with one radial fin, extruded along z, in
+/// millimetres: water from radius 4 to 8, metal from 8 to 10 and, between
+/// 30° and 50°, on to the fin's tip at 20, air everywhere else out to 30.
+/// The radial lines at uneven angles and the coarse-to-fine cells make a
+/// smoother want to move the contacts.
+fn finned_quarter() -> BlockTopology {
+    let radii = [4.0, 8.0, 10.0, 20.0, 30.0];
+    let angles = [0.0f64, 30.0, 50.0, 90.0].map(f64::to_radians);
+    let radial = [6, 3, 6, 4];
+    let round = [9, 3, 5];
+    let at = |r: f64, a: f64, z: f64| Vec3::new(r * a.cos(), r * a.sin(), z);
+    let id = |i: usize, j: usize, k: usize| i + 5 * (j + 4 * k);
+    let mut vertices = Vec::new();
+    for z in [0.0, 5.0] {
+        for a in angles {
+            vertices.extend(radii.map(|r| at(r, a, z)));
+        }
+    }
+    let mut edges = Vec::new();
+    for (k, z) in [0.0, 5.0].into_iter().enumerate() {
+        for j in 0..3 {
+            for (i, r) in radii.into_iter().enumerate() {
+                edges.push(EdgeSpec {
+                    vertices: [id(i, j, k), id(i, j + 1, k)],
+                    curve: Curve::Arc {
+                        through: at(r, 0.5 * (angles[j] + angles[j + 1]), z),
+                    },
+                    distribution: Distribution::Uniform,
+                });
+            }
+        }
+        // thin water cells at the pipe
+        for j in 0..4 {
+            edges.push(EdgeSpec {
+                vertices: [id(0, j, k), id(1, j, k)],
+                curve: Curve::Line,
+                distribution: Distribution::Geometric {
+                    spacing: 0.1,
+                    at: EdgeEnd::End,
+                },
+            });
+        }
+    }
+    let mut blocks = Vec::new();
+    let mut patches: HashMap<&str, Vec<[usize; 4]>> = HashMap::new();
+    for (j, round) in round.into_iter().enumerate() {
+        for (i, radial) in radial.into_iter().enumerate() {
+            let v = |a: usize, b: usize, c: usize| id(i + a, j + b, c);
+            let mut vertices = [0; 8];
+            for c in 0..2 {
+                for b in 0..2 {
+                    for a in 0..2 {
+                        vertices[corner_slot(a, b, c)] = v(a, b, c);
+                    }
+                }
+            }
+            let domain = match (i, j) {
+                (0, _) => "water",
+                (1, _) | (2, 1) => "metal",
+                _ => "air",
+            };
+            blocks.push(BlockSpec {
+                vertices,
+                cells: [radial, round, 3],
+                domain: domain.into(),
+            });
+            for c in 0..2 {
+                let face = [v(0, 0, c), v(1, 0, c), v(1, 1, c), v(0, 1, c)];
+                patches.entry("ends").or_default().push(face);
+            }
+            for (side, on) in [(0, j == 0), (1, j == 2)] {
+                if on {
+                    let face = [v(0, side, 0), v(1, side, 0), v(1, side, 1), v(0, side, 1)];
+                    patches.entry("sides").or_default().push(face);
+                }
+            }
+            for (side, on) in [(0, i == 0), (1, i == 3)] {
+                if on {
+                    let face = [v(side, 0, 0), v(side, 1, 0), v(side, 1, 1), v(side, 0, 1)];
+                    patches.entry("rims").or_default().push(face);
+                }
+            }
+        }
+    }
+    BlockTopology {
+        vertices,
+        edges,
+        blocks,
+        patches: ["ends", "sides", "rims"]
+            .map(|n| PatchSpec {
+                name: n.into(),
+                faces: patches[n].clone(),
+            })
+            .to_vec(),
+        ..BlockTopology::default()
+    }
+}
+
+/// How far the contacts of [`finned_quarter`] are from the part they stand
+/// for: the pipe's two cylinders, the fin's two sides and its tip.
+fn off_contact(g: &BlockGrid) -> f64 {
+    let contacts = g.contacts();
+    let mut off = 0.0f64;
+    for c in &contacts.quads {
+        let names = c.domains.map(|d| contacts.domains[d].as_str());
+        for p in c.quad.map(|v| g.points[v]) {
+            let r = p.x.hypot(p.y);
+            let side = |deg: f64| {
+                let (s, c) = deg.to_radians().sin_cos();
+                (p.y * c - p.x * s).abs()
+            };
+            off = off.max(match names {
+                ["water", "metal"] => (r - 8.0).abs(),
+                ["metal", "air"] => (r - 10.0)
+                    .abs()
+                    .min((r - 20.0).abs())
+                    .min(side(30.0))
+                    .min(side(50.0)),
+                other => panic!("no contact between {other:?} is expected"),
+            });
+        }
+    }
+    off
+}
+
+/// Invariant (MD-02, MD-14): the faces between two domains stay on the
+/// part's surfaces to rounding under every grid algorithm, while the
+/// variational smoother still slides nodes along them, up to the corners of
+/// the fin, which stay. Before the smoothers knew the domains, the nodes of
+/// a contact were nodes inside the grid and went where the energy took
+/// them: a pipe wall 2 mm thick came out up to 0.1 mm off its radius
+/// although every cell was valid, so no quality or volume check saw it.
+#[test]
+fn contacts_between_domains_keep_their_shape() {
+    use super::smooth::{SmoothOptions, smooth};
+    use super::variational::{VariationalOptions, reference_faces, smooth_variational};
+    let t = finned_quarter();
+    let tfi = build(&t).unwrap();
+    assert_conforming(&tfi);
+    let contacts = tfi.contacts();
+    assert_eq!(contacts.domains, ["water", "metal", "air"]);
+    // the pipe's inside, its outside beside the fin, the fin's sides and
+    // its tip
+    assert_eq!(contacts.quads.len(), 3 * (17 + 9 + 5 + 2 * 6 + 3));
+    for c in &contacts.quads {
+        assert!(c.domains[0] < c.domains[1] && c.cells[0] != c.cells[1]);
+        for cell in c.cells {
+            assert!(c.quad.iter().all(|v| tfi.hexes[cell].contains(v)));
+        }
+    }
+    assert!(off_contact(&tfi) < 1e-12, "{}", off_contact(&tfi));
+
+    let mut elliptic = build(&t).unwrap();
+    let s = smooth(&mut elliptic, &SmoothOptions::default()).unwrap();
+    assert!(s.converged && s.face_nodes > 0);
+    assert!(off_contact(&elliptic) < 1e-12, "{}", off_contact(&elliptic));
+
+    let mut g = build(&t).unwrap();
+    let fine_faces = reference_faces(&t, &g);
+    let s = smooth_variational(
+        &mut g,
+        &VariationalOptions {
+            solid_domains: vec!["metal".into()],
+            fine_faces,
+            ..VariationalOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(s.contact_pieces, 6);
+    assert!(s.wall_lines > 0 && s.min_det_after > 0.0, "{s:?}");
+    assert!(off_contact(&g) < 1e-11, "{}", off_contact(&g));
+    let slid = g
+        .contacts()
+        .quads
+        .iter()
+        .flat_map(|c| c.quad)
+        .map(|v| (g.points[v] - tfi.points[v]).length())
+        .fold(0.0f64, f64::max);
+    assert!(slid > 0.01, "the nodes slide along the contacts: {slid}");
+    // the fin's corners stay where the part has them
+    for a in [30.0f64, 50.0] {
+        for r in [10.0, 20.0] {
+            let (s, c) = a.to_radians().sin_cos();
+            let corner = Vec3::new(r * c, r * s, 0.0);
+            let d = g
+                .points
+                .iter()
+                .map(|p| (*p - corner).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(d < 1e-12, "corner at {r} mm, {a}°: {d}");
+        }
+    }
+}
+
+/// Invariant (BS-06, MD-13): a spacing the edges set at a contact between
+/// two domains holds on every line that leaves the contact, as at a wall.
+/// The water block's radial edges ask for a cell of 0.1 at the pipe; a
+/// curved block edge between them makes the block thicker there, so without
+/// the rule the lines between the edges get taller cells.
+#[test]
+fn a_spacing_holds_on_every_line_at_a_contact() {
+    let mut t = finned_quarter();
+    for e in &mut t.edges {
+        // the water's inner arcs of the sectors bend 0.4 towards the axis
+        if let Curve::Arc { through } = &mut e.curve
+            && (through.x.hypot(through.y) - 4.0).abs() < 1e-9
+        {
+            *through = *through * (3.6 / 4.0);
+        }
+    }
+    let g = build(&t).unwrap();
+    let contacts = g.contacts();
+    let mut tallest = 0.0f64;
+    for c in contacts.quads.iter().filter(|c| c.domains == [0, 1]) {
+        let hex = g.hexes[c.cells[0]];
+        for (off, on) in [(0, 1), (3, 2), (4, 5), (7, 6)] {
+            let h = (g.points[hex[on]] - g.points[hex[off]]).length();
+            tallest = tallest.max(h);
+        }
+    }
+    assert!((tallest / 0.1 - 1.0).abs() < 0.02, "{tallest}");
 }

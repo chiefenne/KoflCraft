@@ -49,6 +49,7 @@ route yet. **helper**: prepares input or checks.
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
 | &nbsp;&nbsp;proposed blocks (rough blocking) | a block topology proposed from the surface of a pipe-like part, with a picture and a report; gridded after your confirm | STL or `.vtkhdf` with inlet and outlet | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` (`block.propose`, `block.confirm`); to try it, the test kit `python3 tools/checks/rough_blocking.py` ([rough-blocking-test.md](rough-blocking-test.md)) | experimental |
+| &nbsp;&nbsp;several materials in one block mesh | fluids and solids (water, metal, air) as cell zones that share the faces of their contacts, each with kind and material | block topology with several `domain`s | `zones` in the topology or `block.set_zone`, then `kofl mesh topo.json out` | opt-in |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
@@ -544,6 +545,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | keep / relax CAD edges | limited | limited | limited | yes | nodes slide along kept edges only in variational |
 | triangle, tet and block splits | yes | yes | yes | yes | topology edits before any grid |
 | T-junctions | yes | no | no | ? | most block edits refuse T-junctions |
+| several zones (contacts keep their shape) | yes | yes | yes | yes | elliptic leaves contact nodes where TFI put them; variational slides them along the contact and treats solid/fluid contacts as walls of the fluid |
 | rotationally symmetric blocks | yes | no | no | yes | no triangle or tet split inside them |
 | layout optimiser | yes | yes | yes | yes | 2D-extruded topologies; in 3D it tries splits only |
 
@@ -562,6 +564,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
+| fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |
 | moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
 
 ## What does not combine yet
@@ -572,7 +575,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translated and turned pairs (a turn for steady laminar flow so far, and not in a sector that reaches its axis: write the whole part there) | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
-| several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
+| several bodies or solid regions (CHT) in one conformal mesh, from a surface or CAD part | planned (M5b) | a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)), else mesh the fluid alone |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
@@ -603,6 +606,7 @@ kofl call shell.list   --input in.json    kofl call bc.skeleton        --input i
 # block
 kofl call block.template --input t.json   kofl call block.check --input c.json
 kofl call block.set_count | block.set_distribution | block.move_vertex | block.split_block --input in.json
+kofl call block.set_patch | block.set_zone --input in.json
 kofl call block.split_triangle | block.split_tet | block.optimize_layout --input in.json
 kofl call step.inspect | block.set_surface | block.set_edges --input in.json
 kofl mesh topo.json OUT

@@ -614,8 +614,9 @@ pub fn full_part(
             }
         }
     }
-    let full = HandoffMesh::from_cells(points, cells, sector.zones.clone(), &boundary, patches)
+    let mut full = HandoffMesh::from_cells(points, cells, sector.zones.clone(), &boundary, patches)
         .map_err(|e| invalid(format!("the copies of the sector do not join: {e}")))?;
+    full.zone_tags = sector.zone_tags.clone();
     let report = json!({
         "copies": n,
         "turn_deg": angle_deg,

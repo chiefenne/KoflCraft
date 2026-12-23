@@ -1050,6 +1050,17 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_patch,
     },
     Tool {
+        id: "block.set_zone",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Say what a zone of a block topology is (MD-07): its `kind` (fluid, solid, porous) and the name of its `material` (water, aluminium; FoehnCraft gives it properties, KoflCraft sets none), and with `blocks` put those blocks into it. The grid holds the surfaces between two zones exactly (flat and circular ones to rounding), and a contact between a solid and a fluid is a wall for the fluid. Writes a new checked topology (version 1.2).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_zone,
+        output_schema: schemas::block_edit_result,
+        run: block::set_zone,
+    },
+    Tool {
         id: "block.set_surface",
         version: 1,
         action: Action::WriteFiles,

@@ -1535,6 +1535,7 @@ pub(crate) mod tests {
             reference: None,
             meshes: Vec::new(),
             exact: Vec::new(),
+            zones: Vec::new(),
             proposal: None,
         }
     }

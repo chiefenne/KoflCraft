@@ -15,6 +15,14 @@
 //! square duct), so a sharp edge becomes the intersection of two entities
 //! and its nodes stay on it. A planar piece is a plane.
 //!
+//! **Contacts.** The faces between blocks of different domains (water and
+//! metal, metal and air) are surfaces of the part like its boundary, so
+//! their nodes are held the same way: the faces between each two domains
+//! are split into pieces, flat ones are planes, and a piece whose nodes lie
+//! on a circular cylinder is that cylinder, so the contact keeps its shape
+//! to rounding whatever the smoother does. Where two pieces meet (the root
+//! of a fin on a pipe) the nodes slide along their intersection.
+//!
 //! **Curved pieces.** A curved piece without an analytic surface is
 //! represented by the TFI grid's own boundary quads, which lie on the
 //! surface the topology defines (Coons patches of its edge curves), split
@@ -572,7 +580,13 @@ pub struct Attachment {
     /// Curved pieces that slide on fine faces (the others on the grid's
     /// own boundary quads).
     pub fine_pieces: usize,
-    /// The entity of every boundary quad (`None`: its nodes stay).
+    /// Pieces of the faces between two domains, among the pieces above or
+    /// on a cylinder, and the nodes on them.
+    pub contact_pieces: usize,
+    pub contact_nodes: usize,
+    /// The entity of every boundary quad (`None`: its nodes stay), then of
+    /// every quad between two domains in the order of
+    /// [`BlockGrid::contacts`].
     pub quad_entity: Vec<Option<usize>>,
     /// Nodes held on a meridian plane ([`Revolution`]), and those the hold
     /// fixes: on a curve across the plane (a circular edge of a valve), or
@@ -853,12 +867,19 @@ pub struct Revolution {
     pub nodes: Vec<usize>,
 }
 
+/// The quads whose nodes are held: the boundary quads, in the grid's
+/// order, then the quads between two domains.
+struct Held<'a> {
+    x: &'a [Vec3],
+    quads: Vec<[usize; 4]>,
+}
+
 /// The quads of one patch without an analytic surface, split into pieces
 /// at shared edges whose quads meet at more than `SHARP_DEG`.
-fn pieces(grid: &BlockGrid, quads: &[usize]) -> Vec<Vec<usize>> {
-    let x = &grid.points;
+fn pieces(held: &Held, quads: &[usize]) -> Vec<Vec<usize>> {
+    let x = held.x;
     let normal = |b: usize| {
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
     };
     let mut parent: Vec<usize> = (0..quads.len()).collect();
@@ -872,7 +893,7 @@ fn pieces(grid: &BlockGrid, quads: &[usize]) -> Vec<Vec<usize>> {
     let sharp = SHARP_DEG.to_radians().cos();
     let mut by_edge: HashMap<(usize, usize), usize> = HashMap::new();
     for (k, &b) in quads.iter().enumerate() {
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         for i in 0..4 {
             let (a, c) = (q[i], q[(i + 1) % 4]);
             let key = (a.min(c), a.max(c));
@@ -901,15 +922,15 @@ fn pieces(grid: &BlockGrid, quads: &[usize]) -> Vec<Vec<usize>> {
 }
 
 /// The plane of a piece, if all its nodes lie on one.
-fn piece_plane(grid: &BlockGrid, piece: &[usize]) -> Option<(Vec3, Vec3)> {
-    let x = &grid.points;
+fn piece_plane(held: &Held, piece: &[usize]) -> Option<(Vec3, Vec3)> {
+    let x = held.x;
     let mut normal = Vec3::ZERO;
     let mut centre = Vec3::ZERO;
     let mut count = 0.0;
-    let first = x[grid.boundary[piece[0]].0[0]];
+    let first = x[held.quads[piece[0]][0]];
     let (mut lo, mut hi) = (first, first);
     for &b in piece {
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         normal = normal + (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
         for &v in &q {
             centre = centre + x[v];
@@ -923,7 +944,7 @@ fn piece_plane(grid: &BlockGrid, piece: &[usize]) -> Option<(Vec3, Vec3)> {
     let scale = (hi - lo).length().max(f64::MIN_POSITIVE);
     piece
         .iter()
-        .flat_map(|&b| grid.boundary[b].0)
+        .flat_map(|&b| held.quads[b])
         .all(|v| (x[v] - point).dot(normal).abs() <= 1e-9 * scale)
         .then_some((point, normal))
 }
@@ -1046,7 +1067,7 @@ pub fn smooth_triangles(
 /// block face of the piece has no fine face or is shared with another
 /// piece.
 fn fine_piece(
-    grid: &BlockGrid,
+    held: &Held,
     piece: &[usize],
     faces: &[Option<(usize, usize)>],
     fine: &HashMap<(usize, usize), &FineFace>,
@@ -1054,19 +1075,19 @@ fn fine_piece(
     if fine.is_empty() {
         return None;
     }
-    let x = &grid.points;
+    let x = held.x;
     let mut own: HashMap<(usize, usize), Vec3> = HashMap::new();
     for &b in piece {
         let key = faces[b]?;
         fine.get(&key)?;
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         let n = (x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]);
         let sum = own.entry(key).or_insert(Vec3::ZERO);
         *sum = *sum + n;
     }
     // a block face with quads in another piece
     let inside: std::collections::HashSet<usize> = piece.iter().copied().collect();
-    if (0..grid.boundary.len())
+    if (0..held.quads.len())
         .any(|b| !inside.contains(&b) && faces[b].is_some_and(|k| own.contains_key(&k)))
     {
         return None;
@@ -1114,13 +1135,13 @@ fn fine_piece(
 
 /// Whether two of the quads at node `v` in the same piece meet at a sharp
 /// angle: the node is on a crease inside the piece.
-fn on_crease(grid: &BlockGrid, quads: &[usize]) -> bool {
-    let x = &grid.points;
+fn on_crease(held: &Held, quads: &[usize]) -> bool {
+    let x = held.x;
     let sharp = SHARP_DEG.to_radians().cos();
     let ns: Vec<Vec3> = quads
         .iter()
         .filter_map(|&b| {
-            let q = grid.boundary[b].0;
+            let q = held.quads[b];
             unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
         })
         .collect();
@@ -1159,24 +1180,24 @@ struct CurveCache {
 /// the surface runs along it within twice the node's longest quad edge,
 /// or the closest point is the end of a curve.
 fn crease_curve(
-    grid: &BlockGrid,
+    held: &Held,
     att: &mut Attachment,
     cache: &mut CurveCache,
     v: usize,
     s: usize,
     qs: &[usize],
 ) -> Option<usize> {
-    let x = &grid.points;
+    let x = held.x;
     let sharp = SHARP_DEG.to_radians().cos();
     let normal = |b: usize| {
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]]))
     };
     // the quads at each edge from v, and the longest edge
     let mut at_edge: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut reach = 0.0f64;
     for &b in qs {
-        let q = grid.boundary[b].0;
+        let q = held.quads[b];
         let k = q.iter().position(|&w| w == v)?;
         for w in [q[(k + 1) % 4], q[(k + 3) % 4]] {
             at_edge.entry(w).or_default().push(b);
@@ -1235,6 +1256,57 @@ fn crease_curve(
     }))
 }
 
+/// The circular cylinder all corners of `quads` lie on, if there is one
+/// (within 1e-9 of its radius): the axis is normal to the two quad normals
+/// that differ most, the radius that of the circle through three corners
+/// seen along it.
+fn piece_cylinder(x: &[Vec3], quads: &[[usize; 4]]) -> Option<Surface> {
+    let normals: Vec<Vec3> = quads
+        .iter()
+        .filter_map(|q| unit((x[q[2]] - x[q[0]]).cross(x[q[3]] - x[q[1]])))
+        .collect();
+    let first = *normals.first()?;
+    let across = normals
+        .iter()
+        .map(|n| first.cross(*n))
+        .max_by(|a, b| a.length().total_cmp(&b.length()))?;
+    if across.length() < 1e-3 {
+        return None;
+    }
+    let axis = unit(across)?;
+    let (e1, e2) = perpendiculars(axis);
+    let origin = x[quads.first()?[0]];
+    let flat = |v: usize| {
+        let d = x[v] - origin;
+        (d.dot(e1), d.dot(e2))
+    };
+    let nodes = || quads.iter().flatten().copied();
+    // from the origin: the farthest corner, then the one farthest off the
+    // line to it
+    let (ax, ay) = nodes()
+        .map(flat)
+        .max_by(|p, q| p.0.hypot(p.1).total_cmp(&q.0.hypot(q.1)))?;
+    let (bx, by) = nodes().map(flat).max_by(|p, q| {
+        let off = |r: &(f64, f64)| (ax * r.1 - ay * r.0).abs();
+        off(p).total_cmp(&off(q))
+    })?;
+    let d = 2.0 * (ax * by - ay * bx);
+    if d.is_nan() || d.abs() <= f64::MIN_POSITIVE {
+        return None;
+    }
+    let (a2, b2) = (ax * ax + ay * ay, bx * bx + by * by);
+    let (cx, cy) = ((by * a2 - ay * b2) / d, (ax * b2 - bx * a2) / d);
+    let radius = cx.hypot(cy);
+    let round = nodes()
+        .map(flat)
+        .all(|(px, py)| ((px - cx).hypot(py - cy) - radius).abs() <= 1e-9 * radius);
+    (radius.is_finite() && round).then_some(Surface::Cylinder {
+        point: origin + e1 * cx + e2 * cy,
+        axis,
+        radius,
+    })
+}
+
 /// The entities of the boundary and the constraints of every node.
 pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
     let x = &grid.points;
@@ -1244,8 +1316,18 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
         fixed: vec![false; n],
         ..Attachment::default()
     };
-    // entity of every boundary quad (None: the quad's nodes stay)
-    let mut quad_entity: Vec<Option<usize>> = vec![None; grid.boundary.len()];
+    let contacts = grid.contacts();
+    let held = Held {
+        x,
+        quads: grid
+            .boundary
+            .iter()
+            .map(|b| b.0)
+            .chain(contacts.quads.iter().map(|c| c.quad))
+            .collect(),
+    };
+    // entity of every held quad (None: the quad's nodes stay)
+    let mut quad_entity: Vec<Option<usize>> = vec![None; held.quads.len()];
     let mut analytic: HashMap<usize, usize> = HashMap::new();
     // mesh index -> its surface in `att.surfaces`
     let mut mesh_surface: HashMap<usize, usize> = HashMap::new();
@@ -1277,12 +1359,24 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
             None => patch_quads.entry(patch).or_default().push(b),
         }
     }
+    // the quads between two domains, one set per pair, numbered after the
+    // patches
+    let first_contact = grid.boundary.iter().map(|b| b.1 + 1).max().unwrap_or(0);
+    for (c, q) in contacts.quads.iter().enumerate() {
+        let [a, b] = q.domains;
+        patch_quads
+            .entry(first_contact + a * contacts.domains.len() + b)
+            .or_default()
+            .push(grid.boundary.len() + c);
+    }
     let mut patches: Vec<usize> = patch_quads.keys().copied().collect();
     patches.sort_unstable();
     let faces = if options.fine.is_empty() {
         Vec::new()
     } else {
-        boundary_faces(grid)
+        let mut faces = boundary_faces(grid);
+        faces.extend(contacts.quads.iter().map(|c| Some(c.face)));
+        faces
     };
     let fine: HashMap<(usize, usize), &FineFace> = options
         .fine
@@ -1291,8 +1385,10 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
         .collect();
     for patch in patches {
         let slides_planar = options.all_planar || options.sliding_patches.contains(&patch);
-        for piece in pieces(grid, &patch_quads[&patch]) {
-            let entity = match piece_plane(grid, &piece) {
+        let contact = patch >= first_contact;
+        for piece in pieces(&held, &patch_quads[&patch]) {
+            att.contact_pieces += usize::from(contact);
+            let entity = match piece_plane(&held, &piece) {
                 Some((point, normal)) => {
                     if !slides_planar {
                         continue;
@@ -1304,20 +1400,22 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                     if !options.curved {
                         continue;
                     }
-                    let surface = match fine_piece(grid, &piece, &faces, &fine) {
-                        Some((points, quads)) => {
-                            att.fine_pieces += 1;
-                            piece_surface(&points, &quads)
-                        }
-                        None => {
-                            let quads: Vec<[usize; 4]> =
-                                piece.iter().map(|&b| grid.boundary[b].0).collect();
-                            piece_surface(&grid.points, &quads)
-                        }
-                    };
-                    att.surfaces.push(surface);
-                    att.mesh_pieces += 1;
-                    Entity::Mesh(att.surfaces.len() - 1)
+                    let quads: Vec<[usize; 4]> = piece.iter().map(|&b| held.quads[b]).collect();
+                    let cylinder = contact.then(|| piece_cylinder(x, &quads)).flatten();
+                    if let Some(cylinder) = cylinder {
+                        Entity::Analytic(cylinder)
+                    } else {
+                        let surface = match fine_piece(&held, &piece, &faces, &fine) {
+                            Some((points, quads)) => {
+                                att.fine_pieces += 1;
+                                piece_surface(&points, &quads)
+                            }
+                            None => piece_surface(x, &quads),
+                        };
+                        att.surfaces.push(surface);
+                        att.mesh_pieces += 1;
+                        Entity::Mesh(att.surfaces.len() - 1)
+                    }
                 }
             };
             att.entities.push(entity);
@@ -1343,11 +1441,18 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
         _ => false,
     };
     let mut node_quads: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (b, &(q, _, _)) in grid.boundary.iter().enumerate() {
+    for (b, &q) in held.quads.iter().enumerate() {
         for v in q {
             node_quads[v].push(b);
         }
     }
+    let mut on_contact = vec![false; n];
+    for q in &contacts.quads {
+        for v in q.quad {
+            on_contact[v] = true;
+        }
+    }
+    att.contact_nodes = on_contact.iter().filter(|&&c| c).count();
     let sharp = SHARP_DEG.to_radians().cos();
     let mut curves = CurveCache::default();
     // nodes of block edges that follow a kept edge: (surface, curve)
@@ -1406,11 +1511,11 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                 .copied()
                 .filter(|&b| quad_entity[b] == Some(e))
                 .collect();
-            on_crease(grid, &qs).then_some((s, qs))
+            on_crease(&held, &qs).then_some((s, qs))
         });
         if let Some((s, qs)) = crease {
             let curve = if ents.len() == 1 {
-                crease_curve(grid, &mut att, &mut curves, v, s, &qs)
+                crease_curve(&held, &mut att, &mut curves, v, s, &qs)
             } else {
                 None
             };
@@ -1464,7 +1569,7 @@ pub fn attach(grid: &BlockGrid, options: &AttachOptions) -> Attachment {
                             .collect();
                         let mut c = Vec3::ZERO;
                         for &b in &qs {
-                            for w in grid.boundary[b].0 {
+                            for w in held.quads[b] {
                                 c = c + x[w];
                             }
                         }

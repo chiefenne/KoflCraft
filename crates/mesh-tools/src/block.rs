@@ -7,7 +7,9 @@
 //! checked topology, so every step is journalled and replayable (BS-04);
 //! `block.list` only reads.
 
-use mesh_engine::block::{self, CurveFile, DistributionFile, TemplateConfig, TopologyFile};
+use mesh_engine::block::{
+    self, CurveFile, DistributionFile, TemplateConfig, TopologyFile, ZoneKind,
+};
 use mesh_engine::block_edit::{self, Edit};
 use mesh_engine::patches::PatchRole;
 use serde::{Deserialize, Serialize};
@@ -309,6 +311,31 @@ pub(crate) fn set_patch(input: Value, ctx: &Context) -> Run {
         name: i.name,
         rename: i.rename,
         role: i.role,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetZoneInput {
+    pub topology: String,
+    pub output: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ZoneKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<usize>>,
+}
+
+pub(crate) fn set_zone(input: Value, ctx: &Context) -> Run {
+    let i: SetZoneInput = decode(input)?;
+    let e = Edit::SetZone {
+        name: i.name,
+        kind: i.kind,
+        material: i.material,
+        blocks: i.blocks,
     };
     edit(ctx, &i.topology, &i.output, e)
 }
