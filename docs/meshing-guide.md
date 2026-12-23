@@ -54,6 +54,7 @@ route yet. **helper**: prepares input or checks.
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
+| Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
 | Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/body` | experimental |
@@ -179,6 +180,17 @@ why.
 is meshed as a surface of revolution inside the tet scaffold.
 `interface: internal` (MRF) makes interior faces; `patches` keeps two
 interface patches (sliding mesh).
+
+### Several regions: fluids and solids ([reference](mesh.md#several-regions-fluids-and-solids))
+
+`domains` names the regions of one model (a point inside each, kind
+`fluid`, `solid` or `porous`, a material name) and the contact surfaces
+between them (flat polygons or surfaces of revolution). The STL is the
+outer hull of all regions. The contacts go into the tet scaffold, so the
+cells of both sides share faces and points there. Wall layers grow in the
+fluids, also on a fluid's side of a contact with a solid, and never in a
+solid. `interface: internal` makes interior faces between the zones;
+`patches` keeps two interface patches per contact.
 
 ### Block-structured mesher ([reference](block-mesher.md))
 
@@ -553,6 +565,7 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | `layers.yield_on` | yes | no | no | no | – | not with shells, zones, opening layers |
 | symmetry planes, several openings | yes | limited | limited | limited | yes | opening layers need the median dual (else `layers.openings.count: 0`); auto: no symmetry plane behind a cut |
 | rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
+| several regions (`domains`) | limited | no | no | no | – | contacts by hand as planes or surfaces of revolution; not with `zones`, shells, `yield_on`; opening layers are left off; block: zones of the topology |
 | bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface`, or the blocks proposed from the STL (`--mesher block --plan`, pipes only) |
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface, or as the part of a proposal |
 | prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
@@ -592,6 +605,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
+| fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
 | porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
 | porous core inside a housing, as one part to print | `porous.new` → `porous.house` → check kind and ports → `porous.body` (STL + report) |
 | fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |
@@ -605,7 +619,9 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translated and turned pairs (a turn for steady laminar flow so far, and not in a sector that reaches its axis: write the whole part there) | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
-| several bodies or solid regions (CHT) in one conformal mesh, from a surface or CAD part | planned (M5b) | a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)), else mesh the fluid alone |
+| the bodies of a STEP or STL assembly as regions, with their contacts found from the bodies | in work (M5b) | `domains` with the outer hull as STL and the contacts given as planes and surfaces of revolution, or a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)) |
+| `domains` with `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto; flat contacts that touch each other; contacts of another shape | refused (opening layers are left off) | median dual; planes that do not meet, surfaces of revolution |
+| thin solids as swept prisms; layers where two fluids touch | not built | the solid is meshed with polyhedra at the local size |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |

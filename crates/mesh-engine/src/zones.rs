@@ -288,20 +288,10 @@ fn key_point(x: Vec3, h: f64) -> (i64, i64, i64) {
     )
 }
 
-/// Give every cell its zone and write the interface as `cfg.interface`
-/// asks. `sides[k]` are the patch ids (1-based) of rotor `k`'s two sides:
-/// the stator side (the interface normal points into it) and the rotor
-/// side.
-pub fn split(
-    mesh: &mut DuctMesh,
-    cfg: &ZonesConfig,
-    regions: &[RevolvedRegion],
-    sides: &[(usize, usize)],
-) -> Result<Split, EngineError> {
-    let failed = |m: String| EngineError::new(ErrorCode::ValidationFailed, m);
+/// The connected part of every cell: cells joined through their faces (a
+/// face on an interface side joins nothing), as the root of a union-find.
+pub(crate) fn parts(mesh: &DuctMesh) -> Vec<usize> {
     let n = mesh.cells.len();
-    // connected parts: cells joined through faces that are not on an
-    // interface side (union-find over the face keys)
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], mut x: usize) -> usize {
         while p[x] != x {
@@ -329,7 +319,141 @@ pub fn split(
         }
     }
     drop(open);
-    let root: Vec<usize> = (0..n).map(|c| find(&mut parent, c)).collect();
+    (0..n).map(|c| find(&mut parent, c)).collect()
+}
+
+/// The area of the polygon `nodes`.
+pub(crate) fn ring_area(nodes: &[usize], pts: &[Vec3]) -> f64 {
+    let mut a = Vec3::ZERO;
+    let o = pts[nodes[0]];
+    for i in 1..nodes.len() - 1 {
+        a = a + (pts[nodes[i]] - o).cross(pts[nodes[i + 1]] - o);
+    }
+    0.5 * a.length()
+}
+
+/// The weld of the interfaces `sides`: every point of a second side onto
+/// its twin on the first (the crack made one copy per side of the same
+/// scaffold point, and the dual points of the two sides are built from the
+/// same coordinates). Returns the point map and the number of points
+/// merged.
+pub(crate) fn weld_map(
+    mesh: &DuctMesh,
+    sides: &[(usize, usize)],
+) -> Result<(Vec<usize>, usize), EngineError> {
+    let failed = |m: String| EngineError::new(ErrorCode::ValidationFailed, m);
+    let ext = mesh
+        .points
+        .iter()
+        .fold(0.0f64, |m, p| m.max(p.max_abs_component()))
+        .max(1e-300);
+    let mut merged_points = 0usize;
+    let h = 1e-9 * ext;
+    let is_side = |p: usize, which: usize| {
+        sides
+            .iter()
+            .any(|s| if which == 0 { s.0 == p } else { s.1 == p })
+    };
+    let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 0)) {
+        for &v in &f.nodes {
+            at.insert(key_point(mesh.points[v], h), v);
+        }
+    }
+    let mut map: Vec<usize> = (0..mesh.points.len()).collect();
+    for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 1)) {
+        for &v in &f.nodes {
+            if map[v] != v {
+                continue;
+            }
+            let k = key_point(mesh.points[v], h);
+            // the neighbouring keys catch a rounding across a cell edge
+            let mut found = None;
+            'search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(&w) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz))
+                            && (mesh.points[w] - mesh.points[v]).length() <= 2.0 * h
+                        {
+                            found = Some(w);
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            let Some(w) = found else {
+                return Err(failed(format!(
+                    "an interface point of the second side has no twin on the first side at {:?}",
+                    mesh.points[v]
+                )));
+            };
+            if w != v {
+                map[v] = w;
+                merged_points += 1;
+            }
+        }
+    }
+    Ok((map, merged_points))
+}
+
+/// Apply [`weld_map`]: the two sides of each interface become interior
+/// faces, their boundary faces go, and the points no cell uses are dropped.
+pub(crate) fn apply_weld(
+    mesh: &mut DuctMesh,
+    map: &[usize],
+    sides: &[(usize, usize)],
+) -> Result<(), EngineError> {
+    let failed = |m: String| EngineError::new(ErrorCode::ValidationFailed, m);
+    let mut used = vec![false; mesh.points.len()];
+    for c in &mesh.cells {
+        for &v in c.element.nodes() {
+            used[map[v]] = true;
+        }
+    }
+    let mut new_id = vec![usize::MAX; mesh.points.len()];
+    let mut points = Vec::with_capacity(mesh.points.len());
+    for (v, &u) in used.iter().enumerate() {
+        if u {
+            new_id[v] = points.len();
+            points.push(mesh.points[v]);
+        }
+    }
+    let remap = |v: usize| new_id[map[v]];
+    for c in &mut mesh.cells {
+        remap_element(&mut c.element, &remap);
+    }
+    mesh.boundary
+        .retain(|f| !sides.iter().any(|s| s.0 == f.patch || s.1 == f.patch));
+    for f in &mut mesh.boundary {
+        for v in &mut f.nodes {
+            *v = remap(*v);
+        }
+    }
+    if mesh
+        .boundary
+        .iter()
+        .flat_map(|f| &f.nodes)
+        .any(|&v| v == usize::MAX)
+    {
+        return Err(failed("a boundary point lost its cell in the weld".into()));
+    }
+    mesh.points = points;
+    Ok(())
+}
+
+/// Give every cell its zone and write the interface as `cfg.interface`
+/// asks. `sides[k]` are the patch ids (1-based) of rotor `k`'s two sides:
+/// the stator side (the interface normal points into it) and the rotor
+/// side.
+pub fn split(
+    mesh: &mut DuctMesh,
+    cfg: &ZonesConfig,
+    regions: &[RevolvedRegion],
+    sides: &[(usize, usize)],
+) -> Result<Split, EngineError> {
+    let failed = |m: String| EngineError::new(ErrorCode::ValidationFailed, m);
+    let n = mesh.cells.len();
+    let root = parts(mesh);
     // each part's zone by the vote of its cells' node averages; a part is
     // either inside a rotor or outside every rotor
     let mut votes: HashMap<usize, [usize; 2]> = HashMap::new();
@@ -375,14 +499,6 @@ pub fn split(
     // cell of the right zone
     let mut side_faces = [0usize; 2];
     let mut side_area = [0.0f64; 2];
-    let area = |nodes: &[usize], pts: &[Vec3]| {
-        let mut a = Vec3::ZERO;
-        let o = pts[nodes[0]];
-        for i in 1..nodes.len() - 1 {
-            a = a + (pts[nodes[i]] - o).cross(pts[nodes[i + 1]] - o);
-        }
-        0.5 * a.length()
-    };
     for f in &mesh.boundary {
         for (k, &(stator_side, rotor_side)) in sides.iter().enumerate() {
             for (s, (id, zone)) in [(stator_side, 0), (rotor_side, k + 1)]
@@ -398,16 +514,11 @@ pub fn split(
                         )));
                     }
                     side_faces[s] += 1;
-                    side_area[s] += area(&f.nodes, &mesh.points);
+                    side_area[s] += ring_area(&f.nodes, &mesh.points);
                 }
             }
         }
     }
-    let ext = mesh
-        .points
-        .iter()
-        .fold(0.0f64, |m, p| m.max(p.max_abs_component()))
-        .max(1e-300);
     let area_mismatch = (side_area[0] - side_area[1]).abs() / side_area[0].max(1e-300);
     if side_faces[0] == 0 || side_faces[0] != side_faces[1] || area_mismatch > 1e-9 {
         return Err(failed(format!(
@@ -418,54 +529,13 @@ pub fn split(
     let mut merged_points = 0usize;
     let mut frame_flux: Option<Value> = None;
     if cfg.interface == InterfaceMode::Internal {
-        // weld the rotor side's points onto the stator side's (the crack
-        // made one copy per side of the same scaffold point, and the dual
-        // points of the two sides are built from the same coordinates)
-        let h = 1e-9 * ext;
+        let (map, merged) = weld_map(mesh, sides)?;
+        merged_points = merged;
         let is_side = |p: usize, which: usize| {
             sides
                 .iter()
                 .any(|s| if which == 0 { s.0 == p } else { s.1 == p })
         };
-        let mut at: HashMap<(i64, i64, i64), usize> = HashMap::new();
-        for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 0)) {
-            for &v in &f.nodes {
-                at.insert(key_point(mesh.points[v], h), v);
-            }
-        }
-        let mut map: Vec<usize> = (0..mesh.points.len()).collect();
-        for f in mesh.boundary.iter().filter(|f| is_side(f.patch, 1)) {
-            for &v in &f.nodes {
-                if map[v] != v {
-                    continue;
-                }
-                let k = key_point(mesh.points[v], h);
-                // the neighbouring keys catch a rounding across a cell edge
-                let mut found = None;
-                'search: for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        for dz in -1..=1 {
-                            if let Some(&w) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz))
-                                && (mesh.points[w] - mesh.points[v]).length() <= 2.0 * h
-                            {
-                                found = Some(w);
-                                break 'search;
-                            }
-                        }
-                    }
-                }
-                let Some(w) = found else {
-                    return Err(failed(format!(
-                        "an interface point of the rotor side has no twin on the stator side at {:?}",
-                        mesh.points[v]
-                    )));
-                };
-                if w != v {
-                    map[v] = w;
-                    merged_points += 1;
-                }
-            }
-        }
         // the frame flux of each welded face, as a moving reference frame
         // takes it (S . (Omega x r) at the face centroid): zero on an exact
         // surface of revolution; the pieces of one cell pair form one face
@@ -524,41 +594,7 @@ pub fn split(
             "mean_ratio": weighted / total.max(1e-300),
             "what": "|S . (Omega x r)| / (|S| |Omega x r|) of each interface face; 0 on an exact surface of revolution",
         }));
-        // compact the points
-        let mut used = vec![false; mesh.points.len()];
-        for c in &mesh.cells {
-            for &v in c.element.nodes() {
-                used[map[v]] = true;
-            }
-        }
-        let mut new_id = vec![usize::MAX; mesh.points.len()];
-        let mut points = Vec::with_capacity(mesh.points.len());
-        for (v, &u) in used.iter().enumerate() {
-            if u {
-                new_id[v] = points.len();
-                points.push(mesh.points[v]);
-            }
-        }
-        let remap = |v: usize| new_id[map[v]];
-        for c in &mut mesh.cells {
-            remap_element(&mut c.element, &remap);
-        }
-        mesh.boundary
-            .retain(|f| !sides.iter().any(|s| s.0 == f.patch || s.1 == f.patch));
-        for f in &mut mesh.boundary {
-            for v in &mut f.nodes {
-                *v = remap(*v);
-            }
-        }
-        if mesh
-            .boundary
-            .iter()
-            .flat_map(|f| &f.nodes)
-            .any(|&v| v == usize::MAX)
-        {
-            return Err(failed("a boundary point lost its cell in the weld".into()));
-        }
-        mesh.points = points;
+        apply_weld(mesh, &map, sides)?;
     }
     let report = json!({
         // the volumes are in the evidence (as the solver measures the cells)

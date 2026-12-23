@@ -18,6 +18,7 @@ not exist yet (IO003: delete or rename the old one).
 | 64 | [Refine where you say](#grading) |
 | 70 | [Add a baffle or a plate](#shells) |
 | 146 | [Give a rotor its own cell zone](#zones) |
+| 247 | [Mesh a fluid and a solid in one mesh](#domains) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -143,6 +144,42 @@ A profile end away from the axis must meet a patch edge of the STL (split
 the patch there). A shaft that leaves the zone through its top: split the
 shaft wall in the STL at the zone's top; the interface stops there. Application [A4](../applications.md#stirred-tank);
 settings in [mesh.md](../mesh.md#rotor-and-stator-zones).
+
+
+<a id="domains"></a>
+## 247. Mesh a fluid and a solid in one mesh
+
+For conjugate heat transfer the water, the metal and the air are cell zones
+of one mesh that share the faces of their contacts. The STL is the outer
+hull of everything, split into patches where a contact meets it (the end
+ring of a tube wall apart from the ports beside it). Add `domains` to the
+settings: a point inside each region, its kind and material, and each
+contact as a flat polygon or a surface of revolution.
+
+```json
+{"domains": {
+  "regions": [
+    {"name": "water", "kind": "fluid", "material": "water", "point": [0, 0, 0.1]},
+    {"name": "tube", "kind": "solid", "material": "copper", "point": [0.0175, 0, 0.1]},
+    {"name": "air", "kind": "fluid", "material": "air", "point": [0.04, 0.04, 0.1]}],
+  "contacts": [
+    {"shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1], "profile": [[0.015, 0], [0.015, 0.2]]},
+    {"shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1], "profile": [[0.02, 0], [0.02, 0.2]]}]}}
+```
+
+```
+kofl mesh tube-in-box.stl mesh-cht --settings domains.json
+```
+
+The hand-off has the zones `water`, `tube` and `air` with kind and
+material, and the contacts are interior faces between them; the evidence
+lists each contact with its two zones, faces and area. Wall layers grow in
+the water and the air, also on the tube wall, and not in the tube. A flat
+contact is `{"shape": "plane", "polygon": [[1, -1, -1], [1, 2, -1], [1, 2, 2], [1, -1, 2]]}`;
+the polygon may reach past the walls. `"interface": "patches"` keeps each
+contact as two boundaries, `water_to_tube` and `tube_to_water`. If a region
+is not closed off, the message names the two regions that run into each
+other. Settings in [mesh.md](../mesh.md#several-regions-fluids-and-solids).
 
 
 <a id="step"></a>
