@@ -5,6 +5,7 @@ pub mod block_periodic;
 pub mod block_propose;
 pub mod connect;
 mod connect_imprint;
+pub mod domains;
 mod export;
 pub mod features;
 pub mod fill;

@@ -27,15 +27,27 @@ pub(crate) const PORT_NORMAL_SLACK: f64 = 1e-6;
 
 /// The triangles that may not collide: `triangles` with every vertex copy
 /// replaced by its original (`twins`, see [`advance`]), each coincident
-/// pair kept once.
-pub(super) fn contact_triangles(triangles: &[[usize; 3]], twins: &[usize]) -> Vec<[usize; 3]> {
-    if twins.is_empty() {
+/// pair kept once. A closed piece that never moves (`passive`, see
+/// [`still_pieces`]) is left out: its side of a contact lies on the
+/// layered side of the region beside it and would count as a collision
+/// with it.
+pub(super) fn contact_triangles(
+    triangles: &[[usize; 3]],
+    twins: &[usize],
+    patches: &[usize],
+    passive: &[usize],
+) -> Vec<[usize; 3]> {
+    let still = still_pieces(triangles, twins, patches, passive);
+    if twins.is_empty() && still.is_empty() {
         return triangles.to_vec();
     }
+    let canon = |v: usize| twins.get(v).copied().unwrap_or(v);
     let mut seen = std::collections::BTreeSet::new();
     triangles
         .iter()
-        .map(|t| t.map(|v| twins[v]))
+        .enumerate()
+        .filter(|(f, _)| !still.get(*f).copied().unwrap_or(false))
+        .map(|(_, t)| t.map(canon))
         .filter(|t| {
             let mut k = *t;
             k.sort_unstable();
@@ -44,10 +56,81 @@ pub(super) fn contact_triangles(triangles: &[[usize; 3]], twins: &[usize]) -> Ve
         .collect()
 }
 
+/// For each facet, whether it lies on a closed piece that never moves:
+/// a piece with a facet of a `passive` side (a solid region beside a
+/// fluid, MD-13), without a layered facet and without vertex copies.
+/// Empty when there is no such piece.
+pub(super) fn still_pieces(
+    triangles: &[[usize; 3]],
+    twins: &[usize],
+    patches: &[usize],
+    passive: &[usize],
+) -> Vec<bool> {
+    if passive.is_empty() {
+        return Vec::new();
+    }
+    let n = triangles.iter().flatten().max().map_or(0, |&m| m + 1);
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for t in triangles {
+        let a = find(&mut parent, t[0]);
+        for &v in &t[1..] {
+            let b = find(&mut parent, v);
+            parent[b] = a;
+        }
+    }
+    // 0: nothing seen, 1: moves (a layered facet or a vertex copy)
+    let mut moves = vec![false; n];
+    for (v, &o) in twins.iter().enumerate().take(n) {
+        if o != v && o < n {
+            let (a, b) = (find(&mut parent, v), find(&mut parent, o));
+            moves[a] = true;
+            moves[b] = true;
+        }
+    }
+    for (t, &patch) in triangles.iter().zip(patches) {
+        if is_wall(patch) {
+            let r = find(&mut parent, t[0]);
+            moves[r] = true;
+        }
+    }
+    // roots may have changed while marking: settle them
+    let mut moving = vec![false; n];
+    for (v, _) in moves.iter().enumerate().filter(|(_, m)| **m) {
+        let r = find(&mut parent, v);
+        moving[r] = true;
+    }
+    let mut named = vec![false; n];
+    for (t, patch) in triangles.iter().zip(patches) {
+        if passive.contains(patch) {
+            named[find(&mut parent, t[0])] = true;
+        }
+    }
+    let still: Vec<bool> = triangles
+        .iter()
+        .map(|t| {
+            let r = find(&mut parent, t[0]);
+            named[r] && !moving[r]
+        })
+        .collect();
+    if !still.iter().any(|&s| s) {
+        return Vec::new();
+    }
+    still
+}
+
 /// The wall layers. `twins` (empty, or the original of every surface
 /// vertex) names the vertex copies of a cracked zero-thickness shell
 /// (SHL-01): a copy and its original lie at one place and move as one
-/// vertex, with the wall normals of both sides.
+/// vertex, with the wall normals of both sides. `passive` names the patch
+/// tags of sides on pieces that never move (see [`still_pieces`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -56,6 +139,7 @@ pub(super) fn advance(
     steps: &[f64],
     limit: Option<&[f64]>,
     twins: &[usize],
+    passive: &[usize],
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -354,11 +438,13 @@ pub(super) fn advance(
         .map(|f| f.triangle.vertices)
         .collect();
     let extent = surface.bounds().extent().max_abs_component();
-    let contact = contact_triangles(&triangles, twins);
+    let contact = contact_triangles(&triangles, twins, patches, passive);
+    let still = still_pieces(&triangles, twins, patches, passive);
     let mut scale = squeeze(
         surface,
         patches,
         &triangles,
+        &still,
         &contact,
         &direction,
         &on_wall,
@@ -1012,6 +1098,7 @@ fn squeeze(
     surface: &ClosedSurface,
     patches: &[usize],
     triangles: &[[usize; 3]],
+    still: &[bool],
     contact: &[[usize; 3]],
     direction: &[Vec3],
     on_wall: &[bool],
@@ -1030,7 +1117,19 @@ fn squeeze(
     }
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
     let geometry = SurfaceGeometry::new(surface);
-    let set = OrientedSet::new(&geometry);
+    // gaps are measured to the walls that bound the layers: a piece that
+    // never moves (a solid behind a contact) lies on the wall itself
+    let set = if still.is_empty() {
+        OrientedSet::new(&geometry)
+    } else {
+        let moving: Vec<[usize; 3]> = triangles
+            .iter()
+            .zip(still)
+            .filter(|(_, s)| !**s)
+            .map(|(t, _)| *t)
+            .collect();
+        OrientedSet::new(&SurfaceGeometry::from_triangles(original.to_vec(), moving))
+    };
     let wedge = 45f64.to_radians();
     let cap = 1.01 * total / GAP_SHARE;
     for (f, t) in triangles.iter().enumerate() {

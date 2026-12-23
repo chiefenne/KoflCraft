@@ -226,6 +226,79 @@ Zones need the median-dual core and refuse `layers.yield_on` and the layers
 of openings (`layers.openings.count` 0 when the model has inlets or outlets).
 The Gmsh viewer file (`--gmsh`) still has one volume group.
 
+## Several regions: fluids and solids
+
+`domains` meshes several regions of one model in one mesh: fluids, solids
+and porous bodies that touch, each a cell zone with its kind and material
+for the solver (conjugate heat transfer: water, a metal wall, air). The
+cells of two regions share their faces and points on the contact, so
+nothing is interpolated there.
+
+The STL is the outer hull of all regions together. Each region is named by
+a point inside it, and each contact between two regions is a surface given
+in the settings: a flat polygon or a surface of revolution.
+
+```json
+"domains": {
+  "regions": [
+    { "name": "water", "kind": "fluid", "material": "water", "point": [0, 0, 0.1] },
+    { "name": "tube",  "kind": "solid", "material": "copper", "point": [0.0175, 0, 0.1] },
+    { "name": "air",   "kind": "fluid", "material": "air", "point": [0.04, 0.04, 0.1] }
+  ],
+  "contacts": [
+    { "shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1],
+      "profile": [[0.015, 0], [0.015, 0.2]] },
+    { "shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1],
+      "profile": [[0.02, 0], [0.02, 0.2]] }
+  ],
+  "interface": "internal"
+}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `regions[].name` | the zone name in the hand-off (`zone_names`) |
+| `regions[].kind` | `fluid` (default), `solid` or `porous` (`zone_kinds`) |
+| `regions[].material` | a material name for the solver (`zone_materials`), optional |
+| `regions[].point` | a point inside the region; it must not lie on a contact or a wall |
+| `contacts[]` with `shape: plane` | `polygon`: the corners of a flat polygon; the contact is the part of it inside the model, so the polygon may reach past the walls |
+| `contacts[]` with `shape: revolved` | `origin`, `axis`, `profile`: a meridian of (r, z) points about an axis, as for a [rotor](#rotor-and-stator-zones) |
+| `contacts[].size` | the cell size on the contact (default: the local size there) |
+| `interface` | `internal` (default): the contact faces are interior faces between the two zones, which a solver couples by itself; `patches`: the two sides stay boundaries `<a>_to_<b>` and `<b>_to_<a>` with role `interface` |
+
+How it is built: every contact goes into the tetrahedral scaffold as an
+inner surface, like a [shell](nonconvex-duct.md#thin-shells-baffles-and-plates)
+or a rotor interface. The scaffold is then flooded from each region's
+point: the contacts and the walls must close every region, a part that no
+region claims and two regions in one part are refused with the place. Each
+contact is named by the two regions the flood finds on its sides.
+
+Wall layers grow in fluids and porous regions only. The fluid's side of a
+contact with a solid is a wall with layers like every other wall, and the
+layers turn the corner from the outer wall onto the contact. A solid gets
+no layers, on its outer walls and on its contacts. Between two fluids the
+contact gets no layers either, and the wall layers of both end on it.
+
+Every cell is checked by the solver rules with the contact as the hand-off
+joins it, and the finished mesh is checked against the settings: each zone
+has cells, the two sides of every contact agree in faces and area, and the
+interior faces between two zones lie on a contact between exactly those
+two regions (no leak between regions that do not touch). The report's
+`domains` section gives the cells per region, each contact's regions,
+faces and area and the number of welded points; the evidence lists the
+zones with volume, kind and material and the contacts between them.
+
+The STL has to carry a patch edge where a contact meets the outer hull:
+split the hull there (the end ring of a tube wall as its own solid, apart
+from the two ports beside it), as for a rotor interface. Limits for now:
+contacts are given by hand as planes and surfaces of revolution (the
+contacts between the bodies of a STEP assembly are the next step), flat
+contacts must not touch each other, and `domains` needs the median-dual
+core and does not combine with `zones`, `shells`, `layers.yield_on`, the
+layers of openings (they are left off), the Voronoi or hex core, mesher
+`auto` or blocks. A block topology has its own
+[zones and materials](block-mesher.md#zones-and-materials).
+
 ## Mesher auto
 
 `--mesher auto` (`"mesher": {"default": "auto"}`) meshes the pipes of a

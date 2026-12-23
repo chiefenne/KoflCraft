@@ -1390,8 +1390,38 @@ pub(super) fn check_with_interface_count(
     layers: usize,
     expected_interfaces: usize,
 ) -> Result<Measurements, String> {
+    check_welded(
+        surface,
+        patches,
+        p,
+        cells,
+        boundary,
+        layers,
+        expected_interfaces,
+        None,
+    )
+}
+
+/// [`check_with_interface_count`] with the solver rules taken on the mesh
+/// as exported when sides are welded after the build (`canon`, see
+/// [`FaceTable::canon`]): a face on a welded side is a face between two
+/// cells, not a boundary face.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_welded(
+    surface: &ClosedSurface,
+    patches: &[usize],
+    p: &[Vec3],
+    cells: &[Cell],
+    boundary: &[BoundaryFace],
+    layers: usize,
+    expected_interfaces: usize,
+    canon: Option<Vec<usize>>,
+) -> Result<Measurements, String> {
     let started = std::time::Instant::now();
-    let (solver_rules, solver_volumes, _) = solver_rules_and_volumes(p, cells)?;
+    let (solver_rules, solver_volumes, _) = match canon {
+        Some(c) => solver_rules_on(p, cells, &FaceTable::new_mapped(cells, Some(c))?)?,
+        None => solver_rules_and_volumes(p, cells)?,
+    };
     if crate::trace_enabled() {
         eprintln!(
             "kofl trace: solver rules ({:.2} s): {} of {} cells fail ({} in layers; open {}, volume {}, pyramids {}, turned away {}, tangled {}), max non-orthogonality {:.2}°",

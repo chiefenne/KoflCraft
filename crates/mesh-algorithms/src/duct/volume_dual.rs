@@ -29,6 +29,12 @@ pub struct Scaffold {
     /// in each part, its faces on such a side as one disk, so the weld
     /// gives one face between two cells.
     pub weld_sides: Vec<usize>,
+    /// Boundary tags of contact sides that lie on a region without wall
+    /// layers beside one that grows them (a solid beside a fluid, MD-13):
+    /// the closed piece of the boundary with such a side never moves, and
+    /// is left out of the collision and gap measures of the layers, since
+    /// its side lies on the layered side of the other region.
+    pub passive_sides: Vec<usize>,
     /// The largest share of the layer height at each point (empty or
     /// shorter than the points: no limit there; 1 where a point has none): the layers on a narrow ring
     /// between two kept lines are limited by its width (FE-06).
@@ -1356,8 +1362,9 @@ fn prepare_within(
         patches.push(tag);
     }
     let names = ids.iter().map(|id| id.to_string()).collect();
-    // a shell that touches no wall is a closed piece of its own
-    let surface = if scaffold.twins.is_empty() {
+    // a shell that touches no wall is a closed piece of its own, and so
+    // is each region of a scaffold cracked along closed contact surfaces
+    let surface = if scaffold.twins.is_empty() && scaffold.shell_sides.is_empty() {
         ClosedSurface::new(surface_points, triangles, names)
     } else {
         ClosedSurface::with_pieces(surface_points, triangles, names)
@@ -1381,7 +1388,7 @@ fn prepare_within(
     }
     intersection::embedded(
         surface.vertices(),
-        &front::contact_triangles(&ts, &twins),
+        &front::contact_triangles(&ts, &twins, &patches, &scaffold.passive_sides),
         surface.bounds().extent().max_abs_component(),
     )?;
     let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
@@ -1425,7 +1432,16 @@ fn prepare_within(
         own
     });
     let limit = own.as_deref().or(limit);
-    let mut front = front::advance(&surface, &patches, &labels, &rims, steps, limit, &twins)?;
+    let mut front = front::advance(
+        &surface,
+        &patches,
+        &labels,
+        &rims,
+        steps,
+        limit,
+        &twins,
+        &scaffold.passive_sides,
+    )?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];
         for t in &scaffold.tetrahedra {
@@ -1502,6 +1518,7 @@ fn prepare_within(
                 steps,
                 Some(&scale),
                 &twins,
+                &scaffold.passive_sides,
             )?;
         }
     }
@@ -1996,7 +2013,16 @@ fn build_dual_once(
     front.boundary.retain(|b| !is_hex(b.patch));
     compact_points(p, &mut front.cells, &mut front.boundary);
     lap("compact");
-    let mut measurements = verify::check_with_interface_count(
+    // a layered wall on a welded side (a fluid against a solid, MD-13) is
+    // judged as exported, as the splits above judged it: its wall faces
+    // are faces between two cells
+    let layered_weld = scaffold.weld_sides.iter().any(|&t| is_wall(t));
+    let canon = if layered_weld {
+        weld_twins(p, &front.boundary, &scaffold.weld_sides)?
+    } else {
+        None
+    };
+    let mut measurements = verify::check_welded(
         &surface,
         &patches,
         p,
@@ -2004,6 +2030,7 @@ fn build_dual_once(
         &front.boundary,
         steps.len(),
         interfaces,
+        canon,
     )?;
     measurements.merge = merged;
     lap("final check");
@@ -2137,7 +2164,8 @@ mod tests {
         let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
         rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
         let labels = vec![0; patches.len()];
-        let front = front::advance(&surface, &patches, &labels, &rims, &[0.05], None, &[]).unwrap();
+        let front =
+            front::advance(&surface, &patches, &labels, &rims, &[0.05], None, &[], &[]).unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
         for (v, to) in front.yield_to.iter().enumerate().take(8).skip(4) {
             let mut to = to.clone();

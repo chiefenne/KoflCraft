@@ -50,6 +50,10 @@ pub struct MeshSettings {
     /// revolution, the interface built into the mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones: Option<crate::zones::ZonesConfig>,
+    /// Several regions in one mesh (MD-01, MD-06): fluids, solids and
+    /// porous bodies as cell zones with shared contact faces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains: Option<crate::domains::DomainsConfig>,
     #[serde(default)]
     pub output: OutputSettings,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -633,6 +637,23 @@ fn resolve_surface(
         z.regions()?;
         partition.zones = Some(z.clone());
     }
+    if let Some(d) = &s.domains {
+        if s.zones.is_some() || !s.shells.is_empty() {
+            return Err(invalid(
+                "domains with zones or shells in one build are not supported yet",
+            ));
+        }
+        d.surfaces()?;
+        // opening layers are not built with several regions yet: off
+        // unless asked for, and then refused
+        if s.layers.openings.count.is_some_and(|c| c > 0) {
+            return Err(invalid(
+                "layers.openings with domains in one build is not supported yet; leave layers.openings.count out",
+            ));
+        }
+        partition.opening_layers = None;
+        partition.domains = Some(d.clone());
+    }
     let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
     let extra = s.output.extra_files();
@@ -702,6 +723,9 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
     }
     if s.zones.is_some() {
         return not_here("zones");
+    }
+    if s.domains.is_some() {
+        return not_here("domains");
     }
     if s.advanced != AdvancedSettings::default() {
         return not_here("advanced");
@@ -823,6 +847,12 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
     }
     if s.zones.is_some() {
         return not_here("zones", "rotor and stator zones are not proposed yet");
+    }
+    if s.domains.is_some() {
+        return not_here(
+            "domains",
+            "blocks for several regions come from a block topology with zones",
+        );
     }
     if s.advanced != AdvancedSettings::default() {
         return not_here("advanced", "it holds keys of the polyhedral mesher");
@@ -977,6 +1007,9 @@ fn sweep_fill(
     if s.zones.is_some() {
         return refuse("zones");
     }
+    if s.domains.is_some() {
+        return refuse("domains");
+    }
     if !s.layers.none_on.is_empty() {
         return refuse("layers.none_on");
     }
@@ -1080,6 +1113,7 @@ fn written_out(
         },
         shells: p.shells.clone(),
         zones: p.zones.clone(),
+        domains: p.domains.clone(),
         output: OutputSettings {
             handoff: Some(handoff),
             paraview: Some(extra.paraview),

@@ -48,6 +48,9 @@ pub struct Partition {
     /// Rotor and stator cell zones with their interface (MD-01, MD-05).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones: Option<crate::zones::ZonesConfig>,
+    /// Several regions in one mesh with shared contact faces (MD-01, MD-06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains: Option<crate::domains::DomainsConfig>,
 }
 
 /// The layers of the openings' slabs (see [`Partition::opening_layers`]).
@@ -1150,7 +1153,43 @@ fn generate_run(
         }
         None => Vec::new(),
     };
+    // several regions: their contact surfaces go into the scaffold as the
+    // shells and the rotor interfaces do
+    let domain_surfaces = match &plan.domains {
+        Some(d) => {
+            if !median_dual {
+                return Err(invalid(
+                    "domains need the median dual core (mesher.core median_dual)",
+                ));
+            }
+            if !plan.layers_yield.is_empty() {
+                return Err(invalid(
+                    "domains with layers.yield_on in one build are not supported yet",
+                ));
+            }
+            if plan.zones.is_some() || !plan.shells.is_empty() {
+                return Err(invalid(
+                    "domains with zones or shells in one build are not supported yet",
+                ));
+            }
+            Some(d.surfaces()?)
+        }
+        None => None,
+    };
     let scaffold_shells = (!plan.shells.is_empty() || plan.zones.is_some()) && median_dual;
+    if let Some(ds) = &domain_surfaces {
+        for k in 0..ds.len() {
+            let (a, b) = ds.provisional(k);
+            for name in [a, b] {
+                if names.iter().any(|(n, _)| *n == name) {
+                    return Err(invalid(&format!(
+                        "patch name {name:?} of the STL is reserved for a contact surface"
+                    )));
+                }
+                names.push((name, "interface".to_string()));
+            }
+        }
+    }
     if scaffold_shells {
         if !plan.layers_yield.is_empty() {
             return Err(invalid(
@@ -1307,6 +1346,7 @@ fn generate_run(
         Option<ShellSizes>,
     )>;
     let grading_field;
+    let mut domain_labels: Option<crate::domains::Labels> = None;
     let mut voronoi: Option<duct::VoronoiStats> = None;
     let mut source_areas = vec![0.; names.len()];
     let scale = surface.bounds().extent().max_abs_component();
@@ -1323,8 +1363,15 @@ fn generate_run(
         if !limit.is_finite() || !(0.0..1.0).contains(&limit) {
             return Err(invalid("invalid scaffold geometry error limit"));
         }
-        let shell_configs: &[ShellConfig] = if scaffold_shells { &plan.shells } else { &[] };
-        let zone_input = plan.zones.as_ref().map(|z| (z, zone_regions.as_slice()));
+        let shell_configs: &[ShellConfig] = match &domain_surfaces {
+            Some(ds) => &ds.shells,
+            None if scaffold_shells => &plan.shells,
+            None => &[],
+        };
+        let zone_input = match &domain_surfaces {
+            Some(ds) => (!ds.regions.is_empty()).then_some((&ds.revolved, ds.regions.as_slice())),
+            None => plan.zones.as_ref().map(|z| (z, zone_regions.as_slice())),
+        };
         let (input, built, hex, shell_surfaces) = load_scaffold(
             &surface,
             &patches,
@@ -1344,7 +1391,7 @@ fn generate_run(
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
         let sides: Vec<(usize, usize)> = (0..shell_surfaces.len()
-            + plan.zones.as_ref().map_or(0, |z| z.rotors.len()))
+            + zone_input.map_or(0, |(z, _)| z.rotors.len()))
             .map(|k| {
                 (
                     stl_patches + 1 + 2 * k + duct::SLIP,
@@ -1352,7 +1399,62 @@ fn generate_run(
                 )
             })
             .collect();
+        // several regions: the flood names the region on each side of
+        // every contact and takes the layers off the walls of the solids
+        let mut input = input;
+        if let (Some(d), Some(ds)) = (&plan.domains, &domain_surfaces) {
+            let taken: Vec<String> = names[..stl_patches]
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let labels = crate::domains::label(&mut input, d, ds, &taken)?;
+            for (k, (front, back)) in labels.names.iter().enumerate() {
+                names[stl_patches + 2 * k].0 = front.clone();
+                names[stl_patches + 2 * k + 1].0 = back.clone();
+            }
+            domain_labels = Some(labels);
+            lap("regions");
+        }
+        // MD-13: the side of a fluid against a solid is a wall with layers
+        let sides: Vec<(usize, usize)> = match &domain_labels {
+            Some(l) => sides
+                .iter()
+                .zip(&l.layered)
+                .map(|(&(a, b), &(la, lb))| {
+                    (
+                        if la { a - duct::SLIP } else { a },
+                        if lb { b - duct::SLIP } else { b },
+                    )
+                })
+                .collect(),
+            None => sides,
+        };
         let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
+        if let (Some(d), Some(l)) = (&plan.domains, &domain_labels) {
+            // a solid's side of a contact stays where it is: only the two
+            // sides of a contact between fluids move as one
+            let mut together = vec![false; input.points.len()];
+            for (t, tag) in &input.boundary {
+                if sides
+                    .iter()
+                    .enumerate()
+                    .any(|(k, s)| (s.0 == *tag || s.1 == *tag) && l.moves_as_one(k, d))
+                {
+                    for &v in t {
+                        together[v] = true;
+                    }
+                }
+            }
+            input.twins.retain(|&(c, o)| together[c] && together[o]);
+            // a solid's side of a contact never moves
+            let solid = |r: usize| d.regions[r].kind == mesh_io::handoff::ZoneKind::Solid;
+            input.passive_sides = sides
+                .iter()
+                .zip(&l.sides)
+                .flat_map(|(&(a, b), &(ra, rb))| [solid(ra).then_some(a), solid(rb).then_some(b)])
+                .flatten()
+                .collect();
+        }
         // the interface sides are welded after the build: each split part
         // keeps its faces on them as one disk
         if plan
@@ -1365,9 +1467,17 @@ fn generate_run(
                 .flat_map(|&(a, b)| [a, b])
                 .collect();
         }
+        if plan
+            .domains
+            .as_ref()
+            .is_some_and(|d| d.interface == crate::zones::InterfaceMode::Internal)
+        {
+            input.weld_sides = sides.iter().flat_map(|&(a, b)| [a, b]).collect();
+        }
         shell_report = shell_surfaces
             .iter()
             .enumerate()
+            .filter(|_| plan.domains.is_none())
             .map(|(k, st)| {
                 let s = &plan.shells[k];
                 let sizes = s.sizes(&spec.build, surface.bounds().min(), surface.bounds().max())?;
@@ -1579,15 +1689,24 @@ fn generate_run(
     unmark_slip(&mut mesh, names.len());
     // the cell zones: each side of the interface its zone, the interface
     // welded into interior faces or kept as two patches
-    let split = match &plan.zones {
-        Some(z) => {
+    let mut zone_tags = Vec::new();
+    let split = match (&plan.zones, &plan.domains, &domain_labels) {
+        (Some(z), _, _) => {
             let first = stl_patches + 2 * plan.shells.len();
             let sides: Vec<(usize, usize)> = (0..z.rotors.len())
                 .map(|k| (first + 1 + 2 * k, first + 2 + 2 * k))
                 .collect();
             Some(crate::zones::split(&mut mesh, z, &zone_regions, &sides)?)
         }
-        None => None,
+        (None, Some(d), Some(labels)) => {
+            let sides: Vec<(usize, usize)> = (0..labels.sides.len())
+                .map(|k| (stl_patches + 1 + 2 * k, stl_patches + 2 + 2 * k))
+                .collect();
+            let (split, tags) = crate::domains::split(&mut mesh, d, labels, &sides)?;
+            zone_tags = tags;
+            Some(split)
+        }
+        _ => None,
     };
     lap("zones");
     let shells = if scaffold_shells {
@@ -1617,8 +1736,20 @@ fn generate_run(
         .enumerate()
         .filter(|&(i, _)| source_areas.get(i).is_some_and(|&a| a > 0.) || i >= stl_patches)
         .map(|(i, (name, role))| {
+            // a contact's side grows layers where a fluid meets a solid
+            let contact_layers = i >= stl_patches
+                && domain_labels.as_ref().is_some_and(|l| {
+                    let k = (i - stl_patches) / 2;
+                    l.layered
+                        .get(k)
+                        .is_some_and(|&(a, b)| if (i - stl_patches) % 2 == 0 { a } else { b })
+                });
+            let solid_only = domain_labels
+                .as_ref()
+                .is_some_and(|l| l.solid_only.contains(&(i + 1)));
             json!({"id": i + 1, "name": name, "role": role,
-                   "layered": duct::is_wall(i + 1) && !unlayered.contains(&(i + 1)) && i < stl_patches,
+                   "layered": contact_layers
+                       || (duct::is_wall(i + 1) && !unlayered.contains(&(i + 1)) && i < stl_patches && !solid_only),
                    "stl_area": source_areas.get(i).copied().unwrap_or(0.), "area": m.areas.get(i).copied().unwrap_or(0.)})
         })
         .collect();
@@ -1647,7 +1778,8 @@ fn generate_run(
         "schema_version": 1,
         "grading": grading,
         "shells": shells,
-        "zones": split.as_ref().map(|s| &s.report),
+        "zones": split.as_ref().filter(|_| plan.domains.is_none()).map(|s| &s.report),
+        "domains": split.as_ref().filter(|_| plan.domains.is_some()).map(|s| &s.report),
         "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
         "config_sha256": digest(&(patch_map, plan))?,
@@ -1759,10 +1891,24 @@ fn generate_run(
         (handoff.join(), written)
     });
     // the mesh's own error first, then the file system's
-    let handoff = handoff
+    let mut handoff = handoff
         .map_err(|_| crate::handoff::export_error("the hand-off worker stopped"))?
         .map_err(crate::handoff::export_error)?;
     written.map_err(fail)?;
+    if let (Some(d), Some(labels), Some(s)) = (&plan.domains, &domain_labels, &split) {
+        // MD-07: kind and material tag of every zone; MD-14: the faces
+        // between two zones are exactly the contacts
+        handoff.zone_tags = zone_tags;
+        let found: Vec<(String, String, usize, f64)> = handoff
+            .contacts()
+            .into_iter()
+            .map(|c| {
+                let [a, b] = c.zones;
+                (a, b, c.faces, c.area)
+            })
+            .collect();
+        crate::domains::check_contacts(d, labels, &s.report, &found)?;
+    }
     lap("hand-off mesh, volume, Gmsh and patch files");
     bundle
         .stream(handoff_format.file_name(), |w| {
@@ -1933,12 +2079,12 @@ fn opening_slabs(
                 && patches.contains(&(id + duct::SLIP))
         })
         .collect();
-    if plan.zones.is_some() {
+    if plan.zones.is_some() || plan.domains.is_some() {
         if openings.is_empty() {
             return Ok(None);
         }
         return Err(invalid(
-            "opening layers with zones in one build are not supported yet; set layers.openings.count to 0",
+            "opening layers with zones or domains in one build are not supported yet; set layers.openings.count to 0",
         ));
     }
     let projector = PatchProjector::new(surface, patches);
@@ -2438,6 +2584,7 @@ pub fn setup(
     let plan = Partition {
         shells: Vec::new(),
         zones: None,
+        domains: None,
         schema_version: 1,
         source_sha256: crate::surface::source_digest(data)?,
         volume_scaffold: Some(ScaffoldConfig {

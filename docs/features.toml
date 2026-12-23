@@ -1451,6 +1451,25 @@ commands = ["python3 tools/checks/rotor_zones.py"]
 gaps = "One rotor per mesh; the median-dual core only, no `layers.yield_on` and no opening layers; straight meridian pieces; the faceted interface gives the rotor volume to about 1 to 2 % on coarse meshes; the Gmsh viewer file keeps one volume group; not run in FoehnCraft yet; the sliding patches are not checked against FoehnCraft's `[[sliding]]` reader; the tank with 4 tubular baffles needs more than 12 GB of memory and has not been meshed to the end (check script --tubes)"
 
 [[feature]]
+id = "multi-region-domains"
+title = "Several regions in one polyhedral mesh: fluids and solids as zones with shared contact faces (domains)"
+requirements = ["MD-01", "MD-02", "MD-06", "MD-07", "MD-13", "MD-14", "MD-20"]
+grade = "partial"
+how = "The settings key `domains` names the regions of a model (a point inside each, kind fluid, solid or porous, a material name) and the contact surfaces between them (flat polygons and surfaces of revolution); the STL is the outer hull of all regions. Each contact goes into the one tet scaffold of the median-dual core as an inner constrained surface (the shell and rotor-interface route). Before the scaffold is cracked along the contacts it is flooded from each region's point, which names the two regions on every contact and refuses two regions in one part, a part without a region, a contact with one region on both sides and a contact that does not cross the model. Wall layers grow in fluids and porous regions only: the fluid's side of a contact with a solid is a layered wall, the walls and contact sides of a solid stay where they are and are left out of the layer collision and gap measures, and two fluids meet on a contact without layers whose two sides move as one. Every cell gets the zone of its region; with `interface: internal` the two sides of each contact are welded into interior faces (the solver-rule check judges the layer cells as welded), with `patches` they stay two interface patches `<a>_to_<b>`. The finished hand-off is checked against the settings (MD-14): every zone has cells, the sides of each contact agree in faces and area, and interior faces between two zones exist exactly for the pairs of regions that have a contact, with its area. Test cases: water beside a steel block (zone volumes and contact area exact to 1e-9), and water in a copper tube in a box of air (47,735 cells, no inverted face, no tangled cell, zone volumes within 0.7 % of the cylinders, two welded curved contacts, 36,372 welded points)"
+tests = [
+  "crates/mesh-cli/tests/domains.rs::a_fluid_and_a_solid_share_a_welded_contact",
+  "crates/mesh-cli/tests/domains.rs::layers_grow_on_the_fluid_side_only",
+  "crates/mesh-cli/tests/domains.rs::two_fluids_share_a_contact_without_layers",
+  "crates/mesh-cli/tests/domains.rs::two_solids_share_a_contact",
+  "crates/mesh-cli/tests/domains.rs::a_tube_wall_between_water_and_air",
+  "crates/mesh-cli/tests/domains.rs::regions_must_be_separated_by_a_contact",
+  "crates/mesh-cli/tests/domains.rs::every_part_needs_a_region",
+  "crates/mesh-cli/tests/domains.rs::domains_and_zones_do_not_combine_yet",
+]
+commands = []
+gaps = "Contacts are given by hand as planes and surfaces of revolution: the bodies of a STEP or STL assembly are not read as regions yet, nothing is imprinted (MD-08 to MD-10) and no fluid volume is found from a housing (M5b, next steps); flat contacts must not touch each other, so no triple lines between three regions on planes; the median-dual core only, not with `zones`, shells, `layers.yield_on`, opening layers (left off), mesher auto or blocks; no layers where two fluids or a fluid and a porous region touch; thin solids are meshed with polyhedra at the local size, not as swept prisms (MD-24); no `domain.*` tools and no proposal table (MD-15, MD-26); the merged contact faces on a curved contact are flat polygons, so the contact area of the tube case is 0.4 % below the cylinder's; the mesh of the tube case was not read back or solved in FoehnCraft yet; a contact with a porous region is built but not covered by a test"
+
+[[feature]]
 id = "feature-lines"
 title = "Feature lines: detection, keep or relax proposal and small features in the shared crate `mesh-features`, used by `kofl mesh` with `advanced.feature_lines` (FE-01 to FE-06, FE-08, FE-13)"
 requirements = ["FE-01", "FE-02", "FE-03", "FE-04", "FE-05", "FE-06", "FE-07", "FE-08", "FE-09", "FE-13"]
