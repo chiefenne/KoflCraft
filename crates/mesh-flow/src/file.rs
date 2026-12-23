@@ -3,7 +3,10 @@
 //! and change. It names CAD faces and edges by their number in the STEP
 //! file beside it and holds that file's BLAKE3, so it never means another
 //! model. Version 1.1 knows several parts, the gaps between them, spaces by
-//! name and the solids beside the flow (FS-15, FS-16); 1.0 is read too.
+//! name and the solids beside the flow (FS-15, FS-16). Version 1.2 is the
+//! table of regions (KoflCraft MD-26): every solid has its mesher, its
+//! measured thickness and a note, and every fluid a row with its material
+//! and mesher. 1.0 and 1.1 are read too; their solids have no mesher yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,9 +21,9 @@ use crate::part::{Part, Rim, chosen_solids, place};
 use crate::space::{FlowSpace, Opening, Refusal, Role, Source};
 
 pub const FORMAT: &str = "koflcraft.flow-space";
-pub const FORMAT_VERSION: &str = "1.1";
+pub const FORMAT_VERSION: &str = "1.2";
 /// The versions this program reads.
-const READS: [&str; 2] = ["1.0", FORMAT_VERSION];
+const READS: [&str; 3] = ["1.0", "1.1", FORMAT_VERSION];
 /// How the name of a flow space file ends.
 pub const SUFFIX: &str = ".flow.toml";
 /// The patch of every wall without a name of its own.
@@ -141,15 +144,58 @@ impl Kind {
     }
 }
 
-/// A solid part beside the flow space (FS-16): it is kept for the heat
-/// transfer in it and not meshed yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The mesher of a region (KoflCraft MD-23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mesher {
+    /// Polyhedral cells with layers on the walls: the default of a fluid.
+    PolyhedralLayers,
+    /// Polyhedral cells without layers: the default of a solid.
+    Polyhedral,
+    /// Prisms swept through a thin solid from one side to the other.
+    ThinPrisms,
+}
+
+impl Mesher {
+    pub const ALL: [Self; 3] = [Self::PolyhedralLayers, Self::Polyhedral, Self::ThinPrisms];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PolyhedralLayers => "polyhedral_layers",
+            Self::Polyhedral => "polyhedral",
+            Self::ThinPrisms => "thin_prisms",
+        }
+    }
+}
+
+/// A solid part beside the flow space (FS-16), a row of the table of
+/// regions: it is kept for the heat transfer in it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Solid {
     /// The part, by its name in the CAD file.
     pub name: String,
     pub kind: Kind,
     /// The name of its material; empty: none is known.
     pub material: String,
+    /// The mesher chosen for it; `None`: not said (a file before 1.2).
+    pub mesher: Option<Mesher>,
+    /// Its thickness as measured when the file was written (metres).
+    pub thickness: Option<f64>,
+    /// Why this mesher was suggested, in a sentence; empty: nothing said.
+    pub note: String,
+}
+
+/// A fluid of the flow space, a row of the table of regions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fluid {
+    /// The space, by the name its openings give it.
+    pub name: String,
+    /// The name of its material; empty: none is known.
+    pub material: String,
+    /// The mesher chosen for it; `None`: not said.
+    pub mesher: Option<Mesher>,
+    /// Why this mesher was suggested; empty: nothing said.
+    pub note: String,
 }
 
 /// The solids `names` of `model` (without names all the file shows) with
@@ -162,6 +208,7 @@ pub fn solid_parts(model: &StepBrep, names: &[&str]) -> Result<Vec<Solid>, Strin
             name: b.name.clone(),
             kind: Kind::Solid,
             material: b.material.clone().unwrap_or_default(),
+            ..Solid::default()
         })
         .collect())
 }
@@ -184,6 +231,10 @@ pub struct FlowFile {
     pub openings: Vec<Marked>,
     pub gaps: Vec<GapChoice>,
     pub solids: Vec<Solid>,
+    /// The fluids with what is said about them; a space without a row is
+    /// a fluid all the same, and a row whose space is not taken (or is
+    /// gone since a gap was closed) is kept and says nothing.
+    pub fluids: Vec<Fluid>,
     pub walls: Vec<NamedWall>,
 }
 
@@ -241,6 +292,8 @@ struct RawFile {
     gap: Vec<RawGap>,
     #[serde(default)]
     solid: Vec<RawSolid>,
+    #[serde(default)]
+    fluid: Vec<RawFluid>,
     #[serde(default)]
     patch: Vec<RawPatch>,
 }
@@ -306,6 +359,24 @@ struct RawSolid {
     kind: Kind,
     #[serde(default)]
     material: String,
+    #[serde(default)]
+    mesher: Option<Mesher>,
+    #[serde(default)]
+    thickness_mm: Option<f64>,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFluid {
+    name: String,
+    #[serde(default)]
+    material: String,
+    #[serde(default)]
+    mesher: Option<Mesher>,
+    #[serde(default)]
+    note: String,
 }
 
 #[derive(Deserialize)]
@@ -545,6 +616,19 @@ impl FlowFile {
                     name: s.name,
                     kind: s.kind,
                     material: s.material,
+                    mesher: s.mesher,
+                    thickness: s.thickness_mm.map(|t| t * 1e-3),
+                    note: s.note,
+                })
+                .collect(),
+            fluids: raw
+                .fluid
+                .into_iter()
+                .map(|f| Fluid {
+                    name: f.name,
+                    material: f.material,
+                    mesher: f.mesher,
+                    note: f.note,
                 })
                 .collect(),
             walls: raw
@@ -603,6 +687,38 @@ impl FlowFile {
         for (k, s) in self.solids.iter().enumerate() {
             if self.solids[..k].iter().any(|o| o.name == s.name) {
                 return Err(format!("two [[solid]] entries name the part {:?}", s.name));
+            }
+            if s.thickness.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+                return Err(format!(
+                    "[[solid]] {:?}: thickness_mm must be positive",
+                    s.name
+                ));
+            }
+            // a part made a fluid is meshed as a fluid, any other as a solid
+            let fits = match (s.kind, s.mesher) {
+                (_, None) => true,
+                (Kind::Fluid, Some(m)) => m == Mesher::PolyhedralLayers,
+                (_, Some(m)) => m != Mesher::PolyhedralLayers,
+            };
+            if !fits {
+                return Err(format!(
+                    "[[solid]] {:?}: the mesher {:?} does not go with the kind {:?} (a fluid takes \"polyhedral_layers\", a solid or porous part \"polyhedral\" or \"thin_prisms\")",
+                    s.name,
+                    s.mesher.map_or("", Mesher::name),
+                    s.kind.name()
+                ));
+            }
+        }
+        for (k, f) in self.fluids.iter().enumerate() {
+            check_name(&f.name)?;
+            if self.fluids[..k].iter().any(|o| o.name == f.name) {
+                return Err(format!("two [[fluid]] entries name the space {:?}", f.name));
+            }
+            if f.mesher.is_some_and(|m| m != Mesher::PolyhedralLayers) {
+                return Err(format!(
+                    "[[fluid]] {:?}: a fluid takes the mesher \"polyhedral_layers\"",
+                    f.name
+                ));
             }
         }
         Ok(())
@@ -900,8 +1016,12 @@ impl FlowFile {
         }
         if !self.solids.is_empty() {
             line(String::new());
-            line("# The solid parts, for the heat transfer in them. kind: solid, porous or".into());
-            line("# fluid. They are kept here and not meshed yet.".into());
+            line("# The table of regions. First the solid parts, for the heat transfer in".into());
+            line("# them. kind: solid, porous or fluid. mesher: polyhedral, or thin_prisms".into());
+            line("# for a thin solid (polyhedral_layers for a part made a fluid).".into());
+            line("# thickness_mm is measured and note says why the mesher was suggested;".into());
+            line("# both are written by the program. The solids are kept here and not".into());
+            line("# meshed yet.".into());
         }
         for s in &self.solids {
             line(String::new());
@@ -909,6 +1029,34 @@ impl FlowFile {
             line(format!("name = {}", quoted(&s.name)));
             line(format!("kind = {}", quoted(s.kind.name())));
             line(format!("material = {}", quoted(&s.material)));
+            if let Some(m) = s.mesher {
+                line(format!("mesher = {}", quoted(m.name())));
+            }
+            if let Some(t) = s.thickness {
+                line(format!(
+                    "thickness_mm = {}",
+                    number((t * 1e6).round() / 1e3)
+                ));
+            }
+            if !s.note.is_empty() {
+                line(format!("note = {}", quoted(&s.note)));
+            }
+        }
+        if !self.fluids.is_empty() {
+            line(String::new());
+            line("# The fluids, by the name of their space. mesher: polyhedral_layers.".into());
+        }
+        for f in &self.fluids {
+            line(String::new());
+            line("[[fluid]]".into());
+            line(format!("name = {}", quoted(&f.name)));
+            line(format!("material = {}", quoted(&f.material)));
+            if let Some(m) = f.mesher {
+                line(format!("mesher = {}", quoted(m.name())));
+            }
+            if !f.note.is_empty() {
+                line(format!("note = {}", quoted(&f.note)));
+            }
         }
         line(String::new());
         if self.walls.is_empty() {
