@@ -403,6 +403,13 @@ fn housings_that_leak_are_refused() {
     let e = make(&flow, &tube(0.0, 10.0, 24.0)).unwrap_err();
     assert!(e.contains("does not lie on a flat face"), "{e}");
     assert!(Body::new(&tube(0.0, 10.0, 24.0)[..1], 1.0).is_err());
+    // A shell read once goes on for ports that only feed or free
+    // otherwise, not for one that lies elsewhere.
+    let mut can = make(CAN_PORTS, &tube(10.0, 12.0, 24.0)).unwrap();
+    let other = |to: &str| structure(&CAN_PORTS.replace("radius = 10", to), GYROID).housing;
+    assert!(can.rehouse(other("radius = 10\nclear = 2").unwrap()));
+    assert_eq!(can.housing.ports[0].clear, 2.0);
+    assert!(!can.rehouse(other("radius = 11").unwrap()));
 }
 
 /// Invariant: the grid the preview draws from gives the field of the

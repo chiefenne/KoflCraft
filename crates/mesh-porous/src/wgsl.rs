@@ -413,6 +413,11 @@ fn porous_in_frame(p: vec3<f32>, pz: Porous) -> vec3<f32> {
 
 /// `porous_solid` of a zone without a housing.
 const ALONE: &str = r#"
+// How far one may go without meeting a wall: here nothing is known.
+fn porous_free(p: vec3<f32>) -> f32 {
+    return 0.0;
+}
+
 // The solid field at a world point: below zero in the walls.
 fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
     let q = porous_in_frame(p, pz);
@@ -713,7 +718,7 @@ mod tests {
             .flat_map(|z| [shader(z), format!("{}{HOST}", housed_shader(z))]);
         for code in codes {
             let code = format!(
-                "{}\n@group(0) @binding(0) var<uniform> pz: Porous;\n@fragment fn main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{ return vec4<f32>(porous_solid(p.xyz, pz)); }}\n",
+                "{}\n@group(0) @binding(0) var<uniform> pz: Porous;\n@fragment fn main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{ return vec4<f32>(porous_solid(p.xyz, pz) + porous_free(p.xyz)); }}\n",
                 code
             );
             let module = naga::front::wgsl::parse_str(&code)

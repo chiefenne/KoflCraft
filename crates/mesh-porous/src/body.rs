@@ -50,7 +50,7 @@ const LEAF: usize = 4;
 /// A cluster this many radii away counts as its dipole.
 const FAR: f64 = 2.5;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Node {
     lo: Point,
     hi: Point,
@@ -65,7 +65,7 @@ struct Node {
 }
 
 /// A tree over some triangles of a body.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Tree {
     nodes: Vec<Node>,
     triangles: Vec<[Point; 3]>,

@@ -615,7 +615,7 @@ pub struct Placed {
 
 /// Where a structure starts in a housing: in the middle of the first
 /// port, a honeycomb's channels along the way in.
-fn frame_for(g: &Generator, ports: &[PortSpec]) -> Option<FrameSpec> {
+pub fn frame_for(g: &Generator, ports: &[PortSpec]) -> Option<FrameSpec> {
     let q = ports.first()?;
     Some(FrameSpec {
         origin: Some(q.at),
@@ -736,7 +736,7 @@ impl std::fmt::Display for HousingError {
 }
 
 /// A housing with its surface read and its inside found.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Shell {
     pub housing: Housing,
     pub body: Body,
@@ -823,6 +823,33 @@ impl Shell {
             baked,
             walls,
         })
+    }
+
+    /// Take over a changed housing where its inside stays the same: only
+    /// what a port is called, feeds, keeps free and seals may differ. For
+    /// anything else `false`, and the shell stays as it was.
+    pub fn rehouse(&mut self, housing: Housing) -> bool {
+        let place = |h: &Housing| Housing {
+            ports: h
+                .ports
+                .iter()
+                .map(|q| Port {
+                    name: String::new(),
+                    role: None,
+                    passage: Passage::Both,
+                    clear: 0.0,
+                    across: Across::Housing,
+                    seal: 0.0,
+                    ..q.clone()
+                })
+                .collect(),
+            ..h.clone()
+        };
+        let same = place(&housing) == place(&self.housing);
+        if same {
+            self.housing = housing;
+        }
+        same
     }
 
     /// The housing at a point, from its exact surface; well away from it
