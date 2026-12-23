@@ -487,13 +487,25 @@ impl TriSurface {
             return e.0.closest(p);
         }
         let (t, w) = self.closest_flat(p)?;
+        Some((self.phong_point(t, w), self.phong_normal(t, w)?))
+    }
+
+    /// The Phong point and the interpolated unit normal of triangle `t` at
+    /// barycentric coordinates `w`.
+    pub fn phong(&self, t: usize, w: [f64; 3]) -> Option<(Vec3, Vec3)> {
+        self.triangles.get(t)?;
+        Some((self.phong_point(t, w), self.phong_normal(t, w)?))
+    }
+
+    /// The interpolated unit normal of triangle `t` at the barycentric
+    /// coordinates `w`.
+    fn phong_normal(&self, t: usize, w: [f64; 3]) -> Option<Vec3> {
         let n = self.normals[t];
-        let normal = unit(n[0] * w[0] + n[1] * w[1] + n[2] * w[2])?;
-        Some((self.phong(t, w), normal))
+        unit(n[0] * w[0] + n[1] * w[1] + n[2] * w[2])
     }
 
     /// The Phong point of triangle `t` at the barycentric coordinates `w`.
-    fn phong(&self, t: usize, w: [f64; 3]) -> Vec3 {
+    fn phong_point(&self, t: usize, w: [f64; 3]) -> Vec3 {
         let v = self.triangles[t].map(|i| self.vertices[i]);
         let n = self.normals[t];
         let flat = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
@@ -535,7 +547,7 @@ impl TriSurface {
                         let w = closest_barycentric(p, a, b, c);
                         let flat = a * w[0] + b * w[1] + c * w[2];
                         if (flat - p).length() - self.bulge < best {
-                            best = best.min((self.phong(t, w) - p).length());
+                            best = best.min((self.phong_point(t, w) - p).length());
                         }
                     }
                 }
@@ -548,6 +560,12 @@ impl TriSurface {
         Some(best)
     }
 }
+
+/// Queries of the blocking editor on a [`TriSurface`] that walk its tree:
+/// the closest triangle, a ray, the triangles near a point, a plane cut.
+#[path = "tri_queries.rs"]
+mod tri_queries;
+pub use tri_queries::RayHit;
 
 /// Hints for the closest points of a node's curved entities
 /// ([`Attachment::hints`]).

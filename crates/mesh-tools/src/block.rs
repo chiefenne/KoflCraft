@@ -69,8 +69,7 @@ pub(crate) fn load_meshes(
             }
         }
     }
-    file.load_meshes(&bytes)
-        .map_err(|e| Diagnostic::from(e).with_path(path))
+    block::load_meshes(file, &bytes).map_err(|e| Diagnostic::from(e).with_path(path))
 }
 
 pub(crate) fn template(input: Value, ctx: &Context) -> Run {
@@ -205,9 +204,8 @@ fn write_checked(
     file: &TopologyFile,
     check: Value,
 ) -> Result<Value, Diagnostic> {
-    let mut bytes =
-        serde_json::to_vec_pretty(file).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    bytes.push(b'\n');
+    // at the version it needs: a file without recipes stays as it was
+    let bytes = file.to_text()?.into_bytes();
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
         .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
@@ -301,6 +299,66 @@ pub(crate) fn set_edge_curve(input: Value, ctx: &Context) -> Run {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct SetTieInput {
+    pub topology: String,
+    pub output: String,
+    pub vertex: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tie: Option<mesh_engine::block::Tie>,
+}
+
+pub(crate) fn set_tie(input: Value, ctx: &Context) -> Run {
+    let i: SetTieInput = decode(input)?;
+    let e = Edit::SetTie {
+        vertex: i.vertex,
+        tie: i.tie,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEdgeWayInput {
+    pub topology: String,
+    pub output: String,
+    pub edge: [usize; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<mesh_engine::block::Way>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_pass: Vec<[f64; 3]>,
+}
+
+pub(crate) fn set_edge_way(input: Value, ctx: &Context) -> Run {
+    let i: SetEdgeWayInput = decode(input)?;
+    let e = Edit::SetEdgeWay {
+        edge: i.edge,
+        way: i.way,
+        must_pass: i.must_pass,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBlockNameInput {
+    pub topology: String,
+    pub output: String,
+    pub block: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+pub(crate) fn set_block_name(input: Value, ctx: &Context) -> Run {
+    let i: SetBlockNameInput = decode(input)?;
+    let e = Edit::SetBlockName {
+        block: i.block,
+        name: i.name,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveVertexInput {
     pub topology: String,
     pub output: String,
@@ -364,6 +422,30 @@ pub(crate) fn set_zone(input: Value, ctx: &Context) -> Run {
         kind: i.kind,
         material: i.material,
         blocks: i.blocks,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetFacesInput {
+    pub topology: String,
+    pub output: String,
+    pub faces: Vec<[usize; 4]>,
+    pub patch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PatchRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+pub(crate) fn set_faces(input: Value, ctx: &Context) -> Run {
+    let i: SetFacesInput = decode(input)?;
+    let e = Edit::SetFaces {
+        faces: i.faces,
+        patch: i.patch,
+        role: i.role,
+        surface: i.surface,
     };
     edit(ctx, &i.topology, &i.output, e)
 }
@@ -477,6 +559,24 @@ pub(crate) fn remove_vertex(input: Value, ctx: &Context) -> Run {
         &i.topology,
         &i.output,
         Edit::RemoveVertex { vertex: i.vertex },
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeldVerticesInput {
+    pub topology: String,
+    pub output: String,
+    pub pairs: Vec<[usize; 2]>,
+}
+
+pub(crate) fn weld_vertices(input: Value, ctx: &Context) -> Run {
+    let i: WeldVerticesInput = decode(input)?;
+    edit(
+        ctx,
+        &i.topology,
+        &i.output,
+        Edit::WeldVertices { pairs: i.pairs },
     )
 }
 

@@ -11,7 +11,7 @@
 mod ladder;
 mod status;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -30,6 +30,9 @@ const LAYERS: &[(&str, u8)] = &[
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),
+    // shared with MurmelCraft (SW-21): the block file, check and edits on
+    // mesh-core and mesh-algorithms alone (see ALLOWED)
+    ("mesh-blocking", 2),
     ("mesh-io", 2),
     ("mesh-engine", 3),
     ("mesh-tools", 4),
@@ -53,6 +56,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "validation checks meshes against the convex surface they fill",
     ),
     (
+        "mesh-blocking",
+        "mesh-algorithms",
+        "the check, the templates and the edits of a block topology build its grid with the block algorithms",
+    ),
+    (
         "mesh-io",
         "mesh-algorithms",
         "the writers read the sweep, channel and duct meshes the algorithms build",
@@ -64,6 +72,25 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Crates MurmelCraft pins, each with every crate it reaches through
+/// `[dependencies]`, of this workspace or not (SW-21). MurmelCraft's
+/// workspace takes one version of each, so a crate that joins is added here
+/// on purpose: an exact pin of the engine (`toml`, `sha2`) or the file
+/// access of `mesh-io` would keep the shared crate out of it.
+const SHARED: &[(&str, &[&str])] = &[(
+    "mesh-blocking",
+    &[
+        "block-smoother",
+        "mesh-algorithms",
+        "mesh-core",
+        "mesh-geometry",
+        "mesh-step",
+        "serde",
+        "serde_json",
+        "step-io",
+    ],
+)];
+
 /// Front ends: they may not name the engine or anything below it.
 const FRONT_ENDS: &[&str] = &["mesh-cli", "mesh-mcp"];
 const BELOW_TOOLS: &[&str] = &[
@@ -72,6 +99,7 @@ const BELOW_TOOLS: &[&str] = &[
     "mesh-geometry",
     "mesh-quality",
     "mesh-algorithms",
+    "mesh-blocking",
     "mesh-io",
     "mesh-engine",
 ];
@@ -203,6 +231,24 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every crate `name` reaches through `[dependencies]`, its own and those
+/// of the workspace crates on the way.
+fn reached(root: &Path, name: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut open = vec![name.to_string()];
+    while let Some(next) = open.pop() {
+        // an external crate has no manifest here: it is a leaf
+        let manifest = std::fs::read_to_string(root.join("crates").join(&next).join("Cargo.toml"))
+            .unwrap_or_default();
+        for dep in dependencies(&manifest) {
+            if seen.insert(dep.clone()) {
+                open.push(dep);
+            }
+        }
+    }
+    seen
+}
+
 fn layering(root: &Path) -> Result<String, Vec<String>> {
     let layer: BTreeMap<&str, u8> = LAYERS.iter().copied().collect();
     let mut errors = Vec::new();
@@ -261,10 +307,28 @@ fn layering(root: &Path) -> Result<String, Vec<String>> {
             }
         }
     }
+    for (name, listed) in SHARED {
+        let reached = reached(root, name);
+        for dep in &reached {
+            if !listed.contains(&dep.as_str()) {
+                errors.push(format!(
+                    "shared crate {name} reaches {dep}, which SHARED in crates/xtask does not list; MurmelCraft pins {name}, so add {dep} there only on purpose (SW-21)"
+                ));
+            }
+        }
+        for dep in *listed {
+            if !reached.contains(*dep) {
+                errors.push(format!(
+                    "shared crate {name} no longer reaches {dep}; take it off SHARED in crates/xtask"
+                ));
+            }
+        }
+    }
     if errors.is_empty() {
         Ok(format!(
-            "layering: {} crates, {edges} workspace dependencies, all downward; front ends use mesh-tools only",
-            crates.len()
+            "layering: {} crates, {edges} workspace dependencies, all downward; front ends use mesh-tools only; {} shared crate reaches only what is listed",
+            crates.len(),
+            SHARED.len()
         ))
     } else {
         Err(errors)
@@ -301,6 +365,25 @@ mod tests {
             file == page,
             "docs/status.md is out of date: run `cargo xtask status`"
         );
+    }
+
+    /// Invariant (SW-21): what MurmelCraft pins stays free of the engine's
+    /// exact version pins and of file access, whatever SHARED lists, and
+    /// the walk goes down through the workspace crates (`step-io` comes in
+    /// two crates below `mesh-blocking`). Adding `toml`, `sha2` or
+    /// `mesh-io` to the shared crate together with its SHARED entry, or a
+    /// walk that stops at the crate's own manifest, breaks it; the layering
+    /// test only compares the walk with the list.
+    #[test]
+    fn a_shared_crate_stays_free_of_the_engines_pins() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (name, _) in SHARED {
+            let reached = reached(&root, name);
+            assert!(reached.contains("step-io"), "{name}: {reached:?}");
+            for kept_out in ["toml", "sha2", "cap-std", "mesh-io", "mesh-engine"] {
+                assert!(!reached.contains(kept_out), "{name} reaches {kept_out}");
+            }
+        }
     }
 
     /// Invariant: the workspace as committed passes, so CI catches the

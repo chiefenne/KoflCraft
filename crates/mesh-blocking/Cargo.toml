@@ -1,0 +1,16 @@
+[package]
+name = "mesh-blocking"
+description = "Block topologies of the block-structured mesher: the file koflcraft.block-topology, its check, the templates and the edits (shared by KoflCraft and MurmelCraft)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mesh-core = { workspace = true, features = ["serde"] }
+mesh-algorithms.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# made-up topologies for the tests of the crates that build on this one
+fixtures = []
