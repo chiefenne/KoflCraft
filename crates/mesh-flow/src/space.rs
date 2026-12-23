@@ -3,9 +3,11 @@
 //! one is asked for (FS-11 to FS-14; KoflCraft MD-06, MD-08, MD-19).
 //!
 //! For one solid nothing is cut out of anything: its walls are whole faces
-//! of the CAD file, turned round. The result is a B-rep like the one a STEP
-//! file gives, so it is cut into triangles and meshed on its exact faces as
-//! any other model.
+//! of the CAD file, turned round. Of several parts ([`crate::part`]) they
+//! are the pieces no other part touches. A part that floats in the fluid,
+//! touching no wall, is an island: its faces belong to the space it is in.
+//! The result is a B-rep like the one a STEP file gives, so it is cut into
+//! triangles and meshed on its exact faces as any other model.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -14,6 +16,7 @@ use mesh_step::cad::{CadSurface, Frame, NurbsCurve, NurbsSurface};
 use mesh_step::step::{StepBody, StepBrep, StepEdge, StepFace};
 
 use crate::cap::across;
+use crate::join::Origin;
 use crate::openings::{Openings, mm, nearest};
 use crate::part::{HashMap, Part, Rim, Rooms, Run, place, reversed, unit};
 
@@ -57,6 +60,26 @@ pub struct Opening {
     pub out: Option<Vec3>,
     /// The length of a straight duct in front of it (metres); 0 for none.
     pub extend: f64,
+    /// Its middle (metres), where it is known. Another part can cut one
+    /// CAD edge into the rims of several openings; then it says which.
+    pub centre: Option<Vec3>,
+    /// The name of the space it leads into (`water`); empty for none.
+    pub space: String,
+}
+
+impl Opening {
+    /// The opening `name` round the CAD edges `edges`.
+    pub fn new(name: impl Into<String>, role: Role, edges: Vec<usize>) -> Self {
+        Self {
+            name: name.into(),
+            role,
+            edges,
+            out: None,
+            extend: 0.0,
+            centre: None,
+            space: String::new(),
+        }
+    }
 }
 
 /// Where a face of the flow space comes from.
@@ -68,12 +91,16 @@ pub enum Source {
     Cap(usize),
     /// The duct in front of this opening.
     Duct(usize),
+    /// The end of the filling of this gap between two parts
+    /// ([`Part::gaps`]).
+    Gap(usize),
 }
 
 /// A flow space, or several that do not touch.
 #[derive(Clone, Debug)]
 pub struct FlowSpace {
-    /// One solid body per space, its faces looking out of the fluid.
+    /// One solid body per space, its faces looking out of the fluid, named
+    /// as its openings say, else `fluid`, or `fluid_1`, `fluid_2` ...
     pub brep: StepBrep,
     /// Where every face of [`FlowSpace::brep`] comes from.
     pub source: Vec<Source>,
@@ -87,7 +114,9 @@ pub struct FlowSpace {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// From these openings one gets outside another way.
-    Leak(Leak),
+    Leak(Box<Leak>),
+    /// Two spaces that are named apart are one.
+    Mixed(Box<Mixed>),
     /// Anything else, in words.
     Other(String),
 }
@@ -103,14 +132,63 @@ pub struct Leak {
     pub at: Vec3,
     /// The CAD faces along the way, by number.
     pub path: Vec<usize>,
+    /// The open gap the way leads through, if one is on it
+    /// ([`Part::gaps`]), and its words.
+    pub gap: Option<usize>,
+    through: String,
+}
+
+/// A way from one named space into another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mixed {
+    /// The names of the two.
+    pub names: [String; 2],
+    /// An opening of each, by its place in the list.
+    pub openings: [usize; 2],
+    /// The open gap the way leads through, if one is on it
+    /// ([`Part::gaps`]).
+    pub gap: Option<usize>,
+    /// Where on the way that is (metres).
+    pub at: Vec3,
+    /// The CAD faces along the way, by number.
+    pub path: Vec<usize>,
+    /// The gap in words.
+    through: String,
+}
+
+impl std::fmt::Display for Mixed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [a, b] = &self.names;
+        write!(
+            f,
+            "{a} and {b} are one space: there is a way from the one to the other"
+        )?;
+        if self.gap.is_some() {
+            write!(f, " through the gap {}; close that gap", self.through)
+        } else {
+            write!(
+                f,
+                " near {}; give their openings the same space, or check the parts there",
+                place(self.at)
+            )
+        }
+    }
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Other(s) => f.write_str(s),
+            Self::Mixed(m) => m.fmt(f),
             Self::Leak(l) => {
                 write!(f, "the space is not closed: ")?;
+                if l.gap.is_some() {
+                    return write!(
+                        f,
+                        "from inside one gets outside through the gap {}; close that gap, or keep it and mark its opening",
+                        l.through
+                    );
+                }
                 if l.holes.is_empty() {
                     return write!(
                         f,
@@ -152,17 +230,38 @@ fn other(s: impl Into<String>) -> Refusal {
 }
 
 impl Part {
-    /// The rim one means by pointing at CAD edge `edge`: the hole it runs
-    /// round, whole, with the direction out of the part (FS-10).
-    pub fn rim_at_edge(&self, edge: usize) -> Result<Rim, String> {
-        let e = self.edge(edge);
-        let users = self.uses.get(e).map_or(&[][..], Vec::as_slice);
-        if users.is_empty() {
-            return Err(format!(
-                "edge {edge} does not belong to the part {:?}",
-                self.name()
-            ));
+    /// The rim one means by pointing at CAD edge `edge`, near `at` where
+    /// that is known: the hole it runs round, whole, with the direction out
+    /// of the part (FS-10).
+    pub fn rim_at_edge(&self, edge: usize, at: Option<Vec3>) -> Result<Rim, String> {
+        let mut pieces: Vec<usize> = self.edges_on(edge).collect();
+        if pieces.is_empty() {
+            return Err(self.no_edge(edge));
         }
+        // of an edge that is cut, the piece that is meant
+        if let Some(p) = at
+            && pieces.len() > 1
+        {
+            let far = |&e: &usize| {
+                let c = &self.brep.edges[e].curve;
+                (c.closest(p).point - p).length()
+            };
+            pieces.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        }
+        let mut why = String::new();
+        for e in pieces {
+            match self.rim_at(e) {
+                Ok(rim) => return Ok(rim),
+                Err(e) if why.is_empty() => why = e,
+                Err(_) => {}
+            }
+        }
+        Err(why)
+    }
+
+    /// [`Self::rim_at_edge`] of an edge by its number in the part's own
+    /// B-rep.
+    fn rim_at(&self, e: usize) -> Result<Rim, String> {
         let mut best: Option<(u8, f64, f64, Rim)> = None;
         for l in &self.loops {
             if !l.runs.iter().any(|r| r.0 == e) {
@@ -191,7 +290,8 @@ impl Part {
         }
         let Some((kind, _, _, rim)) = best else {
             return Err(format!(
-                "edge {edge} lies inside a wall (a seam of the CAD face): choose an edge at the end of the wall"
+                "edge {} lies inside a wall (a seam of the CAD face): choose an edge at the end of the wall",
+                self.cad_edges(&[e]).first().copied().unwrap_or(e)
             ));
         };
         if kind == 2 {
@@ -224,32 +324,26 @@ impl Part {
     /// that is known: the hole in an end face, or the opening a surface of
     /// the CAD file closes (FS-10).
     pub fn rim_at_face(&self, face: usize, at: Option<Vec3>) -> Result<Rim, String> {
-        if self.sheets.contains(&face) {
+        let sheet = (self.sheets.iter().copied()).find(|&f| self.origin[f] == Origin::Cad(face));
+        if sheet.is_some() {
             return self
                 .openings()
                 .all
                 .into_iter()
                 .map(|o| o.rim)
-                .find(|r| self.cap_face(r) == Some(face))
+                .find(|r| self.cap_face(r) == sheet)
                 .ok_or_else(|| {
                     format!("the surface CAD face {face} is on closes no opening of the part")
                 });
         }
-        let group = self
-            .group
-            .get(face)
-            .copied()
-            .filter(|&g| g < self.groups.len())
-            .ok_or_else(|| {
-                format!(
-                    "CAD face {face} does not belong to the part {:?}",
-                    self.name()
-                )
-            })?;
+        let groups: BTreeSet<usize> = (self.pieces_of_face(face)).map(|f| self.group[f]).collect();
+        if groups.is_empty() {
+            return Err(self.no_face(face));
+        }
         let mut holes: Vec<(f64, Rim)> = self
             .loops
             .iter()
-            .filter(|l| l.group == group && l.is_hole())
+            .filter(|l| groups.contains(&l.group) && l.is_hole())
             .filter_map(|l| Some((0.0, self.rim(vec![reversed(&l.runs)])?)))
             .collect();
         for (d, r) in &mut holes {
@@ -272,19 +366,39 @@ impl Part {
             })
     }
 
-    /// The rim of the edges `edges`, which must close (FS-10).
-    pub fn rim_of(&self, edges: &[usize], out: Option<Vec3>) -> Result<Rim, String> {
-        // the edges of a ring are two closed lines
-        let known = |rim: &Rim| {
-            let mut e: Vec<usize> = edges.iter().map(|&e| self.edge(e)).collect();
-            e.sort_unstable();
-            e.dedup();
-            rim.edges() == e
-        };
-        if let Some(&first) = edges.first()
-            && let Ok(rim) = self.rim_at_edge(first)
-            && known(&rim)
-        {
+    /// The rim of the CAD edges `edges`, which must close, near `at` where
+    /// that is known (FS-10).
+    pub fn rim_of(
+        &self,
+        edges: &[usize],
+        out: Option<Vec3>,
+        at: Option<Vec3>,
+    ) -> Result<Rim, String> {
+        let on: Vec<usize> = edges.iter().flat_map(|&e| self.edges_on(e)).collect();
+        let want = self.cad_edges(&on);
+        // the holes with just these edges: one, unless other parts cut an
+        // edge into the rims of several
+        let mut known: Vec<Rim> = Vec::new();
+        for e in edges.first().into_iter().flat_map(|&e| self.edges_on(e)) {
+            if let Ok(rim) = self.rim_at(e)
+                && rim.edges() == want
+                && known.iter().all(|k| k.pieces() != rim.pieces())
+            {
+                known.push(rim);
+            }
+        }
+        if let Some(p) = at {
+            known.sort_by(|a, b| {
+                let far = |r: &Rim| (r.centre - p).length();
+                far(a).total_cmp(&far(b))
+            });
+        } else if known.len() > 1 {
+            return Err(format!(
+                "{} openings have these edges, because another part cuts them; say which by its middle",
+                known.len()
+            ));
+        }
+        if let Some(rim) = known.into_iter().next() {
             return Ok(match out {
                 Some(o) if o.dot(rim.out) < 0.0 => rim.turned(),
                 _ => rim,
@@ -321,7 +435,7 @@ impl Part {
             };
         }
         let all: Vec<Vec3> = self
-            .faces
+            .solid
             .iter()
             .flat_map(|&f| &self.brep.faces[f].edges)
             .flat_map(|&e| self.brep.edges[e].ends)
@@ -336,8 +450,15 @@ impl Part {
 
     /// The flow space behind `openings`. With faces in `inside`, only the
     /// spaces with one of them on their wall, and an opening whose outside
-    /// holds one is turned round: "the flow is on this side".
-    pub fn flow_space(&self, openings: &[Opening], inside: &[usize]) -> Result<FlowSpace, Refusal> {
+    /// holds one is turned round: "the flow is on this side". With names in
+    /// `keep`, only the spaces called so. Openings of one space that name
+    /// it differently are refused: what should be apart is not.
+    pub fn flow_space(
+        &self,
+        openings: &[Opening],
+        inside: &[usize],
+        keep: &[String],
+    ) -> Result<FlowSpace, Refusal> {
         if openings.is_empty() {
             return Err(other(
                 "no opening is marked: the flow space is found from its openings",
@@ -360,26 +481,32 @@ impl Part {
                 )));
             }
             let rim = self
-                .rim_of(&o.edges, o.out)
+                .rim_of(&o.edges, o.out, o.centre)
                 .map_err(|e| other(format!("opening {:?}: {e}", o.name)))?;
-            for e in rim.edges() {
+            for e in rim.pieces() {
                 if let Some(k) = taken.insert(e, i) {
                     return Err(other(format!(
-                        "the openings {:?} and {:?} share CAD edge {e}",
-                        openings[k].name, o.name
+                        "the openings {:?} and {:?} share CAD edge {}",
+                        openings[k].name,
+                        o.name,
+                        self.cad_edges(&[e]).first().copied().unwrap_or(e)
                     )));
                 }
             }
             rims.push(rim);
         }
+        let mut marked: Vec<usize> = Vec::new();
         for &f in inside {
-            if !self.faces.contains(&f) {
+            let before = marked.len();
+            marked.extend(self.pieces_of_face(f));
+            if marked.len() == before {
                 return Err(other(format!(
-                    "CAD face {f}, named as one the fluid touches, does not belong to the part {:?}",
-                    self.name()
+                    "a CAD face is named as one the fluid touches, but {}",
+                    self.no_face(f)
                 )));
             }
         }
+        let inside = &marked[..];
         let mut rooms = self.rooms(&rims.iter().collect::<Vec<_>>());
         // the person says where the inside is
         let turned: Vec<usize> = (0..rims.len())
@@ -403,7 +530,7 @@ impl Part {
             })
             .collect();
         if !open.is_empty() {
-            return Err(Refusal::Leak(self.leak(open, &rims)));
+            return Err(Refusal::Leak(Box::new(self.leak(open, &rims))));
         }
         // the spaces, in the order of their first opening
         let mut spaces: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -425,6 +552,7 @@ impl Part {
                 None => spaces.push((a, vec![i])),
             }
         }
+        self.check_spaces(openings, &spaces, &rims)?;
         if !inside.is_empty() {
             spaces.retain(|(room, _)| inside.iter().any(|&f| rooms.of[f] == *room));
             if spaces.is_empty() {
@@ -433,23 +561,142 @@ impl Part {
                 ));
             }
         }
+        let mut spaces = self.named(openings, spaces);
+        if !keep.is_empty() {
+            let names: Vec<&str> = spaces.iter().map(|s| s.name.as_str()).collect();
+            if let Some(k) = keep.iter().find(|k| !names.contains(&k.as_str())) {
+                return Err(other(format!(
+                    "there is no space called {k:?}; the openings lead into {}",
+                    names.join(", ")
+                )));
+            }
+            spaces.retain(|s| keep.contains(&s.name));
+        }
         // an opening in another space would leave a hole in it
         for (i, r) in rims.iter().enumerate() {
             let [_, b] = self.both(r, &rooms);
-            if let Some(s) = spaces.iter().find(|s| s.0 == b) {
+            if let Some(s) = spaces.iter().find(|s| s.rooms[0] == b) {
                 return Err(other(format!(
                     "the opening {:?} ends inside the space behind {:?}",
-                    openings[i].name, openings[s.1[0]].name
+                    openings[i].name, openings[s.openings[0]].name
                 )));
             }
         }
+        // the caps of what is taken; of the others only the rim counts
         for (i, r) in rims.iter().enumerate() {
-            self.check_cap(&openings[i], r).map_err(other)?;
+            if spaces.iter().any(|s| s.openings.contains(&i)) {
+                self.check_cap(&openings[i], r).map_err(other)?;
+            }
+        }
+        let all: Vec<&Rim> = rims.iter().collect();
+        for s in &mut spaces {
+            let floating = self.islands(&rooms, s.rooms[0], &all);
+            s.rooms.extend(floating);
         }
         let built = Builder::new(self, openings, &rims)
             .build(&spaces, &rooms)
             .map_err(other)?;
         Ok(FlowSpace { rims, ..built })
+    }
+
+    /// Whether every space has one name and every name one space.
+    fn check_spaces(
+        &self,
+        openings: &[Opening],
+        spaces: &[(usize, Vec<usize>)],
+        rims: &[Rim],
+    ) -> Result<(), Refusal> {
+        let mut of: BTreeMap<&str, usize> = BTreeMap::new();
+        for (k, (_, mine)) in spaces.iter().enumerate() {
+            let mut named = mine
+                .iter()
+                .copied()
+                .filter(|&i| !openings[i].space.is_empty());
+            let Some(first) = named.next() else { continue };
+            let name = openings[first].space.as_str();
+            if let Some(i) = named.find(|&i| openings[i].space != name) {
+                return Err(Refusal::Mixed(Box::new(self.mixed(
+                    openings,
+                    [first, i],
+                    rims,
+                ))));
+            }
+            if let Some(o) = of.insert(name, k) {
+                let there = (spaces[o].1.iter()).find(|&&i| openings[i].space == name);
+                return Err(other(format!(
+                    "the openings {:?} and {:?} both name the space {name:?}, but no way leads from one to the other: name two spaces, or mark the opening that is missing",
+                    openings[there.copied().unwrap_or(first)].name,
+                    openings[first].name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The way between two openings of one space that name it differently.
+    fn mixed(&self, openings: &[Opening], two: [usize; 2], rims: &[Rim]) -> Mixed {
+        let beside = |i: usize| -> Vec<usize> {
+            rims[i]
+                .runs()
+                .filter_map(|&r| self.beside(r, true))
+                .collect()
+        };
+        let goal: BTreeSet<usize> = beside(two[1]).into_iter().collect();
+        let path = self.way(beside(two[0]), &goal, rims);
+        let faces = self.cad_faces_of(&path);
+        let gap = self.gap_on(&faces);
+        let at = gap
+            .map(|g| self.gaps()[g].centre)
+            .or_else(|| self.sharpest(&path))
+            .unwrap_or(rims[two[1]].centre);
+        Mixed {
+            names: two.map(|i| openings[i].space.clone()),
+            openings: two,
+            gap,
+            at,
+            path: faces,
+            through: gap.map_or_else(String::new, |g| self.gaps()[g].words()),
+        }
+    }
+
+    /// The first open gap between two parts that the CAD faces `faces` run
+    /// along.
+    fn gap_on(&self, faces: &[usize]) -> Option<usize> {
+        self.gaps()
+            .iter()
+            .position(|g| !g.is_filled() && g.faces.iter().flatten().any(|f| faces.contains(f)))
+    }
+
+    /// The spaces with their names: what their openings say, else `fluid`,
+    /// or `fluid_1`, `fluid_2` ... where there are several.
+    fn named(&self, openings: &[Opening], spaces: Vec<(usize, Vec<usize>)>) -> Vec<Behind> {
+        let given: BTreeSet<&str> = openings.iter().map(|o| o.space.as_str()).collect();
+        let several = spaces.len() > 1;
+        let mut free = (1..)
+            .map(|k| format!("fluid_{k}"))
+            .filter(|n| !given.contains(n.as_str()));
+        spaces
+            .into_iter()
+            .enumerate()
+            .map(|(k, (room, mine))| {
+                let own = mine
+                    .iter()
+                    .map(|&i| openings[i].space.clone())
+                    .find(|n| !n.is_empty());
+                let number = free.next().filter(|_| several);
+                Behind {
+                    name: own.or(number).unwrap_or_else(|| {
+                        if several {
+                            format!("fluid_{}", k + 1)
+                        } else {
+                            "fluid".into()
+                        }
+                    }),
+                    rooms: vec![room],
+                    openings: mine,
+                }
+            })
+            .collect()
     }
 
     /// The rooms inside and outside a rim.
@@ -464,13 +711,13 @@ impl Part {
     /// Where the space behind the openings `open` leads outside.
     fn leak(&self, open: Vec<usize>, rims: &[Rim]) -> Leak {
         // the holes the search knows and the list does not have
-        let marked: BTreeSet<usize> = rims.iter().flat_map(Rim::edges).collect();
+        let marked: BTreeSet<usize> = rims.iter().flat_map(Rim::pieces).collect();
         let found: Openings = self.openings();
         let missing: Vec<Rim> = found
             .all
             .into_iter()
             .map(|o| o.rim)
-            .filter(|r| r.edges().iter().all(|e| !marked.contains(e)))
+            .filter(|r| r.pieces().iter().all(|e| !marked.contains(e)))
             .collect();
         let all: Vec<&Rim> = rims.iter().chain(&missing).collect();
         let rooms = self.rooms(&all);
@@ -490,24 +737,44 @@ impl Part {
             .collect();
         holes.sort_by(|a, b| b.area.total_cmp(&a.area));
         let path = self.way_out(&rims[open[0]], rims);
-        let at = holes.first().map_or_else(
-            || self.sharpest(&path).unwrap_or(rims[open[0]].centre),
-            |h| h.centre,
-        );
+        let path_faces = self.cad_faces_of(&path);
+        // a hole between two parts is the end of the gap between them
+        let gap = match holes.first() {
+            None => self.gap_on(&path_faces),
+            Some(h) => {
+                let on: Vec<usize> = h.runs().filter_map(|&r| self.beside(r, true)).collect();
+                let on = self.cad_faces_of(&on);
+                self.gaps().iter().position(|g| {
+                    !g.is_filled() && g.faces.iter().all(|s| s.iter().any(|f| on.contains(f)))
+                })
+            }
+        };
+        let at = (holes.first().map(|h| h.centre))
+            .or_else(|| gap.map(|g| self.gaps()[g].centre))
+            .or_else(|| self.sharpest(&path))
+            .unwrap_or(rims[open[0]].centre);
         Leak {
             from: open,
             holes,
             at,
-            path,
+            path: path_faces,
+            gap,
+            through: gap.map_or_else(String::new, |g| self.gaps()[g].words()),
         }
     }
 
     /// The fewest faces from the inside of `rim` to its outside, over
     /// edges no rim runs.
     fn way_out(&self, rim: &Rim, rims: &[Rim]) -> Vec<usize> {
-        let cut: BTreeSet<usize> = rims.iter().flat_map(Rim::edges).collect();
         let start: Vec<usize> = rim.runs().filter_map(|&r| self.beside(r, true)).collect();
         let goal: BTreeSet<usize> = rim.runs().filter_map(|&r| self.beside(r, false)).collect();
+        self.way(start, &goal, rims)
+    }
+
+    /// The fewest faces from one of `start` to one of `goal`, over edges no
+    /// rim runs.
+    fn way(&self, start: Vec<usize>, goal: &BTreeSet<usize>, rims: &[Rim]) -> Vec<usize> {
+        let cut: BTreeSet<usize> = rims.iter().flat_map(Rim::pieces).collect();
         let mut from: HashMap<usize, usize> = start.iter().map(|&f| (f, f)).collect();
         let mut next: VecDeque<usize> = start.into_iter().collect();
         while let Some(f) = next.pop_front() {
@@ -563,11 +830,9 @@ impl Part {
 
     /// Whether a flat cap and its duct are free of the part itself.
     fn check_cap(&self, o: &Opening, rim: &Rim) -> Result<(), String> {
-        let outline = self.round(&rim.loops[0]);
-        let on: BTreeSet<usize> = rim.loops.iter().flat_map(|l| self.round(l)).collect();
         // the faces beside the rim may touch it, the others may not
         let level = rim.uneven <= self.tol;
-        for &f in &self.faces {
+        for &f in &self.solid {
             if level
                 && let CadSurface::Plane { frame } = &self.brep.faces[f].surface
                 && frame.z.cross(rim.out).length() < 1e-6
@@ -575,8 +840,9 @@ impl Part {
                 && rim.runs().any(|&r| self.beside(r, true) == Some(f))
             {
                 return Err(format!(
-                    "opening {:?}: its rim runs round the outside of the end face (CAD face {f}); choose the edge of the hole in it",
-                    o.name
+                    "opening {:?}: its rim runs round the outside of the end face ({}); choose the edge of the hole in it",
+                    o.name,
+                    self.face_words(f)
                 ));
             }
         }
@@ -588,6 +854,24 @@ impl Part {
         if o.extend > 0.0 {
             planes.push((top, "the duct in front of it"));
         }
+        for (centre, what) in planes {
+            if let Some((f, x)) = self.through(rim, centre) {
+                return Err(format!(
+                    "opening {:?}: the part itself ({}) passes through {what} at {}",
+                    o.name,
+                    self.face_words(f),
+                    place(x)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a face of the part passes through the plane at `centre` within
+    /// the outline of the flat rim `rim`.
+    pub(crate) fn through(&self, rim: &Rim, centre: Vec3) -> Option<(usize, Vec3)> {
+        let outline = self.round(&rim.loops[0]);
+        let on: BTreeSet<usize> = rim.loops.iter().flat_map(|l| self.round(l)).collect();
         for (t, tri) in self.mesh.triangles.iter().enumerate() {
             let f = self.mesh.face_of[t];
             if self.group[f] == usize::MAX {
@@ -599,25 +883,18 @@ impl Part {
                     continue;
                 }
                 let (p, q) = (self.mesh.points[a], self.mesh.points[b]);
-                // where the edge passes the cap, or the mouth of its duct
-                for &(centre, what) in &planes {
-                    let (dp, dq) = ((p - centre).dot(rim.out), (q - centre).dot(rim.out));
-                    if (dp > 0.0) == (dq > 0.0) || dp.abs().min(dq.abs()) <= self.tol {
-                        continue;
-                    }
-                    let x = p + (q - p) * (dp / (dp - dq));
-                    let x = x - rim.out * (x - rim.centre).dot(rim.out);
-                    if self.within(&outline, rim.out, x) && !self.in_island(rim, x) {
-                        return Err(format!(
-                            "opening {:?}: the part itself (CAD face {f}) passes through {what} at {}",
-                            o.name,
-                            place(x)
-                        ));
-                    }
+                let (dp, dq) = ((p - centre).dot(rim.out), (q - centre).dot(rim.out));
+                if (dp > 0.0) == (dq > 0.0) || dp.abs().min(dq.abs()) <= self.tol {
+                    continue;
+                }
+                let x = p + (q - p) * (dp / (dp - dq));
+                let x = x - rim.out * (x - rim.centre).dot(rim.out);
+                if self.within(&outline, rim.out, x) && !self.in_island(rim, x) {
+                    return Some((f, x));
                 }
             }
         }
-        Ok(())
+        None
     }
 
     fn in_island(&self, rim: &Rim, p: Vec3) -> bool {
@@ -631,6 +908,15 @@ impl Part {
                 })
         })
     }
+}
+
+/// A space that is taken.
+struct Behind {
+    name: String,
+    /// Its room, and those of the parts that float in it.
+    rooms: Vec<usize>,
+    /// Its openings, by their place in the list.
+    openings: Vec<usize>,
 }
 
 /// Puts the faces of a flow space together.
@@ -664,7 +950,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn build(mut self, spaces: &[(usize, Vec<usize>)], rooms: &Rooms) -> Result<FlowSpace, String> {
+    fn build(mut self, spaces: &[Behind], rooms: &Rooms) -> Result<FlowSpace, String> {
         // a closed curve that is no circle is cut in three where a duct
         // starts at it: its duct wall would close on itself
         let mut split = BTreeSet::new();
@@ -680,27 +966,26 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        for (k, (room, openings)) in spaces.iter().enumerate() {
-            let mut faces = Vec::new();
-            for &f in &self.part.faces {
-                if rooms.of[f] == *room {
-                    faces.push(self.wall(f, k, &split)?);
+        for (k, space) in spaces.iter().enumerate() {
+            let mut shells = Vec::with_capacity(space.rooms.len());
+            for &room in &space.rooms {
+                let mut shell = Vec::new();
+                for &f in &self.part.solid {
+                    if rooms.of[f] == room {
+                        shell.push(self.wall(f, k, &split)?);
+                    }
                 }
+                shells.push(shell);
             }
-            for &i in openings {
-                faces.extend(self.duct_and_cap(i, k, &split)?);
+            for &i in &space.openings {
+                shells[0].extend(self.duct_and_cap(i, k, &split)?);
             }
-            let name = if spaces.len() == 1 {
-                "fluid".to_string()
-            } else {
-                format!("fluid_{}", k + 1)
-            };
             self.out.bodies.push(StepBody {
                 part: self.part.name().to_string(),
-                name,
+                name: space.name.clone(),
                 solid: true,
-                shells: vec![faces.clone()],
-                faces,
+                faces: shells.concat(),
+                shells,
                 color: None,
                 material: None,
                 hidden: false,
@@ -717,7 +1002,7 @@ impl<'a> Builder<'a> {
         Ok(FlowSpace {
             brep: self.out,
             source: self.source,
-            openings: spaces.iter().map(|s| s.1.clone()).collect(),
+            openings: spaces.iter().map(|s| s.openings.clone()).collect(),
             rims: Vec::new(),
         })
     }
@@ -794,7 +1079,11 @@ impl<'a> Builder<'a> {
             loops,
             ..old
         };
-        Ok(self.push_face(face, Source::Cad(f)))
+        let source = match self.part.origin[f] {
+            Origin::Cad(c) => Source::Cad(c),
+            Origin::Gap(k) => Source::Gap(k),
+        };
+        Ok(self.push_face(face, source))
     }
 
     /// The duct in front of an opening, if it has one, and its cap.

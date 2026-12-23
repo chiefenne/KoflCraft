@@ -16,26 +16,11 @@ use mesh_geometry::step::{StepBrep, read_step};
 use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
+use crate::flow::file::stem;
 use crate::{EngineError, ErrorCode};
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
-}
-
-/// The word caps of one space share: `water` for `water_inlet` and
-/// `water_outlet`; `None` where they share none.
-fn stem(caps: &[&str]) -> Option<String> {
-    let cut = |name: &str| -> String {
-        let lower = name.to_ascii_lowercase();
-        for end in ["_inlet", "_outlet", "_in", "_out", "-inlet", "-outlet"] {
-            if let Some(s) = lower.strip_suffix(end) {
-                return s.to_string();
-            }
-        }
-        lower
-    };
-    let first = cut(caps.first()?);
-    (!first.is_empty() && caps.iter().all(|c| cut(c) == first)).then_some(first)
 }
 
 /// The names of the spaces of a joined model: the word their caps share
@@ -215,26 +200,4 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
         "problems": problems,
         "notes": notes,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::stem;
-
-    /// Invariant: a space is named by the word its caps share and by
-    /// nothing else: `water_inlet` and `water_outlet` give `water`, caps of
-    /// two fluids or none give no name. A name taken from the first cap
-    /// alone would call a space closed by `air_inlet` and `water_outlet`
-    /// (a leak between the two fluids) `air`.
-    #[test]
-    fn a_space_is_named_by_the_word_its_caps_share() {
-        assert_eq!(
-            stem(&["water_inlet", "water_outlet"]).as_deref(),
-            Some("water")
-        );
-        assert_eq!(stem(&["Air_In", "air_out"]).as_deref(), Some("air"));
-        assert_eq!(stem(&["air_inlet", "water_outlet"]), None);
-        assert_eq!(stem(&[]), None);
-        assert_eq!(stem(&["_inlet"]), None);
-    }
 }

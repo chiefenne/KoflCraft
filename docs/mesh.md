@@ -125,7 +125,7 @@ kofl mesh part.step out
 ### The flow space of a CAD part
 
 A CAD file usually holds the metal: a housing, a valve body, a manifold.
-The fluid inside it need not be drawn (FS-09 to FS-14, FS-18):
+The fluid inside it need not be drawn (FS-09 to FS-16, FS-18):
 
 ```sh
 kofl flow find housing.step                       # its openings, each with a reason
@@ -136,8 +136,10 @@ kofl mesh housing.flow.toml out
 
 - **The openings.** `find` gives every opening a rank and a reason: the
   ends of the largest passage are `likely`; a straight drilled hole beside
-  a much larger passage (a bolt hole) is `unlikely`. With several solids in
-  the file name one with `--part`.
+  a much larger passage (a bolt hole) is `unlikely`, unless it is the bore
+  of a pipe that runs through that passage.
+- **Several parts** are taken together: all the file shows, or those named
+  with `--part NAME`, once for each. See the next section.
 - **The file** lies beside the STEP file and names it with its BLAKE3; a
   changed STEP file is refused. It is TOML with comments, made to be read
   and changed:
@@ -176,9 +178,66 @@ kofl mesh housing.flow.toml out
 - The mesh is held to the volume and the areas of the exact faces. Opening
   layers are off (`layers.openings.count` turns them on; along short
   nozzles there is little room for them).
-- One solid part and one space at a time: parts that touch, and a mesh of
-  the metal too, come later. MurmelCraft makes the same file with the
-  mouse.
+- One mesh holds one space. A mesh of the metal too comes later.
+  MurmelCraft makes the same file with the mouse.
+
+### The flow spaces of an assembly
+
+A heat exchanger, a valve or a pump is several parts, and the flow runs
+along all of them (FS-15, FS-16). The same four commands take the parts
+together:
+
+```sh
+kofl flow propose exchanger.step exchanger.flow.toml   # all parts the file shows
+kofl flow check exchanger.flow.toml                    # the spaces, the gaps, the parts
+kofl mesh exchanger.flow.toml water --space fluid_1
+kofl mesh exchanger.flow.toml air --space fluid_2
+```
+
+- **Parts that touch** are cut along their contact and are one from there
+  on: what lies between them is no wall, and the flow cannot pass. This
+  holds for contacts on planes, cylinders, cones and spheres that agree
+  within the tolerance the file states. Leave a part out with `--part` to
+  see the flow without it.
+- **Gaps are listed, never closed in silence.** Where two parts run along
+  each other with play between them, the file has a `[[gap]]` with the two
+  parts, its width and its place:
+
+  ```toml
+  [[gap]]
+  parts = ["tank", "pipe"]
+  state = "ask"               # ask, close (filled) or keep (the fluid is in it)
+  width_mm = [0.1, 0.1]
+  at_mm = [2.5, 20.0, 20.0]
+  faces = [[5], [16]]
+  ```
+
+  Until you decide, `check` takes a gap for closed, so that the spaces show
+  as they are most often meant; `kofl mesh` waits for the answer. `--gaps
+  close` or `--gaps keep` answers for all at once. Listed is what is wider
+  than the file's tolerance and up to 0.3 % of the size of all the parts,
+  1.2 mm on a machine of 400 mm (`--gap-limit` in metres, `gap_limit_mm` in
+  the file). Gaps between parallel planes and between cylinders on parallel
+  axes can be closed; a gap of another kind is listed with the reason why
+  not.
+- **Several spaces.** Every opening says which space it leads into
+  (`space = "fluid_1"`; where the CAD file names its caps `water_inlet` and
+  `water_outlet`, the space is `water`). Rename them as you like. Two
+  spaces with different names that meet are refused, with the way from one
+  into the other. `--space NAME` picks the one to mesh, for `bc.skeleton`
+  too (`space`); `keep = ["water"]` writes the choice into the file.
+- **The walls** of each part are a patch of their own, `<part>_wall`
+  (`wall_per_part = false` makes one `wall` of them).
+- **The parts** keep their name, kind and material in `[[solid]]`. They are
+  kept for heat transfer in the metal and are not meshed yet; the material
+  is the one the CAD file names, where it names one.
+- A part that touches nothing (a ball in a cage) floats in the space and is
+  taken out of it.
+- Refused, with the parts and the place: parts that run into each other (a
+  press fit drawn with overlap), and a part that pokes out through an
+  opening. Leave the part out or mend the CAD file. Parts that touch on a
+  torus or a free-form surface are not joined there; a full sphere in a
+  full seat neither.
 
 ## Settings
 

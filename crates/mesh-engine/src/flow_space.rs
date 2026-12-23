@@ -1,24 +1,30 @@
-//! The flow space of a CAD part for the tools (`flow.*`, FS-09 to FS-14, FS-18):
-//! what openings a part has and why, a flow space file with the likely ones
-//! named, and what such a file makes. The search and the file live in the
-//! shared crate `mesh-flow`, which MurmelCraft uses too.
+//! The flow space of a CAD file for the tools (`flow.*`, FS-09 to FS-16,
+//! FS-18): what openings its parts have and why, the gaps between them, a
+//! flow space file with the likely openings named, and what such a file
+//! makes. The search and the file live in the shared crate `mesh-flow`,
+//! which MurmelCraft uses too.
 
-use mesh_geometry::resolution::Resolution;
+use mesh_geometry::measure::measures;
+use mesh_geometry::resolution::{Resolution, model_size};
 use mesh_geometry::step::{StepBrep, read_step};
+use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
 use crate::flow::{
-    Domain, FlowFile, Found, Openings, Part, Refusal, Rim, Source, SourceFile, propose, solids,
+    Domain, FlowFile, Found, Gap, GapChoice, GapState, Openings, Part, Refusal, Rim, Source,
+    SourceFile, Vec3, gaps, propose, solid_parts, solids,
 };
-use crate::step_input::{StepInput, flow_input};
 use crate::{EngineError, ErrorCode};
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
 }
 
+fn point(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
 fn rim_listing(rim: &Rim) -> Value {
-    let point = |v: crate::flow::Vec3| [v.x, v.y, v.z];
     json!({
         "edges": rim.edges(),
         "centre": point(rim.centre),
@@ -26,7 +32,7 @@ fn rim_listing(rim: &Rim) -> Value {
         "diameter": rim.diameter(),
         "area": rim.area,
         "flat": rim.uneven < 1e-3 * rim.diameter(),
-        "ring": rim.loops.len() > 1,
+        "ring": rim.is_ring(),
     })
 }
 
@@ -49,7 +55,25 @@ fn openings_listing(part: &Part, o: &Openings) -> Value {
             "faces": s.faces,
             "openings": s.openings,
         })).collect::<Vec<_>>(),
+        "gaps": gaps_listing(part),
     })
+}
+
+/// The gaps between the parts, with what is done with each. A gap nobody
+/// has decided is taken for closed until then, where it can be.
+fn gaps_listing(part: &Part) -> Value {
+    let one = |g: &Gap| {
+        json!({
+            "parts": g.parts,
+            "faces": g.faces,
+            "width": g.width,
+            "area": g.area,
+            "at": point(g.centre),
+            "state": g.state,
+            "cannot_close": g.open_for_good(),
+        })
+    };
+    part.gaps().iter().map(one).collect()
 }
 
 /// What a caller points at in place of a search: a CAD edge of the opening,
@@ -60,45 +84,69 @@ pub enum At {
     Face(usize),
 }
 
-fn part_of(step: &[u8], part: Option<&str>) -> Result<(StepBrep, Part), EngineError> {
+/// The parts a call is about: some of a file's solids by name, none for all
+/// it shows, and the widest gap between them that is looked for (metres).
+#[derive(Clone, Debug, Default)]
+pub struct Parts {
+    pub names: Vec<String>,
+    pub gap_limit: Option<f64>,
+    /// What is done with every gap.
+    pub gaps: GapState,
+}
+
+fn part_of(step: &[u8], parts: &Parts) -> Result<(StepBrep, Part), EngineError> {
     let brep = read_step(step).map_err(invalid)?;
-    let part = Part::new(&brep, part).map_err(invalid)?;
+    let names: Vec<&str> = parts.names.iter().map(String::as_str).collect();
+    let mut found = gaps(&brep, &names, parts.gap_limit).map_err(invalid)?;
+    for g in &mut found {
+        g.state = parts.gaps;
+    }
+    let part = Part::with_gaps(&brep, &names, found).map_err(invalid)?;
     Ok((brep, part))
 }
 
-/// The openings of a part with a rank and a reason each, and the spaces
-/// behind them; with `at` the one opening there. Lengths are in metres.
-pub fn find(step: &[u8], part: Option<&str>, at: Option<At>) -> Result<Value, EngineError> {
-    let (brep, part) = part_of(step, part)?;
+/// The openings of the parts with a rank and a reason each, the spaces
+/// behind them and the gaps between the parts; with `at` the one opening
+/// there, `near` a point where another part cuts that edge or face in
+/// pieces. Lengths are in metres.
+pub fn find(
+    step: &[u8],
+    parts: &Parts,
+    at: Option<At>,
+    near: Option<[f64; 3]>,
+) -> Result<Value, EngineError> {
+    let (brep, part) = part_of(step, parts)?;
+    let near = near.map(|[x, y, z]| Vec3::new(x, y, z));
     let mut v = match at {
         None => openings_listing(&part, &part.openings()),
         Some(at) => {
             let rim = match at {
-                At::Edge(e) => part.rim_at_edge(e),
-                At::Face(f) => part.rim_at_face(f, None),
+                At::Edge(e) => part.rim_at_edge(e, near),
+                At::Face(f) => part.rim_at_face(f, near),
             }
             .map_err(invalid)?;
             json!({ "part": part.name(), "openings": [rim_listing(&rim)] })
         }
     };
+    v["chosen"] = json!(part.names());
     v["parts"] = json!(solids(&brep));
     Ok(v)
 }
 
-/// The proposed flow space file of a part, and what it makes: `file` is the
-/// name of the STEP file with the bytes `step`.
+/// The proposed flow space file of the parts, and what it makes: `file` is
+/// the name of the STEP file with the bytes `step`.
 pub fn propose_file(
     file: &str,
     step: &[u8],
-    part: Option<&str>,
+    parts: &Parts,
     resolution: Option<Resolution>,
 ) -> Result<(String, Value), EngineError> {
-    let (_, part) = part_of(step, part)?;
+    let (brep, part) = part_of(step, parts)?;
     let found = part.openings();
     let (openings, inside) = propose(&part, &found);
     if openings.is_empty() {
         return Err(invalid(format!(
-            "no likely opening in the part {:?}{}",
+            "no likely opening in {:?}{}",
             part.name(),
             if found.all.is_empty() {
                 ": it has no hole that leads into it, so it may be the flow space itself; then mesh the STEP file".to_string()
@@ -110,81 +158,118 @@ pub fn propose_file(
             }
         )));
     }
+    let names: Vec<&str> = part.names().iter().map(String::as_str).collect();
+    let several = names.len() > 1;
     let flow = FlowFile {
-        source: SourceFile::of(file, step, part.name()),
+        source: SourceFile::of(file, step, part.names()),
         resolution: resolution.unwrap_or_default(),
         inside,
         openings,
-        walls: Vec::new(),
+        gap_limit: parts.gap_limit,
+        wall_per_part: several,
+        gaps: part.gaps().iter().map(GapChoice::of).collect(),
+        solids: solid_parts(&brep, &names).map_err(invalid)?,
+        ..FlowFile::default()
     };
     let mut report = match flow.domain_of(&part) {
-        Ok(d) => json!({ "result": domain_listing(&flow, &d) }),
+        Ok(d) => json!({ "result": domain_listing(&flow, &part, &d)? }),
         Err(e) => json!({ "problem": problem(&e) }),
     };
     report["found"] = openings_listing(&part, &found);
     Ok((flow.write(), report))
 }
 
-/// Why there is no flow space, with the holes one gets outside through.
+/// Why there is no flow space, with the holes one gets outside through, or
+/// the way from one space into another.
 fn problem(e: &Refusal) -> Value {
     let mut v = json!({ "message": e.to_string() });
-    if let Refusal::Leak(l) = e {
-        v["holes"] = l.holes.iter().map(rim_listing).collect();
-        v["at"] = json!([l.at.x, l.at.y, l.at.z]);
-        v["faces"] = json!(l.path);
+    match e {
+        Refusal::Leak(l) => {
+            v["holes"] = l.holes.iter().map(rim_listing).collect();
+            v["at"] = json!(point(l.at));
+            v["faces"] = json!(l.path);
+            v["gap"] = json!(l.gap);
+        }
+        Refusal::Mixed(m) => {
+            v["spaces"] = json!(m.names);
+            v["at"] = json!(point(m.at));
+            v["faces"] = json!(m.path);
+            v["gap"] = json!(m.gap);
+        }
+        Refusal::Other(_) => {}
     }
     v
 }
 
-fn domain_listing(flow: &FlowFile, d: &Domain) -> Value {
+fn domain_listing(flow: &FlowFile, part: &Part, d: &Domain) -> Result<Value, EngineError> {
     let s = &d.space;
-    let spaces: Vec<Value> = s
-        .brep
-        .bodies
-        .iter()
-        .zip(&s.openings)
-        .map(|(b, openings)| {
-            let of = |f: &usize| match s.source[*f] {
+    let mut spaces = Vec::new();
+    for (b, openings) in s.brep.bodies.iter().zip(&s.openings) {
+        let mut faces: Vec<usize> = (b.faces.iter())
+            .filter_map(|&f| match s.source[f] {
                 Source::Cad(c) => Some(c),
                 _ => None,
-            };
-            json!({
-                "cad_faces": b.faces.iter().filter_map(of).collect::<Vec<_>>(),
-                "openings": openings
-                    .iter()
-                    .map(|&i| flow.openings[i].opening.name.as_str())
-                    .collect::<Vec<_>>(),
             })
-        })
-        .collect();
-    json!({
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        spaces.push(json!({
+            "name": b.name,
+            "volume": measures(&s.brep, &b.faces).map_err(invalid)?.volume,
+            "cad_faces": faces,
+            "openings": openings
+                .iter()
+                .map(|&i| flow.openings[i].opening.name.as_str())
+                .collect::<Vec<_>>(),
+        }));
+    }
+    Ok(json!({
         "spaces": spaces,
         "patches": d.patches.iter().enumerate().map(|(k, p)| json!({
             "name": p.name,
             "role": p.role,
             "faces": d.patch_of.iter().filter(|&&q| q == k).count(),
         })).collect::<Vec<_>>(),
-    })
+        "gaps_to_decide": d.undecided(part),
+    }))
 }
 
 /// What a flow space file (`text`) makes of the STEP file `step` it names:
-/// its spaces and patches, and for one space its volume (cubic metres) and
-/// the triangles of its start mesh; `problem` instead where it is not closed.
+/// its spaces with their volumes (cubic metres), its patches, the gaps
+/// between the parts and which of them are still to be decided, the solid
+/// parts, and the triangles of the start mesh; `problem` instead where it is
+/// not closed.
 pub fn check_file(text: &str, step: &[u8]) -> Result<Value, EngineError> {
     let flow = FlowFile::read(text).map_err(invalid)?;
     flow.source.check(step).map_err(invalid)?;
     let brep = read_step(step).map_err(invalid)?;
-    let domain = match flow.domain(&brep) {
-        Ok(d) => d,
-        Err(e) => return Ok(json!({ "part": flow.source.part, "problem": problem(&e) })),
+    let part = flow.part(&brep).map_err(invalid)?;
+    let mut v = match flow.domain_of(&part) {
+        Ok(d) => {
+            let mut v = domain_listing(&flow, &part, &d)?;
+            let options = (flow.resolution)
+                .options(model_size(&d.space.brep))
+                .map_err(invalid)?;
+            let mesh = tessellate(&d.space.brep, &[], &options);
+            v["triangles"] = json!(mesh.triangles.len());
+            v["resolution"] = json!(flow.resolution);
+            if let [one] = v["spaces"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let volume = one["volume"].clone();
+                v["volume"] = volume;
+            }
+            v
+        }
+        Err(e) => json!({ "problem": problem(&e) }),
     };
-    let mut v = domain_listing(&flow, &domain);
-    v["part"] = json!(flow.source.part);
-    v["resolution"] = json!(flow.resolution);
-    if domain.space.openings.len() == 1 {
-        let input = StepInput::read(&flow_input(text, step), flow.resolution)?;
-        v["volume"] = json!(input.exact_measures()?.volume);
-        v["triangles"] = json!(input.wall.triangles.len());
-    }
+    v["part"] = json!(part.name());
+    v["parts"] = json!(part.names());
+    v["gaps"] = gaps_listing(&part);
+    v["solids"] = (flow.solids.iter())
+        .map(|s| json!({ "name": s.name, "kind": s.kind, "material": s.material }))
+        .collect();
     Ok(v)
 }

@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use mesh_step::Vec3;
 use mesh_step::cad::CadSurface;
 
+use crate::join::Origin;
 use crate::part::{Part, Rim, Rooms, reversed};
 
 /// How likely an opening is an end of the flow space.
@@ -56,12 +57,19 @@ pub struct Found {
 pub struct Void {
     /// Its volume up to its openings (m³), measured on coarse triangles.
     pub volume: f64,
-    /// The CAD faces round it, by number.
+    /// The CAD faces round it, by number. One that another part cuts may
+    /// be round two voids.
     pub faces: Vec<usize>,
+    /// The largest CAD face that is round this void alone.
+    pub wall: Option<usize>,
     /// Its openings ([`Openings::all`]).
     pub openings: Vec<usize>,
     /// Whether it is a drilled hole: every wall turns about one axis.
     pub drilled: bool,
+    /// Whether that hole is the bore of a pipe through a larger space, by
+    /// the parts round it: they are round that space too, on the same axis,
+    /// and hold none of its openings.
+    pub pipe: bool,
 }
 
 /// The openings of a part, the likely ones first, and the voids behind
@@ -86,6 +94,13 @@ impl Part {
     /// The openings of the part (FS-09).
     pub fn openings(&self) -> Openings {
         let mut cuts = self.holes();
+        // a hole another part goes through with play is no place to cut: the
+        // cap would run through that part
+        if self.names().len() > 1 {
+            cuts.retain(|c| {
+                c.rim.uneven > self.tol || self.through(&c.rim, c.rim.centre).is_none()
+            });
+        }
         // Where a cut does not part the inside from the outside, there is
         // another way out: the ends of the tubes there are cut too.
         let rooms = self.rooms(&refs(&cuts));
@@ -102,12 +117,12 @@ impl Part {
             })
         });
         if nothing || !open.is_empty() {
-            let have: BTreeSet<Vec<usize>> = cuts.iter().map(|c| c.rim.edges()).collect();
+            let have: BTreeSet<Vec<usize>> = cuts.iter().map(|c| c.rim.pieces()).collect();
             for c in self.tube_ends() {
                 let there = self
                     .sides(&c.rim, &rooms)
                     .is_some_and(|[inner, _]| nothing || open.contains(&inner));
-                if there && !have.contains(&c.rim.edges()) {
+                if there && !have.contains(&c.rim.pieces()) {
                     cuts.push(c);
                 }
             }
@@ -152,7 +167,7 @@ impl Part {
         let mut have = BTreeSet::new();
         let mut add = |rim: Option<Rim>, face: Option<usize>| {
             if let Some(rim) = rim
-                && have.insert(rim.edges())
+                && have.insert(rim.pieces())
             {
                 out.push(Cut { rim, face });
             }
@@ -188,7 +203,7 @@ impl Part {
             return rim;
         }
         let outline = self.round(&rim.loops[0]);
-        let edges = rim.edges();
+        let edges = rim.pieces();
         let mut loops = rim.loops.clone();
         for l in &self.loops {
             let flat = self.groups[l.group]
@@ -295,6 +310,7 @@ impl Part {
     fn rank(&self, cuts: Vec<Cut>) -> Openings {
         let rooms = self.rooms(&refs(&cuts));
         let mut voids: Vec<(usize, Void)> = Vec::new();
+        let mut walls: Vec<Vec<usize>> = Vec::new();
         let mut of = Vec::new();
         for (i, c) in cuts.iter().enumerate() {
             let Some([room, _]) = self.sides(&c.rim, &rooms) else {
@@ -302,25 +318,47 @@ impl Part {
                 continue;
             };
             let k = voids.iter().position(|v| v.0 == room).unwrap_or_else(|| {
+                // the void with the parts that float in it
+                let floating = self.islands(&rooms, room, &refs(&cuts));
                 let faces: Vec<usize> = self
-                    .faces
+                    .solid
                     .iter()
                     .copied()
-                    .filter(|&f| rooms.of[f] == room)
+                    .filter(|&f| rooms.of[f] == room || floating.contains(&rooms.of[f]))
                     .collect();
+                let filled: f64 = floating.iter().map(|r| rooms.volume[r]).sum();
                 voids.push((
                     room,
                     Void {
-                        volume: -rooms.volume[&room],
-                        drilled: self.one_axis(&faces),
-                        faces,
+                        volume: -rooms.volume[&room] - filled,
+                        drilled: self.one_axis(&faces).is_some(),
+                        pipe: false,
+                        wall: self.wall_of(&faces),
+                        faces: self.cad_faces_of(&faces),
                         openings: Vec::new(),
                     },
                 ));
+                walls.push(faces);
                 voids.len() - 1
             });
             voids[k].1.openings.push(i);
             of.push(k);
+        }
+        for k in 0..voids.len() {
+            voids[k].1.pipe = voids[k].1.drilled
+                && voids[k].1.openings.len() > 1
+                && (0..voids.len()).any(|w| {
+                    let around = &voids[w].1;
+                    around.volume > voids[k].1.volume
+                        && around.openings.len() > 1
+                        && self.is_pipe(
+                            &walls[k],
+                            &walls[w],
+                            // play round the pipe in the wall is no end of it
+                            (around.openings.iter().map(|&i| &cuts[i].rim))
+                                .filter(|r| !r.is_ring()),
+                        )
+                });
         }
         // the largest void first
         let mut order: Vec<usize> = (0..voids.len()).collect();
@@ -354,7 +392,9 @@ impl Part {
             all.push(Found {
                 named: self.cap_name(&c.rim),
                 rim: c.rim,
-                face: c.face,
+                face: c
+                    .face
+                    .and_then(|f| self.cad_faces_of(&[f]).first().copied()),
                 space,
                 rank,
                 reason,
@@ -429,6 +469,12 @@ impl Part {
                 )
             };
         }
+        if v.pipe {
+            return (
+                Rank::Likely,
+                format!("{size}, an end of a pipe through a larger space"),
+            );
+        }
         if v.drilled && v.volume < 0.2 * main {
             return (
                 Rank::Unlikely,
@@ -452,8 +498,47 @@ impl Part {
         )
     }
 
-    /// Whether every face turns about one axis or lies square to it.
-    fn one_axis(&self, faces: &[usize]) -> bool {
+    /// Whether the hole with the walls `bore` is the inside of a pipe
+    /// through the space with the walls `around` and the openings `ends`.
+    /// A hole drilled into the housing of that space is none: its part
+    /// holds the openings. Nor is one in a cover: nothing round it on the
+    /// same axis is wet.
+    fn is_pipe<'a>(
+        &self,
+        bore: &[usize],
+        around: &[usize],
+        ends: impl Iterator<Item = &'a Rim>,
+    ) -> bool {
+        let Some((o, z)) = self.one_axis(bore) else {
+            return false;
+        };
+        let part = |f: usize| match self.origin[f] {
+            Origin::Cad(c) => self.part_of(c),
+            Origin::Gap(_) => None,
+        };
+        let parts: BTreeSet<usize> = bore.iter().filter_map(|&f| part(f)).collect();
+        let mut at_ends = (ends.flat_map(Rim::pieces))
+            .flat_map(|e| &self.uses[e])
+            .filter_map(|&(f, _)| part(f));
+        if at_ends.any(|p| parts.contains(&p)) {
+            return false;
+        }
+        let outside = |f: &usize| {
+            let axis = match &self.brep.faces[*f].surface {
+                CadSurface::Cylinder { frame, .. } | CadSurface::Cone { frame, .. } => frame,
+                _ => return false,
+            };
+            let d = axis.origin - o;
+            axis.z.cross(z).length() < 1e-3
+                && (d - z * d.dot(z)).length() <= 1e-3 * self.size
+                && part(*f).is_some_and(|p| parts.contains(&p))
+        };
+        around.iter().any(outside)
+    }
+
+    /// The axis every face turns about or lies square to, if they share
+    /// one: a point on it and its direction.
+    fn one_axis(&self, faces: &[usize]) -> Option<(Vec3, Vec3)> {
         let line = faces
             .iter()
             .find_map(|&f| match &self.brep.faces[f].surface {
@@ -462,22 +547,21 @@ impl Part {
                 }
                 _ => None,
             });
-        let Some((o, z)) = line else {
-            return false;
-        };
+        let (o, z) = line?;
         let near = |p: Vec3| {
             let d = p - o;
             (d - z * d.dot(z)).length() <= 1e-3 * self.size
         };
         let along = |d: Vec3| d.cross(z).length() < 1e-3;
-        faces.iter().all(|&f| match &self.brep.faces[f].surface {
+        let turned = |&f: &usize| match &self.brep.faces[f].surface {
             CadSurface::Plane { frame } => along(frame.z),
             CadSurface::Cylinder { frame, .. }
             | CadSurface::Cone { frame, .. }
             | CadSurface::Torus { frame, .. } => along(frame.z) && near(frame.origin),
             CadSurface::Sphere { frame, .. } => near(frame.origin),
             CadSurface::Nurbs(_) => false,
-        })
+        };
+        faces.iter().all(turned).then_some((o, z))
     }
 
     /// The name of the surface of the CAD file that lies over a rim.
@@ -533,6 +617,11 @@ fn unit_dot(a: Vec3, b: Vec3) -> f64 {
 
 /// A diameter in words.
 pub(crate) fn mm(d: f64) -> String {
+    format!("{} wide", length(d))
+}
+
+/// A length in millimetres.
+pub(crate) fn length(d: f64) -> String {
     let x = d * 1e3;
     let digits = if x >= 100.0 {
         1
@@ -543,7 +632,7 @@ pub(crate) fn mm(d: f64) -> String {
     };
     let s = format!("{x:.digits$}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    format!("{s} mm wide")
+    format!("{s} mm")
 }
 
 /// The point of the triangle nearest to `p` (Ericson, Real-Time Collision

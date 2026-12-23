@@ -9,6 +9,11 @@ pub(crate) fn point() -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
 }
 
+/// Solid parts of a STEP file by name.
+pub(crate) fn parts() -> Value {
+    json!({"type": "array", "items": {"type": "string", "minLength": 1}})
+}
+
 pub(crate) fn path() -> Value {
     json!({ "type": "string", "minLength": 1, "description": "A file path, relative to the working directory (or the first write root of `kofl mcp`)" })
 }

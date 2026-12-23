@@ -22,6 +22,8 @@ not exist yet (IO003: delete or rename the old one).
 | 249 | [See how the bodies of a STEP assembly touch](#bodies) |
 | 252 | [Mesh a STEP assembly of solids and fluids](#assembly) |
 | 253 | [Mesh the flow inside a housing drawn as metal](#flow-space) |
+| 254 | [Mesh a shell and tube heat exchanger with its materials](#heat-exchanger) |
+| 256 | [Mesh the air side and the water side of an assembly](#flow-assembly) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -323,6 +325,63 @@ millimetres in the file and in metres in the mesh. Finer sizes follow
 the tubes more closely (the default tolerance is 0.06 mm) and need more
 memory; numbers and what is open are in
 [research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).
+
+
+<a id="flow-assembly"></a>
+## 256. Mesh the air side and the water side of an assembly
+
+The same heat exchanger with open nozzles, drawn as metal only: 13 solids
+and no fluid. Copy `test-fixtures/heat-exchanger/SHELL_TUBE_HX.step` to a
+folder of its own as `exchanger.step`.
+
+```
+kofl flow propose exchanger.step exchanger.flow.toml
+kofl flow check exchanger.flow.toml
+```
+
+The parts are joined where they touch, and two spaces are left between
+them: `fluid_1` (1.484 litres, through the seven tubes and both headers)
+and `fluid_2` (1.167 litres, round the tubes). Give them and their openings
+the names they have for you: change `space = "fluid_1"` to `space =
+"water"` and `fluid_1_inlet` to `water_inlet`, and so on. The file from the
+CAD program with caps named `water_inlet`, `air_outlet`
+(`SHELL_TUBE_HX_closed_fluid_domains.step`) gives these names by itself.
+At its end the file lists the 13 parts with kind and material:
+
+```toml
+[[solid]]
+name = "tube_center"
+kind = "solid"
+material = "copper"
+```
+
+Then mesh each fluid. With these coarse sizes (`hx.json`)
+
+```json
+{
+  "size": {"min": 0.0015, "max": 0.0055},
+  "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
+               "max_relative_geometry_error": 0.005}
+}
+```
+
+```
+kofl mesh exchanger.flow.toml mesh-water --settings hx.json --space water
+kofl mesh exchanger.flow.toml mesh-air --settings hx.json --space air
+```
+
+the water side has 161,064 cells and the air side 396,400, in about a
+minute and a half each. The walls of every part are a patch
+(`tube_center_wall`, `baffle_1_wall`), so FoehnCraft can hold the tubes at
+another temperature than the housing. The starter case of one fluid is
+`bc.skeleton` with `"surface": "exchanger.flow.toml", "space": "air"`.
+
+This exchanger has no gaps. Where two parts have play between them, the
+file lists it as a `[[gap]]`: write `state = "close"` or `state = "keep"`
+into each, `kofl mesh` waits for it. Try it with
+`test-fixtures/flow-assemblies/loose_pipe.step`. Reference in
+[mesh.md](../mesh.md#the-flow-spaces-of-an-assembly). To mesh the metal and
+both fluids in one mesh, see recipe 254.
 
 
 <a id="step"></a>

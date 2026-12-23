@@ -838,8 +838,11 @@ pub fn cap_gaps(
         .iter()
         .map(|p| Vec3::new(p[0], p[1], p[2]))
         .collect();
-    let closed =
-        mesh_geometry::ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
-            .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
+    let closed = mesh_geometry::ClosedSurface::with_hollows(
+        vertices,
+        triangles,
+        surface.patch_names().to_vec(),
+    )
+    .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
     Ok((closed, new_patches, report))
 }

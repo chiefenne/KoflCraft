@@ -34,6 +34,9 @@ pub struct BuildInput {
     pub geometry: String,
     /// The new bundle directory.
     pub output: String,
+    /// The one space of a flow space file that holds several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     /// The patch map; default: `<name>.patches.json` or `patches.json`
     /// beside the geometry when it belongs to it, else the STL solid names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +147,11 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
             "--patches",
             i.patches.is_some(),
             "its patches and their roles are set in the topology (kofl call block.set_patch)",
+        ),
+        (
+            "--space",
+            i.space.is_some(),
+            "it names one space of a flow space file (.flow.toml)",
         ),
         (
             "--resolution",
@@ -507,7 +515,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         )
         .with_path(&i.geometry));
     }
-    let stl = crate::flow::read_geometry(ctx, &i.geometry)?;
+    let stl = crate::flow::read_geometry(ctx, &i.geometry, i.space.as_deref())?;
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
