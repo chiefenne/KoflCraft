@@ -2,7 +2,7 @@
 //! `cargo run --release -p mesh-step --example assembly -- FILE [coarse|normal|fine] [OUT.vtk]`
 //!
 //! With `OUT.vtk` the triangles are written for a viewer, each with what
-//! lies behind it and in front of it (`behind`, `front`: the body's
+//! lies behind it and in front of it, and its CAD face (`face`; `behind`, `front`: the body's
 //! number, −1 − the space's number for a space, −100 for the outside).
 use mesh_step::assembly::{Side, assemble};
 use mesh_step::resolution::{Preset, Resolution, model_size};
@@ -103,6 +103,10 @@ fn main() {
             for &f in &mesh.face_of {
                 text += &format!("{}\n", code(sides.of_face[f][k]));
             }
+        }
+        text += "SCALARS face int 1\nLOOKUP_TABLE default\n";
+        for &f in &mesh.face_of {
+            text += &format!("{f}\n");
         }
         std::fs::write(out, text).unwrap_or_else(|e| panic!("{out}: {e}"));
     }

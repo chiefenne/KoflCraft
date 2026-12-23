@@ -199,8 +199,11 @@ and lists the solids, the contacts between them with their areas, and the
 closed spaces between solids and caps, which are the fluids (`water`
 between `water_inlet` and `water_outlet`). Bodies that run into each other
 or do not close are listed as problems. The mesh itself still needs the
-`domains` settings above; meshing straight from the joined bodies is the
-next step of M5b.
+`domains` settings above. Meshing straight from the joined bodies is being
+built in steps (M5b): the surface mesh that all bodies share exists in the
+engine (every contact meshed once, closed for every solid and fluid;
+[research/assembly-surface-mesh.md](../research/assembly-surface-mesh.md)),
+the volume mesh from it does not yet, so there is no command for it.
 
 ### Block-structured mesher ([reference](block-mesher.md))
 
