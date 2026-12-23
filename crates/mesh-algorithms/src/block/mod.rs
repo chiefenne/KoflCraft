@@ -11,6 +11,7 @@ pub mod cross_field;
 pub mod distribution;
 pub mod edges;
 pub mod feature;
+pub mod finned_pipe;
 pub mod grade;
 pub mod grid;
 pub mod junction;

@@ -418,9 +418,14 @@ pub(crate) fn bc_skeleton() -> Value {
         "name": name(), "role": role(), "foehncraft_type": {"type": ["string", "null"]},
         "todo": {"type": "array", "items": string}
     }));
+    let region = object_schema(json!({
+        "name": name(), "kind": {"enum": ["fluid", "solid", "porous"]}, "material": {"type": ["string", "null"]},
+        "todo": {"type": "array", "items": string}
+    }));
     object_schema(json!({
         "format": {"const": "koflcraft.bc-skeleton"}, "format_version": string,
         "case_format": string, "mesh": string, "output": string,
+        "regions": {"type": "array", "items": region},
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": {"type": "string", "pattern": "^[a-f0-9]{64}$"} })) },
         "patches": {"type": "array", "items": patch},
         "needs_role": names()
@@ -552,6 +557,45 @@ pub(crate) fn block_template() -> Value {
             "trailing_edge_thickness",
         ],
     );
+    let angle = json!({"type": "number", "minimum": -360, "maximum": 360,
+                       "description": "Degrees from +x (downstream) towards +y"});
+    let equal_fins = input(
+        json!({"count": {"type": "integer", "minimum": 1, "maximum": 200}, "thickness": positive,
+               "length": positive, "first_angle": angle}),
+        &["first_angle"],
+    );
+    let fin = input(
+        json!({"angle": angle, "thickness": positive, "length": positive}),
+        &[],
+    );
+    let material = json!({"type": "string", "minLength": 1});
+    let finned = input(
+        json!({"template": {"const": "finned_pipe"},
+               "outer_diameter": positive, "wall_thickness": positive, "length": positive,
+               "fins": {"description": "`count` equal fins evenly round the pipe, or a list with an angle, a thickness and a length for each",
+                        "oneOf": [equal_fins, {"type": "array", "items": fin, "minItems": 1, "maxItems": 200}]},
+               "air_box": input(json!({"upstream": positive, "downstream": positive, "side": positive}), &[]),
+               "refine": {"type": "number", "minimum": 0.2, "maximum": 8, "default": 1,
+                          "description": "2 halves every cell of the section"},
+               "air_spacing": positive, "water_spacing": positive,
+               "growth": {"type": "number", "exclusiveMinimum": 1, "maximum": 2},
+               "wall_cells": count, "fin_cells": count, "length_cells": count,
+               "materials": input(json!({"water": material, "metal": material, "air": material}),
+                                  &["water", "metal", "air"]),
+               "separate_fins": {"type": "boolean", "default": false,
+                                 "description": "The zones `pipe`, `fin_1`, … in place of the one zone `metal`"}}),
+        &[
+            "refine",
+            "air_spacing",
+            "water_spacing",
+            "growth",
+            "wall_cells",
+            "fin_cells",
+            "length_cells",
+            "materials",
+            "separate_fins",
+        ],
+    );
     let corner_counts = |n: usize| {
         json!({"type": "array", "items": count, "minItems": n, "maxItems": n,
                "description": "Cells per corner: the side from corner i to corner j gets cells[i] + cells[j]"})
@@ -569,7 +613,7 @@ pub(crate) fn block_template() -> Value {
                "cells": corner_counts(4)}),
         &["corners"],
     );
-    json!({"oneOf": [channel, pipe, elbow, airfoil, multi, triangle, tetrahedron]})
+    json!({"oneOf": [channel, pipe, elbow, airfoil, multi, finned, triangle, tetrahedron]})
 }
 
 /// A block edge by its two vertex indices.

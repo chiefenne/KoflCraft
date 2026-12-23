@@ -80,6 +80,7 @@ not exist yet.
 | `elbow` | the pipe O-grid swept through a bend, optional straight legs; walls projected onto cylinders and the torus | as `pipe_ogrid`, plus `bend_radius`, `angle`, `inlet_length`, `outlet_length` |
 | `airfoil_cgrid` | extruded C-grid of six blocks | `naca` (4 digits) or `coordinates` (Selig or Lednicer file), `span`, `farfield`, `wake_length`, `surface_cells`, `normal_cells`, `wake_cells`, `wall_spacing` |
 | `multi_element_airfoil` | extruded H-grid around a main element with an optional slat and flap; layout optimised, triangle blocks split where it helps | `main`, `slat`, `flap` (each `naca` or `coordinates`, with `chord`, `deflection`, `gap` and a negative `overlap`), and the C-grid inputs |
+| `finned_pipe` | a piece of a pipe with fins along +z, a fluid inside and one that flows across (+x): three materials, periodic ends ([below](#finned-pipe)) | `outer_diameter`, `wall_thickness`, `length`, `fins`, `air_box`, `refine` |
 | `triangle`, `tetrahedron` | three or four hexahedra around the centroid | `corners`, `cells` per corner; the triangle also `span`, `span_cells` |
 
 A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
@@ -93,6 +94,52 @@ A three-element airfoil (40 blocks, 3,432 cells, elliptic grid in about 7 s):
             "normal_cells": 12, "wake_cells": 12, "wall_spacing": 0.002},
  "output": "three.json"}
 ```
+
+### Finned pipe
+
+One piece of a heat exchanger that repeats along the pipe, for conjugate
+heat transfer: water in the pipe, the metal of pipe and fins, air across.
+One call writes the topology and the FoehnCraft case that goes with it:
+
+```json
+{"config": {"template": "finned_pipe",
+            "outer_diameter": 0.02, "wall_thickness": 0.002, "length": 0.06,
+            "fins": {"count": 8, "thickness": 0.001, "length": 0.02},
+            "air_box": {"upstream": 0.08, "downstream": 0.16, "side": 0.08}},
+ "output": "pipe.json", "case": "case.toml", "mesh": "mesh/foehncraft.vtkhdf"}
+```
+
+`kofl mesh pipe.json mesh` then builds the mesh: 118 blocks and 165,168
+hexahedra in 2 s, smallest scaled Jacobian 0.44.
+
+- **Fins.** `count` equal ones evenly round the pipe (`first_angle` turns
+  them), or a list with sizes for each:
+  `"fins": [{"angle": 0, "thickness": 0.001, "length": 0.02}, {"angle": 50, "thickness": 0.0015, "length": 0.012}]`.
+  Angles run from +x (downstream) towards +y. `separate_fins` gives the pipe
+  and every fin a zone of its own (`pipe`, `fin_1`, …).
+- **Zones** `water`, `metal`, `air`, with the names `water`, `aluminium` and
+  `air` as their materials; `materials` sets others (`{"metal": "copper"}`).
+- **Patches** `air_inlet`, `air_outlet`, `air_side_y0`, `air_side_y1`
+  (symmetry) and the periodic pairs `water_z0`/`water_z1`,
+  `metal_z0`/`metal_z1`, `air_z0`/`air_z1`. The wetted walls are contacts
+  between zones, not patches.
+- **Fineness.** `refine` 2 halves every cell of the section, the first cells
+  and the steps between them too: a series for a mesh study. At 1 the first
+  cell is a 200th of the outer diameter outside (`air_spacing`) and a 400th
+  inside (`water_spacing`), with `growth` 1.2. `wall_cells`, `fin_cells` and
+  `length_cells` count the cells through the wall, across a fin and along
+  the pipe (at least two for FoehnCraft's periodic pairs).
+- **Grid.** The template lays its lines out for the interpolated grid, so
+  `kofl mesh` takes `tfi` for it unless the settings name another. The
+  smoothers take minutes and move next to nothing.
+
+**The case** ([`bc.skeleton`](tools.md) writes it for any topology) has the
+three regions, the partners of the pairs and the types of the patches. Every
+physical value is a `TODO` line: velocities, temperatures, the metal's
+density, heat capacity and conductivity, and the water's `mass_flow`. The
+water has no inlet, so its periodic pair drives it, with the heat it takes up
+carried from end to end (`periodic = "heat-flux"`). A turbulence model, the
+solver and where the run starts from are FoehnCraft's to choose.
 
 ## Grid algorithms
 

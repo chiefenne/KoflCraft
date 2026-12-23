@@ -442,14 +442,14 @@ pub static TOOLS: &[Tool] = &[
         id: "bc.skeleton",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Write a FoehnCraft case skeleton (TOML) from a patch map (BC-05): one `[boundary.<patch>]` per patch with the FoehnCraft type of its role and `TODO` comments for the values FoehnCraft needs. KoflCraft sets no physical value; a patch without a role is left without a type.",
+        summary: "Write a FoehnCraft case skeleton (TOML) from a patch map or a block topology (BC-05): one `[boundary.<patch>]` per patch with the FoehnCraft type of its role and `TODO` comments for the values FoehnCraft needs. KoflCraft sets no physical value; a patch without a role is left without a type. A `topology` in place of the `surface` also gives one `[regions.<zone>]` per zone it declares, and the periodic pair that drives a fluid without an inlet.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
-                       "mesh": {"type": "string", "minLength": 1}}),
-                &["mesh"],
+                json!({"surface": schemas::path(), "patches": schemas::path(), "topology": schemas::path(),
+                       "output": schemas::path(), "mesh": {"type": "string", "minLength": 1}}),
+                &["surface", "patches", "topology", "mesh"],
             )
         },
         output_schema: schemas::bc_skeleton,
@@ -767,13 +767,14 @@ pub static TOOLS: &[Tool] = &[
         id: "block.template",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Write a block topology (`koflcraft.block-topology`, BS-02/BS-03) for a standard case: `channel` (one block, optional two-sided wall clustering) `pipe_ogrid` (H-core and four O-grid blocks, optional wall spacing) `elbow` (the pipe O-grid swept through a bend with optional straight legs, walls projected onto cylinders and the torus) `airfoil_cgrid` (an extruded C-grid of six blocks around a NACA 4-digit section or a Selig/Lednicer coordinate file, the wall a spline through the points) `multi_element_airfoil` (an extruded H-grid around a main element with an optional slat and flap, each a NACA section or coordinate file placed by chord, deflection, gap and a negative overlap; its layout is optimised and triangle blocks are split where that measurably helps), `triangle` (a triangle extruded along +z as three hexahedra around its centroid) or `tetrahedron` (four hexahedra around the centroid; both with cells per corner, MB1h). The file is checked before it is written.",
+        summary: "Write a block topology (`koflcraft.block-topology`, BS-02/BS-03) for a standard case: `channel` (one block, optional two-sided wall clustering) `pipe_ogrid` (H-core and four O-grid blocks, optional wall spacing) `elbow` (the pipe O-grid swept through a bend with optional straight legs, walls projected onto cylinders and the torus) `airfoil_cgrid` (an extruded C-grid of six blocks around a NACA 4-digit section or a Selig/Lednicer coordinate file, the wall a spline through the points) `multi_element_airfoil` (an extruded H-grid around a main element with an optional slat and flap, each a NACA section or coordinate file placed by chord, deflection, gap and a negative overlap; its layout is optimised and triangle blocks are split where that measurably helps), `finned_pipe` (a piece of a pipe with fins along +z, a fluid inside and one that flows across: three materials with exact, matching contacts, the ends periodic; the fins equal or each with its own angle, thickness and length), `triangle` (a triangle extruded along +z as three hexahedra around its centroid) or `tetrahedron` (four hexahedra around the centroid; both with cells per corner, MB1h). The file is checked before it is written. With `case` it also writes the FoehnCraft case skeleton of the topology (BC-05), for the mesh file `mesh`.",
         legacy_name: None,
-        outputs: &["output"],
+        outputs: &["output", "case"],
         input_schema: || {
             schemas::input(
-                json!({"config": schemas::block_template(), "output": schemas::path()}),
-                &[],
+                json!({"config": schemas::block_template(), "output": schemas::path(),
+                       "case": schemas::path(), "mesh": {"type": "string", "minLength": 1}}),
+                &["case", "mesh"],
             )
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file and its check"}),
