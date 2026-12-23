@@ -1596,5 +1596,29 @@ tests = [
   "crates/mesh-porous/src/file.rs::written_files_read_back_the_same",
 ]
 commands = ["cargo test --release -p mesh-porous"]
-gaps = "No grading, housing, join, ports or meshing yet (stages 3 to 5); Cartesian frames only (cylindrical in stage 3); the area check is two measurements that agree, not literature values; the unit cell is in the lattice frame, not placed in a housing; MurmelCraft does not show it yet (stage 2)"
+gaps = "No grading or meshing yet (stages 3 and 5); Cartesian frames only (cylindrical in stage 3); the area check is two measurements that agree, not literature values; the unit cell is in the lattice frame, not placed in a housing (see porous-housing)"
+
+[[feature]]
+id = "porous-housing"
+title = "Porous structures in a housing: an STL (mm unless told otherwise) or STEP housing given as its metal or as its flow space, openings found and made ports, the structure joined to the wall by fillet, ramp or skin, free spaces, seals for two fluids and honeycomb plugs, and housing and structure as one closed solid with a report (`porous.house`, `porous.body`; `koflcraft.porous` 1.1)"
+requirements = ["PS-12", "PS-13", "PS-28", "PS-29", "PS-30", "PS-31", "PS-32", "PS-33", "PS-34", "PS-39", "PS-41", "PS-42", "PS-54", "PS-55", "PS-56"]
+grade = "partial"
+how = "Distance and side of a box equal the closed form to 1e-9 at 4000 points, also turned inside out and in other units; the bore ends of a can, the caps of a cylinder and the two far faces of a box are found as ports with their radius and area; a gyroid in a can of 20 mm bore is one closed solid with the can, its volume the metal's plus the structure's within 2 %, nothing outside the can, both passages from port to port, the same with a can of 0.3 mm sheet thinner than the grid; the same cylinder as a flow space with a 2 mm wall gives the can's solid within 1 %; with one passage per port pair two fluids in a box with four ports stay apart, and the report says that they meet without the seals; a square honeycomb in a round can is one solid with every channel from port to port, rim slivers filled, and no channel runs through when plugged by turns; a structure keeps to its own box and out of a rod kept free; leaks, a wrong kind and a port in the air are refused with the reason; the grid the preview draws from gives the exact field within a tenth of its spacing; the WGSL of a housed zone validates with naga; the CLI chain reads an STL in cm by a relative path and writes the solid with its report"
+tests = [
+  "crates/mesh-porous/tests/housing.rs::distance_and_side_are_those_of_the_shape",
+  "crates/mesh-porous/tests/housing.rs::the_openings_of_cans_cylinders_and_boxes_are_found",
+  "crates/mesh-porous/tests/housing.rs::a_gyroid_and_its_can_become_one_solid",
+  "crates/mesh-porous/tests/housing.rs::a_flow_space_with_a_wall_is_the_can",
+  "crates/mesh-porous/tests/housing.rs::two_fluids_stay_apart",
+  "crates/mesh-porous/tests/housing.rs::a_monolith_in_a_round_can",
+  "crates/mesh-porous/tests/housing.rs::housings_that_leak_are_refused",
+  "crates/mesh-porous/tests/housing.rs::the_preview_grid_gives_the_exact_field",
+  "crates/mesh-porous/tests/housing.rs::volumes_bound_the_structure",
+  "crates/mesh-porous/src/wgsl.rs::the_generated_wgsl_validates",
+  "crates/mesh-porous/src/wgsl.rs::halves_are_the_nearest_16_bit_floats",
+  "crates/mesh-porous/src/housing.rs::housings_are_named_as_seen_from_the_structure",
+  "crates/mesh-cli/tests/workflow.rs::a_structure_goes_into_its_housing",
+]
+commands = ["cargo test --release -p mesh-porous --test housing"]
+gaps = "One zone at a time becomes a solid with the housing; fill and keep-out are boxes and cylinders, not a second closed body; ports are not taken from patch names; sharp edges of the housing are rounded by about half a grid cube; thin walls in large housings (a 400/4 monolith beyond about 10 mm) are finer than the grid's limit allows, which the report says; no 3MF; thinnest wall, narrowest passage and overhang are not reported; `kofl mesh` does not mesh the fluid and the solid of it yet (stage 5)"
 

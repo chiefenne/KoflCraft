@@ -2536,3 +2536,93 @@ fn porous_structures_go_from_starter_to_unit_cell() {
             .contains("zone[0].generator.wall")
     );
 }
+
+/// Invariant: a housing goes from its STL to the fused solid on the
+/// command line: `porous house` says what the surface is, makes its
+/// openings ports and names the housing as seen from the new file,
+/// `porous body` writes the closed solid with one part and both passages
+/// from port to port, and a housing with a missing port fails with POR003.
+/// The crate's own tests never read a housing's file, a relative path or
+/// a unit.
+#[test]
+fn a_structure_goes_into_its_housing() {
+    let work = WorkDirectory::new();
+    // A square tube in cm: 16 mm wide inside, walls of 2 mm, 16 mm long.
+    let mut stl = String::from("solid can\n");
+    let ring = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+    let (o0, o1, i0, i1) = (
+        ring(1.0, 0.0),
+        ring(1.0, 1.6),
+        ring(0.8, 0.0),
+        ring(0.8, 1.6),
+    );
+    let mut quad = |q: [[f64; 3]; 4]| {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            stl += "facet normal 0 0 0\nouter loop\n";
+            for p in t {
+                stl += &format!("vertex {} {} {}\n", p[0], p[1], p[2]);
+            }
+            stl += "endloop\nendfacet\n";
+        }
+    };
+    for k in 0..4 {
+        let m = (k + 1) % 4;
+        quad([o0[k], o0[m], o1[m], o1[k]]);
+        quad([i0[m], i0[k], i1[k], i1[m]]);
+        quad([i0[k], i0[m], o0[m], o0[k]]);
+        quad([o1[k], o1[m], i1[m], i1[k]]);
+    }
+    stl += "endsolid can\n";
+    fs::create_dir(work.path().join("cad")).unwrap();
+    fs::write(work.path().join("cad/can.stl"), stl).unwrap();
+    work.run(&["porous", "new", "tpms", "core.toml"]);
+    let housed = work.run(&[
+        "porous",
+        "house",
+        "core.toml",
+        "cad/can.stl",
+        "housed.toml",
+        "--units",
+        "cm",
+    ]);
+    assert_eq!(housed["kind"], "solid");
+    assert_eq!(housed["problem"], serde_json::Value::Null);
+    assert_eq!(housed["ports"][0]["name"], "inlet");
+    assert_eq!(housed["ports"].as_array().unwrap().len(), 2);
+    let text = fs::read_to_string(work.path().join("housed.toml")).unwrap();
+    assert!(text.contains("file = \"cad/can.stl\""), "{text}");
+    let inspected = work.run(&["porous", "inspect", "housed.toml"]);
+    let volume = inspected["housing"]["surface"]["volume"].as_f64().unwrap();
+    assert!((volume - (400.0 - 256.0) * 16.0).abs() < 1e-3, "{volume}");
+    let body = work.run(&[
+        "porous",
+        "body",
+        "housed.toml",
+        "body.stl",
+        "--resolution",
+        "20",
+        "--report",
+        "body.toml",
+    ]);
+    let report = &body["report"];
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["solid_parts"], 1);
+    assert_eq!(report["fluid"].as_array().unwrap().len(), 2);
+    let stl = fs::read(work.path().join("body.stl")).unwrap();
+    assert_eq!(
+        stl.len(),
+        84 + 50 * report["triangles"].as_u64().unwrap() as usize
+    );
+    // Without its outlet the can leaks.
+    let cut = text.replace("name = \"outlet\"", "name = \"gone\"");
+    let start = cut.find("[[housing.port]]\nname = \"gone\"").unwrap();
+    let end = cut.find("[[zone]]").unwrap();
+    fs::write(
+        work.path().join("leak.toml"),
+        format!("{}{}", &cut[..start], &cut[end..]),
+    )
+    .unwrap();
+    let leak = work.fail(&["porous", "body", "leak.toml", "leak.stl"]);
+    assert_eq!(leak["diagnostic"], "POR003", "{leak}");
+    assert!(!work.path().join("leak.stl").exists());
+}

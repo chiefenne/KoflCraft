@@ -414,6 +414,43 @@ pub static TOOLS: &[Tool] = &[
         run: porous::cell,
     },
     Tool {
+        id: "porous.house",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Put a porous structure into a housing read from an STL (in `units`: mm unless cm, m or in is given) or a STEP file: say whether the surface is the housing's metal (`kind` solid) or the space inside it (flow, with an optional `wall` put round it), find its openings and make the likely ones ports, give each zone the usual join (a fillet and a ramp for a TPMS, a skin and filled rim channels for a honeycomb) and start it at the first port, and write the structure file (`koflcraft.porous` 1.1) to `output` (.toml). `problem` says why the housing cannot be used yet, for example an opening that is not a port (PS-28, PS-29, PS-30, PS-33).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "housing": schemas::path(), "output": schemas::path(),
+                       "units": {"enum": ["mm", "cm", "m", "in"]},
+                       "kind": {"enum": ["solid", "flow"]},
+                       "wall": {"type": "number", "minimum": 0}}),
+                &["units", "kind", "wall"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::house,
+    },
+    Tool {
+        id: "porous.body",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make a zone of a structure file and its housing one closed solid: the structure cut to the housing's inside, joined to its wall by the zone's fillet, ramp or skin, with the ports' free spaces, seals and plugs, as a binary STL (`output`), and its report (also as TOML to `report`): closed, separate solid parts, trapped pockets, which ports each passage of the fluid reaches and whether two fluids meet, volumes, porosity, wetted area, hydraulic diameter. `resolution` is the grid cubes along the shortest period; without it about 2.5 cubes span a wall where the grid's limit allows (PS-31, PS-32, PS-34, PS-41, PS-42).",
+        legacy_name: None,
+        outputs: &["output", "report"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "zone": {"type": "string"},
+                       "resolution": {"type": "integer", "minimum": 4, "maximum": 512},
+                       "output": schemas::path(), "report": schemas::path()}),
+                &["zone", "resolution", "report"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::body,
+    },
+    Tool {
         id: "patch.propose",
         version: 1,
         action: Action::WriteFiles,

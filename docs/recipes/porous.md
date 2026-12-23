@@ -8,6 +8,7 @@ not exist yet (IO003: delete or rename the old one).
 | # | Recipe |
 |---|---|
 | 237 | [Make a TPMS or honeycomb unit cell and read its numbers](#porous-cell) |
+| 243 | [Join a structure into a housing](#porous-housing) |
 
 ---
 
@@ -32,3 +33,23 @@ MurmelCraft or a slicer; the report gives the solid fraction, the wetted
 area, the hydraulic diameter, a sheet's measured wall beside the wall set
 and a honeycomb's measured numbers beside the closed forms. A higher
 `--resolution` (default 32 per shortest period) sharpens the walls.
+
+<a id="porous-housing"></a>
+## 243. Join a structure into a housing
+
+```
+kofl porous new tpms core.toml
+kofl porous house core.toml can.stl housed.toml     # STL in mm; --units m|cm|in; or a .step file
+kofl porous inspect housed.toml                     # kind, ports, whether the inside is tight
+kofl porous body housed.toml solid.stl --report solid-report.toml
+```
+
+`porous house` prints whether the surface is the metal (`solid`) or the
+space inside it (`flow`), the openings it found and the ports it made of
+them. If it took the wrong one, say `--kind solid` or `--kind flow`; for a
+flow space `--wall 2` puts a wall round it. Edit `housed.toml` for a free
+space at a port (`clear = 5`), the fillet, the ramp or the skin, or for
+two fluids (`passage = "a"` and `"b"` with a `seal`). `solid.stl` is the
+housing and the structure as one closed solid, ready for a slicer; read
+`ok` and `problems` in the report first. If `cubes_per_wall` is below 1.5,
+make a smaller part or a thicker wall.

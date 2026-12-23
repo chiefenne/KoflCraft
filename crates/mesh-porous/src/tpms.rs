@@ -180,6 +180,20 @@ impl Tpms {
             Form::Surface => self.normalised(p),
         }
     }
+
+    /// The solid field and the first-order distance to the mid surface,
+    /// above zero in passage a and below in passage b, from one
+    /// evaluation.
+    pub fn solid_and_side(&self, p: [f64; 3]) -> (f64, f64) {
+        let f = self.raw(p);
+        let g = f.grad_norm().max(self.floor());
+        let side = f.v / g;
+        match self.form {
+            Form::Sheet { wall } => (side.abs() - 0.5 * wall, side),
+            Form::Network { level } => ((f.v - level) / g, side),
+            Form::Surface => (side, side),
+        }
+    }
 }
 
 #[cfg(test)]

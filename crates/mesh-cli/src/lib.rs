@@ -39,6 +39,10 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl porous inspect STRUCTURE.toml
   kofl porous cell STRUCTURE.toml OUTPUT.stl [--zone NAME] [--cells N|NX,NY,NZ]
             [--resolution N] [--length X] [--report REPORT.toml]
+  kofl porous house STRUCTURE.toml HOUSING.stl|HOUSING.step OUTPUT.toml
+            [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
+  kofl porous body STRUCTURE.toml OUTPUT.stl [--zone NAME] [--resolution N]
+            [--report REPORT.toml]
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
@@ -275,6 +279,15 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("porous", [verb, structure, output, flags @ ..]) if verb == "cell" => {
             C("porous.cell", porous_cell_input(structure, output, flags)?)
         }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "body" => {
+            // The flags of `cell` without --cells and --length, which the
+            // tool refuses.
+            C("porous.body", porous_cell_input(structure, output, flags)?)
+        }
+        ("porous", [verb, structure, housing, output, flags @ ..]) if verb == "house" => C(
+            "porous.house",
+            porous_house_input(structure, housing, output, flags)?,
+        ),
         _ => return Err(usage()),
     };
     Ok(request)
@@ -314,6 +327,38 @@ fn porous_cell_input(
                     [_, _, _] => json!(parts),
                     _ => return Err(usage()),
                 };
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// The input of `porous.house` from `kofl porous house STRUCTURE HOUSING
+/// OUTPUT [--units U] [--kind K] [--wall X]`.
+fn porous_house_input(
+    structure: &OsString,
+    housing: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "housing": text(housing)?,
+        "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--units" => input["units"] = json!(value),
+            "--kind" => input["kind"] = json!(value),
+            "--wall" => {
+                let v = value.parse::<f64>().map_err(|_| {
+                    Diagnostic::new("invalid_arguments", format!("{value} is not a number"))
+                })?;
+                input["wall"] = json!(v);
             }
             _ => return Err(usage()),
         }

@@ -15,10 +15,18 @@
 //! the phase angles (step 1e-3), where the CPU uses dual numbers; both
 //! normalise by its length. In `f32` the two agree to about 1e-4 of the
 //! cell size, which MurmelCraft's preview test checks.
+//!
+//! A zone in a housing gets [`HOUSED`] on top ([`housed_shader`]):
+//! `porous_solid` then is the joined field of [`Housed`], read from the
+//! housing's grid as a texture ([`grid_texels`]) and the uniform
+//! `PorousHousing` ([`housing_params`]). The host binds three globals of
+//! these names: `porous_grid: texture_3d<f32>`, `porous_sampler: sampler`
+//! (linear, clamped to the edge) and `ph: PorousHousing`.
 
 use crate::expr::Formula;
 use crate::file::{Generator, Zone};
 use crate::honeycomb::CellShape;
+use crate::housing::{Across, Baked, Housed, Kind, MAX_KEEP_OUT, MAX_PORTS, Passage, Volume};
 use crate::tpms::{Form, TpmsType};
 
 /// The built-in types as formulas in the grammar of [`Formula`]: the same
@@ -116,9 +124,109 @@ pub fn params(zone: &Zone) -> [f32; PARAMS] {
     p
 }
 
-/// The WGSL of a zone: `porous_raw` for its type and [`LIBRARY`].
-/// Honeycombs get a `porous_raw` that is never called.
+/// `vec4<f32>` rows of the volumes: the zone's own and what is kept out.
+const VOLUMES: usize = MAX_KEEP_OUT + 1;
+
+/// Floats in the uniform `PorousHousing`.
+pub const HOUSING_PARAMS: usize = 4 * (4 + 3 * MAX_PORTS + 2 * VOLUMES);
+
+/// What the preview shows of a zone in its housing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// The structure alone with its fillets, up to the housing's wall.
+    #[default]
+    Structure,
+    /// The housing and the structure as the one solid they become.
+    Fused,
+}
+
+/// The uniform `PorousHousing` of a zone in its housing. `shift` is
+/// subtracted from the file's coordinates, as the host does with the
+/// frame's origin.
+pub fn housing_params(housed: &Housed, shown: Shown, shift: [f64; 3]) -> [f32; HOUSING_PARAMS] {
+    let mut p = [0.0f32; HOUSING_PARAMS];
+    let mut put = |row: usize, v: [f64; 4]| {
+        p[4 * row..4 * row + 4].copy_from_slice(&v.map(|x| x as f32));
+    };
+    let at = |q: [f64; 3], w: f64| [q[0] - shift[0], q[1] - shift[1], q[2] - shift[2], w];
+    let (zone, h) = (housed.zone, &housed.shell.housing);
+    let (grid, j) = (&housed.shell.baked, &zone.join);
+    put(0, at(grid.lo, grid.step));
+    let n = grid.nodes.map(|n| n as f64);
+    let kind = match h.kind {
+        Kind::Solid => 0.0,
+        Kind::Flow if h.wall > 0.0 => 1.0,
+        Kind::Flow => 2.0,
+    };
+    put(1, [n[0], n[1], n[2], kind]);
+    put(2, [j.fillet, j.ramp_band, j.ramp_extra, j.skin]);
+    let fused = if shown == Shown::Fused { 1.0 } else { 0.0 };
+    put(3, [j.fill_below, h.wall, h.ports.len() as f64, fused]);
+    for (i, q) in h.ports.iter().take(MAX_PORTS).enumerate() {
+        put(4 + i, at(q.at, q.radius));
+        put(4 + MAX_PORTS + i, [q.out[0], q.out[1], q.out[2], q.clear]);
+        let passage = match q.passage {
+            Passage::Both => 0.0,
+            Passage::A => 1.0,
+            Passage::B => 2.0,
+        };
+        let across = if q.across == Across::Port { 1.0 } else { 0.0 };
+        put(4 + 2 * MAX_PORTS + i, [passage, across, q.seal, 0.0]);
+    }
+    let volumes = std::iter::once(zone.fill.as_ref()).chain(zone.keep_out.iter().map(Some));
+    let first = 4 + 3 * MAX_PORTS;
+    for (i, v) in volumes.take(VOLUMES).enumerate() {
+        match v {
+            Some(Volume::Box { min, max }) => {
+                put(first + i, at(*min, 1.0));
+                put(first + VOLUMES + i, at(*max, 0.0));
+            }
+            Some(Volume::Cylinder { from, to, radius }) => {
+                put(first + i, at(*from, 2.0));
+                put(first + VOLUMES + i, at(*to, *radius));
+            }
+            None => {}
+        }
+    }
+    p
+}
+
+/// The housing's grid as the texels of an `Rgba16Float` texture, x
+/// fastest: `[wall, room, shell, front]` in grid steps.
+pub fn grid_texels(grid: &Baked) -> Vec<[u16; 4]> {
+    let k = 1.0 / grid.step as f32;
+    grid.values.iter().map(|v| v.map(|x| half(k * x))).collect()
+}
+
+/// The nearest 16-bit float; beyond its range the largest one.
+fn half(x: f32) -> u16 {
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    let a = x.abs().min(65504.0);
+    // Below 2^-14 the numbers are evenly spaced by 2^-24.
+    if a < 6.103_515_6e-5 {
+        return sign | (a * 16_777_216.0).round() as u16;
+    }
+    let bits = a.to_bits() + 0x1000;
+    sign | ((bits >> 13) - (112 << 10)) as u16
+}
+
+/// The WGSL of a zone in a housing: [`shader`] with the joined field of
+/// [`HOUSED`] in place of the lattice alone.
+pub fn housed_shader(zone: &Zone) -> String {
+    format!(
+        "const PorousPorts: u32 = {MAX_PORTS}u;\nconst PorousVolumes: u32 = {VOLUMES}u;\n{}{HOUSED}",
+        lattice(zone)
+    )
+}
+
+/// The WGSL of a zone alone.
 pub fn shader(zone: &Zone) -> String {
+    format!("{}{ALONE}", lattice(zone))
+}
+
+/// The WGSL of a zone's lattice: `porous_raw` for its type and
+/// [`LIBRARY`]. Honeycombs get a `porous_raw` that is never called.
+fn lattice(zone: &Zone) -> String {
     let expr = match &zone.generator {
         Generator::Tpms(t) => match (&t.formula, t.kind) {
             (Some(f), TpmsType::Formula) => f.to_wgsl(),
@@ -151,8 +259,9 @@ pub const LIBRARY: &str = r#"struct Porous {
 const PorousTau: f32 = 6.283185307179586;
 const PorousSqrt3: f32 = 1.7320508075688772;
 
-// The TPMS solid field at a point of the lattice frame.
-fn porous_tpms(q: vec3<f32>, pz: Porous) -> f32 {
+// The TPMS solid field at a point of the lattice frame, and which side
+// of the middle surface it lies on.
+fn porous_tpms(q: vec3<f32>, pz: Porous) -> vec2<f32> {
     let k = PorousTau / pz.cell.xyz;
     let ph = q * k;
     let f = porous_raw(ph.x, ph.y, ph.z);
@@ -165,13 +274,14 @@ fn porous_tpms(q: vec3<f32>, pz: Porous) -> f32 {
     let longest = max(max(pz.cell.x, pz.cell.y), pz.cell.z);
     let gn = max(length(g), 1e-6 * PorousTau / longest);
     let form = u32(pz.form.x + 0.5);
+    let side = f / gn;
     if (form == 0u) {
-        return abs(f / gn) - 0.5 * pz.form.y;
+        return vec2<f32>(abs(side) - 0.5 * pz.form.y, side);
     }
     if (form == 1u) {
-        return (f - pz.form.z) / gn;
+        return vec2<f32>((f - pz.form.z) / gn, side);
     }
-    return f / gn;
+    return vec2<f32>(side, side);
 }
 
 // One edge of the honeycomb's upright cell: xy the outward normal, z the
@@ -271,20 +381,212 @@ fn porous_honeycomb(q3: vec3<f32>, pz: Porous) -> f32 {
     return -(d - pz.form.z);
 }
 
+// Whether the honeycomb's cell round `c` belongs to passage b.
+fn porous_cell_b(c: vec2<f32>, down: f32, pz: Porous) -> bool {
+    let shape = u32(pz.form.x + 0.5);
+    let p = pz.pitch.xy;
+    if (shape == 2u) {
+        let m = round(2.0 * c.x / (PorousSqrt3 * p.x));
+        let n = round(c.y / p.x - 0.5 * m);
+        let r = (m - n) - 3.0 * floor((m - n) / 3.0);
+        return r < 0.5 || r > 2.5;
+    }
+    if (shape == 3u) {
+        return down > 0.5;
+    }
+    let s = round(c.x / p.x) + round(c.y / p.y);
+    return s - 2.0 * floor(0.5 * s) > 0.5;
+}
+
 // Where the lines n·x = da and m·x = db meet.
 fn porous_corner(n: vec2<f32>, da: f32, m: vec2<f32>, db: f32) -> vec2<f32> {
     let det = n.x * m.y - n.y * m.x;
     return vec2<f32>(da * m.y - db * n.y, n.x * db - m.x * da) / det;
 }
 
+// A world point in the lattice frame.
+fn porous_in_frame(p: vec3<f32>, pz: Porous) -> vec3<f32> {
+    let d = p - pz.origin.xyz;
+    return vec3<f32>(dot(pz.ax.xyz, d), dot(pz.ay.xyz, d), dot(pz.az.xyz, d));
+}
+"#;
+
+/// `porous_solid` of a zone without a housing.
+const ALONE: &str = r#"
+// How far one may go without meeting a wall: here nothing is known.
+fn porous_free(p: vec3<f32>) -> f32 {
+    return 0.0;
+}
+
 // The solid field at a world point: below zero in the walls.
 fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
-    let d = p - pz.origin.xyz;
-    let q = vec3<f32>(dot(pz.ax.xyz, d), dot(pz.ay.xyz, d), dot(pz.az.xyz, d));
+    let q = porous_in_frame(p, pz);
     if (pz.cell.w > 0.5) {
         return porous_honeycomb(q, pz);
     }
-    return porous_tpms(q, pz);
+    return porous_tpms(q, pz).x;
+}
+"#;
+
+/// `porous_solid` of a zone in a housing: [`Housed::solid_baked`], line by
+/// line (`housing.rs`).
+pub const HOUSED: &str = r#"
+struct PorousHousing {
+    // xyz the grid's first node, w its spacing
+    grid_lo: vec4<f32>,
+    // xyz the nodes, w 0 a solid housing, 1 a flow space with a wall
+    // round it, 2 one without
+    nodes: vec4<f32>,
+    // fillet, ramp band, ramp's extra thickness, skin
+    join: vec4<f32>,
+    // fill_below, the wall round a flow space, ports, 1 to show the
+    // housing's metal too
+    more: vec4<f32>,
+    // xyz a port's middle, w its radius
+    port_at: array<vec4<f32>, PorousPorts>,
+    // xyz its way out, w the space kept free
+    port_out: array<vec4<f32>, PorousPorts>,
+    // passage (0 both, 1 a, 2 b), 1 to keep free the port's width only,
+    // the seal's thickness
+    port_is: array<vec4<f32>, PorousPorts>,
+    // the zone's own volume, then those kept out: xyz the low corner or
+    // the start, w 0 none, 1 box, 2 cylinder
+    volume_a: array<vec4<f32>, PorousVolumes>,
+    // xyz the high corner or the end, w the radius
+    volume_b: array<vec4<f32>, PorousVolumes>,
+};
+
+// The housing at a world point: wall, room, shell, front.
+fn porous_housing(p: vec3<f32>) -> vec4<f32> {
+    let t = (p - ph.grid_lo.xyz) / ph.grid_lo.w;
+    let uvw = (t + 0.5) / ph.nodes.xyz;
+    return ph.grid_lo.w * textureSampleLevel(porous_grid, porous_sampler, uvw, 0.0);
+}
+
+fn porous_volume(p: vec3<f32>, i: u32) -> f32 {
+    let a = ph.volume_a[i];
+    let b = ph.volume_b[i];
+    if (a.w < 1.5) {
+        let q = max(a.xyz - p, p - b.xyz);
+        return max(max(q.x, q.y), q.z);
+    }
+    let d = b.xyz - a.xyz;
+    let l = length(d);
+    let axis = d / l;
+    let r = p - a.xyz;
+    let t = dot(r, axis);
+    return max(max(-t, t - l), length(cross(r, axis)) - b.w);
+}
+
+// Below zero in the space port `i` keeps free, or round it.
+fn porous_port_free(p: vec3<f32>, i: u32, narrow: bool) -> f32 {
+    let at = ph.port_at[i];
+    let out = ph.port_out[i];
+    let r = p - at.xyz;
+    let free = -(dot(r, out.xyz) + out.w);
+    if (narrow) {
+        return max(free, length(cross(r, out.xyz)) - at.w * 1.02);
+    }
+    return free;
+}
+
+// Where the structure may be, below zero.
+fn porous_room(p: vec3<f32>, s: vec4<f32>) -> f32 {
+    var room = max(s.y, s.w);
+    for (var i = 0u; i < u32(ph.more.z + 0.5); i = i + 1u) {
+        let narrow = ph.port_is[i].y > 0.5 || ph.port_out[i].w == 0.0;
+        room = max(room, -porous_port_free(p, i, narrow));
+    }
+    for (var i = 0u; i < PorousVolumes; i = i + 1u) {
+        if (ph.volume_a[i].w > 0.5) {
+            let v = porous_volume(p, i);
+            room = max(room, select(-v, v, i == 0u));
+        }
+    }
+    return room;
+}
+
+fn porous_round_union(a: f32, b: f32, r: f32) -> f32 {
+    let u = max(vec2<f32>(r) - vec2<f32>(a, b), vec2<f32>(0.0));
+    return max(r, min(a, b)) - length(u);
+}
+
+// How far one may go from `p` without meeting a wall; zero near them.
+fn porous_free(p: vec3<f32>) -> f32 {
+    let s = porous_housing(p);
+    var free = porous_room(p, s);
+    if (ph.more.w > 0.5) {
+        free = min(free, porous_metal(s));
+    }
+    return max(free, 0.0);
+}
+
+fn porous_metal(s: vec4<f32>) -> f32 {
+    if (ph.nodes.w < 0.5) {
+        return s.x;
+    }
+    if (ph.nodes.w < 1.5) {
+        return max(max(s.z - ph.more.y, s.x), s.w);
+    }
+    return 1e30;
+}
+
+// The solid field at a world point: below zero in the solid shown.
+fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
+    let s = porous_housing(p);
+    var metal = 1e30;
+    if (ph.more.w > 0.5) {
+        metal = porous_metal(s);
+    }
+    let room = porous_room(p, s);
+    if (room >= 0.0) {
+        return min(metal, max(room, 1e-30));
+    }
+    let wall = s.x - ph.join.w;
+    let q = porous_in_frame(p, pz);
+    var walls = 0.0;
+    var side = 0.0;
+    if (pz.cell.w > 0.5) {
+        walls = porous_honeycomb(q, pz);
+        let folded = porous_fold(q.xy, u32(pz.form.x + 0.5), pz);
+        let c = q.xy - folded.xy;
+        let apothem = porous_edge(u32(pz.form.x + 0.5), 0u, pz).z;
+        let low = min(apothem, porous_edge(u32(pz.form.x + 0.5), 1u, pz).z) - 0.5 * pz.form.y;
+        if (ph.more.x > 0.0) {
+            let at = pz.origin.xyz + pz.ax.xyz * c.x + pz.ay.xyz * c.y + pz.az.xyz * q.z;
+            let open = porous_housing(at).x - ph.join.w;
+            if (open < (2.0 * ph.more.x - 1.0) * low) {
+                walls = min(walls, -0.5 * pz.form.y);
+            }
+        }
+        side = select(pz.form.y, -low, porous_cell_b(c, folded.z, pz));
+    } else {
+        let t = porous_tpms(q, pz);
+        walls = t.x;
+        side = t.y;
+    }
+    if (ph.join.y > 0.0) {
+        let t = clamp(wall / ph.join.y, 0.0, 1.0);
+        walls = walls - 0.5 * ph.join.z * (1.0 - t * t * (3.0 - 2.0 * t));
+    }
+    var solid = min(wall, walls);
+    if (ph.join.x > 0.0) {
+        solid = porous_round_union(wall, walls, ph.join.x);
+    }
+    for (var i = 0u; i < u32(ph.more.z + 0.5); i = i + 1u) {
+        let is = ph.port_is[i];
+        if (is.x > 0.5) {
+            let free = porous_port_free(p, i, is.y > 0.5);
+            let layer = abs(free - 0.5 * is.z) - 0.5 * is.z;
+            solid = min(solid, max(layer, select(side, -side, is.x > 1.5)));
+        }
+    }
+    solid = max(solid, room);
+    if (ph.more.w < 0.5) {
+        // The structure alone ends at the housing's wall.
+        return max(solid, -s.x);
+    }
+    return min(metal, solid);
 }
 "#;
 
@@ -361,8 +663,28 @@ mod tests {
         assert!(code.contains("fn porous_solid(p: vec3<f32>, pz: Porous) -> f32"));
     }
 
+    /// Invariant: 16-bit floats round to the nearest and never overflow:
+    /// an infinite `front` would poison every texel read beside it.
+    #[test]
+    fn halves_are_the_nearest_16_bit_floats() {
+        for (x, h) in [
+            (0.0, 0x0000),
+            (1.0, 0x3c00),
+            (-2.0, 0xc000),
+            (0.333_333_34, 0x3555),
+            (1.0 + 0.75 / 1024.0, 0x3c01),
+            (2.0 - 0.25 / 1024.0, 0x4000),
+            (5.960_464_5e-8, 0x0001),
+            (65504.0, 0x7bff),
+            (-1.0e9, 0xfbff),
+        ] {
+            assert_eq!(half(x), h, "{x}");
+        }
+    }
+
     /// Invariant: the generated WGSL parses and validates for every
-    /// built-in type, a typed formula and a honeycomb, so MurmelCraft never
+    /// built-in type, a typed formula and a honeycomb, alone and in a
+    /// housing, so MurmelCraft never
     /// gets a shader the GPU refuses. A WGSL slip in the library (a missing
     /// `;`, an `i32` where an `f32` is wanted) breaks every preview, and
     /// the crate's other tests never compile WGSL.
@@ -382,11 +704,22 @@ mod tests {
                 .expect("honeycomb")
                 .to_string(),
         );
-        for text in texts {
-            let s = crate::file::read(&text).unwrap_or_else(|e| panic!("{e:?}"));
+        const HOST: &str = "@group(0) @binding(1) var porous_grid: texture_3d<f32>;\n@group(0) @binding(2) var porous_sampler: sampler;\n@group(0) @binding(3) var<uniform> ph: PorousHousing;\n";
+        let zones: Vec<Zone> = texts
+            .iter()
+            .flat_map(|t| {
+                crate::file::read(t)
+                    .unwrap_or_else(|e| panic!("{e:?}"))
+                    .zones
+            })
+            .collect();
+        let codes = zones
+            .iter()
+            .flat_map(|z| [shader(z), format!("{}{HOST}", housed_shader(z))]);
+        for code in codes {
             let code = format!(
-                "{}\n@group(0) @binding(0) var<uniform> pz: Porous;\n@fragment fn main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{ return vec4<f32>(porous_solid(p.xyz, pz)); }}\n",
-                shader(&s.zones[0])
+                "{}\n@group(0) @binding(0) var<uniform> pz: Porous;\n@fragment fn main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{ return vec4<f32>(porous_solid(p.xyz, pz) + porous_free(p.xyz)); }}\n",
+                code
             );
             let module = naga::front::wgsl::parse_str(&code)
                 .unwrap_or_else(|e| panic!("{}\n{code}", e.emit_to_string(&code)));

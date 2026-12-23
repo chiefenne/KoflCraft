@@ -1,10 +1,16 @@
-//! The porous structure tools (`porous.*`, PS-01, PS-42, PS-43, PS-49, PS-54): write
-//! a starter file, read and check a file, and make a zone's periodic unit
-//! cell as a closed STL with its report. The structures themselves live in
+//! The porous structure tools (`porous.*`, PS-01, PS-28 to PS-34, PS-41 to
+//! PS-43, PS-49, PS-54): write a starter file, read and check a file, make
+//! a zone's periodic unit cell as a closed STL with its report, put a
+//! structure into a housing and make the two one closed solid. The structures themselves live in
 //! the shared crate `mesh-porous` (through `mesh_engine::porous`), which
 //! MurmelCraft uses too.
 
-use mesh_engine::porous::{self, CellRequest, Generator, Structure};
+use std::path::Path;
+
+use mesh_engine::porous::{
+    self, Body, BodyRequest, CellRequest, Generator, HouseOptions, Housed, Kind, PorousFile, Shell,
+    Structure,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -28,19 +34,72 @@ fn result(kind: &str, extra: Value) -> Value {
     r
 }
 
-fn read_structure(ctx: &Context, path: &str) -> Result<Structure, Diagnostic> {
+fn read_file(ctx: &Context, path: &str) -> Result<PorousFile, Diagnostic> {
     let bytes = ctx.read(path)?;
     let text = String::from_utf8(bytes).map_err(|_| {
         Diagnostic::new("invalid_porous_structure", "the file is not UTF-8 text").with_path(path)
     })?;
-    porous::read(&text).map_err(|issues| {
-        let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
-        Diagnostic::new(
-            "invalid_porous_structure",
-            format!("{} problem(s): {}", issues.len(), lines.join("; ")),
-        )
-        .with_path(path)
-        .with_report(json!({ "issues": issues }))
+    porous::parse(&text).map_err(|issues| refused(&issues, path))
+}
+
+fn refused(issues: &[porous::Issue], path: &str) -> Diagnostic {
+    let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
+    Diagnostic::new(
+        "invalid_porous_structure",
+        format!("{} problem(s): {}", issues.len(), lines.join("; ")),
+    )
+    .with_path(path)
+    .with_report(json!({ "issues": issues }))
+}
+
+fn read_structure(ctx: &Context, path: &str) -> Result<Structure, Diagnostic> {
+    porous::check(&read_file(ctx, path)?).map_err(|issues| refused(&issues, path))
+}
+
+/// The path of a structure's housing: its file is written relative to the
+/// structure file.
+fn housing_path(structure: &str, file: &str) -> String {
+    let parent = Path::new(structure).parent().unwrap_or(Path::new(""));
+    parent.join(file).to_string_lossy().into_owned()
+}
+
+fn housing_refused(message: impl std::fmt::Display, path: &str) -> Diagnostic {
+    Diagnostic::new("invalid_porous_housing", message).with_path(path)
+}
+
+type Triangles = Vec<[[f64; 3]; 3]>;
+
+/// The triangles of a housing's file and the file's digest.
+fn housing_triangles(ctx: &Context, path: &str) -> Result<(Triangles, String), Diagnostic> {
+    let bytes = ctx.read(path)?;
+    let t = mesh_engine::porous_housing::triangles(&bytes).map_err(|e| housing_refused(e, path))?;
+    Ok((t, mesh_engine::file_digest(&bytes)))
+}
+
+/// The housing of a structure file, read and with its inside found.
+fn read_shell(
+    ctx: &Context,
+    structure: &str,
+    s: &Structure,
+    nodes: Option<f64>,
+) -> Result<Option<(Shell, String)>, Diagnostic> {
+    let Some(h) = &s.housing else {
+        return Ok(None);
+    };
+    let path = housing_path(structure, &h.file);
+    let (soup, digest) = housing_triangles(ctx, &path)?;
+    let body = Body::new(&soup, h.scale(s.units)).map_err(|e| housing_refused(e, &path))?;
+    let shell = Shell::new(h.clone(), body, nodes).map_err(|e| housing_refused(e, &path))?;
+    Ok(Some((shell, digest)))
+}
+
+fn body_listing(b: &Body) -> Value {
+    let (lo, hi) = b.bounds();
+    json!({
+        "triangles": b.triangle_count(),
+        "open_edges": b.open_edges(),
+        "volume": b.volume(),
+        "bounds": { "lo": lo, "hi": hi },
     })
 }
 
@@ -49,6 +108,39 @@ fn write_new(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, Diagnosti
     dir.write_new(&name, bytes)
         .map_err(|e| Diagnostic::new("io_error", e).with_path(path))?;
     Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
+}
+
+/// Write an STL and its report; both names must be free before anything is
+/// written.
+fn write_pair(
+    ctx: &Context,
+    output: &str,
+    stl: &[u8],
+    report: Option<&str>,
+    text: &str,
+) -> Result<Vec<Value>, Diagnostic> {
+    names_free(ctx, output, report)?;
+    let mut files = vec![write_new(ctx, output, stl)?];
+    if let Some(r) = report {
+        files.push(write_new(ctx, r, text.as_bytes())?);
+    }
+    Ok(files)
+}
+
+fn names_free(ctx: &Context, output: &str, report: Option<&str>) -> Result<(), Diagnostic> {
+    if report == Some(output) {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            "output and report need two names",
+        ));
+    }
+    for path in std::iter::once(output).chain(report) {
+        ctx.target(path)?;
+        if ctx.resolve(path).exists() {
+            return Err(Diagnostic::new("io_error", "the output exists already").with_path(path));
+        }
+    }
+    Ok(())
 }
 
 fn ends_with(path: &str, suffix: &str, what: &str) -> Result<(), Diagnostic> {
@@ -122,6 +214,9 @@ fn zone_listing(z: &porous::Zone, units: porous::Units) -> Value {
             v["closed_form"] = json!(h.numbers(units.mm()));
         }
     }
+    let j = &z.join;
+    v["join"] = json!({ "fillet": j.fillet, "ramp_band": j.ramp_band, "ramp_extra": j.ramp_extra,
+        "skin": j.skin, "fill_below": j.fill_below });
     v
 }
 
@@ -131,14 +226,31 @@ pub struct InspectInput {
     pub structure: String,
 }
 
-/// Read and check a structure file and list its zones (PS-01).
+/// Grid nodes with which `porous.inspect` tries a housing.
+const INSPECT_NODES: f64 = 2.0e5;
+
+/// Read and check a structure file and its housing, and list its zones
+/// (PS-01, PS-28).
 pub(crate) fn inspect(input: Value, ctx: &Context) -> Run {
     let i: InspectInput = decode(input)?;
     let s = read_structure(ctx, &i.structure)?;
     let zones: Vec<Value> = s.zones.iter().map(|z| zone_listing(z, s.units)).collect();
+    let housing = read_shell(ctx, &i.structure, &s, Some(INSPECT_NODES))?.map(|(shell, digest)| {
+        let h = &shell.housing;
+        let ports: Vec<Value> = h
+            .ports
+            .iter()
+            .map(|p| {
+                json!({ "name": p.name, "at": p.at, "out": p.out, "radius": p.radius,
+                    "passage": p.passage.name(), "clear": p.clear, "seal": p.seal })
+            })
+            .collect();
+        json!({ "file": h.file, "blake3": digest, "kind": h.kind.name(), "wall": h.wall,
+            "ports": ports, "surface": body_listing(&shell.body) })
+    });
     Ok(result(
         "inspect",
-        json!({"structure": i.structure, "units": s.units.name(), "zones": zones,
+        json!({"structure": i.structure, "units": s.units.name(), "zones": zones, "housing": housing,
                "checked": "every field of the file: names, ranges, walls against cells, fillets against channels, formulas parse and repeat after 2π"}),
     ))
 }
@@ -185,6 +297,29 @@ fn cells_of(v: Option<&Value>) -> Result<[usize; 3], Diagnostic> {
     }
 }
 
+fn pick_zone<'a>(s: &'a Structure, name: Option<&str>) -> Result<&'a porous::Zone, Diagnostic> {
+    match name {
+        Some(name) => s.zone(name).ok_or_else(|| {
+            let names: Vec<&str> = s.zones.iter().map(|z| z.name.as_str()).collect();
+            Diagnostic::new(
+                "invalid_arguments",
+                format!("no zone \"{name}\"; the file has {}", names.join(", ")),
+            )
+        }),
+        None if s.zones.len() == 1 => Ok(&s.zones[0]),
+        None => {
+            let names: Vec<&str> = s.zones.iter().map(|z| z.name.as_str()).collect();
+            Err(Diagnostic::new(
+                "invalid_arguments",
+                format!(
+                    "the file has several zones; pick one with zone: {}",
+                    names.join(", ")
+                ),
+            ))
+        }
+    }
+}
+
 /// Make the periodic unit cell of a zone: a closed STL of the solid in
 /// the lattice frame and its report (PS-42, PS-43, PS-49).
 pub(crate) fn cell(input: Value, ctx: &Context) -> Run {
@@ -194,26 +329,7 @@ pub(crate) fn cell(input: Value, ctx: &Context) -> Run {
         ends_with(r, ".toml", "report")?;
     }
     let s = read_structure(ctx, &i.structure)?;
-    let zone = match &i.zone {
-        Some(name) => s.zone(name).ok_or_else(|| {
-            let names: Vec<&str> = s.zones.iter().map(|z| z.name.as_str()).collect();
-            Diagnostic::new(
-                "invalid_arguments",
-                format!("no zone \"{name}\"; the file has {}", names.join(", ")),
-            )
-        })?,
-        None if s.zones.len() == 1 => &s.zones[0],
-        None => {
-            let names: Vec<&str> = s.zones.iter().map(|z| z.name.as_str()).collect();
-            return Err(Diagnostic::new(
-                "invalid_arguments",
-                format!(
-                    "the file has several zones; pick one with zone: {}",
-                    names.join(", ")
-                ),
-            ));
-        }
-    };
+    let zone = pick_zone(&s, i.zone.as_deref())?;
     let request = CellRequest {
         cells: cells_of(i.cells.as_ref())?,
         resolution: i.resolution.unwrap_or(porous::unit::DEFAULT_RESOLUTION),
@@ -243,28 +359,151 @@ pub(crate) fn cell(input: Value, ctx: &Context) -> Run {
     );
     let stl = cell.surface.stl(&header, 1.0);
     let report_text = report.to_toml();
-    // Both names must be free before anything is written.
-    if i.report.as_deref() == Some(i.output.as_str()) {
-        return Err(Diagnostic::new(
-            "invalid_arguments",
-            "output and report need two names",
-        ));
-    }
-    for path in std::iter::once(&i.output).chain(i.report.as_ref()) {
-        ctx.target(path)?;
-        if ctx.resolve(path).exists() {
-            return Err(Diagnostic::new("io_error", "the output exists already").with_path(path));
-        }
-    }
-    let mut files = vec![write_new(ctx, &i.output, &stl)?];
-    if let Some(r) = &i.report {
-        files.push(write_new(ctx, r, report_text.as_bytes())?);
-    }
+    let files = write_pair(ctx, &i.output, &stl, i.report.as_deref(), &report_text)?;
     Ok(result(
         "cell",
         json!({"structure": i.structure, "zone": zone.name, "output": i.output,
                "files": files, "report": report_json,
                "checked": "the solid is closed: every edge is used by two triangles in opposite directions; volume by the divergence theorem",
                "note": "The cell is in the lattice frame of the zone, in file units; the STL holds the walls and the caps on the box faces."}),
+    ))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HouseInput {
+    pub structure: String,
+    /// The housing's surface, STL or STEP.
+    pub housing: String,
+    pub output: String,
+    /// The unit of an STL: `mm` (default), `cm`, `m` or `in`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<f64>,
+}
+
+/// Put a structure into a housing: find what the surface is and its
+/// openings, and write the structure file with the housing, its ports and
+/// the join (PS-28 to PS-31).
+pub(crate) fn house(input: Value, ctx: &Context) -> Run {
+    let i: HouseInput = decode(input)?;
+    ends_with(&i.output, ".toml", "structure file")?;
+    let file = read_file(ctx, &i.structure)?;
+    let (soup, digest) = housing_triangles(ctx, &i.housing)?;
+    let name = porous::seen_from(&ctx.resolve(&i.output), &ctx.resolve(&i.housing));
+    let options = HouseOptions {
+        units: i.units.clone(),
+        kind: i.kind,
+        wall: i.wall,
+    };
+    let placed =
+        porous::house(&file, &name, &soup, &options).map_err(|e| refused(&e, &i.structure))?;
+    let s = porous::check(&placed.file).map_err(|e| refused(&e, &i.structure))?;
+    let text = porous::write(&placed.file).map_err(|e| refused(&[e], &i.structure))?;
+    let surface = body_listing(&placed.body);
+    let housing = s
+        .housing
+        .clone()
+        .ok_or_else(|| housing_refused("the file has no housing", &i.output))?;
+    // What cannot be used is still written, for the engineer to correct
+    // the ports in, with the reason beside it.
+    let problem = Shell::new(housing, placed.body, Some(INSPECT_NODES))
+        .err()
+        .map(|e| e.to_string());
+    let written = write_new(ctx, &i.output, text.as_bytes())?;
+    let openings: Vec<Value> = placed
+        .openings
+        .iter()
+        .map(|o| {
+            json!({ "at": o.at, "out": o.out, "radius": o.radius, "area": o.area,
+                "port": o.likely })
+        })
+        .collect();
+    let spec = placed.file.housing.as_ref();
+    let mut surface = surface;
+    surface["blake3"] = json!(digest);
+    Ok(result(
+        "house",
+        json!({"structure": i.structure, "output": i.output, "files": [written],
+               "kind": spec.map(|h| h.kind), "ports": spec.map(|h| &h.ports),
+               "join": placed.file.zones.iter().map(|z| &z.join).collect::<Vec<_>>(),
+               "surface": surface, "openings": openings, "problem": problem,
+               "next": "check kind and ports (kind = \"solid\": the file is the metal; \"flow\": the space inside it), then porous.body makes the solid"}),
+    ))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyInput {
+    pub structure: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<usize>,
+    pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+}
+
+/// Make a zone and its housing one closed solid: an STL and its report
+/// (PS-31, PS-32, PS-34, PS-41, PS-42).
+pub(crate) fn body(input: Value, ctx: &Context) -> Run {
+    let i: BodyInput = decode(input)?;
+    ends_with(&i.output, ".stl", "solid")?;
+    if let Some(r) = &i.report {
+        ends_with(r, ".toml", "report")?;
+    }
+    let s = read_structure(ctx, &i.structure)?;
+    let zone = pick_zone(&s, i.zone.as_deref())?;
+    names_free(ctx, &i.output, i.report.as_deref())?;
+    let no_housing = || {
+        Diagnostic::new(
+            "invalid_arguments",
+            "the structure has no housing; porous.house puts it into one, porous.cell makes a piece of it alone",
+        )
+        .with_path(&i.structure)
+    };
+    let (shell, digest) = read_shell(ctx, &i.structure, &s, None)?.ok_or_else(no_housing)?;
+    let housed = Housed::new(&s, zone, &shell).ok_or_else(no_housing)?;
+    let request = BodyRequest {
+        resolution: i.resolution,
+    };
+    let fused = porous::fused_body(&housed, s.units, &request).map_err(|e| match e {
+        porous::CellError::TooLarge { .. } => Diagnostic::new("limit_exceeded", e),
+        porous::CellError::Request(_) => Diagnostic::new("invalid_arguments", e),
+    })?;
+    let report = serde_json::to_value(&fused.report)
+        .map_err(|e| Diagnostic::new("serialization_failed", e))?;
+    if !fused.report.closed {
+        return Err(Diagnostic::new(
+            "porous_cell_open",
+            format!(
+                "{} edges are not used exactly twice in opposite directions",
+                fused.report.open_edges
+            ),
+        )
+        .with_report(json!({ "report": report })));
+    }
+    let header = format!(
+        "KoflCraft porous body, zone {}, {}",
+        zone.name,
+        s.units.name()
+    );
+    let files = write_pair(
+        ctx,
+        &i.output,
+        &fused.surface.stl(&header, 1.0),
+        i.report.as_deref(),
+        &fused.report.to_toml(),
+    )?;
+    Ok(result(
+        "body",
+        json!({"structure": i.structure, "zone": zone.name, "output": i.output, "files": files,
+               "housing_blake3": digest, "report": report,
+               "checked": "the solid is closed; its parts and the fluid's spaces are counted on the same grid, with the ports each space reaches",
+               "note": "In file units and the housing's coordinates. `report.ok` is false when something in `report.problems` needs a look."}),
     ))
 }

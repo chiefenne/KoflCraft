@@ -6,11 +6,7 @@ use mesh_porous::honeycomb::{CellShape, Honeycomb, MM_PER_MIL, MM2_PER_IN2};
 use mesh_porous::{CellRequest, Form, Formula, Frame, Tpms, TpmsType, Units, Zone, unit_cell};
 
 fn zone(generator: Generator) -> Zone {
-    Zone {
-        name: "test".into(),
-        frame: Frame::default(),
-        generator,
-    }
+    Zone::new("test", Frame::default(), generator)
 }
 
 fn tpms(kind: TpmsType, form: Form) -> Zone {
