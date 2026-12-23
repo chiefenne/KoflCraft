@@ -30,7 +30,7 @@ type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultH
 
 use crate::Vec3;
 use crate::cad::CadSurface;
-use crate::planar::{CORNERS, Cdt, P2, Refused};
+use crate::planar::{CORNERS, Cdt, P2, Refused, distance};
 use crate::step::StepBrep;
 use crate::trimmed::TrimmedFace;
 
@@ -626,25 +626,35 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
         if (b_end[i] - a[0].1[i]).abs() > 1e-6 * period {
             return Err("its wrapping loops do not run in opposite directions".into());
         }
-        let mut rest: Vec<Vec<LoopPoint>> = Vec::new();
-        for (k, l) in loops.into_iter().enumerate() {
-            if k == ka || k == kb {
-                continue;
+        let mut k = 0;
+        loops.retain(|_| {
+            k += 1;
+            k - 1 != ka && k - 1 != kb
+        });
+        loops.insert(0, merged);
+    }
+    // each loop was unwrapped on its own: bring the holes into the turn of
+    // the outer loop, the one that spans the most
+    for (i, period) in periods.iter().enumerate() {
+        let Some(period) = *period else { continue };
+        let range = |l: &[LoopPoint]| {
+            l.iter()
+                .map(|p| p.1[i])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                })
+        };
+        let (start, _) = loops
+            .iter()
+            .map(|l| range(l))
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            .unwrap_or_default();
+        for l in &mut loops {
+            let turns = ((range(l).0 - start) / period + 1e-9).floor();
+            for p in l.iter_mut() {
+                p.1[i] -= turns * period;
             }
-            // other loops into the cut's window
-            let low = l.iter().map(|p| p.1[i]).fold(f64::INFINITY, f64::min);
-            let sh = period * ((low - c) / period).floor();
-            rest.push(
-                l.into_iter()
-                    .map(|(id, mut uv)| {
-                        uv[i] -= sh;
-                        (id, uv)
-                    })
-                    .collect(),
-            );
         }
-        loops = vec![merged];
-        loops.extend(rest);
     }
     // 5. constrained Delaunay in the scaled plane
     let sc = |uv: [f64; 2]| [uv[0] * scale[0], uv[1] * scale[1]];
@@ -722,6 +732,14 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
     };
     // 6. refine: a point at the centre of every triangle too far from the
     // surface, too long or turning too much
+    // Boundary points on a line of the parameter plane but for rounding
+    // give triangles without an area there: a point at the centre of one
+    // would only make thinner ones, and it faces nowhere.
+    let flat = |[a, b, c]: [P2; 3]| {
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let long = distance(a, b).max(distance(b, c)).max(distance(c, a));
+        area.abs() <= 1e-9 * long * long
+    };
     let sign = if face.same_sense { 1.0 } else { -1.0 };
     let budget = 50_000usize;
     let floor = 1e-2 * o.chord;
@@ -749,7 +767,10 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
             // a triangle far below the chord is not split again: near a
             // singular point of the surface its normal is noise
             let tiny = (b - a).length().max((c - b).length()).max((a - c).length()) < floor;
-            if !tiny && (d > o.chord || long || turn > o.angle_deg) {
+            if !tiny
+                && !flat(cdt.tris[t].map(|v| cdt.points[v]))
+                && (d > o.chord || long || turn > o.angle_deg)
+            {
                 bad.push(q);
             }
         }
@@ -789,7 +810,7 @@ fn face(brep: &StepBrep, f: usize, o: &TessOptions, out: &mut Tessellation) -> R
         let q = unscale([(pa[0] + pb[0] + pc[0]) / 3.0, (pa[1] + pb[1] + pc[1]) / 3.0]);
         let n = (b - a).cross(c - a);
         let tiny = (b - a).length().max((c - b).length()).max((a - c).length()) < floor;
-        if !tiny && expected(q).is_some_and(|m| n.dot(m) < 0.0) {
+        if !tiny && !flat([pa, pb, pc]) && expected(q).is_some_and(|m| n.dot(m) < 0.0) {
             folds += 1;
         }
     }
@@ -873,21 +894,26 @@ mod tests {
     // face), when a full circle starts at its curve's origin instead of its
     // vertex, when a cut line of a band gets two sets of points, or when a
     // periodic B-spline is evaluated outside its domain (the heat
-    // exchanger's face 38 then folds). No other test tessellates.
+    // exchanger's face 38 then folds), or when the holes of a full
+    // cylinder lie a turn away from its outer loop, or when a triangle
+    // of boundary points on one parameter line refuses a whole face (the heat exchanger's faces 47 and 38 cut at 10
+    // degrees). No other test tessellates.
     #[test]
     fn the_fixtures_tessellate_closed_with_faces_and_parameters() {
-        for (name, chord) in [
-            ("block-bench/elbow.step", 2e-3),
-            ("block-bench/barrel_chamber.step", 2e-3),
-            ("block-bench/split_chamber.step", 2e-3),
-            ("heat-exchanger/SHELL_TUBE_HX.step", 2e-3),
-            ("block-bench/elbow.step", 1e-4),
-            ("heat-exchanger/SHELL_TUBE_HX.step", 2e-4),
+        for (name, chord, angle) in [
+            ("block-bench/elbow.step", 2e-3, 30.0),
+            ("block-bench/barrel_chamber.step", 2e-3, 30.0),
+            ("block-bench/split_chamber.step", 2e-3, 30.0),
+            ("heat-exchanger/SHELL_TUBE_HX.step", 2e-3, 30.0),
+            ("block-bench/elbow.step", 1e-4, 30.0),
+            ("heat-exchanger/SHELL_TUBE_HX.step", 2e-4, 30.0),
+            ("heat-exchanger/SHELL_TUBE_HX.step", 5e-4, 10.0),
         ] {
             let b = fixture(name);
             let d = diagonal(&b);
             let mut o = TessOptions::coarse(d);
             o.chord = chord * d;
+            o.angle_deg = angle;
             let t = tessellate(&b, &[], &o);
             assert!(t.refused.is_empty(), "{name}: refused {:?}", t.refused);
             assert!(
