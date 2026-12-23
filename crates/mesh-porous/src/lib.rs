@@ -47,7 +47,7 @@ pub use fused::{BodyReport, BodyRequest, FusedBody, fused_body, plan_body};
 pub use honeycomb::{CellShape, Honeycomb, HoneycombNumbers};
 pub use housing::{
     HouseOptions, Housed, Housing, HousingError, HousingSpec, Join, JoinSpec, Kind, Passage,
-    PortSpec, Shell, house,
+    PortSpec, Shell, house, seen_from,
 };
 pub use tpms::{Form, Tpms, TpmsType};
 pub use unit::{CellError, CellReport, CellRequest, UnitCell, plan, unit_cell};

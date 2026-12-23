@@ -22,6 +22,8 @@
 //! once its ports are closed: a flood from the outside that may not pass
 //! a port marks the outside, and the rest is the inside.
 
+use std::path::{Component, Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::body::{Body, Point, Tree, along, cross, dot, length, sub, unit};
@@ -613,6 +615,43 @@ pub struct Placed {
     pub openings: Vec<crate::body::Opening>,
 }
 
+/// `target` as seen from the directory of `file`, with `/` between names
+/// on every system (how a file names its housing); `target` itself when the two share no root.
+pub fn seen_from(file: &Path, target: &Path) -> String {
+    let plain = |p: &Path| -> PathBuf {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir if out.file_name().is_some() => {
+                    out.pop();
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let (file, target) = (plain(file), plain(target));
+    let from: Vec<Component> = file
+        .parent()
+        .map(|p| p.components().collect())
+        .unwrap_or_default();
+    let to: Vec<Component> = target.components().collect();
+    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if same == 0 && target.is_absolute() {
+        return target.to_string_lossy().into_owned();
+    }
+    let up = from.len() - same;
+    std::iter::repeat_n("..".to_string(), up)
+        .chain(
+            to[same..]
+                .iter()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Where a structure starts in a housing: in the middle of the first
 /// port, a honeycomb's channels along the way in.
 pub fn frame_for(g: &Generator, ports: &[PortSpec]) -> Option<FrameSpec> {
@@ -825,11 +864,13 @@ impl Shell {
         })
     }
 
-    /// Take over a changed housing where its inside stays the same: only
-    /// what a port is called, feeds, keeps free and seals may differ. For
+    /// Take over a changed housing of the same surface where its inside
+    /// stays the same: only the file's name and what a port is called,
+    /// feeds, keeps free and seals may differ. For
     /// anything else `false`, and the shell stays as it was.
     pub fn rehouse(&mut self, housing: Housing) -> bool {
         let place = |h: &Housing| Housing {
+            file: String::new(),
             ports: h
                 .ports
                 .iter()
@@ -1356,5 +1397,20 @@ impl<'a> Housed<'a> {
             solid = solid.min(layer.max(other));
         }
         metal.min(solid.max(room))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Invariant: the housing's file is written as seen from the
+    /// structure file, so the two can be moved together.
+    #[test]
+    fn housings_are_named_as_seen_from_the_structure() {
+        let see = |a: &str, b: &str| seen_from(Path::new(a), Path::new(b));
+        assert_eq!(see("/w/a.toml", "/w/can.stl"), "can.stl");
+        assert_eq!(see("/w/x/a.toml", "/w/./cad/can.stl"), "../cad/can.stl");
+        assert_eq!(see("a.toml", "cad/can.stl"), "cad/can.stl");
     }
 }

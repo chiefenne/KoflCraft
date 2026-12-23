@@ -1139,6 +1139,6 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `volumes_bound_the_structure` in [crates/mesh-porous/tests/housing.rs](../crates/mesh-porous/tests/housing.rs)
 - `the_generated_wgsl_validates` in [crates/mesh-porous/src/wgsl.rs](../crates/mesh-porous/src/wgsl.rs)
 - `halves_are_the_nearest_16_bit_floats` in [crates/mesh-porous/src/wgsl.rs](../crates/mesh-porous/src/wgsl.rs)
-- `housings_are_named_as_seen_from_the_structure` in [crates/mesh-tools/src/porous.rs](../crates/mesh-tools/src/porous.rs)
+- `housings_are_named_as_seen_from_the_structure` in [crates/mesh-porous/src/housing.rs](../crates/mesh-porous/src/housing.rs)
 - `a_structure_goes_into_its_housing` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
 - `cargo test --release -p mesh-porous --test housing` (CI)

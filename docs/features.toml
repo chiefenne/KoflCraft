@@ -1616,7 +1616,7 @@ tests = [
   "crates/mesh-porous/tests/housing.rs::volumes_bound_the_structure",
   "crates/mesh-porous/src/wgsl.rs::the_generated_wgsl_validates",
   "crates/mesh-porous/src/wgsl.rs::halves_are_the_nearest_16_bit_floats",
-  "crates/mesh-tools/src/porous.rs::housings_are_named_as_seen_from_the_structure",
+  "crates/mesh-porous/src/housing.rs::housings_are_named_as_seen_from_the_structure",
   "crates/mesh-cli/tests/workflow.rs::a_structure_goes_into_its_housing",
 ]
 commands = ["cargo test --release -p mesh-porous --test housing"]

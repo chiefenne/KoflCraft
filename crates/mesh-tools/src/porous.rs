@@ -5,7 +5,7 @@
 //! the shared crate `mesh-porous` (through `mesh_engine::porous`), which
 //! MurmelCraft uses too.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use mesh_engine::porous::{
     self, Body, BodyRequest, CellRequest, Generator, HouseOptions, Housed, Kind, PorousFile, Shell,
@@ -61,43 +61,6 @@ fn read_structure(ctx: &Context, path: &str) -> Result<Structure, Diagnostic> {
 fn housing_path(structure: &str, file: &str) -> String {
     let parent = Path::new(structure).parent().unwrap_or(Path::new(""));
     parent.join(file).to_string_lossy().into_owned()
-}
-
-/// `target` as seen from the directory of `file`, with `/` between names
-/// on every system; `target` itself when the two share no root.
-fn seen_from(file: &Path, target: &Path) -> String {
-    let plain = |p: &Path| -> PathBuf {
-        let mut out = PathBuf::new();
-        for c in p.components() {
-            match c {
-                Component::CurDir => {}
-                Component::ParentDir if out.file_name().is_some() => {
-                    out.pop();
-                }
-                c => out.push(c),
-            }
-        }
-        out
-    };
-    let (file, target) = (plain(file), plain(target));
-    let from: Vec<Component> = file
-        .parent()
-        .map(|p| p.components().collect())
-        .unwrap_or_default();
-    let to: Vec<Component> = target.components().collect();
-    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    if same == 0 && target.is_absolute() {
-        return target.to_string_lossy().into_owned();
-    }
-    let up = from.len() - same;
-    std::iter::repeat_n("..".to_string(), up)
-        .chain(
-            to[same..]
-                .iter()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned()),
-        )
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn housing_refused(message: impl std::fmt::Display, path: &str) -> Diagnostic {
@@ -430,7 +393,7 @@ pub(crate) fn house(input: Value, ctx: &Context) -> Run {
     ends_with(&i.output, ".toml", "structure file")?;
     let file = read_file(ctx, &i.structure)?;
     let (soup, digest) = housing_triangles(ctx, &i.housing)?;
-    let name = seen_from(&ctx.resolve(&i.output), &ctx.resolve(&i.housing));
+    let name = porous::seen_from(&ctx.resolve(&i.output), &ctx.resolve(&i.housing));
     let options = HouseOptions {
         units: i.units.clone(),
         kind: i.kind,
@@ -543,23 +506,4 @@ pub(crate) fn body(input: Value, ctx: &Context) -> Run {
                "checked": "the solid is closed; its parts and the fluid's spaces are counted on the same grid, with the ports each space reaches",
                "note": "In file units and the housing's coordinates. `report.ok` is false when something in `report.problems` needs a look."}),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Invariant: the housing's file is written as seen from the
-    /// structure file, so the two can be moved together.
-    #[test]
-    fn housings_are_named_as_seen_from_the_structure() {
-        let see = |a: &str, b: &str| seen_from(Path::new(a), Path::new(b));
-        assert_eq!(see("/w/a.toml", "/w/can.stl"), "can.stl");
-        assert_eq!(see("/w/x/a.toml", "/w/./cad/can.stl"), "../cad/can.stl");
-        assert_eq!(see("a.toml", "cad/can.stl"), "cad/can.stl");
-        assert_eq!(
-            housing_path("x/a.toml", "../cad/can.stl"),
-            "x/../cad/can.stl"
-        );
-    }
 }
