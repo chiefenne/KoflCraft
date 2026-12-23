@@ -1,0 +1,120 @@
+//! `domain.bodies` end to end (MD-15): the bodies of a STEP assembly, their
+//! contacts and the closed spaces between them, through the `kofl` binary.
+
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+fn call(input: &Value) -> (bool, Value) {
+    let dir = std::env::temp_dir().join(format!(
+        "kofl-bodies-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("input.json");
+    std::fs::write(&file, input.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .env_remove("KOFL_JOURNAL")
+        .args(["call", "domain.bodies", "--input", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.success(),
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
+    )
+}
+
+/// Invariant (MD-15, MD-18, MD-19): the tool lists what an engineer needs
+/// to set up the heat exchanger with its caps: 13 solids, 4 caps, 40
+/// contacts and two spaces named `water` and `air` after their caps, the
+/// water round ten solids (not the baffles), each tube touching five
+/// plates, and no problems. The engine's own tests see the joined faces;
+/// only this one sees the names, the per-body lists and the result an
+/// agent reads.
+#[test]
+fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
+    let (ok, e) = call(&json!({
+        "file": "test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step"
+    }));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["format"], "koflcraft.domain-result");
+    let s = &r["summary"];
+    assert_eq!(s["solids"], 13, "{s}");
+    assert_eq!(s["caps"], 4, "{s}");
+    assert_eq!(s["contacts"], 40, "{s}");
+    assert_eq!(s["spaces"], 2, "{s}");
+    assert_eq!(s["joined"], true, "{s}");
+    assert_eq!(r["problems"], json!([]));
+    assert_eq!(r["notes"], json!([]));
+    let space = |name: &str| {
+        r["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("no space {name}"))
+    };
+    assert_eq!(
+        space("water")["caps"],
+        json!(["water_inlet", "water_outlet"])
+    );
+    assert_eq!(space("water")["bodies"].as_array().unwrap().len(), 10);
+    assert_eq!(space("air")["bodies"].as_array().unwrap().len(), 13);
+    assert!(space("water")["volume"].as_f64().unwrap() > 1e-3);
+    let tube = r["solids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "tube_center")
+        .unwrap();
+    assert_eq!(tube["touches"].as_array().unwrap().len(), 5);
+    assert_eq!(tube["spaces"], json!(["water", "air"]));
+    assert_eq!(tube["outside"], false);
+    let first = &r["contacts"][0];
+    let (a, b) = (
+        first["bodies"][0].as_str().unwrap(),
+        first["bodies"][1].as_str().unwrap(),
+    );
+    assert_eq!(
+        first["patches"],
+        json!([format!("{a}_to_{b}"), format!("{b}_to_{a}")])
+    );
+    let cap = &r["caps"][0];
+    assert_eq!(cap["closes"], json!(["water"]));
+    // a disc of radius 20 mm
+    let disc = std::f64::consts::PI * 0.02 * 0.02;
+    assert!((cap["area"].as_f64().unwrap() / disc - 1.0).abs() < 0.01);
+}
+
+/// Invariant (MD-19, AG-08): without caps the fluids are open to the
+/// outside and are not spaces; the tool says so in words and still lists
+/// the same contacts. A result with no space and no word about it reads as
+/// "this model has no fluid".
+#[test]
+fn open_nozzles_leave_no_space_and_the_tool_says_so() {
+    let (ok, e) = call(&json!({
+        "file": "test-fixtures/heat-exchanger/SHELL_TUBE_HX.step",
+        "resolution": {"preset": "coarse"}
+    }));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["summary"]["spaces"], 0);
+    assert_eq!(r["summary"]["contacts"], 40);
+    assert_eq!(r["summary"]["caps"], 0);
+    assert_eq!(r["problems"], json!([]));
+    let note = r["notes"][0].as_str().unwrap();
+    assert!(note.contains("cap"), "{note}");
+}
+
+/// Invariant: a file that is not a STEP file is refused with a
+/// diagnostic, not read as an empty model.
+#[test]
+fn a_file_that_is_not_step_is_refused() {
+    let (ok, e) = call(&json!({"file": "test-fixtures/unit-box.stl"}));
+    assert!(!ok);
+    assert_eq!(e["status"], "error", "{e}");
+}

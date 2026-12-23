@@ -3,6 +3,7 @@ mod assembly;
 pub mod block;
 pub mod block_periodic;
 pub mod block_propose;
+pub mod bodies;
 pub mod connect;
 mod connect_imprint;
 pub mod domains;
