@@ -465,12 +465,12 @@ kofl call domain.bodies --input bodies.json
 - `solids`: every solid body with its volume, its surface area, its mean
   thickness (`thickness`: twice the volume over the area, which is the
   wall thickness of a plate or a tube and a third of the side of a
-  cube), its box, the solids it touches (`touches`, with the area) and
-  the spaces it bounds.
+  cube), its box, the solids it touches (`touches`, with the area), the
+  spaces it bounds and the area each of them wets (`wetted`).
 - `contacts`: every pair of solids that touch, with the area and the
   patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
-- `spaces`: every room closed by solids and caps, with its volume. These
-  are the fluids. A space is named after the word its caps share:
+- `spaces`: every room closed by solids and caps, with its volume and
+  the area of its wall on every solid (`walls`). These are the fluids. A space is named after the word its caps share:
   `water` for the caps `water_inlet` and `water_outlet`.
 - `caps`: the surface bodies of the file (faces over openings) with their
   area and the space they close.

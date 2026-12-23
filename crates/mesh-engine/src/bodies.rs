@@ -81,10 +81,18 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
     let mut low = vec![[f64::INFINITY; 3]; n];
     let mut high = vec![[f64::NEG_INFINITY; 3]; n];
     let mut area = vec![0.0f64; n];
+    // the area a solid and a space share: the wall the fluid wets
+    let mut wetted: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for (t, tri) in mesh.triangles.iter().enumerate() {
         let f = mesh.face_of[t];
         let [a, b, c] = tri.map(|i| mesh.points[i]);
         let size = 0.5 * (b - a).cross(c - a).length();
+        match sides.of_face.get(f) {
+            Some([Side::Body(b), Side::Space(s)] | [Side::Space(s), Side::Body(b)]) => {
+                *wetted.entry((*b, *s)).or_default() += size;
+            }
+            _ => {}
+        }
         let owners = [
             Some(brep.faces[f].body),
             joined.front.get(f).copied().flatten(),
@@ -145,6 +153,11 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
                 "box": boxed,
                 "touches": touches.remove(&b).unwrap_or_default(),
                 "spaces": spaces_of(b, false),
+                "wetted": wetted
+                    .iter()
+                    .filter(|((body, _), _)| *body == b)
+                    .map(|((_, s), a)| json!({"space": space_names[*s], "area": a}))
+                    .collect::<Vec<_>>(),
                 "outside": outside(b),
             }));
         } else {
@@ -180,6 +193,11 @@ pub fn list(bytes: &[u8], resolution: Option<Resolution>) -> Result<Value, Engin
                 "volume": s.volume,
                 "faces": s.faces.len(),
                 "bodies": s.bodies.iter().map(|&b| name(b)).collect::<Vec<_>>(),
+                "walls": wetted
+                    .iter()
+                    .filter(|((_, space), _)| *space == k)
+                    .map(|((b, _), a)| json!({"body": name(*b), "area": a}))
+                    .collect::<Vec<_>>(),
                 "caps": s.caps.iter().map(|&b| name(b)).collect::<Vec<_>>(),
             })
         })

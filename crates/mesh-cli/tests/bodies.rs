@@ -33,7 +33,11 @@ fn call(input: &Value) -> (bool, Value) {
 /// water round ten solids (not the baffles), each tube touching five
 /// plates, and no problems. The engine's own tests see the joined faces;
 /// only this one sees the names, the per-body lists and the result an
-/// agent reads.
+/// agent reads. For the table of regions (MD-26) every solid has its mean
+/// thickness and the area each fluid wets: a tube of 3 mm reads as 3 mm,
+/// and its bore as the water's wall. A thickness taken from the box of
+/// the body, or wetted areas that count the contact with a plate, break
+/// this.
 #[test]
 fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
     let (ok, e) = call(&json!({
@@ -82,6 +86,24 @@ fn the_heat_exchanger_lists_its_solids_contacts_and_fluids() {
     let around = 2.0 * std::f64::consts::PI * (0.0105 + 0.0075) * 0.3 + 2.0 * annulus;
     let area = tube["area"].as_f64().unwrap();
     assert!((area / around - 1.0).abs() < 0.01, "{area} vs {around}");
+    // the water wets the whole bore of the tube (radius 7.5 mm, 300 mm
+    // long, and the two ends inside the headers), the air less than its
+    // outside, which also passes through five plates
+    let wetted = |space: &str| {
+        tube["wetted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["space"] == space)
+            .and_then(|w| w["area"].as_f64())
+            .unwrap_or_else(|| panic!("no {space} at the tube"))
+    };
+    let bore = 2.0 * std::f64::consts::PI * 0.0075 * 0.3;
+    assert!((wetted("water") / (bore + 2.0 * annulus) - 1.0).abs() < 0.01);
+    let outside = 2.0 * std::f64::consts::PI * 0.0105 * 0.3;
+    assert!(wetted("air") < outside && wetted("air") > 0.8 * outside);
+    let walls = space("water")["walls"].as_array().unwrap();
+    assert_eq!(walls.len(), 10, "{walls:?}");
     let first = &r["contacts"][0];
     let (a, b) = (
         first["bodies"][0].as_str().unwrap(),
