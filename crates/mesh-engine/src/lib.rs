@@ -18,6 +18,7 @@ mod icem_curves;
 mod join;
 pub mod motion;
 pub mod patches;
+pub mod porous_housing;
 pub mod ports;
 pub mod progress;
 pub mod proposals;

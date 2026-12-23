@@ -252,9 +252,18 @@ pub const CODES: &[Code] = &[
         "POR002",
         "porous_cell_open",
         Error,
-        "The extracted unit cell is not a closed, consistently oriented surface, so its volume and the numbers that follow from it are not trustworthy. Nothing was written.",
+        "The extracted unit cell or solid is not a closed, consistently oriented surface, so its volume and the numbers that follow from it are not trustworthy. Nothing was written.",
         Some(
             "Report it with the structure file; a different resolution usually avoids it until it is fixed.",
+        ),
+    ),
+    code(
+        "POR003",
+        "invalid_porous_housing",
+        Error,
+        "The housing of a porous structure cannot be used: its file is not a readable STL or STEP file, its surface is not closed, a port does not lie on it, or its inside leaks through an opening that is not given as a port.",
+        Some(
+            "`porous.house` lists every opening it finds: add the missing one as a `[[housing.port]]` with its `at`, `out` and `radius`. If the file is the space inside the housing and not its metal, set kind = \"flow\".",
         ),
     ),
     code(

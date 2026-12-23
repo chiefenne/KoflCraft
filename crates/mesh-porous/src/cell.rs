@@ -363,18 +363,21 @@ impl Surface {
     /// Edges used other than exactly twice in opposite directions: zero
     /// for a closed, consistently oriented surface.
     pub fn open_edges(&self) -> usize {
-        // Per undirected edge: how often it is used, and the uses one way
-        // minus the uses the other way.
-        let mut edges: HashMap<(u32, u32), (usize, i64)> = HashMap::new();
+        // Every use as one number: the edge's two vertices, lower first,
+        // and the way it is used in the last bit; sorted, the uses of an
+        // edge stand side by side.
+        let mut uses: Vec<u128> = Vec::with_capacity(3 * self.triangles.len());
         for t in &self.triangles {
             for i in 0..3 {
                 let (a, b) = (t[i], t[(i + 1) % 3]);
-                let e = edges.entry((a.min(b), a.max(b))).or_default();
-                e.0 += 1;
-                e.1 += if a < b { 1 } else { -1 };
+                let edge = u128::from(a.min(b)) << 33 | u128::from(a.max(b)) << 1;
+                uses.push(edge | u128::from(a < b));
             }
         }
-        edges.values().filter(|&&(n, s)| n != 2 || s != 0).count()
+        uses.sort_unstable();
+        uses.chunk_by(|a, b| a >> 1 == b >> 1)
+            .filter(|e| e.len() != 2 || e[0] == e[1])
+            .count()
     }
 
     /// Binary STL, in the given scale (file units to STL units).

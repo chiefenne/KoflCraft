@@ -214,6 +214,28 @@ impl Honeycomb {
         -d
     }
 
+    /// The centre of the cell a point lies in (x and y of the lattice
+    /// frame), and whether that cell belongs to passage b: of squares and
+    /// rectangles every second one (a checkerboard), of triangles those
+    /// pointing down, of hexagons every third (no two of them touch).
+    pub fn cell_of(&self, q: [f64; 2]) -> ([f64; 2], bool) {
+        let (l, down) = self.fold(q);
+        let c = [q[0] - l[0], q[1] - l[1]];
+        let p = self.pitch;
+        let b = match self.shape {
+            CellShape::Square | CellShape::Rectangle => {
+                ((c[0] / p[0]).round() + (c[1] / p[1]).round()).rem_euclid(2.0) > 0.5
+            }
+            CellShape::Triangle => down,
+            CellShape::Hexagon => {
+                let m = (2.0 * c[0] / (SQRT3 * p[0])).round();
+                let n = (c[1] / p[0] - 0.5 * m).round();
+                (m - n).rem_euclid(3.0) < 0.5
+            }
+        };
+        (c, b)
+    }
+
     /// The point relative to the centre of its own cell, and whether that
     /// cell is a triangle pointing down.
     fn fold(&self, q: [f64; 2]) -> ([f64; 2], bool) {

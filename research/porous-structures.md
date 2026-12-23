@@ -1,4 +1,4 @@
-# Porous structures: methods and sources (stage 1)
+# Porous structures: methods and sources (stages 1 and 4)
 
 Design: [docs/porous.md](../docs/porous.md); requirements PS-01 to PS-56.
 Everything is built from the papers below; no source code was read.
@@ -69,3 +69,33 @@ built; the tetrahedral method's closedness is a hard requirement here
 (volumes and the later mesh), and the adaptive dual contouring of the
 meshing stage (PS-44) replaces this extraction for surfaces that go to the
 mesher. The unit cell's role is the report and a quick look.
+
+## Structures in a housing
+
+- Side of a housing's surface: the generalized winding number (A.
+  Jacobson, L. Kavan, O. Sorkine-Hornung, "Robust inside-outside
+  segmentation using generalized winding numbers", ACM TOG 32 (2013)),
+  with far clusters of triangles as dipoles in a bounding volume tree (G.
+  Barill, N. G. Dickson, R. Schmidt, D. I. W. Levin, A. Jacobson, "Fast
+  winding numbers for soups and clouds", ACM TOG 37 (2018)). It stays
+  meaningful across small gaps, where counting ray crossings fails.
+- The inside of a housing given as metal: a walk over the free nodes of a
+  grid from outside; a port's disc is not passed, and between two nodes a
+  ray against the triangles sees metal thinner than the grid. The field
+  "how far into the metal" is half the difference of the distances to the
+  surface's inner and outer triangles, so the structure ends in the middle
+  of the wall, never on its far side.
+- Fillet between housing and structure: the union of two distance fields
+  rounded by a circle, max(r, min(a, b)) − |(max(r − a, 0), max(r − b, 0))|,
+  exact where the two walls are planes at a right angle (in common use for
+  solid modelling with distance fields; the formula is the circle's
+  equation).
+- Fused surface: marching tetrahedra as for the unit cell, then the
+  vertices nearest to the same grid node merged when the triangles round
+  them form a disk (G. M. Treece, R. W. Prager, A. H. Gee, "Regularised
+  marching tetrahedra: improved iso-surface extraction", Computers &
+  Graphics 23 (1999) 583–598). Measured on a gyroid in a can: 22.9 million
+  triangles become 6.2 million, the volume changes by 0.05 %, the surface
+  stays closed.
+- Separate solids, passages and pockets: union-find on the edges of the
+  same tetrahedra, so the count belongs to the surface written.

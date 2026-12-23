@@ -13,16 +13,17 @@ at each point of its lattice frame, below zero in the solid walls and
 above zero in the flow passages. Grading, the housing join, ports,
 MurmelCraft's preview and the mesher all work on that field.
 
-**Stage 1 of 9** is built: the field core (TPMS and honeycombs), the file
-1.0 and periodic unit cells with their numbers. Nothing here reaches
-`kofl mesh` yet.
+Built are the field core (TPMS and honeycombs), periodic unit cells with
+their numbers, and the housing: a structure put into an STL or STEP
+housing, joined to its wall and made one closed solid with it. Nothing
+here reaches `kofl mesh` yet.
 
 | Stage | What | State |
 |---|---|---|
 | 1 | field core, TPMS (nine types + formula, three forms), honeycombs (four shapes), file 1.0, unit cells, analytic checks | built |
-| 2 | MurmelCraft live preview (GPU ray casting) | next |
-| 3 | grading: per-axis profiles and formulas, 3D cell-size field with a Poisson phase, type blend, cylindrical frame | |
-| 4 | housing, join (fillet, ramp, skin), keep-outs, port masks, plugged channels, exact surface, STL and 3MF | |
+| 2 | MurmelCraft live preview (GPU ray casting) | built |
+| 4 | housing, join (fillet, ramp, skin), keep-outs, port masks, plugged channels, exact surface, STL (3MF later); done before stage 3 by the owner's choice of 2026-12-23 | built |
+| 3 | grading: per-axis profiles and formulas, 3D cell-size field with a Poisson phase, type blend, cylindrical frame | next |
 | 5 | first mesh with two fluids (sweep for honeycombs, scaffold for the rest) | |
 | 6 | checks and reports | |
 | 7 | struts and foams | |
@@ -66,8 +67,9 @@ fillet = 0.05                # corner radius in the channels
 Every problem is reported at once with its place (`zone[0].generator.wall:
 4 is not below half the smallest cell size (2.5)`), as diagnostic POR001.
 Unknown fields are refused, so a misspelt key never passes as "not given".
-Housing, grading, join and ports belong to later stages and are refused
-until then.
+Grading belongs to a later stage and is refused until then. A file with a
+[housing](#in-a-housing) has `format_version = "1.1"`; one without stays
+1.0.
 
 ### TPMS
 
@@ -112,6 +114,115 @@ open frontal area, hydraulic diameter 4A/P, geometric surface area P /
 cell area and cpsi, from A = A_s + P_s r + πr², P = P_s + 2πr (the shrunk
 polygon A_s, P_s grown by the fillet r).
 
+## In a housing
+
+```sh
+kofl porous house core.toml can.stl housed.toml      # finds the openings, adds housing, ports and join
+kofl porous body housed.toml solid.stl --report solid.toml
+```
+
+`porous.house` reads the housing's surface, an STL (in millimetres unless
+`--units cm|m|in`) or a STEP file (which carries its unit), and decides
+what it is:
+
+- `kind = "solid"`: the housing itself, a metal part with openings. Its
+  inside is found by a walk from outside that may not pass a port; if it
+  gets in, an opening is not given as a port and POR003 says from where.
+- `kind = "flow"`: the space inside it, where the fluid is. `wall` puts a
+  wall of that thickness round it, open at the ports; without one only the
+  structure is made.
+
+The openings are the holes in the flat faces of a solid, or the flat faces
+of a flow space; the two that lie farthest apart (or all bore ends) become
+ports. The tool lists every opening it found, so a missing one can be
+added by hand. Then it writes the file:
+
+```toml
+format = "koflcraft.porous"
+format_version = "1.1"
+
+[housing]
+file = "can.stl"             # as seen from this file
+units = "mm"                 # an STL's unit; mm when left out
+kind = "solid"               # or "flow", with wall = 2.0
+
+[[housing.port]]
+name = "inlet"
+role = "inlet"               # optional
+at = [0.0, 0.0, 0.0]         # the middle of the opening
+out = [0.0, 0.0, -1.0]       # out of the housing
+radius = 20.0                # to the farthest point of its rim
+clear = 5.0                  # free space before the structure (0 when left out)
+across = "housing"           # the housing's whole width, or "port": the port's
+passage = "a"                # which passage it feeds: a, b, or both (when left out)
+seal = 1.0                   # the layer that closes the other passage there
+
+[[zone]]
+name = "core"
+fill = { box = { min = [0, 0, 5], max = [40, 40, 55] } }          # optional: only here
+keep_out = [ { cylinder = { from = [0, 0, 0], to = [0, 0, 60], radius = 3 } } ]
+
+[zone.generator]
+# ...
+
+[zone.join]
+fillet = 0.5                 # radius where the walls meet the housing
+ramp = { band = 2.5, to = 0.8 }   # walls grow to 0.8 over the last 2.5 (networks: add = 0.4)
+skin = 0.3                   # a closed layer on the housing's wall
+fill_below = 0.3             # honeycombs: fill rim channels open by less than this share
+```
+
+A zone without a `join` gets the usual one from `porous.house`: a fillet
+of a tenth of the cell and a ramp to twice the wall for a TPMS, a skin of
+three walls and `fill_below = 0.3` for a honeycomb. A structure without a
+`frame` starts at the first port, a honeycomb's channels along the way in.
+
+**Two fluids.** The wall of a TPMS sheet separates two passages. A port
+with `passage = "a"` has the other one closed by a layer of `seal`
+thickness behind its free space; give two ports `a` and two ports `b` and
+the report says whether the fluids stay apart. On a honeycomb the same
+layer plugs every second channel (squares and rectangles by turns,
+triangles pointing down, every third hexagon): `a` at the inlet and `b`
+at the outlet make a wall-flow filter.
+
+**How it is joined.** All of it is one solid field. With *w* the distance
+to the housing's wall and *s* the structure's field, the solid is the
+exact round union max(r, min(w, s)) − |(max(r − w, 0), max(r − s, 0))| of
+radius r, *s* made thicker by the ramp and *w* less the skin, cut to the
+housing's inside, which reaches into the metal, so that housing and
+structure overlap and no seam is left. The distance is exact to the
+triangles, the side by the generalized winding number, so small gaps in an
+STL do no harm.
+
+**The solid.** `porous.body` samples the field on a grid and writes the
+closed surface of housing and structure together as one STL, in file units
+and the housing's coordinates. `--resolution` is the number of grid cubes
+along the shortest period; without it about 2.5 cubes span a wall, as far
+as the limit of 2^24 nodes allows. The report says how many
+(`cubes_per_wall`); below 1.5 a wall may have holes. A 400 cpsi, 4 mil
+monolith reaches the limit at about 10 mm; larger ones wait for the
+sweep of stage 5. Sharp edges of the housing are rounded by about half a
+grid cube.
+
+| Key | Meaning |
+|---|---|
+| `ok`, `problems` | whether all is well, and what is not, with its place |
+| `solid_parts`, `[[loose]]` | 1 when everything hangs together; parts that hang on nothing |
+| `[[fluid]]` | each passage (`a`, `b`, `both`), its separate spaces, volume and the ports it reaches |
+| `[[pocket]]` | fluid that reaches no port: trapped powder or slurry |
+| `filled_pockets`, `dropped_bits` | crumbs of at most 64 grid nodes that were filled or left out |
+| `solid_volume`, `inside_volume`, `fluid_volume`, `porosity` | the solid written; the housing's inside up to its ports |
+| `wetted_area`, `area_density`, `hydraulic_diameter` | of the housing's inside |
+
+Two fluids that meet, a port no fluid reaches and a passage that reaches
+one port only are problems too. A gyroid sheet of 5 mm cells and a 0.4 mm
+wall in a can of 40 mm bore and 60 mm length: 6.2 million triangles in
+28 s on four cores, 2.0 cubes across a wall, one solid, both passages from
+port to port, porosity 0.731.
+
+Not yet: several zones made into one solid at a time, a second closed body
+as `fill` or `keep_out`, ports taken from a housing's patch names, 3MF.
+
 ## Unit cells
 
 ```sh
@@ -147,7 +258,14 @@ of 0.8458 at the default resolution against 0.8464 in closed form.
 fill half the cell; thin sheets of all nine types have the wall set within
 5 % and their mid-surface area equals half the wetted area within 3 %; the
 typed gyroid equals the built-in one; honeycombs of all four shapes, with
-and without fillets, match the closed forms; every cell is closed.
+and without fillets, match the closed forms; every cell is closed. In
+housings made in the test (`tests/housing.rs`): distance and side of a
+box equal the closed form; the openings of cans, cylinders and boxes are
+found; a gyroid in a can, also one of sheet metal thinner than the grid,
+is one closed solid with both passages from port to port; the same
+cylinder as a flow space with a wall gives the can's solid within 1 %; in
+a box with four ports two fluids stay apart, and meet without the seals;
+a square honeycomb in a round can is one solid, open or plugged by turns.
 
 ## MurmelCraft
 
@@ -157,6 +275,8 @@ MurmelCraft uses the same crate, pinned by commit, for its live preview
 `mesh_porous::wgsl`: `shader(zone)` generates `porous_raw(X, Y, Z)` from
 the type's formula (or yours) and adds the library with
 `porous_solid(p, pz)`; `params(zone)` packs every number into the uniform
-`Porous`, so a slider changes only the uniform. The GPU takes the
+`Porous`, so a slider changes only the uniform. In a housing
+`housed_shader(zone)` gives `porous_solid` the joined field, with the
+housing's grid as a 3D texture (`grid_texels`) and `housing_params`. The GPU takes the
 gradient by central differences where the CPU uses dual numbers; the two
 agree to about 1e-4 of the cell size.

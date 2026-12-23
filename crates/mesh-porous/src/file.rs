@@ -1,18 +1,23 @@
-//! The `koflcraft.porous` file, version 1.0 (PS-01): TOML, one or
-//! more zones, each with a lattice frame and a generator. Reading checks
-//! every field and reports all problems at once, each with its place in
-//! the file (`zone[0].generator.wall`). Housing, skin, plugs and ports
-//! come with stage 4 and are refused as unknown fields until then.
+//! The `koflcraft.porous` file (PS-01): TOML, one or more zones, each
+//! with a lattice frame and a generator. Version 1.1 adds the housing
+//! with its ports, and what of it a zone fills and how it is joined to
+//! the wall ([`crate::housing`]); a file without them stays 1.0. Reading
+//! checks every field and reports all problems at once, each with its
+//! place in the file (`zone[0].generator.wall`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::expr::Formula;
 use crate::frame::Frame;
 use crate::honeycomb::{CellShape, Honeycomb, MM_PER_MIL, MM2_PER_IN2};
+use crate::housing::{self, Housing, HousingSpec, Join, JoinSpec, Volume, VolumeSpec};
 use crate::tpms::{Form, Tpms, TpmsType};
 
 pub const FORMAT: &str = "koflcraft.porous";
+/// The version a file without a housing has.
 pub const FORMAT_VERSION: &str = "1.0";
+/// The version a file with a housing has.
+pub const HOUSING_VERSION: &str = "1.1";
 /// The largest file accepted, in bytes.
 pub const MAX_FILE_BYTES: usize = 1 << 20;
 /// The most zones in one file.
@@ -65,6 +70,8 @@ pub struct PorousFile {
     pub format_version: String,
     #[serde(default = "default_units")]
     pub units: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub housing: Option<HousingSpec>,
     #[serde(default, rename = "zone")]
     pub zones: Vec<ZoneSpec>,
 }
@@ -80,6 +87,17 @@ pub struct ZoneSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameSpec>,
     pub generator: GeneratorSpec,
+    /// How the structure meets the housing's wall; plainly cut and fused
+    /// without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<JoinSpec>,
+    /// The part of the housing's inside the structure fills; all of it
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<VolumeSpec>,
+    /// Volumes that stay free of the structure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_out: Vec<VolumeSpec>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -216,9 +234,24 @@ pub struct Zone {
     pub name: String,
     pub frame: Frame,
     pub generator: Generator,
+    pub join: Join,
+    pub fill: Option<Volume>,
+    pub keep_out: Vec<Volume>,
 }
 
 impl Zone {
+    /// A zone of its own, without a housing.
+    pub fn new(name: impl Into<String>, frame: Frame, generator: Generator) -> Self {
+        Self {
+            name: name.into(),
+            frame,
+            generator,
+            join: Join::default(),
+            fill: None,
+            keep_out: Vec::new(),
+        }
+    }
+
     /// The solid field at a world point.
     pub fn solid_at(&self, p: [f64; 3]) -> f64 {
         self.generator.solid(self.frame.to_local(p))
@@ -229,6 +262,7 @@ impl Zone {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Structure {
     pub units: Units,
+    pub housing: Option<Housing>,
     pub zones: Vec<Zone>,
 }
 
@@ -265,14 +299,14 @@ pub fn write(file: &PorousFile) -> Result<String, Issue> {
     toml::to_string(file).map_err(|e| issue("file", format!("cannot be written: {e}")))
 }
 
-fn issue(place: impl Into<String>, message: impl Into<String>) -> Issue {
+pub(crate) fn issue(place: impl Into<String>, message: impl Into<String>) -> Issue {
     Issue {
         place: place.into(),
         message: message.into(),
     }
 }
 
-fn positive(v: f64) -> bool {
+pub(crate) fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
 
@@ -285,13 +319,18 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
             format!("is \"{}\", expected \"{FORMAT}\"", file.format),
         ));
     }
-    if file.format_version != FORMAT_VERSION {
+    if ![FORMAT_VERSION, HOUSING_VERSION].contains(&file.format_version.as_str()) {
         issues.push(issue(
             "format_version",
             format!(
-                "is \"{}\"; this program reads version {FORMAT_VERSION}",
+                "is \"{}\"; this program reads versions {FORMAT_VERSION} and {HOUSING_VERSION}",
                 file.format_version
             ),
+        ));
+    } else if file.format_version == FORMAT_VERSION && file.housing.is_some() {
+        issues.push(issue(
+            "format_version",
+            format!("a file with a housing has format_version = \"{HOUSING_VERSION}\""),
         ));
     }
     let units = match file.units.as_str() {
@@ -311,6 +350,10 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
     if file.zones.len() > MAX_ZONES {
         issues.push(issue("zone", format!("more than {MAX_ZONES} zones")));
     }
+    let housing = file
+        .housing
+        .as_ref()
+        .and_then(|h| housing::check_housing(h, &mut issues));
     let mut zones = Vec::new();
     for (i, z) in file.zones.iter().enumerate().take(MAX_ZONES) {
         let at = format!("zone[{i}]");
@@ -329,16 +372,53 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
                 check_honeycomb(h, units, &at, &mut issues).map(Generator::Honeycomb)
             }
         };
+        if file.housing.is_none()
+            && (z.join.is_some() || z.fill.is_some() || !z.keep_out.is_empty())
+        {
+            issues.push(issue(
+                at.clone(),
+                "join, fill and keep_out need a [housing]",
+            ));
+        }
+        let fill = z
+            .fill
+            .as_ref()
+            .and_then(|v| housing::check_volume(v, &format!("{at}.fill"), &mut issues));
+        if z.keep_out.len() > housing::MAX_KEEP_OUT {
+            issues.push(issue(
+                format!("{at}.keep_out"),
+                format!("more than {}", housing::MAX_KEEP_OUT),
+            ));
+        }
+        let keep_out = z
+            .keep_out
+            .iter()
+            .enumerate()
+            .filter_map(|(k, v)| {
+                housing::check_volume(v, &format!("{at}.keep_out[{k}]"), &mut issues)
+            })
+            .collect();
         if let (Some(frame), Some(generator)) = (frame, generator) {
+            if file.housing.is_some() {
+                housing::check_generator(&generator, &file.housing, &at, &mut issues);
+            }
+            let join = housing::check_join(z.join.as_ref(), &generator, &at, &mut issues);
             zones.push(Zone {
                 name: z.name.clone(),
                 frame,
                 generator,
+                join,
+                fill,
+                keep_out,
             });
         }
     }
     if issues.is_empty() {
-        Ok(Structure { units, zones })
+        Ok(Structure {
+            units,
+            housing,
+            zones,
+        })
     } else {
         Err(issues)
     }
