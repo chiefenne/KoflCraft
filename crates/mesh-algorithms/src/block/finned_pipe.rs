@@ -290,15 +290,19 @@ fn snapped(cuts: &BTreeSet<usize>, line: usize, lines: usize) -> usize {
         .map_or(line, |(_, c)| c)
 }
 
+/// The core's first corner and the cells of its first two sides, and the
+/// cuts it needs.
+type Core = ([usize; 3], BTreeSet<usize>);
+
 /// The core's corners among `lines` grid lines whose angles on the inner
 /// wall are `angle`: the first corner and the cells of its first two sides
 /// (the other two repeat them), and the cuts with those the core's
 /// opposite sides hand each other. The corners chosen add the fewest cuts,
 /// then turn least from a square.
-fn core(cuts: &BTreeSet<usize>, angle: &[f64]) -> Result<([usize; 3], BTreeSet<usize>), String> {
+fn core(cuts: &BTreeSet<usize>, angle: &[f64]) -> Result<Core, String> {
     let lines = angle.len();
     let half = lines / 2;
-    let mut best: Option<((usize, f64), [usize; 3], BTreeSet<usize>)> = None;
+    let mut best: Option<((usize, f64), Core)> = None;
     for a in 1..half {
         let b = half - a;
         for first in 0..lines {
@@ -335,13 +339,13 @@ fn core(cuts: &BTreeSet<usize>, angle: &[f64]) -> Result<([usize; 3], BTreeSet<u
             let score = (all.len(), turn);
             if best
                 .as_ref()
-                .is_none_or(|(s, _, _)| score.0 < s.0 || (score.0 == s.0 && score.1 < s.1 - 1e-12))
+                .is_none_or(|(s, _)| score.0 < s.0 || (score.0 == s.0 && score.1 < s.1 - 1e-12))
             {
-                best = Some((score, [first, a, b], all));
+                best = Some((score, ([first, a, b], all)));
             }
         }
     }
-    best.map(|(_, c, all)| (c, all)).ok_or_else(|| {
+    best.map(|(_, core)| core).ok_or_else(|| {
         "the fins leave no square core for the inner fluid: more cells round the pipe are needed"
             .into()
     })
