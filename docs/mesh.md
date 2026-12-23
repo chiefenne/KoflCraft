@@ -411,8 +411,7 @@ not joined yet.
 ### A STEP assembly: mesh the bodies
 
 `kofl mesh` reads a STEP file with two or more solids as an assembly: the
-bodies are the regions, and no `domains` settings are needed (they are
-refused with such a file).
+bodies are the regions, and no settings are needed.
 
 ```sh
 kofl mesh exchanger.step mesh
@@ -422,6 +421,8 @@ kofl mesh exchanger.step mesh
   the material the file names for it.
 - Every space the solids and caps close between them is a zone of kind
   `fluid`, named as `domain.bodies` names it (`water`, else `space_1`).
+- `domains.regions` in the settings changes the kind and the material of
+  a region by its name (see below).
 - Where two regions touch, their cells share faces and points
   (`interface: internal`). A contact is meshed once, on its exact CAD
   face, for both sides.
@@ -438,14 +439,61 @@ volumes and the contacts as for `domains`. Check a new file with
 nothing, a surface body inside a fluid and a body that touches nothing
 stop the build with the body's name.
 
+**Kind and material of a region.** CAD files rarely carry them right (an
+export may call every body the same plastic), so the settings take a
+list by name:
+
+```json
+{
+  "domains": {
+    "regions": [
+      {"name": "tube_*", "material": "copper"},
+      {"name": "tube_sheet_*", "material": "steel"},
+      {"name": "housing", "material": "steel"},
+      {"name": "water", "material": "water"},
+      {"name": "coolant", "kind": "fluid", "material": "glycol"}
+    ]
+  }
+}
+```
+
+- `name` is the name of a body or a space, as `domain.bodies` and the
+  zones of a first run show them. `*` stands for any run of characters,
+  so `tube_*` is every tube. The exact name goes before a pattern and a
+  longer pattern before a shorter one (`tube_sheet_inlet` above is steel,
+  not copper).
+- `kind` (`fluid`, `solid`, `porous`) and `material` are both optional;
+  what an entry leaves out, and every region no entry names, keeps what
+  the file says: a body is a solid with the file's material, a space a
+  fluid.
+- A body made a `fluid` (a fluid volume that the CAD file holds as a
+  solid body) grows wall layers on its walls and on its side of every
+  contact with a solid.
+- A name that no body has stops the run with the names there are. A
+  region takes no `point`, and `contacts` are left out: the bodies and
+  the faces they share are known from the file. `interface` works as for
+  an STL (`internal`, or `patches` for two interface patches per
+  contact).
+- `settings.json` of every run lists all regions with their kind and
+  material: copy that list, change it and pass it back with
+  `--settings`.
+
+**Sizes of a large assembly.** Sizes follow `size` and the curvature as
+for one body, so a model with many small tubes gives a large mesh at the
+default level (the shell and tube heat exchanger of the fixtures: about
+310,000 surface triangles, more than a machine with 16 GB builds). For a
+first look, raise `size.min`, `size.max` and `advanced.tolerance`
+([recipe](recipes/polyhedral.md#heat-exchanger)); with a tolerance above
+the default, the checks `advanced.max_wall_deviation` and
+`advanced.max_relative_geometry_error` must be raised with it, and the
+run says by how much.
+
 Limits for now: the median-dual core only; no `zones`, shells,
-`layers.yield_on`, opening layers or mesher `auto` with an assembly; the
-kind and the material of a region cannot be set in the settings yet (a
-fluid that the CAD file holds as a solid body is meshed as a solid); a
+`layers.yield_on`, opening layers or mesher `auto` with an assembly; a
+region cannot be renamed, and the openings of a body made a fluid are
+part of its wall patch (give them patches with the `patch.*` tools); a
 file with one solid is meshed as before, as one region, whatever caps it
-has; a wall thinner than a cell gets one cell across; sizes follow
-`size` and the curvature as for one body, so a model with many small
-tubes gives a large mesh at the default level.
+has; a wall thinner than a cell gets one cell across.
 
 ## Mesher auto
 

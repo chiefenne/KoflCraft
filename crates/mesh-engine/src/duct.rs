@@ -1136,13 +1136,11 @@ fn generate_run(
     let step = crate::step_input::read(data, patch_map.resolution())?;
     // MD-06: the bodies of a STEP assembly are the regions of the mesh
     let joined = step.as_ref().and_then(|x| x.joined.as_ref());
-    if joined.is_some() && plan.domains.is_some() {
-        return Err(invalid(
-            "the bodies of the STEP file are the regions of the mesh; domains sets the regions of an STL: leave it out",
-        ));
-    }
-    let joined_domains = joined.map(|j| j.domains());
-    let domains = plan.domains.as_ref().or(joined_domains.as_ref());
+    // their kinds and materials are the file's, or those of the settings
+    let joined_domains = joined
+        .map(|j| j.domains(plan.domains.as_ref()))
+        .transpose()?;
+    let domains = joined_domains.as_ref().or(plan.domains.as_ref());
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1524,7 +1522,7 @@ fn generate_run(
             }
             input.twins.retain(|&(c, o)| together[c] && together[o]);
             // a solid's side of a contact never moves
-            let solid = |r: usize| d.regions[r].kind == mesh_io::handoff::ZoneKind::Solid;
+            let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
             input.passive_sides = sides
                 .iter()
                 .zip(&l.sides)
@@ -3836,8 +3834,8 @@ fn load_joined(
         ));
     }
     let by_face = x.face_patches(patches);
-    let options = remesh::RemeshOptions {
-        tolerance: b.tolerance,
+    let options = |tolerance: f64| remesh::RemeshOptions {
+        tolerance,
         min_size: b.min_size,
         max_size: b.max_size,
         rate: b.rate,
@@ -3847,8 +3845,29 @@ fn load_joined(
         thickness: None,
         complex: true,
     };
-    let Some(wall) = x.joined_wall(&by_face, options, field)? else {
-        return Err(invalid("the STEP file is no assembly"));
+    // as for one body: an outer boundary that misses the start mesh's
+    // volume or a patch area by more than the build's limit is meshed
+    // again with a tighter chord tolerance
+    let source_t: Vec<[usize; 3]> = surface
+        .facets()
+        .iter()
+        .map(|f| f.triangle.vertices)
+        .collect();
+    let aim = WallMeasures::of(surface.vertices(), &source_t, patches);
+    let mut tolerance = b.tolerance;
+    let mut misses = Vec::new();
+    let wall = loop {
+        let Some(wall) = x.joined_wall(&by_face, options(tolerance), field)? else {
+            return Err(invalid("the STEP file is no assembly"));
+        };
+        let miss = aim.miss(&WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags));
+        if miss <= spec.max_relative_geometry_error || misses.len() == WALL_TOLERANCE_RETRIES {
+            break wall;
+        }
+        misses.push(miss);
+        let v = tolerance / std::f64::consts::SQRT_2;
+        let digits = 10f64.powi(3 - v.log10().ceil() as i32);
+        tolerance = (v * digits).round() / digits;
     };
     let remesh_seconds = start.elapsed().as_secs_f64();
     let w = wall.stats;
@@ -3884,7 +3903,7 @@ fn load_joined(
         None,
     )
     .map_err(validated)?;
-    let report = json!({
+    let mut report = json!({
         "settings": b,
         "wall_triangles": wall.tags.iter().filter(|&&t| duct::is_wall(t)).count(),
         "inner_triangles": wall.inner.len(),
@@ -3904,6 +3923,22 @@ fn load_joined(
         "remesh_seconds": remesh_seconds,
         "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
     });
+    if !misses.is_empty() {
+        report["wall_tolerance"] = json!({
+            "set": b.tolerance,
+            "used": tolerance,
+            "misses": misses,
+            "limit": spec.max_relative_geometry_error,
+            "why": format!(
+                "the outer boundary at tolerance {} missed the start mesh of the STEP file by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
+                b.tolerance,
+                100. * misses[0],
+                100. * spec.max_relative_geometry_error,
+                tolerance,
+                if misses.len() > 1 { "twice" } else { "once" }
+            ),
+        });
+    }
     Ok((scaffold, report, None, Vec::new()))
 }
 

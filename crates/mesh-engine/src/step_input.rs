@@ -201,24 +201,100 @@ pub struct Joined {
 }
 
 impl Joined {
-    /// The regions as the mesher takes them. The contacts are the faces
-    /// between the bodies, so the settings name none, and no region needs
-    /// a point.
-    pub fn domains(&self) -> crate::domains::DomainsConfig {
-        crate::domains::DomainsConfig {
-            regions: self
+    /// The regions as the mesher takes them: each with the kind and
+    /// material of the file, or those that `list` (the settings key
+    /// `domains`) gives for its name. An entry of the list names one
+    /// region, or with `*` every region its pattern fits; the exact name
+    /// goes before a pattern and a longer pattern before a shorter one.
+    /// The contacts are the faces between the bodies, so the list names
+    /// none, and no region takes a point.
+    pub fn domains(
+        &self,
+        list: Option<&crate::domains::DomainsConfig>,
+    ) -> Result<crate::domains::DomainsConfig, EngineError> {
+        use crate::domains::valid_name;
+        let mut regions: Vec<crate::domains::Region> = self
+            .regions
+            .iter()
+            .map(|r| crate::domains::Region {
+                name: r.name.clone(),
+                kind: Some(r.kind),
+                material: r.material.clone(),
+                point: None,
+            })
+            .collect();
+        let Some(list) = list else {
+            return Ok(crate::domains::DomainsConfig {
+                regions,
+                contacts: Vec::new(),
+                interface: crate::zones::InterfaceMode::Internal,
+            });
+        };
+        if !list.contacts.is_empty() {
+            return Err(invalid(
+                "domains.contacts: the contacts of a STEP assembly are the faces its bodies share; leave contacts out",
+            ));
+        }
+        let names = || {
+            self.regions
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for (i, entry) in list.regions.iter().enumerate() {
+            let name = &entry.name;
+            if !valid_name(&name.replace('*', "x")) {
+                return Err(invalid(format!(
+                    "domains.regions: the name {name:?} must be letters, digits, _ and - (at most 64), with * for any run of characters"
+                )));
+            }
+            if entry.point.is_some() {
+                return Err(invalid(format!(
+                    "domains.regions, {name}: a body of a STEP file is found by its name; leave point out"
+                )));
+            }
+            if entry.material.as_ref().is_some_and(|m| !valid_name(m)) {
+                return Err(invalid(format!(
+                    "domains.regions, {name}: the material tag must be letters, digits, _ and - (at most 64)"
+                )));
+            }
+            if list.regions[..i].iter().any(|o| o.name == *name) {
+                return Err(invalid(format!("domains.regions names {name:?} twice")));
+            }
+            if !self.regions.iter().any(|r| glob(name, &r.name)) {
+                return Err(invalid(format!(
+                    "domains.regions: the STEP file has no body or space named {name:?}; it has: {}",
+                    names()
+                )));
+            }
+        }
+        for region in &mut regions {
+            // the exact name, else the longest pattern that fits
+            let entry = list
                 .regions
                 .iter()
-                .map(|r| crate::domains::Region {
-                    name: r.name.clone(),
-                    kind: r.kind,
-                    material: r.material.clone(),
-                    point: [0.0; 3],
-                })
-                .collect(),
-            contacts: Vec::new(),
-            interface: crate::zones::InterfaceMode::Internal,
+                .find(|e| e.name == region.name)
+                .or_else(|| {
+                    list.regions
+                        .iter()
+                        .filter(|e| glob(&e.name, &region.name))
+                        .max_by_key(|e| e.name.len())
+                });
+            if let Some(e) = entry {
+                if e.kind.is_some() {
+                    region.kind = e.kind;
+                }
+                if e.material.is_some() {
+                    region.material = e.material.clone();
+                }
+            }
         }
+        Ok(crate::domains::DomainsConfig {
+            regions,
+            contacts: Vec::new(),
+            interface: list.interface,
+        })
     }
 
     /// The region on `side` of a face (`None` for the open surroundings).
@@ -268,6 +344,27 @@ fn free_name(name: &str, taken: &[String]) -> String {
         n += 1;
     }
     out
+}
+
+/// Whether `text` fits `pattern`, in which `*` stands for any run of
+/// characters.
+fn glob(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for mid in parts {
+        match rest.find(mid) {
+            Some(k) => rest = &rest[k + mid.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 impl StepInput {
