@@ -462,13 +462,24 @@ echo '{"file": "exchanger.step"}' > bodies.json
 kofl call domain.bodies --input bodies.json
 ```
 
-- `solids`: every solid body with its volume, its box, the solids it
-  touches (`touches`, with the area) and the spaces it bounds.
+- `solids`: every solid body with its volume, its surface area, its
+  thickness, its box, the solids it touches (`touches`, with the area),
+  the spaces it bounds and the area each of them wets (`wetted`).
+  `thickness` is measured on the body's own surface: at a wall point it
+  is the diameter of the largest ball inside the solid that touches the
+  wall there and is stopped by the wall opposite; the number is the
+  middle value over the surface and `thickness_range` the values a tenth
+  of the surface lies below and above. It is the wall thickness of a
+  plate or a tube and the side of a cube. `mean_thickness` is twice the
+  volume over the area, which reads a plate with holes too thin. `region`
+  is the name of the body's cell zone in the mesh.
 - `contacts`: every pair of solids that touch, with the area and the
   patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
-- `spaces`: every room closed by solids and caps, with its volume. These
-  are the fluids. A space is named after the word its caps share:
-  `water` for the caps `water_inlet` and `water_outlet`.
+- `spaces`: every room closed by solids and caps, with its volume and
+  the area of its wall on every solid (`walls`). These are the fluids. A
+  space is named after the word its caps share: `water` for the caps
+  `water_inlet` and `water_outlet`.
+- `hull`: the volume and the outer area of the whole model.
 - `caps`: the surface bodies of the file (faces over openings) with their
   area and the space they close.
 - `problems`: bodies that run into each other, bodies that are not
@@ -483,6 +494,83 @@ common area becomes one face with a solid on each side. Areas and volumes
 are measured on triangles at `resolution` (`{"preset": "fine"}` for
 closer numbers). Contacts on cones, spheres, tori and free-form faces are
 not joined yet.
+
+### A STEP assembly: the table of regions
+
+`kofl call domain.propose` answers with the table of regions of a STEP
+assembly: one row per cell zone the mesh will have, with what the mesher
+would do with it and why. It writes nothing. Read it, change the rows
+that are wrong, and save the list it returns as the settings of the
+mesh.
+
+```sh
+echo '{"file": "exchanger.step"}' > table.json
+kofl call domain.propose --input table.json
+```
+
+Each row of `regions` has:
+
+| Key | What it says |
+|---|---|
+| `name` | the name of the cell zone: the body's name, or the space's (`water`, else `space_1`) |
+| `kind` | `fluid` for a space, `solid` for a body, unless changed |
+| `material` | the material tag: of a body from the file, of a space the name its openings share; `material_from` says which |
+| `mesher` | the suggested mesher: `polyhedral_layers`, `polyhedral` or `thin_prisms` |
+| `meshed_as` | what `kofl mesh` builds for the row today |
+| `layers` | the wall layers: 3 in a fluid, 0 in a solid |
+| `interfaces` | the regions it touches, each with the area; all are `conformal` (shared faces) |
+| `reason` | one sentence on why this mesher |
+| `thickness`, `thickness_range`, `cells_across` | of a solid: its thickness as `domain.bodies` measures it, and how many cells of the largest and of the smallest size fit across |
+| `openings` | of a fluid: its caps |
+| `changed` | whether an entry of `regions` in the input spoke for this row |
+
+The rules are the defaults of the mesher menu:
+
+- A fluid gets polyhedral cells with layers on its walls.
+- A solid gets polyhedral cells without layers.
+- A thin solid gets swept prisms with three cells across. A solid is thin
+  when its thickness is under four cells of the largest cell size and
+  under a quarter of its longest side. A cube that the sizes give three
+  cells is coarse, not thin, and the reason says so.
+
+The sizes are `size.min` and `size.max` of the input, the same keys as in
+the mesh settings; without them the table takes the sizes of `kofl mesh`
+at `size.level` (default `coarse`). `size` in the answer says which sizes
+were used, where they come from and below which thickness a solid counts
+as thin (`thin_below`).
+
+The thin mesher is not built yet. A row with `mesher: thin_prisms` has
+`meshed_as: polyhedral`: `kofl mesh` fills the solid with polyhedral
+cells, and `cells_across.at_smallest_size` says how many of them fit
+across the wall at best.
+
+To change a row, give `regions` in the input: the same list the mesh
+settings take as `domains.regions` (below), with a name or a pattern,
+`kind` and `material`.
+
+```json
+{
+  "file": "exchanger.step",
+  "size": {"min": 0.0015, "max": 0.0055},
+  "regions": [
+    {"name": "tube_*", "material": "copper"},
+    {"name": "housing", "material": "steel"}
+  ]
+}
+```
+
+The answer is the table with the changes applied and, under `settings`,
+the list for every region. Save `settings` as a file and mesh with it:
+
+```sh
+kofl mesh exchanger.step mesh --settings regions.json
+```
+
+`notes` says what still needs a look: thin solids that are filled with
+polyhedra, a file that gives every body the same material (CAD exports
+often lose the real ones), regions without a material. A file whose
+bodies do not join is refused with the first problem; `domain.bodies`
+lists them all.
 
 ### A STEP assembly: mesh the bodies
 

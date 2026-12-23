@@ -6,6 +6,7 @@ pub mod block_propose;
 pub mod bodies;
 pub mod connect;
 mod connect_imprint;
+pub mod domain_table;
 pub mod domains;
 mod export;
 pub mod features;

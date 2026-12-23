@@ -1280,6 +1280,49 @@ pub static TOOLS: &[Tool] = &[
         run: domain::bodies,
     },
     Tool {
+        id: "domain.propose",
+        version: 1,
+        action: Action::Read,
+        summary: "The table of regions of a STEP assembly, to accept or to change row by row before the mesh is built (MD-23, MD-24, MD-26). One row per region (every solid body and every closed space between the bodies, named as its cell zone will be): kind (a space is a fluid, a body a solid), material tag (of a body from the file, of a space from the name its openings share), the suggested mesher with the reason in a sentence, the wall layers, its volume and its interfaces (the regions it touches, each with the area; all are conformal). A fluid gets `polyhedral_layers`; a solid gets `polyhedral`, or `thin_prisms` when its mean thickness (twice its volume over its surface: the wall thickness of a plate or a tube) is under 4 cells of the largest cell size. The sizes are `size.min` and `size.max` as in the mesh settings, else those `kofl mesh` takes at `size.level` (default coarse). The thin mesher is not built yet: `meshed_as` says what `kofl mesh` builds for the row today (polyhedral cells) and `cells_across` how well that resolves the wall. To change kind or material give `regions`, the same list the mesh settings take as `domains.regions` (a name or a pattern with `*`, `kind`, `material`); the answer is the table with the changes applied and, under `settings`, that list filled in for every region, ready to save as the settings file of `kofl mesh`. Refused when the bodies do not join (`domain.bodies` lists why). Writes nothing.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({
+                    "file": schemas::path(),
+                    "resolution": schemas::resolution(),
+                    "size": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "The cell sizes of the mesh, as `size` of the mesh settings; without them the sizes of `kofl mesh`",
+                        "properties": {
+                            "level": {"enum": ["coarse", "medium", "fine"]},
+                            "min": {"type": "number", "exclusiveMinimum": 0},
+                            "max": {"type": "number", "exclusiveMinimum": 0}
+                        }
+                    },
+                    "regions": {
+                        "type": "array",
+                        "description": "The rows to change, as `domains.regions` of the mesh settings",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string", "minLength": 1, "description": "The name of a region, or a pattern with * for any run of characters"},
+                                "kind": {"enum": ["fluid", "solid", "porous"]},
+                                "material": {"type": "string", "minLength": 1}
+                            }
+                        }
+                    }
+                }),
+                &["resolution", "size", "regions"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.domain-proposal` with unit, to_metre, resolution, size (min, max, level, from, thin_below), summary (regions, fluids, solids, thin), regions (name, kind, material, material_from, mesher, meshed_as, layers, volume, interfaces, reason, changed; a solid also thickness, cells_across and outside, a fluid its openings), settings (domains.regions) and notes"}),
+        run: domain::propose,
+    },
+    Tool {
         id: "motion.build",
         version: 1,
         action: Action::StartBuild,

@@ -56,6 +56,7 @@ route yet. **helper**: prepares input or checks.
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
 | Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
 | Bodies of a STEP assembly | the solids of a STEP file joined on their CAD faces: every contact with its area, every closed space between them (a fluid) with volume and caps, what does not join | STEP | `domain.bodies` | helper (read only) |
+| Table of regions of a STEP assembly | one row per region (every solid, every closed space): kind, material, the suggested mesher with its reason (a fluid polyhedral with layers, a solid polyhedral, a thin solid swept prisms), interfaces; rows are changed by name and the answer carries the `domains.regions` list for `kofl mesh` | STEP | `domain.propose` | helper (read only); thin swept prisms are suggested, not built |
 | Flow space of a CAD part | the space the fluid fills inside a part drawn as metal: openings with a rank and a reason, caps over them, straight ducts in front, leaks shown; kept in a TOML file beside the STEP file | STEP | `kofl flow find`, `propose`, `check`, then `kofl mesh PART.flow.toml OUT` | helper |
 | Flow spaces of an assembly | the same for several parts together: cut along their contact, every gap listed to close or to keep, several fluids by name (air side, water side), parts kept with kind and material | STEP | as above, with `--part` for some of the parts, `--gaps`, and `kofl mesh … --space NAME` | helper |
 | STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
@@ -207,7 +208,15 @@ For a STEP assembly, `kofl call domain.bodies` (input `{"file":
 and lists the solids, the contacts between them with their areas, and the
 closed spaces between solids and caps, which are the fluids (`water`
 between `water_inlet` and `water_outlet`). Bodies that run into each other
-or do not close are listed as problems.
+or do not close are listed as problems. `kofl call domain.propose` (the
+same input, with `size` and `regions` when wanted) is the second look:
+the table of regions, one row per cell zone with its kind, its material,
+the mesher suggested for it and the reason. A solid counts as thin when
+its measured thickness is under four cells of the largest size and under
+a quarter of its longest side; thin solids are suggested swept prisms,
+which are not built yet, so `kofl mesh` fills them with polyhedra and the
+table says so (`meshed_as`). The `settings` of the answer is the settings
+file of `kofl mesh`.
 
 `kofl mesh part.step out` then meshes the assembly without `domains`
 settings: a STEP file with two or more solids is read as its joined
@@ -656,7 +665,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
 | fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
-| mesh a STEP assembly of solids and fluids | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap → `kofl mesh part.step out` → read `domains` in report.json (zones, contacts) → copy `domains.regions` from the run's settings.json, set `kind` and `material`, run again with `--settings` |
+| mesh a STEP assembly of solids and fluids | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap → `domain.propose` → read the rows (kind, material, mesher, reason) and `notes` → call it again with `regions` for the rows to change → save `settings` of the answer → `kofl mesh part.step out --settings regions.json` → read `domains` in report.json (zones, contacts) |
 | porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
 | porous core inside a housing, as one part to print | `porous.new` → `porous.house` → check kind and ports → `porous.body` (STL + report) |
 | fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |

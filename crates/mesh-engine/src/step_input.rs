@@ -288,18 +288,7 @@ impl Joined {
             }
         }
         for region in &mut regions {
-            // the exact name, else the longest pattern that fits
-            let entry = list
-                .regions
-                .iter()
-                .find(|e| e.name == region.name)
-                .or_else(|| {
-                    list.regions
-                        .iter()
-                        .filter(|e| glob(&e.name, &region.name))
-                        .max_by_key(|e| e.name.len())
-                });
-            if let Some(e) = entry {
+            if let Some(e) = entry_for(&list.regions, &region.name) {
                 if e.kind.is_some() {
                     region.kind = e.kind;
                 }
@@ -367,9 +356,48 @@ fn free_name(name: &str, taken: &[String]) -> String {
     out
 }
 
+/// The regions of a joined model and the names their cell zones get:
+/// every solid by its body's name, then every closed space
+/// ([`crate::bodies::space_names`]), each made a name the hand-off takes
+/// and told apart from the ones before it.
+pub(crate) fn region_names(brep: &StepBrep, sides: &Sides) -> Vec<(Side, String)> {
+    let mut names: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    let solids = brep
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| body.solid)
+        .map(|(b, body)| (Side::Body(b), body.name.clone()));
+    let spaces = crate::bodies::space_names(brep, sides)
+        .into_iter()
+        .enumerate()
+        .map(|(k, name)| (Side::Space(k), name));
+    for (side, name) in solids.chain(spaces) {
+        let name = free_name(&name, &names);
+        names.push(name.clone());
+        out.push((side, name));
+    }
+    out
+}
+
+/// The entry of a `domains.regions` list that speaks for the region
+/// `name`: the one with its exact name, else the longest pattern that
+/// fits.
+pub(crate) fn entry_for<'a>(
+    list: &'a [crate::domains::Region],
+    name: &str,
+) -> Option<&'a crate::domains::Region> {
+    list.iter().find(|e| e.name == name).or_else(|| {
+        list.iter()
+            .filter(|e| glob(&e.name, name))
+            .max_by_key(|e| e.name.len())
+    })
+}
+
 /// Whether `text` fits `pattern`, in which `*` stands for any run of
 /// characters.
-fn glob(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');
     let first = parts.next().unwrap_or("");
     let Some(mut rest) = text.strip_prefix(first) else {
@@ -460,31 +488,23 @@ impl StepInput {
             )));
         }
         // the regions: every solid, then every closed space
-        let mut regions: Vec<JoinedRegion> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        for (b, body) in brep.bodies.iter().enumerate() {
-            if !body.solid {
-                continue;
-            }
-            let name = free_name(&body.name, &names);
-            names.push(name.clone());
-            regions.push(JoinedRegion {
-                name,
-                side: Side::Body(b),
-                kind: ZoneKind::Solid,
-                material: body.material.as_deref().map(handoff_name),
-            });
-        }
-        for (k, name) in crate::bodies::space_names(brep, &sides).iter().enumerate() {
-            let name = free_name(name, &names);
-            names.push(name.clone());
-            regions.push(JoinedRegion {
-                name,
-                side: Side::Space(k),
-                kind: ZoneKind::Fluid,
-                material: None,
-            });
-        }
+        let regions: Vec<JoinedRegion> = region_names(brep, &sides)
+            .into_iter()
+            .map(|(side, name)| match side {
+                Side::Body(b) => JoinedRegion {
+                    name,
+                    side,
+                    kind: ZoneKind::Solid,
+                    material: brep.bodies[b].material.as_deref().map(handoff_name),
+                },
+                _ => JoinedRegion {
+                    name,
+                    side,
+                    kind: ZoneKind::Fluid,
+                    material: None,
+                },
+            })
+            .collect();
         if regions.len() > crate::domains::MAX_REGIONS {
             return Err(invalid(format!(
                 "the STEP file has {} solids and spaces; one mesh takes at most {}",
