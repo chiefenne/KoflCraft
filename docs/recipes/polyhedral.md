@@ -266,7 +266,7 @@ holds 3.11 litres (without ducts). Then
 kofl mesh housing.flow.toml mesh-housing --level coarse
 ```
 
-makes about 180,000 cells. The starter case for FoehnCraft takes its names
+makes about 93,000 cells. The starter case for FoehnCraft takes its names
 and roles from the same file; fill in its TODO lines, then `foehn flow`:
 
 ```
