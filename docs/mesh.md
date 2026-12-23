@@ -116,8 +116,8 @@ kofl mesh part.step out
   moves is built with flat wall faces and says why (`given_up`).
   `"advanced": {"flat_wall_faces": true}` leaves every corner on the
   triangles of the surface mesh, as an STL is meshed. Not with
-  `mesher.core` `voronoi`, and not at an opening whose mesh was moved
-  into the part ([what it gains](../research/wall-corners-on-exact-faces.md)).
+  `mesher.core` `voronoi`, and not with layers on an opening
+  (`layers.openings.count`) ([what it gains](../research/wall-corners-on-exact-faces.md)).
 - A face the tessellator cannot mesh in its parameter plane, or a solid
   that is not closed, is refused with the face number or the count of
   open edges; `kofl call step.inspect` and the heal report list them.

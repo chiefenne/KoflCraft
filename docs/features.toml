@@ -1759,7 +1759,7 @@ tests = [
   "crates/mesh-cli/tests/assembly.rs::the_heat_exchanger_is_one_mesh_of_fifteen_zones",
 ]
 commands = ["kofl mesh test-fixtures/block-bench/elbow.step out --level coarse"]
-gaps = "STEP input only: an STL has no exact faces and keeps flat wall faces. On a contact between two regions the hand-off joins the faces two cells share into one polygon, which cuts the cap over the surface vertex: the zones behind curved contacts gain less than the outer boundary (heat exchanger: water 0.93 % to 0.46 % off, a tube 0.62 % too small to 0.47 % too large). Surface vertices added by the wall recovery lie on chords and are not moved. An opening whose mesh was moved into the part keeps flat wall faces. Not with the Voronoi core; the hex core takes the moves (elbow valid) but is not benchmarked further. The fallback to flat wall faces has no test of its own (no fixture fails with the moves). The heat exchanger test is a full-run test."
+gaps = "STEP input only: an STL has no exact faces and keeps flat wall faces. On a contact between two regions the hand-off joins the faces two cells share into one polygon, which cuts the cap over the surface vertex: the zones behind curved contacts gain less than the outer boundary (heat exchanger: water 0.93 % to 0.46 % off, a tube 0.62 % too small to 0.47 % too large). Surface vertices added by the wall recovery lie on chords and are not moved. With layers on an opening (layers.openings.count) the mesh keeps flat wall faces. Not with the Voronoi core; the hex core takes the moves (elbow valid) but is not benchmarked further. The fallback to flat wall faces has no test of its own (no fixture fails with the moves). The heat exchanger test is a full-run test."
 
 [[feature]]
 id = "block-smoother-plane"

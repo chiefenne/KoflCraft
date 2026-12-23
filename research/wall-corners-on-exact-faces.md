@@ -184,8 +184,13 @@ with A and B (9 s). A mesh of an STL takes none of these steps.
 - **Points added by the wall recovery** of the scaffold lie on the chord of
   the edge they split (3 on the heat exchanger). They are surface vertices,
   not corners, and are not moved.
-- An opening whose mesh was moved into the part (a port capped in its
-  plane) keeps flat wall faces: its cut is no CAD face.
+- With layers on an opening (`layers.openings.count`) the opening's mesh
+  is moved into the part and the wall is cut there; such a mesh keeps
+  flat wall faces, the cut is no CAD face.
+- The flow space of a CAD part takes the moves: its caps and the ducts
+  in front of its openings are exact faces of their own (tried on
+  `flow-parts/side_port.step` with two ducts: 45,553 of 46,297 corners
+  moved, none left as too far, none put back).
 - Not with the Voronoi core, whose cells are not the dual of the scaffold.
 - The hex core takes the moves through the same dual (the elbow: 28,602
   cells, valid, nothing put back); it is not benchmarked further.
