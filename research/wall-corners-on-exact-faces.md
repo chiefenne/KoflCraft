@@ -164,9 +164,11 @@ flatness of the joined faces. It is the same order as before and within the
 0.5 % the recipe allows for geometry, but it is not the factor four of the
 boundary. See the limits.
 
-**Cost.** The table of moves takes 1 to 2 s for 230,000 corners, the guard
-and the piece volumes about 10 s of a build of two minutes on the heat
-exchanger. The elbow builds in the same time with A and B (9 s).
+**Cost.** On the heat exchanger the table of moves takes 1 to 2 s for
+230,000 corners, the guard about 10 s and the volumes of the moved pieces
+about 6 s, of a build of about two minutes; both run on one core and test
+every piece with a moved corner once. The elbow builds in the same time
+with A and B (9 s). A mesh of an STL takes none of these steps.
 
 ## Limits and open points
 
