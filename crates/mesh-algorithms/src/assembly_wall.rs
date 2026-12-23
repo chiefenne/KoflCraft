@@ -1,0 +1,255 @@
+//! One surface mesh for all bodies of an assembly (MD-10, MD-21): the
+//! joined faces of `mesh_step::assembly`, each meshed once on its exact
+//! CAD face, so a face two bodies share carries the same triangles for
+//! both, and the lines where three or more faces meet carry the same
+//! points for all of them. The remesh is the wall remesh of a single body
+//! ([`crate::remesh`], Botsch and Kobbelt 2004) with
+//! [`RemeshOptions::complex`].
+//!
+//! Every triangle knows what lies behind it and in front of it (a solid
+//! body, a closed space or the open surroundings), so the closed surface
+//! of every body and of every space can be taken from the one mesh
+//! ([`AssemblyWall::surface_of`]).
+
+use std::collections::{BTreeMap, HashMap};
+
+use mesh_core::geometry::Vec3;
+use mesh_step::assembly::{Assembly, Side, Sides};
+use mesh_step::tessellate::{TessOptions, tessellate};
+
+use crate::exact_source::step_complex;
+use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, remesh_exact};
+
+/// The faces of an assembly with the same two sides: one wall of the
+/// volume mesh (the outside of a body, the wall between a body and a
+/// space, the contact of two bodies, a cap over an opening).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallClass {
+    /// Behind the triangles (against their normal).
+    pub behind: Side,
+    /// In front of the triangles.
+    pub front: Side,
+    /// The surface body the faces belong to (a cap); `None` for the faces
+    /// of solid bodies.
+    pub cap: Option<usize>,
+    /// The CAD faces (numbers of the joined model).
+    pub faces: Vec<usize>,
+    /// The area of the triangles.
+    pub area: f64,
+}
+
+/// The surface mesh of an assembly.
+#[derive(Clone, Debug)]
+pub struct AssemblyWall {
+    pub vertices: Vec<Vec3>,
+    pub triangles: Vec<[usize; 3]>,
+    /// The class of every triangle (index into `classes`).
+    pub class: Vec<usize>,
+    pub classes: Vec<WallClass>,
+    /// The sides of every face of the joined model, its spaces and
+    /// contacts.
+    pub sides: Sides,
+    pub stats: RemeshStats,
+}
+
+/// What a check of the mesh found (see [`AssemblyWall::check`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WallCheck {
+    /// Edges with one triangle only.
+    pub open_edges: usize,
+    /// Edges with three or more triangles: the lines where sheets meet.
+    pub shared_edges: usize,
+    /// Triangles with the same three points as another.
+    pub double_triangles: usize,
+    /// Per body, then per space: edges of its own surface that are not
+    /// used exactly once in each direction.
+    pub unclosed: Vec<usize>,
+    /// The volume inside the surface of every body.
+    pub body_volume: Vec<f64>,
+    /// The volume inside the surface of every space.
+    pub space_volume: Vec<f64>,
+}
+
+fn sorted(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+/// Mesh the joined faces of `assembly` with edges of about `opts.max_size`
+/// (`tess`: the start mesh the remesh takes its connectivity from).
+/// `opts.complex` is set here. Refused when the join left problems, a
+/// body is not closed, or a face cannot be meshed.
+pub fn assembly_wall(
+    assembly: &Assembly,
+    tess: &TessOptions,
+    opts: RemeshOptions,
+) -> Result<AssemblyWall, String> {
+    if let Some(problem) = assembly.problems.first() {
+        return Err(format!("the bodies are not joined: {problem}"));
+    }
+    let brep = &assembly.brep;
+    let clock = std::time::Instant::now();
+    let trace = |what: &str| {
+        if crate::trace_enabled() {
+            eprintln!(
+                "kofl trace: assembly wall: {what} at {:.2} s",
+                clock.elapsed().as_secs_f64()
+            );
+        }
+    };
+    let first = tessellate(brep, &[], tess);
+    if let Some((f, why)) = first.refused.first() {
+        return Err(format!(
+            "face {f} cannot be tessellated in its parameter plane: {why}"
+        ));
+    }
+    let sides = assembly.sides(&first);
+    if let Some(problem) = sides.problems.first() {
+        return Err(format!("the sides of the faces are not clear: {problem}"));
+    }
+    // a class per pair of sides; a cap is a class of its own
+    let mut index: BTreeMap<(Side, Side, Option<usize>), usize> = BTreeMap::new();
+    let mut classes: Vec<WallClass> = Vec::new();
+    let mut class_of = vec![0usize; brep.faces.len()];
+    for (f, face) in brep.faces.iter().enumerate() {
+        let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+        let cap = brep
+            .bodies
+            .get(face.body)
+            .is_some_and(|b| !b.solid)
+            .then_some(face.body);
+        let c = *index.entry((behind, front, cap)).or_insert_with(|| {
+            classes.push(WallClass {
+                behind,
+                front,
+                cap,
+                faces: Vec::new(),
+                area: 0.0,
+            });
+            classes.len() - 1
+        });
+        classes[c].faces.push(f);
+        class_of[f] = c;
+    }
+    trace("sides known");
+    let wall = step_complex(
+        brep,
+        tess,
+        opts.max_size,
+        &|f| class_of.get(f).copied().unwrap_or(0),
+        &[],
+        &[],
+    )?;
+    trace("start mesh and edges ready");
+    let keep = vec![false; wall.triangles.len()];
+    let source = ExactSource {
+        surface: &wall.faces,
+        lines: &wall.curves,
+        relaxed: &wall.relaxed,
+    };
+    let r = remesh_exact(
+        &wall.vertices,
+        &wall.triangles,
+        &keep,
+        &wall.group,
+        RemeshOptions {
+            complex: true,
+            ..opts
+        },
+        None,
+        &[],
+        Some(&wall.features),
+        &[],
+        Some(source),
+    )?;
+    trace("remeshed");
+    for (t, &c) in r.triangles.iter().zip(&r.group) {
+        let [a, b, d] = t.map(|v| r.vertices[v]);
+        if let Some(class) = classes.get_mut(c) {
+            class.area += (b - a).cross(d - a).length() / 2.0;
+        }
+    }
+    Ok(AssemblyWall {
+        vertices: r.vertices,
+        triangles: r.triangles,
+        class: r.group,
+        classes,
+        sides,
+        stats: r.stats,
+    })
+}
+
+impl AssemblyWall {
+    /// The closed surface round `side` (a body or a space), its normals
+    /// pointing out of it: the triangles with `side` behind them as they
+    /// are, those with `side` in front turned over. With each triangle its
+    /// number in the whole mesh.
+    pub fn surface_of(&self, side: Side) -> Vec<([usize; 3], usize)> {
+        self.triangles
+            .iter()
+            .zip(&self.class)
+            .enumerate()
+            .filter_map(|(n, (t, &c))| {
+                let class = self.classes.get(c)?;
+                if class.behind == side {
+                    Some((*t, n))
+                } else if class.front == side {
+                    Some(([t[0], t[2], t[1]], n))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Count what would break a volume mesh: open edges, double
+    /// triangles, and for every body and space whether its own surface is
+    /// closed, with the volume inside it.
+    pub fn check(&self) -> WallCheck {
+        let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut seen: HashMap<[usize; 3], usize> = HashMap::new();
+        for t in &self.triangles {
+            for k in 0..3 {
+                *uses.entry(sorted(t[k], t[(k + 1) % 3])).or_default() += 1;
+            }
+            let mut s = *t;
+            s.sort_unstable();
+            *seen.entry(s).or_default() += 1;
+        }
+        let mut out = WallCheck {
+            open_edges: uses.values().filter(|&&n| n < 2).count(),
+            shared_edges: uses.values().filter(|&&n| n > 2).count(),
+            double_triangles: seen.values().filter(|&&n| n > 1).count(),
+            ..WallCheck::default()
+        };
+        let bodies = self.sides.body_volume.len();
+        let rooms = (0..bodies)
+            .map(Side::Body)
+            .chain((0..self.sides.spaces.len()).map(Side::Space));
+        for side in rooms {
+            let surface = self.surface_of(side);
+            // every edge once in each direction
+            let mut directed: HashMap<(usize, usize), i64> = HashMap::new();
+            let mut count: HashMap<(usize, usize), usize> = HashMap::new();
+            let mut volume = 0.0;
+            for (t, _) in &surface {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    *directed.entry(sorted(a, b)).or_default() += if a < b { 1 } else { -1 };
+                    *count.entry(sorted(a, b)).or_default() += 1;
+                }
+                let [a, b, c] = t.map(|v| self.vertices[v]);
+                volume += a.dot(b.cross(c)) / 6.0;
+            }
+            let bad = count
+                .iter()
+                .filter(|&(e, &n)| n != 2 || directed.get(e).copied().unwrap_or(0) != 0)
+                .count();
+            out.unclosed.push(bad);
+            match side {
+                Side::Body(_) => out.body_volume.push(volume),
+                _ => out.space_volume.push(volume),
+            }
+        }
+        out
+    }
+}

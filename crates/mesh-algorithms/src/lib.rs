@@ -2,6 +2,7 @@
 #[cfg(test)]
 extern crate self as mesh_algorithms;
 
+pub mod assembly_wall;
 pub mod block;
 pub mod cap_mesh;
 pub mod clipping;

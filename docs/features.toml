@@ -1481,6 +1481,23 @@ commands = []
 gaps = "Contacts are given by hand as planes and surfaces of revolution: the bodies of a STEP or STL assembly are not read as regions yet, nothing is imprinted (MD-08 to MD-10) and no fluid volume is found from a housing (M5b, next steps); flat contacts must not touch each other, so no triple lines between three regions on planes; the median-dual core only, not with `zones`, shells, `layers.yield_on`, opening layers (left off), mesher auto or blocks; no layers where two fluids or a fluid and a porous region touch; thin solids are meshed with polyhedra at the local size, not as swept prisms (MD-24); no `domain.*` tools and no proposal table (MD-15, MD-26); the merged contact faces on a curved contact are flat polygons, so the contact area of the tube case is 0.4 % below the cylinder's; the mesh of the tube case was not read back or solved in FoehnCraft yet; a contact with a porous region is built but not covered by a test"
 
 [[feature]]
+id = "assembly-surface-mesh"
+title = "One surface mesh for all bodies of a STEP assembly: shared faces meshed once, lines of three or more faces remeshed along their length (M5b step 2b)"
+requirements = ["MD-10", "MD-21"]
+grade = "partial"
+how = "`mesh_algorithms::assembly_wall::assembly_wall` meshes the joined faces of `mesh_step::assembly` on their exact CAD faces with the wall remesh and `RemeshOptions::complex`: an edge of three or more triangles is a feature line that is split and shortened with all its triangles (link condition for a 2-complex, no triangle onto a triangle of another sheet), every sharp CAD edge is kept, and every triangle keeps the class of its face (what lies behind and in front: a solid, a fluid, the outside). `AssemblyWall::surface_of` gives the closed surface of every body and fluid from the one mesh. Blocks are exact to rounding; the heat exchanger (13 solids, 40 contacts, 2 fluids) is closed for all 15 at 10.9, 5.4 and 3.6 mm, within 0.4 mm of the faces at 5.4 mm, in 17 s. Method and numbers: research/assembly-surface-mesh.md."
+tests = [
+  "crates/mesh-algorithms/tests/assembly_wall.rs::two_blocks_side_by_side_share_the_triangles_of_their_contact",
+  "crates/mesh-algorithms/tests/assembly_wall.rs::a_block_on_a_larger_one_keeps_the_rim_of_its_footprint",
+  "crates/mesh-algorithms/tests/assembly_wall.rs::plates_round_a_room_give_the_surface_of_the_room",
+  "crates/mesh-algorithms/tests/assembly_wall.rs::the_mesh_is_the_same_in_every_run",
+  "crates/mesh-algorithms/tests/assembly_wall.rs::the_heat_exchanger_is_closed_for_every_solid_and_both_fluids",
+  "crates/mesh-algorithms/src/remesh.rs::a_cap_is_not_folded_onto_the_sheet_below_it",
+]
+commands = ["cargo run --release -p mesh-algorithms --example assembly_wall -- part.step 0.015 wall.vtk"]
+gaps = "No tool and no volume mesh yet: `kofl mesh` does not mesh an assembly; the scaffold with a region on each side of every triangle is the next step of M5b. STEP assemblies only. The thickness of a wall or gap does not set a size (the thickness measure reads the normals of one closed surface); a body thinner than a cell gets one triangle across its rim."
+
+[[feature]]
 id = "step-assembly-contacts"
 title = "Bodies of a STEP assembly joined on their CAD faces: contacts, closed fluid spaces and caps (`domain.bodies`, M5b step 2a)"
 requirements = ["MD-06", "MD-09", "MD-10", "MD-15", "MD-19", "MD-21"]

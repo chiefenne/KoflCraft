@@ -17,6 +17,7 @@ pub mod planar;
 mod plane;
 mod predicates;
 pub mod resolution;
+pub mod solids;
 pub mod step;
 pub mod tessellate;
 pub mod trimmed;

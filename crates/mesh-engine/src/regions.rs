@@ -308,6 +308,7 @@ pub(crate) fn analyse_surface(
                 min_size: 0.25 * h,
                 wedge_angle: 45f64.to_radians(),
             }),
+            complex: false,
         },
         None,
     )
