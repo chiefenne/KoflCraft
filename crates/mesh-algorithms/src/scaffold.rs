@@ -186,15 +186,22 @@ const FLIP_ROUNDS: usize = 64;
 /// recovers the edge without a Steiner point, and the wall keeps its shape.
 /// Returns the number of flips.
 ///
-/// Only ties are flipped: flipping every pair that is not Delaunay in its
-/// plane moved the triangles of the furnace tube next to the side walls,
-/// and its third wall layer then collided (research/flat-wall-recovery.md).
-/// A flip only makes Delaunay edges, which are not flipped back while
-/// `edges` is fixed, so the rounds end; [`FLIP_ROUNDS`] bounds them anyway.
+/// Of the wall's own triangles only ties are flipped: flipping every pair
+/// that is not Delaunay in its plane moved the triangles of the furnace
+/// tube next to the side walls, and its third wall layer then collided
+/// (research/flat-wall-recovery.md). A pair with a recovery point at a
+/// corner (a point not in `input`) is flipped whenever its edge is not
+/// Delaunay in the plane and the other diagonal is an edge of the
+/// tetrahedralization: the splits of the recovery made that pair, and
+/// splitting it again leaves edges that are not Delaunay either, without
+/// end on some walls. A flip only makes Delaunay edges, which are not
+/// flipped back while `edges` is fixed, so the rounds end;
+/// [`FLIP_ROUNDS`] bounds them anyway.
 fn flip_in_planes(
     points: &[Vec3],
     surface: &mut [([usize; 3], usize, bool)],
     edges: &HashSet<(usize, usize)>,
+    input: &HashSet<usize>,
 ) -> usize {
     let mut flips = 0;
     for _ in 0..FLIP_ROUNDS {
@@ -265,7 +272,8 @@ fn flip_in_planes(
                 x.cross(y).length().atan2(x.dot(y))
             };
             let excess = angle(pc, pa, pb) + angle(pd, pa, pb) - std::f64::consts::PI;
-            if edges.contains(&other) && excess.abs() <= PLANE_SINE {
+            let made = excess > 0.0 && [a, b, c, d].iter().any(|v| !input.contains(v));
+            if edges.contains(&other) && (excess.abs() <= PLANE_SINE || made) {
                 surface[i] = ([c, a, d], tag, shell);
                 surface[j] = ([d, b, c], tag, shell);
                 touched[i] = true;
@@ -465,7 +473,7 @@ pub fn build_with_shells(
         let edges = dt.edge_set();
         let faces = dt.face_set();
         if opts.flat_walls {
-            stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges);
+            stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges, &input);
         }
         let mut split: HashSet<(usize, usize)> = HashSet::default();
         for (t, _, _) in &surface {
@@ -1188,6 +1196,82 @@ mod tests {
         // across a tag, and no split
         let rod = s.boundary.iter().filter(|(_, g)| *g == 4).count();
         assert_eq!(rod, 2 * 32 * 6);
+    }
+
+    /// A bar from the origin to (`n`, 1, 1) with a point at every whole x
+    /// on its four long edges. Each long side is a strip of triangles
+    /// between two of those edges; on the top (z = 1) the strip is sheared
+    /// by `shear` points, so its diagonals run from (i, 0) to
+    /// (i + 1 + shear, 1): long edges that are not Delaunay in the plane
+    /// and are no ties. Every triangle of the bar has tag 3.
+    fn sheared_bar(n: usize, shear: usize) -> (Vec<Vec3>, Vec<[usize; 3]>, Vec<usize>) {
+        // the long edges, in order round the bar: (y, z)
+        let lines = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut v = Vec::new();
+        for (y, z) in lines {
+            for i in 0..=n {
+                v.push(Vec3::new(i as f64, y, z));
+            }
+        }
+        let at = |line: usize, i: usize| (line % 4) * (n + 1) + i;
+        let mut t = Vec::new();
+        // the strip from line a to line b, outward when a -> b turns
+        // against the order of `lines`
+        let mut strip = |a: usize, b: usize, k: usize| {
+            for j in 0..k {
+                t.push([at(a, 0), at(b, j + 1), at(b, j)]);
+            }
+            for i in 0..n - k {
+                t.push([at(a, i), at(a, i + 1), at(b, i + 1 + k)]);
+                t.push([at(a, i), at(b, i + 1 + k), at(b, i + k)]);
+            }
+            for i in n - k..n {
+                t.push([at(a, i), at(a, i + 1), at(b, n)]);
+            }
+        };
+        strip(1, 0, 0); // bottom, z = 0
+        strip(2, 1, 0); // y = 1
+        strip(3, 2, shear); // top, z = 1
+        strip(0, 3, 0); // y = 0
+        for (i, turn) in [(0, false), (n, true)] {
+            for f in [[0, 3, 2], [0, 2, 1]] {
+                let f = f.map(|line| at(line, i));
+                t.push(if turn { [f[0], f[2], f[1]] } else { f });
+            }
+        }
+        let tags = vec![3; t.len()];
+        (v, t, tags)
+    }
+
+    // Keep rule (SW-18). Invariant: a flat wall whose triangles are not
+    // Delaunay in their plane, and no ties, is recovered with a number of
+    // points near the number of its missing edges (23 here). The recovery
+    // splits a missing edge once; what the split leaves (a half, or the
+    // line from the new point to the opposite corner) is flipped in the
+    // plane when it is not Delaunay there, instead of being split again.
+    // Until 2026-12-23 it was split again, each split left edges that were
+    // not Delaunay either, and this bar gave up at its budget (21,930
+    // points after 8 passes); two plates across a box failed the same way
+    // in `kofl mesh`. A change that takes the flip away brings the cascade
+    // back; one that flips across patches or out of the plane fails the
+    // face check of `check` or moves the volume.
+    #[test]
+    fn a_flat_wall_that_is_not_delaunay_is_recovered_by_a_few_points() {
+        let (v, t, tags) = sheared_bar(12, 2);
+        let (s, st) = check(
+            &v,
+            &t,
+            &tags,
+            ScaffoldOptions {
+                max_size: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!(st.recovery_points < 100, "{st:?}");
+        assert!(st.recovery_flips > 0, "{st:?}");
+        let boundary: Vec<[usize; 3]> = s.boundary.iter().map(|(t, _)| *t).collect();
+        let volume = volume(&s.points, &boundary);
+        assert!((volume - 12.0).abs() < 1e-9, "{volume}");
     }
 
     // Keep rule (SW-18). Invariant: a tetrahedron of no volume on two
