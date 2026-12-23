@@ -70,7 +70,8 @@ impl Drop for Work {
 /// four bolt holes and a screw hole are told apart, the names written in
 /// the file are the mesh's patches, the wall lies on the exact CAD faces
 /// within the chord tolerance, and volume and port areas are the exact ones
-/// within the mesh's own limit. Breaks when the mesher takes the start
+/// within the mesh's own limit; the FoehnCraft starter case names the same
+/// patches. Breaks when the mesher takes the start
 /// mesh's polygons for the truth (its caps are 1.1 % too small), loses a
 /// CAD edge at an opening (needles, then a failed recovery), or the file is
 /// read at another resolution than the one it asks for. The crates' tests
@@ -116,6 +117,28 @@ fn a_valve_body_drawn_as_metal_is_meshed_for_its_flow() {
     }
     names.sort_unstable();
     assert_eq!(names, ["branch", "inlet", "outlet_2", "wall"]);
+    // the starter case for FoehnCraft has the same names, from the same file
+    std::fs::write(
+        work.0.join("case.json"),
+        r#"{"surface": "part.flow.toml", "output": "case.toml", "mesh": "mesh/foehncraft.vtkhdf"}"#,
+    )
+    .unwrap();
+    let case = work.run(&["call", "bc.skeleton", "--input", "case.json"]);
+    let kinds: Vec<String> = case["result"]["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| format!("{} {}", p["name"], p["foehncraft_type"]).replace('"', ""))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "inlet velocity-inlet",
+            "branch static-pressure-outlet",
+            "outlet_2 static-pressure-outlet",
+            "wall wall"
+        ]
+    );
 }
 
 /// Keep rule (FS-13, FS-14). Invariant: a port cut into a round wall is no flat

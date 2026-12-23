@@ -266,7 +266,14 @@ holds 3.11 litres (without ducts). Then
 kofl mesh housing.flow.toml mesh-housing --level coarse
 ```
 
-makes about 180,000 cells. Delete one `[[opening]]` and `check` answers with
+makes about 180,000 cells. The starter case for FoehnCraft takes its names
+and roles from the same file; fill in its TODO lines, then `foehn flow`:
+
+```
+kofl call bc.skeleton --input skeleton.json     # {"surface": "housing.flow.toml", "output": "case.toml", "mesh": "mesh-housing/foehncraft.vtkhdf"}
+```
+
+Delete one `[[opening]]` and `check` answers with
 the hole: its size, its place and its edges. To mark an opening by hand, ask
 for the edge or the end face you see in the CAD program or in MurmelCraft:
 `kofl flow find housing.step --part housing --edge 57`. Reference in

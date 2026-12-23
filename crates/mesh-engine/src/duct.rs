@@ -3794,8 +3794,9 @@ fn load_scaffold(
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "the wall at tolerance {} missed the STL by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
+                "the wall at tolerance {} missed the {} by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
                 b.tolerance,
+                if step.is_some() { "CAD faces" } else { "STL" },
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
                 tolerance,
