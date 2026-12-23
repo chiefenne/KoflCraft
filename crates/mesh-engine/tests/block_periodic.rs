@@ -342,7 +342,7 @@ fn a_pair_that_does_not_repeat_is_refused() {
     refuses(&more, "has 5 and 6 block faces");
 
     let mut old = paired();
-    old.format_version = block::TOPOLOGY_FORMAT_VERSION.into();
+    old.format_version = block::TOPOLOGY_PLAIN_VERSION.into();
     refuses(&old, "with periodic pairs has the version");
 
     // a radial edge of the inlet graded towards the wall, the outlet's
@@ -389,6 +389,8 @@ fn a_pair_that_does_not_repeat_is_refused() {
             vertices: [u, v],
             curve: CurveFile::Line,
             distribution: law,
+            way: None,
+            must_pass: Vec::new(),
         }),
     }
     let e = block::grid(&graded, &VolumeAlgorithm::Tfi)

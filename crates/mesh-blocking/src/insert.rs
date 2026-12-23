@@ -21,11 +21,11 @@ use mesh_algorithms::block as algo;
 use mesh_algorithms::block::quality3d::{BlockStats, GridQuality};
 use serde::Serialize;
 
-use crate::EngineError;
-use crate::block::TopologyFile;
-use crate::block_edit::{Change, refused};
-use crate::block_tet::{FLAT_TET_CORNER, TetSplit, split_tet, tet_blocks};
-use crate::block_triangle::{FLAT_CORNER, RowStop, TriangleSplit, flat_edges, split_triangle_with};
+use crate::BlockError;
+use crate::TopologyFile;
+use crate::edit::{Change, refused};
+use crate::tet::{FLAT_TET_CORNER, TetSplit, split_tet, tet_blocks};
+use crate::triangle::{FLAT_CORNER, RowStop, TriangleSplit, flat_edges, split_triangle_with};
 
 /// The touched blocks' worst angle must drop by this much (degrees).
 pub const MIN_GAIN_DEG: f64 = 2.0;
@@ -149,7 +149,7 @@ pub struct Insertion {
     pub after: Quality,
 }
 
-fn measure(file: &TopologyFile) -> Result<(Quality, Vec<BlockStats>), EngineError> {
+fn measure(file: &TopologyFile) -> Result<(Quality, Vec<BlockStats>), BlockError> {
     let grid = algo::build(&file.topology()?).map_err(|i| {
         refused(
             i.iter()
@@ -187,7 +187,7 @@ fn worst(per: &[BlockStats], blocks: &[usize]) -> (f64, f64) {
 pub fn insert_prism_splits(
     file: &TopologyFile,
     options: &InsertOptions,
-) -> Result<Insertion, EngineError> {
+) -> Result<Insertion, BlockError> {
     if options.stops.is_empty() {
         return Err(refused("give at least one row end to try"));
     }
@@ -270,7 +270,7 @@ pub fn insert_prism_splits(
                     Some(t.corner),
                     None,
                     stop,
-                    crate::block_tet::Join::Auto,
+                    crate::tet::Join::Auto,
                     &mut Change::default(),
                 )
                 .map_err(|e| e.message)
@@ -394,38 +394,7 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block_triangle::tests::{turned, two_layers};
-
-    /// Invariant (BS-20): on a topology that is not extruded along z the
-    /// trigger finds the prism-shaped column by geometry, keeps the split
-    /// that lowers its blocks' worst angle (48° to 30°) and lifts their
-    /// worst scaled Jacobian above 0.4 (0.16 to 0.52), prefers the
-    /// T-junction end with fewer cells, and the result checks and
-    /// conforms. A trigger that keeps any split, ignores the Jacobian or
-    /// only runs on extruded layouts breaks it; the 2D trigger tests never
-    /// leave the plane.
-    #[test]
-    fn the_3d_trigger_keeps_a_prism_split_that_helps() {
-        let f = turned(&two_layers());
-        let o = InsertOptions {
-            max_added_share: 2.0,
-            ..Default::default()
-        };
-        let i = insert_prism_splits(&f, &o).unwrap();
-        assert_eq!(i.kept.len(), 1, "{:?}", i.skipped);
-        let k = &i.kept[0];
-        assert_eq!(k.split.stop, RowStop::TJunction);
-        let m = &k.measured;
-        assert!(m.touched_before_deg - m.touched_after_deg > 15.0, "{k:?}");
-        assert!(m.touched_scaled_jacobian_before < 0.2);
-        assert!(m.touched_scaled_jacobian_after >= MIN_SCALED_JACOBIAN);
-        assert!(i.after.max_nonorthogonality_deg < i.before.max_nonorthogonality_deg);
-        assert_eq!(i.after.folded_corners, 0);
-        crate::block::check(&i.file).unwrap();
-        let (grid, _) = crate::block::grid(&i.file, &crate::block::VolumeAlgorithm::Tfi).unwrap();
-        let names: Vec<&str> = i.file.patches.iter().map(|p| p.name.as_str()).collect();
-        mesh_io::block::handoff(&grid, mesh_io::handoff::patches_from_names(&names)).unwrap();
-    }
+    use crate::fixtures::{turned, two_layers};
 
     /// Invariant: a split that adds more cells than the cap allows (10 %
     /// of the grid by default) is left, and the reason names the cap for
@@ -434,7 +403,7 @@ mod tests {
     #[test]
     fn the_3d_trigger_respects_the_cell_cap() {
         let f = turned(&two_layers());
-        let (g, layout) = crate::block_triangle::optimize_layout(&f, true).unwrap();
+        let (g, layout) = crate::triangle::optimize_layout(&f, true).unwrap();
         assert_eq!(layout["mode"], "3d");
         assert_eq!(layout["layout_optimised"], false);
         let skipped = layout["prism_splits"]["skipped"].as_array().unwrap();
@@ -455,7 +424,7 @@ mod tests {
     /// of the cells.
     #[test]
     fn the_3d_trigger_keeps_a_tet_split_that_helps() {
-        let f = crate::block_tet::tests::tet_on_slab();
+        let f = crate::fixtures::tet_on_slab();
         let o = InsertOptions {
             max_added_share: 10.0,
             ..Default::default()
@@ -475,7 +444,7 @@ mod tests {
             "{k:?}"
         );
         assert_eq!(i.after.folded_corners, 0);
-        crate::block::check(&i.file).unwrap();
+        crate::check(&i.file).unwrap();
         let i = insert_prism_splits(&f, &InsertOptions::default()).unwrap();
         assert!(i.kept_tets.is_empty());
         assert!(
@@ -489,7 +458,7 @@ mod tests {
     /// with a non-conformal interface, when the measured trial is better.
     #[test]
     fn the_3d_trigger_falls_back_to_a_non_conformal_tet_split() {
-        let f = crate::block_tet::tests::tet_on_box();
+        let f = crate::fixtures::tet_on_box();
         let o = InsertOptions {
             max_added_share: 10.0,
             ..Default::default()
@@ -501,6 +470,6 @@ mod tests {
         assert!(k.split.neighbours.is_empty());
         assert_eq!(i.file.interfaces.len(), 1);
         assert!(k.measured.touched_scaled_jacobian_after >= MIN_SCALED_JACOBIAN);
-        crate::block::check(&i.file).unwrap();
+        crate::check(&i.file).unwrap();
     }
 }

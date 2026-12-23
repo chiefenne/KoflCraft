@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 cap-std.workspace = true
-mesh-core.workspace = true
+mesh-core = { workspace = true, features = ["serde"] }
 mesh-quality.workspace = true
 mesh-algorithms.workspace = true
 serde.workspace = true

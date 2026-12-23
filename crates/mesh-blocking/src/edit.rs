@@ -9,15 +9,16 @@ use std::collections::BTreeSet;
 use mesh_algorithms::block as algo;
 use mesh_core::block::{BLOCK_FACES, block_edges, corner_slot, face_corner_slot, face_key};
 use mesh_core::geometry::Vec3;
-use mesh_io::handoff::{PatchRole, ZoneKind};
+use mesh_core::patch::{PatchRole, ZoneKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::block::{
+use crate::recipe::{self, FixedPoint, Tie, Way};
+use crate::{BlockError, ErrorCode};
+use crate::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, PatchFile, SurfaceFile,
     SurfaceShape, TOPOLOGY_ZONE_VERSION, TopologyFile, ZoneFile, check,
 };
-use crate::{EngineError, ErrorCode};
 
 /// One edit of a topology.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -46,6 +47,17 @@ pub enum Edit {
     AddVertex { point: [f64; 3] },
     /// Remove a vertex that nothing uses; higher indices move down by one.
     RemoveVertex { vertex: usize },
+    /// Weld corners: the first vertex of each pair is put onto the second,
+    /// which takes its place in every block, edge, patch and surface face,
+    /// and the first is removed (higher indices move down by one). Block
+    /// faces the welds bring together become shared and leave their
+    /// patches and surfaces, so a face weld is four pairs in one edit
+    /// (MurmelCraft BE-26). The vertex kept keeps its position and its
+    /// tie; the removed vertex's tie goes. Refused when a pair names a
+    /// vertex that does not exist or a vertex twice, when a vertex is both
+    /// welded and welded onto, or when a weld would put two corners of one
+    /// block on one point.
+    WeldVertices { pairs: Vec<[usize; 2]> },
     /// Append a block. Its faces that meet another block's face become
     /// shared (and leave their patches); its other faces go to `patch`.
     AddBlock {
@@ -94,7 +106,7 @@ pub enum Edit {
         /// which keep their blocks with a T-junction and carry the new
         /// cells in their counts (BS-21).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop: Option<crate::block_triangle::RowStop>,
+        stop: Option<crate::triangle::RowStop>,
     },
     /// Split a block shaped like a tetrahedron (three faces at `corner`
     /// are triangles, each with one flat corner) into the four hexahedra
@@ -113,9 +125,33 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop: Option<crate::block_triangle::RowStop>,
+        stop: Option<crate::triangle::RowStop>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        join: Option<crate::block_tet::Join>,
+        join: Option<crate::tet::Join>,
+    },
+    /// Tie a corner to a point, a line or the wall of an STL or STEP
+    /// surface, or free it (`tie` absent) (format 1.3, BE-31).
+    SetTie {
+        vertex: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tie: Option<Tie>,
+    },
+    /// Set how one edge finds its way and the points it passes through,
+    /// from `edge[0]` to `edge[1]`, or take its recipe away (`way` absent)
+    /// (format 1.3, BE-32, BE-33). The curve stays as it is; routing the
+    /// path is the caller's.
+    SetEdgeWay {
+        edge: [usize; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        way: Option<Way>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        must_pass: Vec<[f64; 3]>,
+    },
+    /// Name a block, or take its name away (`name` absent) (format 1.3).
+    SetBlockName {
+        block: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Rename a patch and/or set its role.
     SetPatch {
@@ -136,6 +172,21 @@ pub enum Edit {
         material: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocks: Option<Vec<usize>>,
+    },
+    /// Put boundary faces (given in any winding) on the patch `patch`,
+    /// created with `role` when absent (an existing patch takes `role`
+    /// when given), and on the surface `surface`, or on no surface when it
+    /// is absent; they leave every other patch and surface, and a patch or
+    /// surface left without faces goes (BS-40). Refused when a face is no
+    /// face of a block, is shared by two blocks, or is named twice, and
+    /// when `surface` names no surface of the file.
+    SetFaces {
+        faces: Vec<[usize; 4]>,
+        patch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<PatchRole>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
     },
 }
 
@@ -176,8 +227,8 @@ pub struct Change {
     pub removed_zones: Vec<String>,
 }
 
-pub(crate) fn refused(message: impl std::fmt::Display) -> EngineError {
-    EngineError::new(ErrorCode::InvalidArguments, message)
+pub(crate) fn refused(message: impl std::fmt::Display) -> BlockError {
+    BlockError::new(ErrorCode::InvalidArguments, message)
 }
 
 pub(crate) fn key(a: usize, b: usize) -> (usize, usize) {
@@ -185,7 +236,7 @@ pub(crate) fn key(a: usize, b: usize) -> (usize, usize) {
 }
 
 /// The edges of block `b` along each axis, as vertex keys.
-fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
+pub(crate) fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
     let v = &file.blocks[b].vertices;
     let mut out: [Vec<(usize, usize)>; 3] = Default::default();
     for (axis, c) in block_edges() {
@@ -201,7 +252,10 @@ fn axis_edges(file: &TopologyFile, b: usize) -> [Vec<(usize, usize)>; 3] {
 }
 
 /// The blocks and axes that carry `edge`; refused when it is no block edge.
-fn carriers(file: &TopologyFile, edge: [usize; 2]) -> Result<Vec<(usize, usize)>, EngineError> {
+pub(crate) fn carriers(
+    file: &TopologyFile,
+    edge: [usize; 2],
+) -> Result<Vec<(usize, usize)>, BlockError> {
     let k = key(edge[0], edge[1]);
     let found: Vec<(usize, usize)> = (0..file.blocks.len())
         .flat_map(|b| {
@@ -272,11 +326,7 @@ fn edge_entry(file: &mut TopologyFile, edge: [usize; 2]) -> (&mut EdgeFile, bool
     {
         Some(i) => i,
         None => {
-            file.edges.push(EdgeFile {
-                vertices: edge,
-                curve: CurveFile::Line,
-                distribution: DistributionFile::Uniform,
-            });
+            file.edges.push(EdgeFile::line(edge));
             file.edges.len() - 1
         }
     };
@@ -292,7 +342,7 @@ pub(crate) fn face_vertices(v: &[usize; 8], f: usize) -> [usize; 4] {
 }
 
 /// How many blocks have a face with this key.
-fn face_users(file: &TopologyFile, k: [usize; 4]) -> usize {
+pub(crate) fn face_users(file: &TopologyFile, k: [usize; 4]) -> usize {
     file.blocks
         .iter()
         .map(|b| {
@@ -314,15 +364,18 @@ fn unlist_faces(file: &mut TopologyFile, keys: &BTreeSet<[usize; 4]>) {
 }
 
 /// Patches and surfaces left without faces are removed.
+/// A surface that a tie or an edge way names stays (format 1.3).
 fn drop_empty(file: &mut TopologyFile, change: &mut Change) {
+    let named = recipe::named_surfaces(file);
     for p in file.patches.iter().filter(|p| p.faces.is_empty()) {
         change.removed_patches.push(p.name.clone());
     }
-    for s in file.surfaces.iter().filter(|s| s.faces.is_empty()) {
+    let gone = |s: &SurfaceFile| s.faces.is_empty() && !named.contains(&s.name);
+    for s in file.surfaces.iter().filter(|s| gone(s)) {
         change.removed_patches.push(format!("surface {}", s.name));
     }
     file.patches.retain(|p| !p.faces.is_empty());
-    file.surfaces.retain(|s| !s.faces.is_empty());
+    file.surfaces.retain(|s| !gone(s));
 }
 
 /// Add faces to the patch `name`, created with `role` when absent.
@@ -362,11 +415,7 @@ fn drop_loose_edges(file: &mut TopologyFile) {
         .retain(|e| keys.contains(&key(e.vertices[0], e.vertices[1])));
 }
 
-fn remove_vertex(
-    file: &mut TopologyFile,
-    v: usize,
-    change: &mut Change,
-) -> Result<(), EngineError> {
+fn remove_vertex(file: &mut TopologyFile, v: usize, change: &mut Change) -> Result<(), BlockError> {
     if v >= file.vertices.len() {
         return Err(refused(format!("vertex {v} does not exist")));
     }
@@ -379,13 +428,16 @@ fn remove_vertex(
         || file
             .surfaces
             .iter()
-            .any(|s| s.faces.iter().any(|f| f.contains(&v)));
+            .any(|s| s.faces.iter().any(|f| f.contains(&v)))
+        || recipe::uses_vertex(file, v);
     if used {
         return Err(refused(format!(
-            "vertex {v} is still used by a block, edge, patch or surface; remove those first"
+            "vertex {v} is still used by a block, edge, patch, surface or edge way; remove those first"
         )));
     }
     file.vertices.remove(v);
+    // its tie goes with it; the other ties follow the renumbering
+    recipe::vertex_removed(file, v);
     let shift = |i: &mut usize| {
         if *i > v {
             *i -= 1;
@@ -407,13 +459,119 @@ fn remove_vertex(
     Ok(())
 }
 
+/// Weld the first vertex of each pair onto the second ([`Edit::WeldVertices`]).
+fn weld_vertices(
+    file: &mut TopologyFile,
+    pairs: &[[usize; 2]],
+    change: &mut Change,
+) -> Result<(), BlockError> {
+    if pairs.is_empty() {
+        return Err(refused("give at least one pair of vertices to weld"));
+    }
+    let n = file.vertices.len();
+    let mut onto: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for &[from, to] in pairs {
+        for v in [from, to] {
+            if v >= n {
+                return Err(refused(format!(
+                    "vertex {v} does not exist (the file has {n})"
+                )));
+            }
+        }
+        if from == to {
+            return Err(refused(format!(
+                "vertex {from} cannot be welded onto itself"
+            )));
+        }
+        if onto.insert(from, to).is_some() {
+            return Err(refused(format!("vertex {from} is welded twice")));
+        }
+    }
+    if let Some(v) = onto.values().find(|v| onto.contains_key(v)) {
+        return Err(refused(format!(
+            "vertex {v} is welded and welded onto; weld each vertex onto one that stays"
+        )));
+    }
+    let map = |v: usize| onto.get(&v).copied().unwrap_or(v);
+    for (b, block) in file.blocks.iter().enumerate() {
+        let mapped = block.vertices.map(map);
+        for i in 0..8 {
+            if let Some(j) = (0..i).find(|&j| mapped[j] == mapped[i]) {
+                return Err(refused(format!(
+                    "the weld puts corners {} and {} of block {b} on one point",
+                    block.vertices[j], block.vertices[i]
+                )));
+            }
+        }
+    }
+    let touched: BTreeSet<usize> = onto.keys().chain(onto.values()).copied().collect();
+    for (b, block) in file.blocks.iter_mut().enumerate() {
+        if block.vertices.iter().any(|v| touched.contains(v)) {
+            change.blocks.push(b);
+        }
+        block.vertices = block.vertices.map(map);
+    }
+    // an edge given twice now keeps the entry of the vertices that stay
+    let mut seen: BTreeSet<(usize, usize)> = file
+        .edges
+        .iter()
+        .filter(|e| !e.vertices.iter().any(|v| onto.contains_key(v)))
+        .map(|e| key(e.vertices[0], e.vertices[1]))
+        .collect();
+    file.edges.retain_mut(|e| {
+        if !e.vertices.iter().any(|v| onto.contains_key(v)) {
+            return true;
+        }
+        e.vertices = e.vertices.map(map);
+        e.vertices[0] != e.vertices[1] && seen.insert(key(e.vertices[0], e.vertices[1]))
+    });
+    for e in &mut file.edges {
+        if let Some(Way::MeanBend { of }) = &mut e.way {
+            for pair in of.iter_mut() {
+                *pair = pair.map(map);
+            }
+        }
+    }
+    for p in &mut file.patches {
+        p.faces.iter_mut().for_each(|f| *f = f.map(map));
+    }
+    for s in &mut file.surfaces {
+        s.faces.iter_mut().for_each(|f| *f = f.map(map));
+    }
+    // faces brought together are shared now: they leave patches and surfaces
+    let shared: BTreeSet<[usize; 4]> = file
+        .blocks
+        .iter()
+        .filter(|b| b.vertices.iter().any(|v| touched.contains(v)))
+        .flat_map(|b| (0..6).map(|f| face_key(face_vertices(&b.vertices, f))))
+        .filter(|&k| face_users(file, k) > 1)
+        .collect();
+    unlist_faces(file, &shared);
+    // a face listed twice in one patch or surface is listed once
+    for p in &mut file.patches {
+        let mut keys = BTreeSet::new();
+        p.faces.retain(|f| keys.insert(face_key(*f)));
+    }
+    for s in &mut file.surfaces {
+        let mut keys = BTreeSet::new();
+        s.faces.retain(|f| keys.insert(face_key(*f)));
+    }
+    drop_empty(file, change);
+    // the welded vertices go, highest first so the others keep their numbers
+    for &from in onto.keys().rev() {
+        remove_vertex(file, from, change)?;
+    }
+    change.reference_removed = file.reference.take().is_some();
+    Ok(())
+}
+
 fn add_block(
     file: &mut TopologyFile,
     block: BlockFile,
     patch: Option<&str>,
     role: Option<PatchRole>,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     let mut shared = BTreeSet::new();
     let mut open = Vec::new();
     for f in 0..6 {
@@ -445,12 +603,15 @@ fn remove_block(
     b: usize,
     patch: Option<&str>,
     role: Option<PatchRole>,
+    gate: Gate,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     if b >= file.blocks.len() {
         return Err(refused(format!("block {b} does not exist")));
     }
-    if file.blocks.len() == 1 {
+    // a file without blocks is no topology for the whole check, but the
+    // blocking editor starts from one and may go back to it (BS-40)
+    if file.blocks.len() == 1 && gate == Gate::Check {
         return Err(refused("the last block cannot be removed"));
     }
     let removed = file.blocks.remove(b);
@@ -495,6 +656,91 @@ fn remove_block(
     drop_loose_edges(file);
     drop_empty(file, change);
     change.blocks.push(b);
+    Ok(())
+}
+
+/// [`Edit::SetFaces`]: the faces, wound as their block has them, go to
+/// `patch` and to `surface` (or to no surface), away from the others.
+fn set_faces(
+    file: &mut TopologyFile,
+    faces: &[[usize; 4]],
+    patch: &str,
+    role: Option<PatchRole>,
+    surface: Option<&str>,
+    change: &mut Change,
+) -> Result<(), BlockError> {
+    if faces.is_empty() {
+        return Err(refused("give the faces to set"));
+    }
+    if patch.is_empty() {
+        return Err(refused("a patch needs a name"));
+    }
+    // a pair is made and ended by both its patches together
+    let paired = file
+        .patches
+        .iter()
+        .any(|p| p.name == patch && p.periodic.is_some());
+    if role.is_some_and(|r| (r == PatchRole::Periodic) != paired) {
+        return Err(refused(format!(
+            "block.set_faces does not change periodic pairs: end the pair of `{patch}` with block.set_patch, or give the patch and its partner `periodic` (partner and motion) in the topology file"
+        )));
+    }
+    let on = match surface {
+        Some(name) => Some(
+            file.surfaces
+                .iter()
+                .position(|s| s.name == name)
+                .ok_or_else(|| {
+                    let known: Vec<&str> = file.surfaces.iter().map(|s| s.name.as_str()).collect();
+                    if known.is_empty() {
+                        refused(format!("no surface `{name}`: the file has no surfaces"))
+                    } else {
+                        refused(format!(
+                            "no surface `{name}` (surfaces: {})",
+                            known.join(", ")
+                        ))
+                    }
+                })?,
+        ),
+        None => None,
+    };
+    let mut keys = BTreeSet::new();
+    let mut wound = Vec::new();
+    for f in faces {
+        let k = face_key(*f);
+        let name = || format!("{}-{}-{}-{}", f[0], f[1], f[2], f[3]);
+        if k.windows(2).any(|w| w[0] == w[1]) {
+            return Err(refused(format!("face {} names a vertex twice", name())));
+        }
+        let found: Vec<[usize; 4]> = file
+            .blocks
+            .iter()
+            .flat_map(|b| (0..6).map(move |g| face_vertices(&b.vertices, g)))
+            .filter(|g| face_key(*g) == k)
+            .collect();
+        match found.len() {
+            0 => return Err(refused(format!("face {} is no face of a block", name()))),
+            1 => wound.push(found[0]),
+            _ => {
+                return Err(refused(format!(
+                    "face {} is shared by two blocks: no boundary face",
+                    name()
+                )));
+            }
+        }
+        if !keys.insert(k) {
+            return Err(refused(format!("face {} is named twice", name())));
+        }
+    }
+    unlist_faces(file, &keys);
+    list_faces(file, patch, role, wound.clone(), change);
+    if let Some(i) = on {
+        file.surfaces[i].faces.extend(wound);
+        change
+            .patches
+            .push(format!("surface {}", file.surfaces[i].name));
+    }
+    drop_empty(file, change);
     Ok(())
 }
 
@@ -689,13 +935,93 @@ fn circle(a: Vec3, b: Vec3, c: Vec3) -> Option<(Vec3, f64)> {
     Some((centre, (a - centre).length()))
 }
 
+/// The must-pass points of an edge entry, in order from vertex `from`.
+fn passes_from(e: &EdgeFile, from: usize) -> Vec<[f64; 3]> {
+    let mut p = e.must_pass.clone();
+    if e.vertices[0] != from {
+        p.reverse();
+    }
+    p
+}
+
+/// The two halves of a split edge's nodes, cut at node `k`.
+fn part_of(nodes: &[Vec3], k: usize) -> [&[Vec3]; 2] {
+    [&nodes[..=k], &nodes[k..]]
+}
+
+/// Which of two polylines lies nearer to `p` (0 or 1).
+fn nearer_half(halves: [&[Vec3]; 2], p: Vec3) -> usize {
+    let gap = |line: &[Vec3]| {
+        line.windows(2)
+            .map(|w| {
+                let d = w[1] - w[0];
+                let t = ((p - w[0]).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+                (w[0] + d * t - p).length()
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    usize::from(gap(halves[1]) < gap(halves[0]))
+}
+
+/// The tie of a new corner in the middle of edge `p`–`q` (a split): on a
+/// line when both ends are (a fixed corner where lines meet counts as on
+/// it), on the wall when both ends are tied to one surface and the edge
+/// runs on it (a face of that surface holds it, or its way names it);
+/// else free. A triangle corner is never inherited.
+fn tie_between(file: &TopologyFile, p: usize, q: usize) -> Option<Tie> {
+    let (a, b) = (file.ties.get(&p)?, file.ties.get(&q)?);
+    let surface = a.surface();
+    if surface != b.surface() {
+        return None;
+    }
+    let line = |t: &Tie| match t {
+        Tie::Line { line, .. } => Some(Some(*line)),
+        Tie::Fixed {
+            at: FixedPoint::LineCorner,
+            ..
+        } => Some(None),
+        _ => None,
+    };
+    if let (Some(la), Some(lb)) = (line(a), line(b)) {
+        // a line corner fits any line; two corners name none
+        let on = match (la, lb) {
+            (Some(x), Some(y)) if x == y => Some(x),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            _ => None,
+        };
+        if let Some(line) = on {
+            return Some(Tie::Line {
+                surface: surface.to_string(),
+                line,
+            });
+        }
+    }
+    let k = key(p, q);
+    let on_face = file
+        .surfaces
+        .iter()
+        .find(|s| s.name == surface)
+        .is_some_and(|s| {
+            s.faces
+                .iter()
+                .any(|f| (0..4).any(|i| key(f[i], f[(i + 1) % 4]) == k))
+        });
+    let by_way = file.edges.iter().any(|e| {
+        key(e.vertices[0], e.vertices[1]) == k
+            && e.way.as_ref().and_then(Way::surface) == Some(surface)
+    });
+    (on_face || by_way).then(|| Tie::Wall {
+        surface: surface.to_string(),
+    })
+}
+
 fn split_block(
     file: &mut TopologyFile,
     b0: usize,
     axis0: usize,
     at: usize,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     if b0 >= file.blocks.len() || axis0 > 2 {
         return Err(refused(format!(
             "block {b0} axis {axis0} does not exist (axes are 0, 1, 2)"
@@ -821,6 +1147,9 @@ fn split_block(
             let m = file.vertices.len() - 1;
             new_vertex.insert(key(p, q), m);
             change.added_vertices.push(m);
+            if let Some(tie) = tie_between(file, p, q) {
+                file.ties.insert(m, tie);
+            }
             let old = old_edges
                 .iter()
                 .find(|x| key(x.vertices[0], x.vertices[1]) == key(p, q));
@@ -872,13 +1201,33 @@ fn split_block(
                     } else {
                         fitted_law(part, &curve, &like)
                     };
-                    if curve != CurveFile::Line || distribution != DistributionFile::Uniform {
-                        new_edges.push(EdgeFile {
-                            vertices: [from, to],
-                            curve,
-                            distribution,
-                        });
-                        change.fitted_edges.push([from, to]);
+                    // both halves keep the way; a must-pass point goes to
+                    // the half it lies nearer to
+                    let way = old.way.as_ref().map(|w| {
+                        if old.vertices[0] == s {
+                            w.clone()
+                        } else {
+                            w.reversed()
+                        }
+                    });
+                    let must_pass: Vec<[f64; 3]> = passes_from(old, s)
+                        .into_iter()
+                        .filter(|p| (nearer_half(part_of(&nodes, ks), v3(*p)) == 0) == (h == 0))
+                        .collect();
+                    let entry = EdgeFile {
+                        vertices: [from, to],
+                        curve,
+                        distribution,
+                        way,
+                        must_pass,
+                    };
+                    if !entry.is_plain() {
+                        if entry.curve != CurveFile::Line
+                            || entry.distribution != DistributionFile::Uniform
+                        {
+                            change.fitted_edges.push([from, to]);
+                        }
+                        new_edges.push(entry);
                     }
                 }
             }
@@ -894,6 +1243,8 @@ fn split_block(
         let old = file.blocks[b].clone();
         let mut low = old.clone();
         let mut high = old.clone();
+        // the low half keeps the block's index and name (format 1.3)
+        high.name = None;
         for (_, c) in block_edges().into_iter().filter(|(ax, _)| *ax == a) {
             let mut e = c;
             e[a] = 1;
@@ -953,6 +1304,8 @@ fn split_block(
                     vertices: [p, q],
                     curve,
                     distribution,
+                    way: None,
+                    must_pass: Vec::new(),
                 });
                 change.fitted_edges.push([p, q]);
             }
@@ -996,7 +1349,7 @@ fn set_zone(
     material: Option<&str>,
     blocks: Option<&[usize]>,
     change: &mut Change,
-) -> Result<(), EngineError> {
+) -> Result<(), BlockError> {
     if kind.is_none() && material.is_none() && blocks.is_none() {
         return Err(refused("give `kind`, `material`, `blocks` or several"));
     }
@@ -1052,10 +1405,118 @@ fn set_zone(
     Ok(())
 }
 
+/// How much of the check an edit asks of the topology it starts from and
+/// of the one it makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    /// The whole check ([`check`], BS-05) before and after: an edit that
+    /// starts from, or would make, a topology the check refuses is
+    /// refused. `kofl`'s file-to-file tools write only checked topologies.
+    #[default]
+    Check,
+    /// Only what an edit needs to run and the file needs to be read again
+    /// ([`sound`]): the format and its recipes, every index naming a vertex
+    /// that exists, every point finite. The findings of the whole check
+    /// stay for the caller to list: the blocking editor's live check warns
+    /// and never takes an edit back (MurmelCraft BE-40), so an empty file
+    /// takes its first corner and a block turned inside out by a drag can
+    /// be dragged back. The splits still ask the whole check of the
+    /// topology they start from: they cut along chains that only a checked
+    /// topology has.
+    Sound,
+}
+
+/// The topology is sound enough to be edited and read again, whatever the
+/// whole check finds ([`Gate::Sound`]): the format, its recipes, its
+/// revolutions and its edge laws are whole, every point is finite, every
+/// block, edge, patch face, surface face and T-junction names vertices
+/// that exist, and no edge joins a vertex to itself. It reads no wall, so
+/// a caller may leave [`TopologyFile::meshes`] out of an edit.
+pub fn sound(file: &TopologyFile) -> Result<(), BlockError> {
+    file.check_entries()?;
+    let n = file.vertices.len();
+    if let Some(v) = file
+        .vertices
+        .iter()
+        .position(|p| p.iter().any(|c| !c.is_finite()))
+    {
+        return Err(crate::error::invalid(format!("vertex {v} is not finite")));
+    }
+    fn missing(
+        what: String,
+        mut vs: impl Iterator<Item = usize>,
+        n: usize,
+    ) -> Result<(), BlockError> {
+        match vs.find(|&v| v >= n) {
+            Some(v) => Err(crate::error::invalid(format!(
+                "{what} names vertex {v}, which does not exist (the file has {n})"
+            ))),
+            None => Ok(()),
+        }
+    }
+    for (b, block) in file.blocks.iter().enumerate() {
+        missing(format!("block {b}"), block.vertices.iter().copied(), n)?;
+    }
+    for e in &file.edges {
+        missing(
+            format!("edge {}–{}", e.vertices[0], e.vertices[1]),
+            e.vertices.iter().copied(),
+            n,
+        )?;
+        if e.vertices[0] == e.vertices[1] {
+            return Err(crate::error::invalid(format!(
+                "edge {}–{} joins a vertex to itself",
+                e.vertices[0], e.vertices[1]
+            )));
+        }
+    }
+    for p in &file.patches {
+        missing(
+            format!("a face of patch `{}`", p.name),
+            p.faces.iter().flatten().copied(),
+            n,
+        )?;
+    }
+    for s in &file.surfaces {
+        missing(
+            format!("a face of surface `{}`", s.name),
+            s.faces.iter().flatten().copied(),
+            n,
+        )?;
+    }
+    for j in &file.junctions {
+        missing(
+            "a T-junction".to_string(),
+            j.edge.iter().chain(&j.through).copied(),
+            n,
+        )?;
+    }
+    Ok(())
+}
+
 /// Apply one edit; the result is checked (BS-05) or refused.
-pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change), EngineError> {
+pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change), BlockError> {
+    apply_with(file, edit, Gate::Check)
+}
+
+/// Apply one edit with the checks of `gate`: [`Gate::Check`] as [`apply`];
+/// [`Gate::Sound`] for the blocking editor, whose live check lists what
+/// the whole check finds and takes nothing back.
+pub fn apply_with(
+    file: &TopologyFile,
+    edit: &Edit,
+    gate: Gate,
+) -> Result<(TopologyFile, Change), BlockError> {
+    let splits = matches!(
+        edit,
+        Edit::SplitBlock { .. } | Edit::SplitTriangle { .. } | Edit::SplitTet { .. }
+    );
     // the input must be a valid topology, so a refusal names this edit
-    check(file)?;
+    if gate == Gate::Check || splits {
+        check(file)?;
+    } else {
+        sound(file)?;
+    }
     if !file.junctions.is_empty()
         && !matches!(
             edit,
@@ -1154,6 +1615,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             change.added_vertices.push(out.vertices.len() - 1);
         }
         Edit::RemoveVertex { vertex } => remove_vertex(&mut out, *vertex, &mut change)?,
+        Edit::WeldVertices { pairs } => weld_vertices(&mut out, pairs, &mut change)?,
         Edit::AddBlock {
             vertices,
             cells,
@@ -1166,13 +1628,14 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
                 vertices: *vertices,
                 cells: *cells,
                 domain: domain.clone().unwrap_or_else(|| "fluid".into()),
+                name: None,
             },
             patch.as_deref(),
             *role,
             &mut change,
         )?,
         Edit::RemoveBlock { block, patch, role } => {
-            remove_block(&mut out, *block, patch.as_deref(), *role, &mut change)?
+            remove_block(&mut out, *block, patch.as_deref(), *role, gate, &mut change)?
         }
         Edit::SplitBlock { block, axis, at } => {
             split_block(&mut out, *block, *axis, *at, &mut change)?
@@ -1184,7 +1647,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             cells,
             stop,
         } => {
-            crate::block_triangle::split_triangle_with(
+            crate::triangle::split_triangle_with(
                 &mut out,
                 *block,
                 *vertex,
@@ -1201,7 +1664,7 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             stop,
             join,
         } => {
-            crate::block_tet::split_tet(
+            crate::tet::split_tet(
                 &mut out,
                 *block,
                 *corner,
@@ -1211,13 +1674,67 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
                 &mut change,
             )?;
         }
+        Edit::SetTie { vertex, tie } => {
+            if *vertex >= out.vertices.len() {
+                return Err(refused(format!(
+                    "vertex {vertex} does not exist (the file has {})",
+                    file.vertices.len()
+                )));
+            }
+            match tie {
+                Some(t) => {
+                    out.ties.insert(*vertex, t.clone());
+                }
+                None => {
+                    out.ties.remove(vertex);
+                }
+            }
+            change.vertices.push(*vertex);
+        }
+        Edit::SetEdgeWay {
+            edge,
+            way,
+            must_pass,
+        } => {
+            carriers(file, *edge)?;
+            if way.is_none() && !must_pass.is_empty() {
+                return Err(refused(
+                    "must-pass points need a way that passes through them",
+                ));
+            }
+            let (e, flipped) = edge_entry(&mut out, *edge);
+            e.way = if flipped {
+                way.as_ref().map(Way::reversed)
+            } else {
+                way.clone()
+            };
+            e.must_pass = must_pass.clone();
+            if flipped {
+                e.must_pass.reverse();
+            }
+            change.edges.push(*edge);
+            // an entry with nothing left to say goes, as if never written
+            let k = key(edge[0], edge[1]);
+            out.edges
+                .retain(|x| key(x.vertices[0], x.vertices[1]) != k || !x.is_plain());
+        }
+        Edit::SetBlockName { block, name } => {
+            let Some(b) = out.blocks.get_mut(*block) else {
+                return Err(refused(format!(
+                    "block {block} does not exist (the file has {})",
+                    file.blocks.len()
+                )));
+            };
+            b.name = name.clone();
+            change.blocks.push(*block);
+        }
         Edit::SetPatch { name, rename, role } => {
             if rename.is_none() && role.is_none() {
                 return Err(refused("give `rename`, `role` or both"));
             }
             let Some(i) = out.patches.iter().position(|p| &p.name == name) else {
                 let known: Vec<&str> = file.patches.iter().map(|p| p.name.as_str()).collect();
-                return Err(EngineError::new(
+                return Err(BlockError::new(
                     ErrorCode::UnknownPatch,
                     format!("no patch `{name}` (patches: {})", known.join(", ")),
                 ));
@@ -1269,6 +1786,19 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             blocks.as_deref(),
             &mut change,
         )?,
+        Edit::SetFaces {
+            faces,
+            patch,
+            role,
+            surface,
+        } => set_faces(
+            &mut out,
+            faces,
+            patch,
+            *role,
+            surface.as_deref(),
+            &mut change,
+        )?,
     }
     // a zone whose last block went has nothing to be said about
     out.zones.retain(|z| {
@@ -1291,7 +1821,14 @@ pub fn apply(file: &TopologyFile, edit: &Edit) -> Result<(TopologyFile, Change),
             r.name
         )));
     }
-    check(&out)?;
+    // 1.3 when a recipe came in, lower again when the last one went
+    out.settle_version();
+    match gate {
+        Gate::Check => {
+            check(&out)?;
+        }
+        Gate::Sound => sound(&out)?,
+    }
     Ok((out, change))
 }
 
@@ -1307,7 +1844,7 @@ pub fn set_surface(
     shape: Option<&SurfaceShape>,
     patch: Option<&str>,
     faces: Option<&[[usize; 4]]>,
-) -> Result<(TopologyFile, Change), EngineError> {
+) -> Result<(TopologyFile, Change), BlockError> {
     check(file)?;
     if name.is_empty() {
         return Err(refused("a surface needs a name"));
@@ -1323,6 +1860,11 @@ pub fn set_surface(
             return Err(refused(format!("no surface `{name}` to remove")));
         };
         out.surfaces.remove(i);
+        // the ties and ways on it go with it (format 1.3)
+        let (untied, unrouted) = recipe::surface_removed(&mut out, name);
+        change.vertices = untied;
+        change.edges = unrouted;
+        out.settle_version();
         out.reference = None;
         change.reference_removed = file.reference.is_some();
         return Ok((out, change));
@@ -1331,7 +1873,7 @@ pub fn set_surface(
         (Some(p), _) => {
             let Some(found) = file.patches.iter().find(|q| q.name == p) else {
                 let known: Vec<&str> = file.patches.iter().map(|q| q.name.as_str()).collect();
-                return Err(EngineError::new(
+                return Err(BlockError::new(
                     ErrorCode::UnknownPatch,
                     format!("no patch `{p}` (patches: {})", known.join(", ")),
                 ));
@@ -1380,8 +1922,9 @@ pub fn set_surface(
         }
         out.surfaces[i].faces = chosen;
         let kept = out.surfaces[i].name.clone();
+        let named = recipe::named_surfaces(&out);
         out.surfaces
-            .retain(|s| s.name == kept || !s.faces.is_empty());
+            .retain(|s| s.name == kept || !s.faces.is_empty() || named.contains(&s.name));
     }
     // the analytic volume of a template no longer holds on other geometry
     change.reference_removed = file.reference.is_some();
@@ -1413,7 +1956,7 @@ pub fn set_edges(
     choice: EdgeChoice,
     edges: &[usize],
     faces: &[usize],
-) -> Result<(TopologyFile, Value), EngineError> {
+) -> Result<(TopologyFile, Value), BlockError> {
     check(file)?;
     let Some(at) = file.surfaces.iter().position(|s| s.name == surface) else {
         let known: Vec<&str> = file
@@ -1509,9 +2052,10 @@ pub fn set_edges(
     ))
 }
 
-/// The contents of a topology for `block.list`: vertices, blocks, edges
-/// with their curves and laws, patches with roles, surfaces, the check.
-pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
+/// The contents of a topology for `block.list`: vertices, blocks (with
+/// their names), the ties of corners, edges with their curves, laws, ways
+/// and must-pass points, patches with roles, surfaces, the check.
+pub fn list(file: &TopologyFile) -> Result<Value, BlockError> {
     let checked = check(file)?;
     let curve = |c: &CurveFile| match c {
         CurveFile::Line => "line",
@@ -1522,10 +2066,34 @@ pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
         "vertices": file.vertices.iter().enumerate()
             .map(|(i, p)| json!({"index": i, "point": p})).collect::<Vec<_>>(),
         "blocks": file.blocks.iter().enumerate()
-            .map(|(i, b)| json!({"index": i, "vertices": b.vertices, "cells": b.cells, "domain": b.domain}))
+            .map(|(i, b)| {
+                let mut v = json!({"index": i, "vertices": b.vertices, "cells": b.cells, "domain": b.domain});
+                if let Some(name) = &b.name {
+                    v["name"] = json!(name);
+                }
+                v
+            })
+            .collect::<Vec<_>>(),
+        "ties": file.ties.iter()
+            .map(|(v, t)| {
+                let mut out = json!({"vertex": v});
+                if let (Value::Object(o), Ok(Value::Object(t))) = (&mut out, serde_json::to_value(t)) {
+                    o.extend(t);
+                }
+                out
+            })
             .collect::<Vec<_>>(),
         "edges": file.edges.iter()
-            .map(|e| json!({"vertices": e.vertices, "curve": curve(&e.curve), "distribution": e.distribution}))
+            .map(|e| {
+                let mut v = json!({"vertices": e.vertices, "curve": curve(&e.curve), "distribution": e.distribution});
+                if let Some(way) = &e.way {
+                    v["way"] = json!(way);
+                }
+                if !e.must_pass.is_empty() {
+                    v["must_pass"] = json!(e.must_pass);
+                }
+                v
+            })
             .collect::<Vec<_>>(),
         "patches": file.patches.iter()
             .map(|p| json!({"name": p.name, "role": p.role, "faces": p.faces.len()}))
@@ -1541,7 +2109,7 @@ pub fn list(file: &TopologyFile) -> Result<Value, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{TemplateConfig, template};
+    use crate::{TemplateConfig, template};
 
     fn pipe() -> TopologyFile {
         template(&TemplateConfig::PipeOgrid {
@@ -1564,7 +2132,7 @@ mod tests {
     #[test]
     fn revolutions_follow_block_edits() {
         let mut f = pipe();
-        f.revolutions = vec![crate::block::RevolutionFile {
+        f.revolutions = vec![crate::RevolutionFile {
             name: "rings".into(),
             point: [0.0, 0.0, 0.0],
             axis: [1.0, 0.0, 0.0],
@@ -1597,7 +2165,7 @@ mod tests {
             "{held:?}"
         );
         // a triangle split of a held block: the wedge's working split
-        let mut w = crate::block_triangle::tests::wedge();
+        let mut w = crate::fixtures::wedge();
         let split = Edit::SplitTriangle {
             block: 0,
             vertex: 1,
@@ -1606,7 +2174,7 @@ mod tests {
             stop: None,
         };
         assert!(apply(&w, &split).is_ok(), "the split itself works");
-        w.revolutions = vec![crate::block::RevolutionFile {
+        w.revolutions = vec![crate::RevolutionFile {
             blocks: vec![0],
             ..f.revolutions[0].clone()
         }];
@@ -1773,6 +2341,36 @@ mod tests {
             role: Some(PatchRole::Wall),
         };
         assert!(apply(&f, &unknown).is_err());
+    }
+
+    /// Invariant (BC-04): `SetFaces` neither makes nor ends a periodic
+    /// pair, which takes both patches. Without the refusal the editor's
+    /// gate, which leaves pairs to the whole check, would keep a file that
+    /// says periodic without a partner. The other tests of the edit set
+    /// plain roles only.
+    #[test]
+    fn set_faces_leaves_periodic_pairs_alone() {
+        let f = pipe();
+        let set = |role| Edit::SetFaces {
+            faces: vec![f.patches.iter().find(|p| p.name == "inlet").unwrap().faces[0]],
+            patch: "inlet".into(),
+            role: Some(role),
+            surface: None,
+        };
+        let e = apply_with(&f, &set(PatchRole::Periodic), Gate::Sound).unwrap_err();
+        assert!(e.message.contains("periodic pairs"), "{e}");
+        let mut paired = f.clone();
+        for p in paired.patches.iter_mut().filter(|p| p.name == "inlet") {
+            p.role = Some(PatchRole::Periodic);
+            p.periodic = Some(mesh_core::patch::Pairing {
+                partner: "outlet".into(),
+                motion: mesh_core::patch::Motion::Translation([1.0, 0.0, 0.0]),
+            });
+        }
+        paired.settle_version();
+        let e = apply_with(&paired, &set(PatchRole::Wall), Gate::Sound).unwrap_err();
+        assert!(e.message.contains("periodic pairs"), "{e}");
+        assert!(apply_with(&f, &set(PatchRole::Inlet), Gate::Sound).is_ok());
     }
 
     fn grid_of(f: &TopologyFile) -> algo::BlockGrid {
@@ -2109,5 +2707,196 @@ mod tests {
         assert!(e.message.contains("needs a `shape`"), "{}", e.message);
         let e = set_surface(&f, &name, None, Some("wal"), None).unwrap_err();
         assert!(e.message.contains("no patch `wal`"), "{}", e.message);
+    }
+
+    /// A file without vertices or blocks, as the blocking editor starts one.
+    fn empty() -> TopologyFile {
+        serde_json::from_value(json!({
+            "format": crate::TOPOLOGY_FORMAT,
+            "format_version": "1.0",
+            "vertices": [],
+            "blocks": [],
+            "patches": []
+        }))
+        .unwrap()
+    }
+
+    /// The eight corners of the unit cube at `x0` in KoflCraft's order:
+    /// counter-clockwise about k, bottom first.
+    fn cube_corners(x0: f64) -> [[f64; 3]; 8] {
+        [
+            [x0, 0.0, 0.0],
+            [x0 + 1.0, 0.0, 0.0],
+            [x0 + 1.0, 1.0, 0.0],
+            [x0, 1.0, 0.0],
+            [x0, 0.0, 1.0],
+            [x0 + 1.0, 0.0, 1.0],
+            [x0 + 1.0, 1.0, 1.0],
+            [x0, 1.0, 1.0],
+        ]
+    }
+
+    /// `f` with a unit cube at `x0` added corner by corner and as a block
+    /// whose faces go to the patch `walls`, all with the editor's gate.
+    fn add_cube(mut f: TopologyFile, x0: f64) -> TopologyFile {
+        let first = f.vertices.len();
+        for point in cube_corners(x0) {
+            f = apply_with(&f, &Edit::AddVertex { point }, Gate::Sound)
+                .unwrap()
+                .0;
+        }
+        let vertices: [usize; 8] = std::array::from_fn(|i| first + i);
+        let add = Edit::AddBlock {
+            vertices,
+            cells: [2, 2, 2],
+            domain: None,
+            patch: Some("walls".into()),
+            role: None,
+        };
+        apply_with(&f, &add, Gate::Sound).unwrap().0
+    }
+
+    /// Invariant (MurmelCraft BE-40, card 5 of prototype round 4 "Warn,
+    /// never refuse"): with `Gate::Sound` an edit stands where the whole
+    /// check would refuse it, and the check still finds what is wrong; the
+    /// strict `apply` refuses as before. An empty file takes its first
+    /// corner, a block turned inside out by a move can be moved back, a
+    /// split still asks the whole check, and a file whose block names a
+    /// vertex that does not exist is refused by both gates. Breaks when
+    /// the editor's gate runs the whole check (no corner in an empty file,
+    /// a drag that folds a block sticks) or lets a broken index through
+    /// (an edit would index out of range).
+    #[test]
+    fn the_editor_gate_lets_an_edit_stand_and_the_check_finds_the_rest() {
+        let f = empty();
+        let add = Edit::AddVertex {
+            point: [0.0, 0.0, 0.0],
+        };
+        let e = apply(&f, &add).unwrap_err();
+        assert!(e.message.contains("no blocks"), "{}", e.message);
+        let (g, c) = apply_with(&f, &add, Gate::Sound).unwrap();
+        assert_eq!(g.vertices, vec![[0.0, 0.0, 0.0]]);
+        assert_eq!(c.added_vertices, vec![0]);
+        assert!(check(&g).is_err(), "a corner alone is no blocking yet");
+
+        let cube = add_cube(empty(), 0.0);
+        check(&cube).unwrap();
+        assert_eq!(cube.patches[0].faces.len(), 6);
+        // corner 1 dragged through the opposite face: the block is inside out
+        let fold = Edit::MoveVertex {
+            vertex: 1,
+            to: Some([-0.5, 0.0, 0.0]),
+            by: None,
+        };
+        let e = apply(&cube, &fold).unwrap_err();
+        assert!(e.message.contains("right-handed"), "{}", e.message);
+        let (folded, _) = apply_with(&cube, &fold, Gate::Sound).unwrap();
+        let e = check(&folded).unwrap_err();
+        assert!(e.message.contains("right-handed"), "{}", e.message);
+        // the strict gate refuses even the move back; the editor's takes it
+        let back = Edit::MoveVertex {
+            vertex: 1,
+            to: Some([1.0, 0.0, 0.0]),
+            by: None,
+        };
+        assert!(apply(&folded, &back).is_err());
+        let (again, _) = apply_with(&folded, &back, Gate::Sound).unwrap();
+        check(&again).unwrap();
+        assert_eq!(again, cube);
+        // a split cuts along chains: it still asks the whole check
+        let split = Edit::SplitBlock {
+            block: 0,
+            axis: 0,
+            at: 1,
+        };
+        assert!(apply_with(&folded, &split, Gate::Sound).is_err());
+        assert!(apply_with(&cube, &split, Gate::Sound).is_ok());
+        // a broken index is refused by both gates
+        let mut broken = cube.clone();
+        broken.blocks[0].vertices[7] = 99;
+        for gate in [Gate::Check, Gate::Sound] {
+            assert!(apply_with(&broken, &add, gate).is_err());
+        }
+        let e = sound(&broken).unwrap_err();
+        assert!(e.message.contains("vertex 99"), "{}", e.message);
+    }
+
+    /// Invariant (MurmelCraft BE-26, the weld of the blocking editor): a
+    /// weld of four corner pairs joins two blocks at one face: the
+    /// welded vertices go, the others are numbered down, the face is
+    /// shared and leaves the patch, and the result passes the whole check
+    /// (so the strict `apply` takes it too). The kept vertex keeps its
+    /// tie; the welded vertex's tie goes. Refused: a weld that would
+    /// collapse a block, a vertex welded twice, a vertex welded and welded
+    /// onto, a vertex onto itself, a missing vertex. Breaks when a face
+    /// brought together stays in its patch (the check refuses a shared
+    /// face on a patch) or when indices after a removed vertex are not
+    /// moved down.
+    #[test]
+    fn a_weld_joins_two_blocks_at_a_face() {
+        let two = add_cube(add_cube(empty(), 0.0), 1.0);
+        assert_eq!(two.vertices.len(), 16);
+        assert_eq!(two.patches[0].faces.len(), 12);
+        check(&two).unwrap();
+        // the second cube's face at x = 1 (its corners 0, 3, 4, 7) onto the
+        // first cube's (its corners 1, 2, 5, 6)
+        let pairs = vec![[8, 1], [11, 2], [12, 5], [15, 6]];
+        let mut tied = two.clone();
+        tied.surfaces.push(SurfaceFile {
+            name: "wall".into(),
+            shape: SurfaceShape::Stl {
+                file: "wall.stl".into(),
+                patch_map: None,
+                patches: Vec::new(),
+            },
+            faces: Vec::new(),
+            edges: EdgeChoices::default(),
+        });
+        tied.format_version = "1.3".into();
+        let wall = Tie::Wall {
+            surface: "wall".into(),
+        };
+        tied.ties.insert(1, wall.clone());
+        tied.ties.insert(8, wall.clone());
+        tied.ties.insert(13, wall.clone());
+        let (w, c) = apply_with(
+            &tied,
+            &Edit::WeldVertices {
+                pairs: pairs.clone(),
+            },
+            Gate::Sound,
+        )
+        .unwrap();
+        assert_eq!(w.vertices.len(), 12);
+        assert_eq!(c.blocks, vec![0, 1]);
+        assert_eq!(c.vertices, vec![15, 12, 11, 8]);
+        // the second block's corners are the first block's face and its own
+        // far corners, numbered down past the four removed vertices
+        assert_eq!(w.blocks[1].vertices, [1, 8, 9, 2, 5, 10, 11, 6]);
+        assert_eq!(w.vertices[8], [2.0, 0.0, 0.0]);
+        assert_eq!(w.patches[0].faces.len(), 10);
+        // vertex 1 kept its tie, vertex 8 (welded) lost its own, and vertex
+        // 13 is vertex 10 now
+        assert_eq!(w.ties.get(&1), Some(&wall));
+        assert_eq!(w.ties.get(&10), Some(&wall));
+        assert_eq!(w.ties.len(), 2);
+        // the strict gate takes the weld too (without the unread wall): the
+        // result is a valid topology with one shared face
+        let (strict, _) = apply(&two, &Edit::WeldVertices { pairs }).unwrap();
+        assert_eq!(strict.blocks, w.blocks);
+        let checked = check(&strict).unwrap();
+        assert_eq!(checked["shared_block_faces"], json!(1));
+        // refusals
+        let weld = |pairs: Vec<[usize; 2]>| {
+            apply_with(&two, &Edit::WeldVertices { pairs }, Gate::Sound)
+                .unwrap_err()
+                .message
+        };
+        assert!(weld(vec![[0, 1]]).contains("on one point"));
+        assert!(weld(vec![[8, 1], [8, 2]]).contains("welded twice"));
+        assert!(weld(vec![[8, 1], [1, 2]]).contains("welded and welded onto"));
+        assert!(weld(vec![[3, 3]]).contains("onto itself"));
+        assert!(weld(vec![[3, 99]]).contains("does not exist"));
+        assert!(weld(Vec::new()).contains("at least one pair"));
     }
 }

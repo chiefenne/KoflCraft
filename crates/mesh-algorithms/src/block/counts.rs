@@ -207,8 +207,8 @@ pub fn most(t: &BlockTopology) -> Result<Vec<[usize; 3]>, String> {
     let nb = t.blocks.len();
     let sheet = sheets(t);
     let mut largest: HashMap<usize, usize> = HashMap::new();
-    for id in 0..3 * nb {
-        let c = largest.entry(sheet[id]).or_insert(1);
+    for (id, &s) in sheet.iter().enumerate() {
+        let c = largest.entry(s).or_insert(1);
         *c = (*c).max(t.blocks[id / 3].cells[id % 3]);
     }
     Ok((0..nb)

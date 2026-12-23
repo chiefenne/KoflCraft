@@ -4,7 +4,11 @@ KoflCraft's second mesher (OBJ-21, milestone MB1, requirements section 4c)
 builds multi-block hexahedral meshes of classic CFD shapes: channels,
 pipes, elbows and airfoils. A **block topology** (`koflcraft.block-topology`
 1.0, a JSON file) holds the vertices, the hexahedral blocks with their cell
-counts, the edge curves and spacing laws and the boundary patches.
+counts, the edge curves and spacing laws and the boundary patches. Version
+1.1 adds [periodic pairs](#periodic-pairs), 1.2 [zones and
+materials](#zones-and-materials) and 1.3 the recipes of MurmelCraft's
+blocking editor ([below](#recipes-of-the-blocking-editor-format-13)); a
+file is written at the lowest version that holds it.
 `kofl mesh` turns it into a validated mesh ([mesh.md](mesh.md#block-topologies)). Everything runs through the
 tool registry, so the same calls work from `kofl call`, from a journal
 script and from an agent over MCP ([tools.md](tools.md)).
@@ -557,6 +561,7 @@ the edit and names the blocks, edge or face concerned:
 | `block.set_edge_curve` | `line`, `arc` through a point, `spline` through points |
 | `block.move_vertex` | move a vertex `to` a point or `by` an offset |
 | `block.add_vertex`, `block.remove_vertex` | vertices |
+| `block.weld_vertices` | put the first vertex of each pair onto the second; faces brought together become shared |
 | `block.add_block`, `block.remove_block` | blocks, with the patches of their faces |
 | `block.split_block` | split a block (and its chain) along an axis after `at` cells |
 | `block.split_triangle` | turn a block with a flat corner into three around a centre |
@@ -564,6 +569,10 @@ the edit and names the blocks, edge or face concerned:
 | `block.set_surface` | put a patch's faces on an STL, STEP faces, a cylinder or torus; remove a surface |
 | `block.set_patch` | rename a patch or set its role (a [periodic pair](#periodic-pairs) is kept by a rename and ended by another role) |
 | `block.set_zone` | say what a [zone](#zones-and-materials) is (kind, material) and put blocks into it |
+| `block.set_faces` | put boundary faces of blocks on a patch and on a surface or none |
+| `block.set_tie` | tie a corner to a point, a line or the wall of an STL or STEP surface, or free it (1.3) |
+| `block.set_edge_way` | how an edge finds its way on the geometry, with must-pass points (1.3) |
+| `block.set_block_name` | name a block (1.3) |
 
 For example, split the core block of a pipe halfway along its axis:
 
@@ -573,6 +582,180 @@ For example, split the core block of a pipe halfway along its axis:
 
 ```
 kofl call block.split_block --input split.json
+```
+
+### The blocking editor's gate
+
+`kofl`'s tools check the topology before and after each edit and refuse an
+edit that would leave it failing the check. MurmelCraft's blocking editor
+calls the same edits from the shared crate with a lighter gate
+(`mesh_blocking::edit::apply_with(file, edit, Gate::Sound)`, BS-38): the
+topology must only be sound (format, recipes, revolutions and edge laws
+whole, every point finite, every index naming a vertex that exists). What
+the whole check finds (a block turned inside out, counts that clash, a file
+without blocks yet) the editor lists and warns about, and the edit stands,
+so an empty file takes its first corner and a drag that folds a block can
+be dragged back. The splits (`split_block`, `split_triangle`, `split_tet`)
+still ask the whole check of the topology they start from. The gate reads
+no wall, so the editor may leave `TopologyFile::meshes` out of an edit.
+
+A weld (`block.weld_vertices`) joins blocks: weld the four corners of one
+block's face onto the four of another's, and the face is shared, leaves its
+patches and surfaces, and the four welded vertices go.
+
+## Recipes of the blocking editor (format 1.3)
+
+MurmelCraft's blocking editor builds a blocking on a loaded surface. Besides
+the blocks it keeps how each corner and edge was put on the geometry, so a
+dragged corner stays on its line or wall and a changed geometry can be
+snapped again (BS-42). Format 1.3 holds these recipes; every entry is
+optional:
+
+```json
+{
+  "format": "koflcraft.block-topology",
+  "format_version": "1.3",
+  "vertices": [[0, 0, 0], [1, 0, 0], ...],
+  "ties": {
+    "0": {"on": "fixed", "surface": "wall", "at": "line_corner"},
+    "1": {"on": "line", "surface": "wall", "line": 4},
+    "5": {"on": "wall", "surface": "wall"}
+  },
+  "edges": [
+    {"vertices": [0, 1], "curve": {"kind": "spline", "through": [[0.5, 0.02, 0]]},
+     "way": {"kind": "line", "surface": "wall", "line": 4}},
+    {"vertices": [1, 5], "way": {"kind": "shortest", "surface": "wall"},
+     "must_pass": [[1.0, 0.3, 0.1]]}
+  ],
+  "blocks": [{"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [8, 8, 8], "name": "inlet core"}],
+  ...
+}
+```
+
+| Entry | What it says |
+|---|---|
+| `ties` | by vertex index; a corner without a tie is free. `fixed`: it stays at a point of the surface, `at` `line_corner` (where kept lines end or meet) or `triangle_corner` (a corner of the STL's triangles; not on STEP surfaces). `line`: it slides along line `line`, numbered as `block.check` lists them under `surface_edges` (STL crease numbers, STEP edge numbers). `wall`: it slides on the surface. |
+| `way` of an edge | `rule` (the default rule: along a kept line where both ends lie on it, else the shortest path on the wall, else straight), `line` (along a line; `forward` false takes the other way round a closed line), `shortest`, `plane_cut` (with a `normal`), `nearest`, `straight`, `mean_bend` (bent as the four edges `of` bend on average: the inner edge of an O-grid). |
+| `must_pass` of an edge | points the way passes through, in order from the edge's first vertex; not with `line` or `mean_bend`. |
+| `name` of a block | the block's own name, for lists and messages; two blocks never share one. |
+
+`surface` always names an STL or STEP surface of the file. A surface that a
+tie or a way names stays in the file without faces, so a corner can be
+tied before its block has a wall face; removing the surface
+(`block.set_surface` with only its name) takes its ties and ways along.
+
+The grid reads none of the recipes: the path an edge found is its `curve`,
+as in 1.0, and `kofl mesh` grids a 1.3 file to the same mesh as the file
+without them. A file that holds no recipe is written at the version it had
+before, byte for byte, so older builds keep reading what the editor did not
+touch; a file that says 1.0 or 1.2 but holds a recipe is refused. The
+editor's first builds wrote recipes as version 1.1; such a file is read, and
+written as 1.3 by the next edit.
+
+The edits keep the recipes whole: a removed vertex takes its tie along and
+the ties of later vertices move down with them; a vertex that a
+`mean_bend` follows is not removed. A split keeps the way of an edge on
+both halves, gives each must-pass point to the half it lies by, ties the
+new corner to the line both ends are on (or to the wall when both ends are
+on one surface and the edge runs on it), and leaves the block's name on the
+half that keeps its index. A triangle or tet split ties none of its new
+corners and names none of its new blocks. A way given from the edge's
+other end is stored in the file's edge direction (a `line` way's
+`forward` and the must-pass order turn with it).
+
+## The wall of the blocking editor
+
+MurmelCraft's blocking editor asks its questions of the surface through the
+shared crate, so the window and the grid see the same wall (BS-39).
+`mesh_blocking::Walls::of(&file)` makes one `Wall` of every STL or STEP
+surface whose facets or faces are read; each has the grid's own shape and
+its lines numbered as `block.check` lists them under `surface_edges`.
+
+| Query | What it answers |
+| --- | --- |
+| `snap(p, &Snap)` | the point a corner put at `p` goes to and its tie: the nearest line corner within reach, else a line, else (when asked for) a triangle corner, else the closest point of the wall; `WallPoint::tie` writes the tie for `block.set_tie` |
+| `ray(origin, direction)` | the first triangle the pointer's ray meets and the point of the curved wall over it |
+| `normal(p)`, `inset_normal(p, radius, toward)` | the wall normal; for an inset averaged over the triangles on the same side of a crease and turned to the side asked for |
+| `place(tie, p)`, `gap(tie, p)` | where a tied corner dragged to `p` goes (it slides on the wall or its line; a fixed corner goes to the nearest point of its kind), and how far `p` lies from it |
+| `cut`, `section`, `duct_normal`, `square`, `section_corners` | the loops a plane cuts, the one round a point, the plane of a duct through a wall point, a section turned square to its duct, the four corners of a block face on a section |
+| `march(centre, normal, distance)` | the section moved along the duct; it stops where the duct ends (`end`) or branches (`branch`) |
+
+Every query walks the triangle tree: on a pipe of a million triangles a
+ray takes about 0.01 ms, a section under 1 ms and a squared section some
+40 ms. Exact STEP surfaces have no triangles, so the ray, the cuts and
+triangle corners find nothing on them yet. The open rim of an STL is no
+line: `block.check` numbers creases only.
+
+`block.check` checks every tie of a file against its target and lists
+the result under `ties`: how many were checked, the warnings (a corner off
+its target by more than 10⁻⁴ of the surface's diagonal, a line number the
+surface does not have, a surface not read) and hints (a corner tied to the
+wall that lies on a line). They are warnings: the grid reads no tie.
+
+```json
+"ties": {"checked": 7, "off": 1, "warnings": [
+  {"vertex": 12, "on": "line", "surface": "wall", "problem": "off_target",
+   "gap": 0.005, "tolerance": 4.2e-5, "message": "corner 12 is tied to line 3 of `wall` but lies 5.000e-3 from it ..."}],
+ "hints": []}
+```
+
+## Building blocks in the blocking editor
+
+MurmelCraft's blocking editor builds blocks through the shared crate's
+module `build` (BS-40), so a blocking the window builds is one `kofl`
+reads and grids. Each function returns the edits of one undo step, all run
+with the editor's gate, and the file they make:
+
+| Function | What the person does |
+| --- | --- |
+| `block_of_corners` | clicks eight corners, old or new, the four of one face in any order, then the four across; the rings are ordered and paired, the block turned right-handed |
+| `block_on_face` | pulls four corners on the wall off it (along the inset normal), sweeps a section along its duct (the march stops where the duct ends or branches), or goes straight (Alt) |
+| `extrude`, `front_of` | grows outside faces of blocks, together, along their mean normal; `front_of` gives the faces joined to one that look the same way (Shift) |
+| `section_under`, `duct_line` | the four tied corners of a squared section under a wall point; the duct's centre line a pull is read along |
+| `split`, `split_preview` | cuts the chain through an edge at the cell border nearest the pointer; new corners on a wall face edge go onto the wall or its line, tied; the preview gives the cut's quads under the pointer |
+| `remove_blocks` | removes blocks together; their faces left outside go to `open` |
+
+A new block takes its counts from the chains it joins; the others come from
+the editor. Its faces left outside are sorted: a face whose four corners
+are tied to one wall, whose normal lies within 60° of the wall's and whose
+middle lies on the wall goes to the patch named as that surface (role
+`wall`) and onto the surface, so the grid lies on the wall; any other face
+goes to the patch `open` (role unspecified), which the person names later.
+`block.set_faces` does the same by hand:
+
+```json
+{"topology": "duct.json", "output": "duct2.json",
+ "faces": [[12, 13, 17, 16]], "patch": "inlet", "role": "inlet"}
+```
+
+The editor may remove the last block (the file then has corners and no
+blocks, which its live check lists); `block.remove_block` keeps it.
+
+## Connecting blocks in the blocking editor
+
+The editor's Connect tool clicks two outside faces of blocks; the shared
+crate's module `build` answers with the edits of one undo step (BS-41):
+
+| Function | What the person does |
+| --- | --- |
+| `connect` | clicks two faces apart: a bridge on their eight corners; or two faces that share an edge and look into one corner: a block in that corner |
+| `gap_behind`, `fill_gap` | points at a face of a gap whose twelve edges are all block edges already: its four far corners, and one block that fills it |
+| `weld_faces` | welds one outside face onto another (Shift + click): one `WeldVertices` edit of its four corners |
+| `block_quads` | the six outward quads of a block, which the editor draws before a connection is made |
+
+The second face's corners go over the first's with the least twist: of the
+four pairings that turn one outside-wound ring against the other, the
+shortest. The far corners of a corner fill complete the parallelograms
+(`a + b - s` for the shared corner `s` and its neighbours `a`, `b` on the
+two faces) and settle within an eighth of the faces' side on a corner of
+the blocking, else on a line corner, a line or the wall, tied there. Where
+the chains a connection joins disagree, a bridge takes the first face's
+counts and a weld those of the face welded onto. In the file a weld is
+the edit `block.weld_vertices` with four pairs:
+
+```json
+{"topology": "two.json", "output": "welded.json",
+ "pairs": [[8, 1], [9, 2], [11, 6], [10, 5]]}
 ```
 
 ## T-junctions

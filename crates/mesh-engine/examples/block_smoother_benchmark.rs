@@ -22,7 +22,7 @@ use mesh_algorithms::block::quality3d::measure;
 use mesh_algorithms::block::variational::wall_angles;
 use mesh_engine::block::{
     SurfaceFile, SurfaceShape, TemplateConfig, TopologyFile, VolumeAlgorithm, grid, has_wall,
-    template,
+    load_meshes, template,
 };
 use mesh_io::handoff::PatchRole;
 use serde_json::{Value, json};
@@ -55,7 +55,7 @@ fn from_file(path: &str) -> TopologyFile {
         }
     }
     if !stls.is_empty() {
-        file.load_meshes(&stls).expect("stl and step surfaces");
+        load_meshes(&mut file, &stls).expect("stl and step surfaces");
     }
     file
 }
@@ -81,7 +81,7 @@ fn on_step(mut file: TopologyFile, path: &str, faces: &[usize]) -> TopologyFile 
     }];
     let bytes = std::fs::read(format!("{root}{path}")).expect("step file");
     let files: BTreeMap<String, Vec<u8>> = [("model.step".to_string(), bytes)].into();
-    file.load_meshes(&files).expect("step surface");
+    load_meshes(&mut file, &files).expect("step surface");
     file
 }
 

@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 
 use crate::block::{
     BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TOPOLOGY_FORMAT,
-    TOPOLOGY_FORMAT_VERSION, TopologyFile,
+    TOPOLOGY_PLAIN_VERSION, TopologyFile,
 };
 use crate::icem_curves;
 use crate::{EngineError, ErrorCode};
@@ -592,6 +592,8 @@ pub fn import(
                     vertices: [index[&from], index[&to]],
                     curve,
                     distribution: distribution.unwrap_or(DistributionFile::Uniform),
+                    way: None,
+                    must_pass: Vec::new(),
                 },
             );
         }
@@ -746,8 +748,9 @@ pub fn import(
     }
     let file = TopologyFile {
         format: TOPOLOGY_FORMAT.into(),
-        format_version: TOPOLOGY_FORMAT_VERSION.into(),
+        format_version: TOPOLOGY_PLAIN_VERSION.into(),
         vertices,
+        ties: Default::default(),
         edges: edges.into_values().collect(),
         blocks: blocks
             .iter()
@@ -755,6 +758,7 @@ pub fn import(
                 vertices: b.corners.map(|n| index[&n]),
                 cells: b.cells,
                 domain: b.family.to_lowercase(),
+                name: None,
             })
             .collect(),
         patches: patch_files,
