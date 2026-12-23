@@ -5,9 +5,10 @@
 //! projects onto the exact faces and the curves of the CAD edges it
 //! follows instead of onto the start mesh.
 //!
-//! The flow space of a CAD part (`housing.flow.toml`, FS-18) is such an
-//! input too: its faces are the CAD faces the fluid touches, turned round,
-//! and the caps and ducts of its openings. The tools read that file and the
+//! The flow space of a CAD part, or of several parts joined
+//! (`housing.flow.toml`, FS-15, FS-18), is such an input too: its faces are
+//! the CAD faces the fluid touches, turned round, and the caps and ducts of
+//! its openings. One input holds one space. The tools read that file and the
 //! STEP file beside it and hand both on as one ([`flow_input`]), so nothing
 //! after them needs to know.
 //!
@@ -18,7 +19,6 @@
 //! contacts of two solids, the walls between a solid and a space) are
 //! meshed with the boundary as one surface ([`StepInput::joined_wall`]).
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use mesh_algorithms::assembly_wall::assembly_wall_in_parts;
@@ -47,23 +47,44 @@ fn invalid(e: impl std::fmt::Display) -> EngineError {
 const FLOW_INPUT: &[u8] = b"koflcraft flow space file and STEP file\n";
 
 /// The flow space file `text` and the STEP file `step` it names as one
-/// input, in memory only.
-pub fn flow_input(text: &str, step: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(FLOW_INPUT.len() + 8 + text.len() + step.len());
+/// input, in memory only; with `space` only the space of that name.
+pub fn flow_input(text: &str, space: Option<&str>, step: &[u8]) -> Vec<u8> {
+    let space = space.map_or_else(String::new, |s| format!("\nspace {s}"));
+    let mut out = Vec::with_capacity(FLOW_INPUT.len() + 16 + text.len() + space.len() + step.len());
     out.extend_from_slice(FLOW_INPUT);
-    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
-    out.extend_from_slice(text.as_bytes());
-    out.extend_from_slice(step);
+    for part in [text, &space] {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+    }
+    for part in [text.as_bytes(), space.as_bytes(), step] {
+        out.extend_from_slice(part);
+    }
     out
 }
 
-/// The text of the flow space file and the STEP file in `data`.
-fn flow_parts(data: &[u8]) -> Option<(&str, &[u8])> {
+/// What [`flow_input`] put together.
+struct FlowParts<'a> {
+    text: &'a str,
+    space: Option<&'a str>,
+    /// The text and the choice of the space.
+    named: &'a [u8],
+    step: &'a [u8],
+}
+
+fn flow_parts(data: &[u8]) -> Option<FlowParts<'_>> {
     let rest = data.strip_prefix(FLOW_INPUT)?;
     let (n, rest) = rest.split_first_chunk::<8>()?;
-    let n = usize::try_from(u64::from_le_bytes(*n)).ok()?;
-    let (text, step) = rest.split_at_checked(n)?;
-    Some((std::str::from_utf8(text).ok()?, step))
+    let (m, rest) = rest.split_first_chunk::<8>()?;
+    let size = |x: &[u8; 8]| usize::try_from(u64::from_le_bytes(*x)).ok();
+    let (n, m) = (size(n)?, size(m)?);
+    let (named, step) = rest.split_at_checked(n.checked_add(m)?)?;
+    let (text, space) = named.split_at_checked(n)?;
+    let space = std::str::from_utf8(space).ok()?;
+    Some(FlowParts {
+        text: std::str::from_utf8(text).ok()?,
+        space: space.strip_prefix("\nspace "),
+        named,
+        step,
+    })
 }
 
 /// Whether `data` is the flow space of a CAD part ([`flow_input`]).
@@ -73,22 +94,17 @@ pub fn is_flow_space(data: &[u8]) -> bool {
 
 /// The bytes whose digest names the geometry in `data`: the file itself,
 /// and of a flow space the text of its file, which holds the BLAKE3 of the
-/// STEP file.
+/// STEP file, with the name of the space where one of several is taken.
 pub fn named_by(data: &[u8]) -> &[u8] {
-    flow_parts(data).map_or(data, |(text, _)| text.as_bytes())
+    flow_parts(data).map_or(data, |p| p.named)
 }
 
 /// The resolution a flow space file asks for; `None` for another file.
 pub fn own_resolution(data: &[u8]) -> Result<Option<Resolution>, EngineError> {
-    let Some((text, _)) = flow_parts(data) else {
+    let Some(p) = flow_parts(data) else {
         return Ok(None);
     };
-    Ok(Some(FlowFile::read(text).map_err(invalid)?.resolution))
-}
-
-/// Why a flow space cannot be meshed.
-fn refused(e: &Refusal) -> EngineError {
-    invalid(format!("the flow space: {e}"))
+    Ok(Some(FlowFile::read(p.text).map_err(invalid)?.resolution))
 }
 
 /// The patch role of an opening or a named wall.
@@ -103,41 +119,43 @@ pub fn patch_role(role: Role) -> PatchRole {
 
 /// The STEP model in `data`, or the flow space its choices make.
 fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
-    let Some((text, step)) = flow_parts(data) else {
+    let Some(p) = flow_parts(data) else {
         return Ok((read_step(data).map_err(invalid)?, None));
     };
-    let file = FlowFile::read(text).map_err(invalid)?;
-    file.source.check(step).map_err(invalid)?;
-    let brep = read_step(step).map_err(invalid)?;
-    let domain = file.domain(&brep).map_err(|e| refused(&e))?;
-    let spaces = &domain.space.openings;
-    if spaces.len() > 1 {
-        let of = |s: &Vec<usize>| {
-            let names: Vec<&str> = s
-                .iter()
-                .map(|&i| file.openings[i].opening.name.as_str())
-                .collect();
+    let mut file = FlowFile::read(p.text).map_err(invalid)?;
+    if let Some(space) = p.space {
+        file.keep = vec![space.to_string()];
+    }
+    file.source.check(p.step).map_err(invalid)?;
+    let brep = read_step(p.step).map_err(invalid)?;
+    let refused = |e: Refusal| invalid(format!("the flow space: {e}"));
+    let part = file.part(&brep).map_err(|e| refused(Refusal::Other(e)))?;
+    let domain = file.domain_of(&part).map_err(refused)?;
+    let names: Vec<&str> = (domain.space.brep.bodies.iter())
+        .map(|b| b.name.as_str())
+        .collect();
+    if let [first, _, ..] = names[..] {
+        return Err(invalid(format!(
+            "the openings lead to {} separate flow spaces, {}, and one mesh holds one of them: name it, as in `kofl mesh FILE.flow.toml OUT --space {first}` (`space` of mesh.build), or write keep = [\"{first}\"] in the file",
+            names.len(),
             names.join(", ")
-        };
-        let list: Vec<Cow<str>> = spaces
-            .iter()
-            .enumerate()
-            .map(|(k, s)| {
-                let face = domain.space.brep.bodies[k]
-                    .faces
-                    .iter()
-                    .find_map(|&f| match domain.space.source[f] {
-                        crate::flow::Source::Cad(c) => Some(c),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                Cow::Owned(format!("inside = [{face}] for the one behind {}", of(s)))
-            })
+        )));
+    }
+    let open = domain.undecided(&part);
+    if !open.is_empty() {
+        let list: Vec<String> = (open.iter().take(5))
+            .map(|&g| part.gaps()[g].words())
             .collect();
         return Err(invalid(format!(
-            "the openings lead to {} separate flow spaces, and one mesh holds one of them; write {}",
-            spaces.len(),
-            list.join(", or ")
+            "{} along this flow space {} not decided yet: {}{}. Write state = \"close\" or \"keep\" in the [[gap]] of each (kofl flow check FILE.flow.toml lists them)",
+            if open.len() == 1 {
+                "a gap between two parts".to_string()
+            } else {
+                format!("{} gaps between parts", open.len())
+            },
+            if open.len() == 1 { "is" } else { "are" },
+            list.join("; "),
+            if open.len() > 5 { "; and more" } else { "" }
         )));
     }
     Ok((domain.space.brep.clone(), Some(domain)))
@@ -637,7 +655,7 @@ impl StepInput {
                 .and_then(|p| p.as_deref())
                 .unwrap_or("wall")
         };
-        mesh_geometry::closed_surface_from_facets(
+        mesh_geometry::domain_from_facets(
             w.triangles
                 .iter()
                 .zip(&w.face_of)

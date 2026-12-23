@@ -8,7 +8,8 @@ pub use mesh_step::{assembly, cad, measure, resolution, step, tessellate, trimme
 
 pub use patches::FacetGeometry;
 pub use stl::{
-    StlFacets, StlOptions, closed_surface_from_facets, import_closed_stl, import_stl_facets,
+    StlFacets, StlOptions, closed_surface_from_facets, domain_from_facets, import_closed_stl,
+    import_stl_facets,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,13 +45,32 @@ pub struct ClosedSurface {
     normalized_volume: f64,
 }
 
+/// How many closed pieces a surface may have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pieces {
+    One,
+    /// One round the domain, the others round bodies that float in it.
+    Hollow,
+    Any,
+}
+
 impl ClosedSurface {
     pub fn new(
         vertices: Vec<Vec3>,
         triangles: Vec<SurfaceTriangle>,
         patch_names: Vec<String>,
     ) -> Result<Self, SurfaceError> {
-        Self::build(vertices, triangles, patch_names, true)
+        Self::build(vertices, triangles, patch_names, Pieces::One)
+    }
+
+    /// [`ClosedSurface::new`] for a domain bodies may float in: one closed
+    /// piece round it, and one round each body, its normals into the body.
+    pub fn with_hollows(
+        vertices: Vec<Vec3>,
+        triangles: Vec<SurfaceTriangle>,
+        patch_names: Vec<String>,
+    ) -> Result<Self, SurfaceError> {
+        Self::build(vertices, triangles, patch_names, Pieces::Hollow)
     }
 
     /// [`ClosedSurface::new`] for a domain boundary of several closed
@@ -62,14 +82,14 @@ impl ClosedSurface {
         triangles: Vec<SurfaceTriangle>,
         patch_names: Vec<String>,
     ) -> Result<Self, SurfaceError> {
-        Self::build(vertices, triangles, patch_names, false)
+        Self::build(vertices, triangles, patch_names, Pieces::Any)
     }
 
     fn build(
         vertices: Vec<Vec3>,
         triangles: Vec<SurfaceTriangle>,
         patch_names: Vec<String>,
-        connected: bool,
+        pieces: Pieces,
     ) -> Result<Self, SurfaceError> {
         let first = *vertices.first().ok_or(SurfaceError::Empty)?;
         let mut min = first;
@@ -158,31 +178,42 @@ impl ClosedSurface {
             neighbours[left].push(right);
             neighbours[right].push(left);
         }
+        let origin = vertex_mean(&normalized_vertices);
+        let under = |facet: &Facet| {
+            let [a, b, c] = facet
+                .triangle
+                .vertices
+                .map(|id| normalized_vertices[id] - origin);
+            a.dot(b.cross(c)) / 6.0
+        };
         let mut seen = vec![false; facets.len()];
-        let mut stack = vec![0];
-        seen[0] = true;
-        while let Some(index) = stack.pop() {
-            for &next in &neighbours[index] {
-                if !std::mem::replace(&mut seen[next], true) {
-                    stack.push(next);
+        let mut volumes = Vec::new();
+        for first in 0..facets.len() {
+            if std::mem::replace(&mut seen[first], true) {
+                continue;
+            }
+            let mut volume = 0.0;
+            let mut stack = vec![first];
+            while let Some(index) = stack.pop() {
+                volume += under(&facets[index]);
+                for &next in &neighbours[index] {
+                    if !std::mem::replace(&mut seen[next], true) {
+                        stack.push(next);
+                    }
                 }
             }
+            volumes.push(volume);
         }
-        if connected && seen.contains(&false) {
+        let allowed = match pieces {
+            Pieces::One => volumes.len() == 1,
+            Pieces::Hollow => volumes.iter().filter(|v| **v >= 0.0).count() <= 1,
+            Pieces::Any => true,
+        };
+        if !allowed {
             return Err(SurfaceError::Disconnected);
         }
 
-        let origin = vertex_mean(&normalized_vertices);
-        let normalized_volume: f64 = facets
-            .iter()
-            .map(|facet| {
-                let [a, b, c] = facet
-                    .triangle
-                    .vertices
-                    .map(|id| normalized_vertices[id] - origin);
-                a.dot(b.cross(c)) / 6.0
-            })
-            .sum();
+        let normalized_volume: f64 = facets.iter().map(under).sum();
         let volume_scale = scale * scale * scale;
         if normalized_volume <= 0.0
             || !volume_scale.is_normal()

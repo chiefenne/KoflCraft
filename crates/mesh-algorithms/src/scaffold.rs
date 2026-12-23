@@ -584,6 +584,10 @@ pub fn build_with_shells(
         .map(|(t, _, _)| sorted(*t))
         .collect();
     let mut inside = classify(&dt, &barrier);
+    if hole.is_none() {
+        let wall = surface.iter().filter(|(_, _, s)| !s).map(|(t, _, _)| *t);
+        hollow(&dt, &barrier, wall, &mut inside);
+    }
     if opts.flat_walls {
         stats.flat_wall_tetrahedra = drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface);
     }
@@ -960,6 +964,44 @@ fn classify(dt: &Delaunay, barrier: &HashSet<[usize; 3]>) -> Vec<bool> {
         .collect()
 }
 
+/// Take the inside of the bodies that float in the domain out of `inside`:
+/// what lies on the outer side of a wall triangle (they run
+/// counter-clockwise seen from there) and was not reached from the outer
+/// box. A wall of one shell has nothing there.
+fn hollow(
+    dt: &Delaunay,
+    barrier: &HashSet<[usize; 3]>,
+    wall: impl Iterator<Item = [usize; 3]>,
+    inside: &mut [bool],
+) {
+    // from the smallest vertex on, so that the way round is kept
+    let turned = |t: [usize; 3]| {
+        let k = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+        [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+    };
+    let outward: HashSet<[usize; 3]> = wall.map(turned).collect();
+    let mut stack: Vec<usize> = (0..dt.tets.len())
+        .filter(|&t| {
+            // a face of a tetrahedron looks into it
+            inside[t]
+                && FACES
+                    .iter()
+                    .any(|f| outward.contains(&turned(f.map(|k| dt.tets[t][k]))))
+        })
+        .collect();
+    for &t in &stack {
+        inside[t] = false;
+    }
+    while let Some(t) = stack.pop() {
+        for (f, &n) in FACES.iter().zip(&dt.neighbours[t]) {
+            if n != NONE && inside[n] && !barrier.contains(&sorted(f.map(|k| dt.tets[t][k]))) {
+                inside[n] = false;
+                stack.push(n);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,6 +1061,27 @@ mod tests {
         assert!(st.interior_points > 50, "{st:?}");
         assert!(st.min_quality > 0.05, "{st:?}");
         assert!(s.points.len() > r.vertices.len());
+    }
+
+    // Keep rule (FS-15): a body that floats in the domain is no part of it.
+    // The flood from the outer box never reaches its inside, which only the
+    // way its triangles run tells from the fluid; taken for fluid it made
+    // 1,400 of 68,206 cells of a flow space fail.
+    #[test]
+    fn a_floating_body_is_left_out() {
+        let r = sphere(0.02);
+        let n = r.vertices.len();
+        let mut v = r.vertices.clone();
+        v.extend(r.vertices.iter().map(|&p| p * 0.4));
+        let mut t = r.triangles.clone();
+        t.extend(r.triangles.iter().map(|&[a, b, c]| [a + n, c + n, b + n]));
+        let opts = ScaffoldOptions {
+            max_size: 4.0,
+            ..Default::default()
+        };
+        // `check` holds the tetrahedra to the volume between the two
+        let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
+        assert!(s.points.iter().all(|p| p.length() > 3.9));
     }
 
     // Keep rule (SW-18): a nonconvex L-shaped box (two unit cubes, coarse

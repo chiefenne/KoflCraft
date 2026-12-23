@@ -25,7 +25,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
-            [--resolution coarse|normal|fine] [--plan] [--confirm]
+            [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl check ARTIFACT.json
@@ -35,8 +35,10 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
   kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
-  kofl flow find PART.step [--part NAME] [--edge N|--face N]
-  kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME] [--resolution coarse|normal|fine]
+  kofl flow find PART.step [--part NAME]... [--edge N|--face N] [--near X,Y,Z]
+            [--gaps ask|close|keep] [--gap-limit X]
+  kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME]... [--resolution coarse|normal|fine]
+            [--gaps ask|close|keep] [--gap-limit X]
   kofl flow check PART.flow.toml
   kofl porous new tpms|honeycomb OUTPUT.toml
   kofl porous inspect STRUCTURE.toml
@@ -54,6 +56,11 @@ settings it used (every choice filled in) as settings.json; --paraview
 and --gmsh add the viewer files. `--resolution` says how finely the
 faces of a STEP file are cut into the start mesh the mesher reads the
 curvature from (own values: `resolution` in the settings file).
+`kofl flow propose` writes the flow space of the parts in a STEP file
+(by default all it shows, taken together) as a file to read and correct:
+the openings, the gaps between the parts to close or to keep, and the
+solid parts. `--space` names the one space to mesh where it holds
+several, as the air side and the water side of a heat exchanger.
 `--mesher auto` puts hexahedra where a
 sweep fits and polyhedra in the rest (polyhedral everywhere, with the
 reason, when that fails); it writes its plan (plan.svg, plan.json and
@@ -308,18 +315,46 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
     Ok(request)
 }
 
-/// The input of `flow.find` from `kofl flow find STEP [--part NAME]
-/// [--edge N|--face N]`.
+/// A flag `kofl flow find` and `kofl flow propose` share: the parts, and
+/// the gaps between them. False when it is none of them.
+fn flow_parts_flag(input: &mut Value, flag: &str, value: &str) -> Result<bool, Diagnostic> {
+    match flag {
+        "--part" => match &mut input["parts"] {
+            Value::Array(parts) => parts.push(json!(value)),
+            none => *none = json!([value]),
+        },
+        "--gaps" => input["gaps"] = json!(value),
+        "--gap-limit" => input["gap_limit"] = json!(length(value)?),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn length(value: &str) -> Result<f64, Diagnostic> {
+    value
+        .parse::<f64>()
+        .map_err(|_| Diagnostic::new("invalid_arguments", format!("{value} is not a number")))
+}
+
+/// The input of `flow.find` from `kofl flow find STEP [--part NAME]...
+/// [--edge N|--face N] [--near X,Y,Z] [--gaps G] [--gap-limit X]`.
 fn flow_find_input(step: &OsString, flags: &[OsString]) -> Result<Value, Diagnostic> {
     let mut input = json!({ "step": text(step)? });
     let mut rest = flags;
     while let [flag, value, tail @ ..] = rest {
         let value = text(value)?;
         match text(flag)? {
-            "--part" => input["part"] = json!(value),
             key @ ("--edge" | "--face") => {
                 input[&key[2..]] = json!(value.parse::<usize>().map_err(|_| usage())?);
             }
+            "--near" => {
+                let near = value
+                    .split(',')
+                    .map(length)
+                    .collect::<Result<Vec<_>, _>>()?;
+                input["near"] = json!(near);
+            }
+            flag if flow_parts_flag(&mut input, flag, value)? => {}
             _ => return Err(usage()),
         }
         rest = tail;
@@ -331,8 +366,8 @@ fn flow_find_input(step: &OsString, flags: &[OsString]) -> Result<Value, Diagnos
 }
 
 /// The input of `flow.propose` from `kofl flow propose STEP [OUTPUT]
-/// [--part NAME] [--resolution R]`: without an output the file gets the
-/// name of the STEP file.
+/// [--part NAME]... [--resolution R] [--gaps G] [--gap-limit X]`: without an
+/// output the file gets the name of the STEP file.
 fn flow_propose_input(step: &OsString, rest: &[OsString]) -> Result<Value, Diagnostic> {
     let step = text(step)?;
     let mut input = json!({ "step": step });
@@ -349,8 +384,8 @@ fn flow_propose_input(step: &OsString, rest: &[OsString]) -> Result<Value, Diagn
     while let [flag, value, tail @ ..] = rest {
         let value = text(value)?;
         match text(flag)? {
-            "--part" => input["part"] = json!(value),
             "--resolution" => input["resolution"] = json!({ "preset": value }),
+            flag if flow_parts_flag(&mut input, flag, value)? => {}
             _ => return Err(usage()),
         }
         rest = tail;
@@ -495,6 +530,7 @@ fn mesh_input(
                 let (key, value) = match flag {
                     "--settings" => ("settings", json!(value)),
                     "--patches" => ("patches", json!(value)),
+                    "--space" => ("space", json!(value)),
                     "--level" => ("level", json!(value)),
                     "--mesher" => ("mesher", json!(value)),
                     "--resolution" => ("resolution", json!({ "preset": value })),

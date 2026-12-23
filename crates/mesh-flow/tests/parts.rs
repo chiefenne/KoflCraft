@@ -17,7 +17,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn part(name: &str) -> Part {
     let model = read_step(&fixture(&format!("flow-parts/{name}.step"))).unwrap();
-    Part::new(&model, None).unwrap()
+    Part::new(&model, &[]).unwrap()
 }
 
 fn proposed(part: &Part) -> (Openings, Vec<Opening>, Vec<usize>) {
@@ -79,7 +79,7 @@ fn what_is_proposed_closes_to_the_fluid_of_the_cad_kernel() {
         let likely = found.all.iter().filter(|f| f.rank == Rank::Likely);
         assert_eq!(likely.count(), ends, "{name}: {found:#?}");
         assert_eq!(openings.len(), ends, "{name}");
-        let space = part.flow_space(&openings, &[]).unwrap();
+        let space = part.flow_space(&openings, &[], &[]).unwrap();
         let limit = if name == "side_port" { 5e-3 } else { 2e-5 };
         let volumes = volumes(&space.brep);
         assert_eq!(volumes.len(), fluid.len(), "{name}");
@@ -101,11 +101,11 @@ fn a_duct_adds_its_length_and_ends_flat() {
     for (name, fluid, _) in PARTS {
         let part = part(name);
         let (_, mut openings, _) = proposed(&part);
-        let plain = cad_faces(&part.flow_space(&openings, &[]).unwrap());
+        let plain = cad_faces(&part.flow_space(&openings, &[], &[]).unwrap());
         for o in &mut openings {
             o.extend = length;
         }
-        let space = part.flow_space(&openings, &[]).unwrap();
+        let space = part.flow_space(&openings, &[], &[]).unwrap();
         assert_eq!(cad_faces(&space), plain, "{name}");
         // a mouth that is not plane is levelled first, by its unevenness
         let ducts: f64 = space
@@ -142,9 +142,9 @@ fn a_duct_adds_its_length_and_ends_flat() {
 #[test]
 fn the_heat_exchanger_housing_has_its_four_nozzles() {
     let open = read_step(&fixture("heat-exchanger/SHELL_TUBE_HX.step")).unwrap();
-    let error = Part::new(&open, None).err().unwrap();
+    let error = Part::new(&open, &["hull"]).err().unwrap();
     assert!(error.contains("housing"), "names the parts: {error}");
-    let part = Part::new(&open, Some("housing")).unwrap();
+    let part = Part::new(&open, &["housing"]).unwrap();
     let (found, openings, _) = proposed(&part);
     let mut wide: Vec<f64> = found
         .all
@@ -154,7 +154,7 @@ fn the_heat_exchanger_housing_has_its_four_nozzles() {
         .collect();
     wide.sort_by(f64::total_cmp);
     assert_eq!(wide, [30.0, 30.0, 40.0, 40.0]);
-    let space = part.flow_space(&openings, &[]).unwrap();
+    let space = part.flow_space(&openings, &[], &[]).unwrap();
     assert_eq!((part.faces().len(), cad_faces(&space)), (30, 11));
     let volume = volumes(&space.brep)[0];
     // Open CASCADE, run once: a box less the housing and a plug in every
@@ -162,7 +162,7 @@ fn the_heat_exchanger_housing_has_its_four_nozzles() {
     assert!((volume / 3_109_683.0 - 1.0).abs() < 1e-4, "{volume}");
 
     let closed = fixture("heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step");
-    let part = Part::new(&read_step(&closed).unwrap(), Some("housing")).unwrap();
+    let part = Part::new(&read_step(&closed).unwrap(), &["housing"]).unwrap();
     let (_, openings, _) = proposed(&part);
     let mut names: Vec<(&str, Role)> = openings.iter().map(|o| (o.name.as_str(), o.role)).collect();
     names.sort_unstable_by_key(|n| n.0);
@@ -190,7 +190,7 @@ fn one_edge_or_the_end_face_marks_the_whole_opening() {
         for f in found.all.iter().filter(|f| f.rank == Rank::Likely) {
             let edges = f.rim.edges();
             for &e in &edges {
-                let rim = part.rim_at_edge(e).unwrap();
+                let rim = part.rim_at_edge(e, Some(f.rim.centre)).unwrap();
                 assert_eq!(rim.edges(), edges, "{name}, edge {e}");
                 assert!(rim.out.dot(f.rim.out) > 0.99, "{name}, edge {e}");
             }
@@ -217,7 +217,7 @@ fn a_forgotten_opening_is_shown() {
         .position(|o| o.out.is_some_and(|d| d.z > 0.9))
         .unwrap();
     let forgotten = openings.remove(branch);
-    let Err(Refusal::Leak(leak)) = part.flow_space(&openings, &[]) else {
+    let Err(Refusal::Leak(leak)) = part.flow_space(&openings, &[], &[]) else {
         panic!("a leak");
     };
     assert_eq!(leak.holes.len(), 1, "{leak:?}");
@@ -231,7 +231,11 @@ fn a_forgotten_opening_is_shown() {
         ..forgotten
     });
     assert_eq!(
-        part.flow_space(&openings, &[]).unwrap().brep.bodies.len(),
+        part.flow_space(&openings, &[], &[])
+            .unwrap()
+            .brep
+            .bodies
+            .len(),
         1
     );
 }
@@ -247,16 +251,16 @@ fn a_forgotten_opening_is_shown() {
 fn the_choices_survive_the_file() {
     let bytes = fixture("flow-parts/two_channels.step");
     let model = read_step(&bytes).unwrap();
-    let part = Part::new(&model, None).unwrap();
+    let part = Part::new(&model, &[]).unwrap();
     let found = part.openings();
     let (openings, inside) = propose(&part, &found);
     assert_eq!((openings.len(), inside.len()), (4, 1));
     let mut file = FlowFile {
-        source: SourceFile::of("two_channels.step", &bytes, part.name()),
+        source: SourceFile::of("two_channels.step", &bytes, part.names()),
         resolution: Resolution::default(),
         inside,
         openings,
-        walls: Vec::new(),
+        ..FlowFile::default()
     };
     let first: Vec<usize> = (0..4)
         .filter(|&i| found.all[i].space == found.all[0].space)

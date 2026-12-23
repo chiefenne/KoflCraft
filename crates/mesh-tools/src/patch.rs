@@ -24,9 +24,20 @@ fn surface(
     path: &str,
     resolution: Option<Resolution>,
 ) -> Result<PatchSurface, Diagnostic> {
-    let bytes = crate::flow::read_geometry(ctx, path)?;
+    import(
+        ctx,
+        &crate::flow::read_geometry(ctx, path, None)?,
+        resolution,
+    )
+}
+
+fn import(
+    ctx: &Context,
+    bytes: &[u8],
+    resolution: Option<Resolution>,
+) -> Result<PatchSurface, Diagnostic> {
     // the file size limit bounds the import; the facet limit follows
-    let surface = PatchSurface::import_at(&bytes, resolution, None)?;
+    let surface = PatchSurface::import_at(bytes, resolution, None)?;
     ctx.limit("patch facets", surface.facet_count(), |l| {
         l.max_patch_facets
     })?;
@@ -44,8 +55,13 @@ pub(crate) fn patch_map(
     if let Some(p) = patches {
         return json_file(ctx, p);
     }
-    let bytes = crate::flow::read_geometry(ctx, surface)?;
-    mesh_engine::surface::embedded_patch_map(&bytes)?.ok_or_else(|| {
+    let bytes = crate::flow::read_geometry(ctx, surface, None)?;
+    embedded(&bytes, surface)
+}
+
+/// The patches the surface file or the flow space file itself holds.
+fn embedded(bytes: &[u8], surface: &str) -> Result<PatchMap, Diagnostic> {
+    mesh_engine::surface::embedded_patch_map(bytes)?.ok_or_else(|| {
         Diagnostic::new(
             "invalid_arguments",
             "an STL carries no patch roles: give a patch map as `patches`, or a MurmelCraft surface file (.vtkhdf) as `surface`",
@@ -542,6 +558,9 @@ pub struct SkeletonInput {
     /// The surface of the patches, or in its place a block topology.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
+    /// The one space of a flow space file that holds several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -560,11 +579,15 @@ pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let i: SkeletonInput = decode(input)?;
     let k = match (&i.surface, &i.topology) {
         (Some(path), None) => {
-            let map: PatchMap = patch_map(ctx, path, i.patches.as_deref())?;
-            let s = surface(ctx, path, map.resolution)?;
+            let bytes = crate::flow::read_geometry(ctx, path, i.space.as_deref())?;
+            let map: PatchMap = match &i.patches {
+                Some(p) => json_file(ctx, p)?,
+                None => embedded(&bytes, path)?,
+            };
+            let s = import(ctx, &bytes, map.resolution)?;
             s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"))?
         }
-        (None, Some(path)) if i.patches.is_none() => topology_skeleton(
+        (None, Some(path)) if i.patches.is_none() && i.space.is_none() => topology_skeleton(
             &crate::block::topology(ctx, path)?,
             i.mesh.as_deref().unwrap_or(BLOCK_MESH),
         )?,

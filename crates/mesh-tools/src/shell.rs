@@ -112,6 +112,7 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         return Ok(duct::list_shells(&s.shells, vec![None; s.shells.len()]));
     };
     let build = BuildInput {
+        space: None,
         geometry,
         output: String::new(),
         patches: i.patches,

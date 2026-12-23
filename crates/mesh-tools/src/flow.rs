@@ -1,14 +1,14 @@
-//! The flow space tools (`flow.*`, FS-09 to FS-14, FS-18): find the openings of a
-//! CAD part, write a flow space file with the likely ones, check such a
-//! file. `kofl mesh PART.flow.toml` meshes it: [`read_geometry`] gives the
+//! The flow space tools (`flow.*`, FS-09 to FS-16, FS-18): find the
+//! openings of a CAD part or of several parts joined, write a flow space
+//! file with the likely ones, check such a file. `kofl mesh PART.flow.toml` meshes it: [`read_geometry`] gives the
 //! file and the STEP file beside it to the engine as one input.
 
 use std::path::Path;
 
 use mesh_engine::Resolution;
-use mesh_engine::flow::FlowFile;
 use mesh_engine::flow::file::SUFFIX;
-use mesh_engine::flow_space::{self, At};
+use mesh_engine::flow::{FlowFile, GapState};
+use mesh_engine::flow_space::{self, At, Parts};
 use mesh_engine::step_input::flow_input;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,26 +49,49 @@ fn read_pair(ctx: &Context, path: &str) -> Result<(String, Vec<u8>), Diagnostic>
 }
 
 /// Read a geometry: any file as it is, a flow space file together with the
-/// STEP file it names.
-pub(crate) fn read_geometry(ctx: &Context, path: &str) -> Result<Vec<u8>, Diagnostic> {
+/// STEP file it names, and the one flow space `space` of it.
+pub(crate) fn read_geometry(
+    ctx: &Context,
+    path: &str,
+    space: Option<&str>,
+) -> Result<Vec<u8>, Diagnostic> {
     if !is_flow_file(path) {
+        if let Some(space) = space {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!(
+                    "the space {space:?} is one of a flow space file (NAME{SUFFIX}), and this is another kind of file"
+                ),
+            )
+            .with_path(path));
+        }
         return ctx.read(path);
     }
     let (text, step) = read_pair(ctx, path)?;
-    Ok(flow_input(&text, &step))
+    Ok(flow_input(&text, space, &step))
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindInput {
     pub step: String,
+    /// The solids taken together; none for all the file shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    /// The widest gap between parts that is listed (metres).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part: Option<String>,
+    pub gap_limit: Option<f64>,
+    /// What is done with every gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<GapState>,
     /// A CAD edge of the opening, or a CAD face with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<usize>,
+    /// Which piece of that edge or face, where another part cuts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<[f64; 3]>,
 }
 
 pub(crate) fn find(input: Value, ctx: &Context) -> Run {
@@ -85,7 +108,12 @@ pub(crate) fn find(input: Value, ctx: &Context) -> Run {
         (None, None) => None,
     };
     let step = ctx.read(&i.step)?;
-    let found = flow_space::find(&step, i.part.as_deref(), at)?;
+    let parts = Parts {
+        names: i.parts,
+        gap_limit: i.gap_limit,
+        gaps: i.gaps.unwrap_or_default(),
+    };
+    let found = flow_space::find(&step, &parts, at, i.near)?;
     Ok(result("find", found))
 }
 
@@ -93,8 +121,12 @@ pub(crate) fn find(input: Value, ctx: &Context) -> Run {
 #[serde(deny_unknown_fields)]
 pub struct ProposeInput {
     pub step: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part: Option<String>,
+    pub gap_limit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<GapState>,
     pub output: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
@@ -122,7 +154,12 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (text, report) = flow_space::propose_file(&name, &step, i.part.as_deref(), i.resolution)?;
+    let parts = Parts {
+        names: i.parts,
+        gap_limit: i.gap_limit,
+        gaps: i.gaps.unwrap_or_default(),
+    };
+    let (text, report) = flow_space::propose_file(&name, &step, &parts, i.resolution)?;
     let (dir, entry) = ctx.target(&i.output)?;
     dir.write_new(&entry, text.as_bytes())
         .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?;
@@ -133,7 +170,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         "blake3": mesh_engine::file_digest(text.as_bytes()),
     }]);
     r["next"] = json!(
-        "read the file and correct the names and roles, then flow.check it and give it to mesh.build as the geometry"
+        "read the file, correct the names and roles and decide each gap, then flow.check it and give it to mesh.build as the geometry, with `space` where it holds several"
     );
     Ok(r)
 }

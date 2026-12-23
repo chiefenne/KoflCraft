@@ -78,6 +78,24 @@ pub fn closed_surface_from_facets<'a>(
     facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
     facet_limit: Option<usize>,
 ) -> Result<ClosedSurface, SurfaceError> {
+    let s = weld(facets, facet_limit)?;
+    ClosedSurface::new(s.vertices, s.triangles, s.patch_names)
+}
+
+/// [`closed_surface_from_facets`] for a domain bodies may float in
+/// ([`ClosedSurface::with_hollows`]).
+pub fn domain_from_facets<'a>(
+    facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
+    facet_limit: Option<usize>,
+) -> Result<ClosedSurface, SurfaceError> {
+    let s = weld(facets, facet_limit)?;
+    ClosedSurface::with_hollows(s.vertices, s.triangles, s.patch_names)
+}
+
+fn weld<'a>(
+    facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
+    facet_limit: Option<usize>,
+) -> Result<IndexedSurface, SurfaceError> {
     let mut surface = IndexedSurface::default();
     let options = StlOptions {
         facet_patches: None,
@@ -86,7 +104,7 @@ pub fn closed_surface_from_facets<'a>(
     for (points, name) in facets {
         surface.add(points, name, options)?;
     }
-    ClosedSurface::new(surface.vertices, surface.triangles, surface.patch_names)
+    Ok(surface)
 }
 
 #[derive(Default)]

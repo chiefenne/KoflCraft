@@ -790,7 +790,7 @@ pub fn boundary_surface(
         });
         tags.push(tag);
     }
-    let surface = ClosedSurface::new(vertices, triangles, names.to_vec())
+    let surface = ClosedSurface::with_hollows(vertices, triangles, names.to_vec())
         .map_err(|e| format!("remeshed wall: {e:?}"))?;
     Ok((surface, tags))
 }
@@ -967,12 +967,10 @@ pub fn shorten(
         }
     }
     let triangles: Vec<SurfaceTriangle> = surface.facets().iter().map(|f| f.triangle).collect();
-    let short =
-        ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec()).map_err(|e| {
-            Misfit {
-                slab: None,
-                why: format!("shortened surface: {e:?}"),
-            }
+    let short = ClosedSurface::with_hollows(vertices, triangles, surface.patch_names().to_vec())
+        .map_err(|e| Misfit {
+            slab: None,
+            why: format!("shortened surface: {e:?}"),
         })?;
     Ok((short, moved))
 }
