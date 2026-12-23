@@ -618,7 +618,7 @@ impl FlowFile {
     }
 
     /// Give every gap of `found` the state the file has for it.
-    fn decide(&self, found: &mut [Gap]) -> Result<(), String> {
+    pub fn decide(&self, found: &mut [Gap]) -> Result<(), String> {
         for c in &self.gaps {
             let far = |g: &Gap| c.centre.map_or(0.0, |p| (g.centre - p).length());
             let hit = found
