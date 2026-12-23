@@ -1163,7 +1163,7 @@ const GAUSS: [f64; 2] = [0.211_324_865_405_187_1, 0.788_675_134_594_812_9];
 /// quadrilateral that is not planar is the bilinear patch of a layer prism
 /// side (as in a linear wedge); its cone volume is integrated exactly by the
 /// 2×2 Gauss rule (the integrand has degree two per parameter).
-fn face_integral(
+pub(super) fn face_integral(
     points: &[Vec3],
     face: &[usize],
     origin: Vec3,

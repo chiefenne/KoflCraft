@@ -17,7 +17,8 @@ mod wall_seeds;
 mod yield_layers;
 pub use merge::{MAX_PARTS as MAX_MERGED_PARTS, MergeStats};
 pub use volume_dual::{
-    CrackStats, Scaffold, build_volume_dual, build_volume_dual_hex, crack_shells, prism_sectors,
+    CrackStats, Scaffold, WallLift, build_volume_dual, build_volume_dual_hex, crack_shells,
+    prism_sectors,
 };
 pub use voronoi_core::{
     DEFAULT_LLOYD_ITERATIONS, VoronoiOptions, VoronoiStats, WallJoin, build_voronoi_core,

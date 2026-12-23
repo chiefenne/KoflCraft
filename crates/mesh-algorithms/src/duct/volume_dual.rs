@@ -4,6 +4,27 @@ use mesh_core::geometry::PatchId;
 use mesh_geometry::SurfaceTriangle;
 use std::collections::{HashMap, HashSet};
 
+/// Moves of the corners of the polyhedral wall faces onto the exact
+/// geometry behind the surface mesh (a CAD model): the midpoint of a
+/// surface edge and the centre of a surface triangle, each by the sorted
+/// scaffold vertices of the edge or triangle (the vertices before the
+/// crack: a copy stands for its original). The vertices of the surface
+/// mesh lie on that geometry already; its edges and triangles are chords
+/// and flat pieces, and the corners of the dual cells on a wall are their
+/// midpoints and centres. `mesh_algorithms::exact_source::wall_lift`
+/// makes the table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WallLift {
+    pub edges: HashMap<[usize; 2], Vec3>,
+    pub faces: HashMap<[usize; 3], Vec3>,
+}
+
+impl WallLift {
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty() && self.faces.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scaffold {
     pub points: Vec<Vec3>,
@@ -43,12 +64,45 @@ pub struct Scaffold {
     /// non-orthogonal into one where that makes the faces around them
     /// better ([`super::merge`]); none: no merge.
     pub merge_above: Option<f64>,
+    /// Moves of the wall corners of the cells onto the exact geometry
+    /// (empty: none). The corners of every layer row over a surface edge
+    /// or triangle move by the same vector, so the layers keep their
+    /// heights; the cells beside them take up the difference.
+    pub lift: WallLift,
 }
 
 #[derive(Default)]
-struct Subdivision {
+struct Subdivision<'a> {
     edges: HashMap<[usize; 2], usize>,
     triangles: HashMap<[usize; 3], usize>,
+    lift: Option<Lifted<'a>>,
+}
+
+/// The moves of a [`WallLift`] for the points of a layer front.
+struct Lifted<'a> {
+    table: &'a WallLift,
+    /// The scaffold vertex (before the crack) under each point of the
+    /// front: of a surface vertex itself, of a point of a layer row the
+    /// surface vertex it grew from.
+    origin: Vec<usize>,
+    /// The points that were moved.
+    moved: HashSet<usize>,
+}
+
+impl Lifted<'_> {
+    fn origin<const N: usize>(&self, ids: [usize; N]) -> Option<[usize; N]> {
+        let mut out = [0; N];
+        for (o, i) in out.iter_mut().zip(ids) {
+            *o = *self.origin.get(i)?;
+        }
+        Some(sorted(out))
+    }
+    fn edge(&self, ids: [usize; 2]) -> Option<Vec3> {
+        self.table.edges.get(&self.origin(ids)?).copied()
+    }
+    fn face(&self, ids: [usize; 3]) -> Option<Vec3> {
+        self.table.faces.get(&self.origin(ids)?).copied()
+    }
 }
 
 fn sorted<const N: usize>(mut ids: [usize; N]) -> [usize; N] {
@@ -62,14 +116,36 @@ fn center(points: &mut Vec<Vec3>, ids: &[usize]) -> usize {
     i
 }
 
-impl Subdivision {
+impl Subdivision<'_> {
     fn mid(&mut self, p: &mut Vec<Vec3>, a: usize, b: usize) -> usize {
         let edge = sorted([a, b]);
-        *self.edges.entry(edge).or_insert_with(|| center(p, &edge))
+        if let Some(&i) = self.edges.get(&edge) {
+            return i;
+        }
+        let i = center(p, &edge);
+        if let Some(lift) = &mut self.lift
+            && let Some(d) = lift.edge(edge)
+        {
+            p[i] = p[i] + d;
+            lift.moved.insert(i);
+        }
+        self.edges.insert(edge, i);
+        i
     }
     fn face(&mut self, p: &mut Vec<Vec3>, ids: [usize; 3]) -> usize {
         let key = sorted(ids);
-        *self.triangles.entry(key).or_insert_with(|| center(p, &key))
+        if let Some(&i) = self.triangles.get(&key) {
+            return i;
+        }
+        let i = center(p, &key);
+        if let Some(lift) = &mut self.lift
+            && let Some(d) = lift.face(key)
+        {
+            p[i] = p[i] + d;
+            lift.moved.insert(i);
+        }
+        self.triangles.insert(key, i);
+        i
     }
     fn split(&mut self, p: &mut Vec<Vec3>, t: [usize; 3]) -> [[usize; 3]; 6] {
         let f = self.face(p, t);
@@ -90,7 +166,10 @@ impl Subdivision {
 }
 
 // The six subwedges exactly partition the original linear wedge, including
-// its bilinear side surfaces. Their end triangles match the core dual pieces.
+// its bilinear side surfaces (unless their corners are moved onto the
+// exact wall, see `WallLift`: then they fill the wedges together, each
+// with its neighbours' faces). Their end triangles match the core dual
+// pieces.
 fn split_layers(front: &mut front::Front, cuts: &mut Subdivision) -> Result<(), String> {
     let mut patches = HashMap::new();
     let p = &mut front.points;
@@ -424,6 +503,37 @@ struct Dual {
     corners: Vec<Corner>,
     /// Fine boundary triangles, their patch and the scaffold face they lie on.
     boundary: Vec<([usize; 3], usize, [usize; 3])>,
+}
+
+/// The volume inside the faces of one corner piece: its three dual
+/// quadrilaterals and its three quadrilaterals on the tetrahedron's
+/// faces, or, on a face of the boundary, the two fine boundary triangles
+/// there (they meet along the line from the vertex to the face's centre).
+/// Integrated as the checks of the finished cells integrate them.
+fn piece_volume(
+    p: &[Vec3],
+    corner: &Corner,
+    boundary: &[([usize; 3], usize, [usize; 3])],
+) -> Result<f64, &'static str> {
+    let mut v6 = 0.0;
+    let mut add = |face: &[usize]| -> Result<(), &'static str> {
+        v6 += verify::face_integral(p, face, corner.centre)?.0;
+        Ok(())
+    };
+    for face in &corner.faces {
+        add(face)?;
+    }
+    for (key, quad) in &corner.sides {
+        if let ([v, a, f, b], true) = (quad[..].try_into().unwrap_or([0; 4]), quad.len() == 4)
+            && boundary.iter().any(|(_, _, k)| k == key)
+        {
+            add(&[v, a, f])?;
+            add(&[v, f, b])?;
+        } else {
+            add(quad)?;
+        }
+    }
+    Ok(v6 / 6.0)
 }
 
 /// The faces of the cell made of the corner pieces in `group`: their dual
@@ -1649,6 +1759,25 @@ fn build_dual_once(
     } = prepare_within(scaffold, steps, limit)?;
     lap("layers");
     let mut cuts = Subdivision::default();
+    if !scaffold.lift.is_empty() {
+        let copies: HashMap<usize, usize> = scaffold.twins.iter().copied().collect();
+        let mut under = vec![usize::MAX; surface_ids.len()];
+        for (&n, &v) in &surface_ids {
+            let mut original = n;
+            while let Some(&o) = copies.get(&original) {
+                if o == original {
+                    break;
+                }
+                original = o;
+            }
+            under[v] = original;
+        }
+        cuts.lift = Some(Lifted {
+            table: &scaffold.lift,
+            origin: front.wall_of.iter().map(|&v| under[v]).collect(),
+            moved: HashSet::new(),
+        });
+    }
     split_layers(&mut front, &mut cuts)?;
     let layer_parts = merge_layer_prisms(&mut front);
     lap("layer split and polygon prisms");
@@ -1723,6 +1852,28 @@ fn build_dual_once(
         let fine = cuts.split(p, t.map(|n| mapped[n]));
         for (j, nodes) in fine.into_iter().enumerate() {
             dual[t[j / 2]].boundary.push((nodes, patch, sorted(t)));
+        }
+    }
+    // A piece with a corner moved onto the exact wall is no quarter of
+    // its tetrahedron any more: its volume is that inside its own faces.
+    if let Some(lift) = &cuts.lift
+        && !lift.moved.is_empty()
+    {
+        for (id, cell) in dual.iter_mut().enumerate() {
+            let Dual { corners, boundary } = cell;
+            for corner in corners.iter_mut() {
+                let touched = corner
+                    .faces
+                    .iter()
+                    .chain(corner.sides.iter().map(|s| &s.1))
+                    .flatten()
+                    .any(|n| lift.moved.contains(n));
+                if touched {
+                    corner.volume = piece_volume(p, corner, boundary).map_err(|e| {
+                        format!("{e} at volume node {id} with its wall corners on the exact wall")
+                    })?;
+                }
+            }
         }
     }
     lap("dual pieces");

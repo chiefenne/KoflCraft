@@ -117,6 +117,155 @@ impl Closest for ExactCurves {
     }
 }
 
+/// The exact faces of a model and the curves of the edges its surface
+/// mesh follows.
+pub struct Exact {
+    pub faces: ExactFaces,
+    pub curves: ExactCurves,
+}
+
+impl std::fmt::Debug for Exact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Exact({} faces, {} curves)",
+            self.faces.0.faces.len(),
+            self.curves.len()
+        )
+    }
+}
+
+/// A wall corner is moved by at most this share of the length of its
+/// edge (of the shortest edge of its triangle): the sagitta of an arc of
+/// about 65 degrees. A surface mesh coarser than that against its
+/// geometry keeps the corner where it is.
+pub const LIFT_SHARE: f64 = 0.15;
+
+/// What [`wall_lift`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LiftStats {
+    /// Edge midpoints and triangle centres looked at.
+    pub corners: usize,
+    /// Those that move (the others lie on the geometry already).
+    pub moved: usize,
+    /// Edge midpoints moved onto the curve of a CAD edge.
+    pub on_curves: usize,
+    /// Those further from the geometry than [`LIFT_SHARE`] allows: kept.
+    pub kept: usize,
+    /// The largest and the mean distance of the moved corners from the
+    /// geometry before the move.
+    pub largest: f64,
+    pub mean: f64,
+}
+
+/// The moves of the wall corners of the polyhedral cells onto the exact
+/// geometry ([`WallLift`](crate::duct::WallLift)) for the surface
+/// `triangles` over `points` that lie on `faces` (the triangles of ports
+/// and other surfaces that are no CAD face are left out by the caller).
+///
+/// The centre of a triangle goes to the closest point of the faces. The
+/// midpoint of an edge between two triangles on one CAD face goes to the
+/// closest point of that face; of an edge whose triangles lie on
+/// different faces (or that has one triangle, or three and more) to the
+/// closest point of `curves`, when both its ends lie on a curve (within
+/// `tol` of their distance) and the curve is no further than
+/// [`LIFT_SHARE`] of its length: an edge along a kept CAD edge. Else (an
+/// edge across a smooth CAD edge that the mesh does not follow) to the
+/// closest point of all faces.
+pub fn wall_lift(
+    faces: &ExactFaces,
+    curves: &ExactCurves,
+    points: &[Vec3],
+    triangles: &[[usize; 3]],
+    tol: f64,
+) -> (crate::duct::WallLift, LiftStats) {
+    let mut lift = crate::duct::WallLift::default();
+    let mut stats = LiftStats::default();
+    let mut total = 0.0;
+    let mut take = |from: Vec3, to: Vec3, length: f64, stats: &mut LiftStats| -> Option<Vec3> {
+        let d = (to - from).length();
+        stats.corners += 1;
+        if !d.is_finite() || d <= 1e-12 * length {
+            return None;
+        }
+        if d > LIFT_SHARE * length {
+            stats.kept += 1;
+            return None;
+        }
+        stats.moved += 1;
+        stats.largest = stats.largest.max(d);
+        total += d;
+        Some(to - from)
+    };
+    // the CAD face of every triangle, and the triangles at every edge
+    let mut face_of: Vec<Option<usize>> = Vec::with_capacity(triangles.len());
+    let mut at_edge: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    for (i, t) in triangles.iter().enumerate() {
+        let [a, b, c] = t.map(|v| points[v]);
+        let centre = (a + b + c) / 3.0;
+        let shortest = (b - a).length().min((c - b).length()).min((a - c).length());
+        let found = faces.0.closest_with_face(to_step(centre));
+        face_of.push(found.map(|f| f.1));
+        if let Some((f, _)) = found
+            && let Some(d) = take(centre, to_core(f.point), shortest, &mut stats)
+        {
+            let mut key = *t;
+            key.sort_unstable();
+            lift.faces.insert(key, d);
+        }
+        for k in 0..3 {
+            let (u, v) = (t[k], t[(k + 1) % 3]);
+            at_edge.entry([u.min(v), u.max(v)]).or_default().push(i);
+        }
+    }
+    // the distance of every vertex of such an edge from the curves
+    let mut from_curve: HashMap<usize, f64> = HashMap::new();
+    let mut edges: Vec<([usize; 2], Vec<usize>)> = at_edge.into_iter().collect();
+    edges.sort_unstable();
+    for (edge, around) in edges {
+        let (a, b) = (points[edge[0]], points[edge[1]]);
+        let (mid, length) = ((a + b) * 0.5, (b - a).length());
+        let one_face = match around[..] {
+            [i, j] => face_of[i].filter(|f| face_of[j] == Some(*f)),
+            _ => None,
+        };
+        let target = if let Some(f) = one_face {
+            faces
+                .0
+                .closest_on(f, to_step(mid))
+                .map(|f| (to_core(f.point), false))
+        } else {
+            let mut on = |v: usize| {
+                *from_curve
+                    .entry(v)
+                    .or_insert_with(|| curves.closest(points[v]).map_or(f64::INFINITY, |(_, d)| d))
+                    <= tol * length
+            };
+            let along = (on(edge[0]) && on(edge[1]))
+                .then(|| curves.closest(mid))
+                .flatten()
+                .filter(|&(_, d)| d <= LIFT_SHARE * length)
+                .map(|(q, _)| (q, true));
+            along.or_else(|| {
+                faces
+                    .0
+                    .closest_point(to_step(mid))
+                    .map(|f| (to_core(f.point), false))
+            })
+        };
+        if let Some((to, curve)) = target
+            && let Some(d) = take(mid, to, length, &mut stats)
+        {
+            stats.on_curves += usize::from(curve);
+            lift.edges.insert(edge, d);
+        }
+    }
+    if stats.moved > 0 {
+        stats.mean = total / stats.moved as f64;
+    }
+    (lift, stats)
+}
+
 /// The walls of a CAD model of which some openings moved in along the flow
 /// (the slabs of [`crate::duct::opening_slab`]): the exact faces of the
 /// walls and the triangles of the moved openings, which lie inside the

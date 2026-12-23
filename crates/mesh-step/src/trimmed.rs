@@ -1028,6 +1028,17 @@ impl FaceSet {
         self.nearest(p, 0..self.faces.len()).map(|b| b.0)
     }
 
+    /// [`Self::closest_point`] with the face it lies on (an index into
+    /// `faces`).
+    pub fn closest_with_face(&self, p: Vec3) -> Option<(FacePoint, usize)> {
+        self.nearest(p, 0..self.faces.len()).map(|b| (b.0, b.2))
+    }
+
+    /// The closest point of face `face` alone.
+    pub fn closest_on(&self, face: usize, p: Vec3) -> Option<FacePoint> {
+        self.nearest(p, std::iter::once(face)).map(|b| b.0)
+    }
+
     /// [`Self::closest_point`] over the faces `among`, with its distance
     /// and face. Over a subset that holds the closest face it finds what
     /// the search over all faces finds: the other faces only add

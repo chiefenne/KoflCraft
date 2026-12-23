@@ -320,6 +320,11 @@ pub struct AdvancedSettings {
     /// better. Off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_cells_above: Option<f64>,
+    /// With a STEP file the corners of the cells' wall faces lie on its
+    /// faces and edge curves; `true` leaves them on the flat triangles of
+    /// the surface mesh. Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_wall_faces: Option<bool>,
 }
 
 /// The partition a build runs on, the settings with every choice written
@@ -627,6 +632,7 @@ fn resolve_surface(
         )));
     }
     scaffold.merge_cells_above = a.merge_cells_above;
+    scaffold.flat_wall_faces = a.flat_wall_faces.unwrap_or(false);
     // the openings setup lists without layers (a symmetry plane or several
     // inlets or outlets) stay; layers.none_on adds patches
     for name in &s.layers.none_on {
@@ -1172,6 +1178,7 @@ fn written_out(
             wall_join: Some(scaffold.wall_join),
             hex_core: scaffold.hex_core,
             merge_cells_above: scaffold.merge_cells_above,
+            flat_wall_faces: scaffold.flat_wall_faces.then_some(true),
         },
     })
 }
