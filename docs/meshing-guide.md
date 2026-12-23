@@ -122,7 +122,11 @@ written out: edit it and run again with `--settings`). `--paraview` and
    own values; the wall is then remeshed onto the exact CAD faces,
    follows the sharp CAD edges and the edges between patches on their
    exact curves, and the report measures the wall against the exact faces
-   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)).
+   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)). The
+   wall corners that the cells add between the surface vertices (edge
+   middles, triangle centres) lie on the exact faces and edge curves as
+   well, in every layer row; `advanced.flat_wall_faces` leaves them on
+   the triangles.
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
    recovered, refined toward the interior at the grading rate.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
@@ -210,7 +214,9 @@ space a `fluid` zone (`water`, else `space_1`); every contact is meshed
 once on its exact CAD face and shared by the cells of both sides; each
 cap is a boundary patch with the role its name says, and the outside of
 every solid a wall patch `<body>_wall`. The wall layers grow on the
-fluid's side of the walls. The surface mesh that all bodies share is
+fluid's side of the walls. The corners of the cells on walls and
+contacts lie on the exact CAD faces
+([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
 described in
 [research/assembly-surface-mesh.md](../research/assembly-surface-mesh.md).
 

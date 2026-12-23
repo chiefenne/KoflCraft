@@ -581,93 +581,73 @@ fn settle_lift(
         !ok || v6 / 6.0 < LIFT_KEEP * corner.volume
     };
     let before = lift.dropped.len();
-    // the pieces and sub-wedges with a moved corner, and those at each
-    // moved point
-    let nodes_of = |corner: &Corner| -> Vec<usize> {
+    // the moved points of a piece
+    fn moved<'a>(corner: &'a Corner) -> impl Iterator<Item = usize> + 'a {
         corner
             .faces
             .iter()
             .chain(corner.sides.iter().map(|s| &s.1))
             .flatten()
             .copied()
-            .filter(|n| lift.moved.contains_key(n))
-            .collect()
-    };
+    }
+    // the pieces and sub-wedges with a moved corner
     let mut touched: Vec<(usize, usize)> = Vec::new();
-    let mut wedged: Vec<[usize; 6]> = Vec::new();
-    let mut at: HashMap<usize, Vec<(bool, usize)>> = HashMap::new();
     for (t, corners) in tetrahedra.iter().zip(pieces) {
         for (&v, &c) in t.iter().zip(corners) {
-            let mut nodes = nodes_of(&dual[v].corners[c]);
-            if nodes.is_empty() {
-                continue;
+            if moved(&dual[v].corners[c]).any(|n| lift.moved.contains_key(&n)) {
+                touched.push((v, c));
             }
-            nodes.sort_unstable();
-            nodes.dedup();
-            for n in nodes {
-                at.entry(n).or_default().push((false, touched.len()));
-            }
-            touched.push((v, c));
         }
     }
-    for cell in wedges {
-        if let Element::Wedge(w) = cell.element
-            && w.iter().any(|n| lift.moved.contains_key(n))
-        {
-            for n in w {
-                if lift.moved.contains_key(&n) {
-                    at.entry(n).or_default().push((true, wedged.len()));
-                }
-            }
-            wedged.push(w);
-        }
-    }
-    let mut check: Vec<(bool, usize)> = (0..touched.len())
-        .map(|i| (false, i))
-        .chain((0..wedged.len()).map(|i| (true, i)))
+    let wedged: Vec<[usize; 6]> = wedges
+        .iter()
+        .filter_map(|cell| match cell.element {
+            Element::Wedge(w) if w.iter().any(|n| lift.moved.contains_key(n)) => Some(w),
+            _ => None,
+        })
         .collect();
+    let mut pieces_left: Vec<usize> = (0..touched.len()).collect();
+    let mut wedges_left: Vec<usize> = (0..wedged.len()).collect();
     for _ in 0..LIFT_ROUNDS {
         let mut drop: HashSet<LiftKey> = HashSet::new();
-        for &(wedge, i) in &check {
-            if wedge {
-                let w = wedged[i];
-                if verify::wedge(w.map(|n| p[n])).0 > 0.0 {
-                    continue;
-                }
-                let flat = w.map(|n| p[n] - lift.moved.get(&n).map_or(Vec3::ZERO, |m| m.0));
-                if verify::wedge(flat).0 > 0.0 {
-                    drop.extend(w.iter().filter_map(|n| lift.moved.get(n).map(|m| m.1)));
-                }
-            } else {
-                let (v, c) = touched[i];
-                let corner = &dual[v].corners[c];
-                if folds(p, corner, &dual[v].boundary) {
-                    drop.extend(
-                        corner
-                            .faces
-                            .iter()
-                            .chain(corner.sides.iter().map(|s| &s.1))
-                            .flatten()
-                            .filter_map(|n| lift.moved.get(n).map(|m| m.1)),
-                    );
-                }
+        for &i in &pieces_left {
+            let (v, c) = touched[i];
+            let corner = &dual[v].corners[c];
+            if folds(p, corner, &dual[v].boundary) {
+                drop.extend(moved(corner).filter_map(|n| lift.moved.get(&n).map(|m| m.1)));
+            }
+        }
+        for &i in &wedges_left {
+            let w = wedged[i];
+            if verify::wedge(w.map(|n| p[n])).0 > 0.0 {
+                continue;
+            }
+            let flat = w.map(|n| p[n] - lift.moved.get(&n).map_or(Vec3::ZERO, |m| m.0));
+            if verify::wedge(flat).0 > 0.0 {
+                drop.extend(w.iter().filter_map(|n| lift.moved.get(n).map(|m| m.1)));
             }
         }
         if drop.is_empty() {
             break;
         }
-        // back they go; the pieces at them are looked at again
-        check.clear();
+        // only what has a corner that goes back is looked at again
+        let goes = |n: &usize| lift.moved.get(n).is_some_and(|m| drop.contains(&m.1));
+        pieces_left = (0..touched.len())
+            .filter(|&i| {
+                let (v, c) = touched[i];
+                moved(&dual[v].corners[c]).any(|n| goes(&n))
+            })
+            .collect();
+        wedges_left = (0..wedged.len())
+            .filter(|&i| wedged[i].iter().any(goes))
+            .collect();
         lift.moved.retain(|&n, (d, key)| {
             let back = drop.contains(key);
             if back {
                 p[n] = p[n] - *d;
-                check.extend(at.get(&n).into_iter().flatten().copied());
             }
             !back
         });
-        check.sort_unstable();
-        check.dedup();
         lift.dropped.extend(drop);
     }
     lift.dropped.len() - before
@@ -2102,18 +2082,12 @@ fn build_dual_once(
             dual[t[j / 2]].boundary.push((nodes, patch, sorted(t)));
         }
     }
+    lap("dual pieces");
     // A move onto the exact wall is taken back where a piece of a cell
     // would fold with it.
     let mut wall_corners = None;
     if let Some(lift) = &mut cuts.lift {
-        let back = settle_lift(
-            p,
-            &scaffold.tetrahedra,
-            &pieces,
-            &dual,
-            &front.cells,
-            lift,
-        );
+        let back = settle_lift(p, &scaffold.tetrahedra, &pieces, &dual, &front.cells, lift);
         if crate::trace_enabled() {
             eprintln!(
                 "kofl trace: wall corners: {} points moved, the corners of {back} surface edges and triangles put back",
@@ -2158,7 +2132,7 @@ fn build_dual_once(
         .as_ref()
         .filter(|l| !l.moved.is_empty())
         .map(|l| surface_change(&surface, &patches, p, l));
-    lap("dual pieces");
+    lap("piece volumes");
     // Wall prisms of the innermost layer by their inner end triangle.
     let mut prisms = HashMap::new();
     for (index, cell) in front.cells.iter().enumerate() {
@@ -2690,6 +2664,70 @@ mod tests {
         // one sub-wedge stays a wedge
         let single = prism_cell(&points, vec![pieces[0]], 1);
         assert!(matches!(single.element, Element::Wedge(_)));
+    }
+
+    /// The scaffold of a sphere of radius 10 (all wall) with the moves of
+    /// its wall corners onto the sphere, each times `factor`.
+    fn sphere_with_lift(factor: f64) -> Scaffold {
+        let r = crate::remesh::tests::sphere(0.02);
+        let tags = vec![WALL; r.triangles.len()];
+        let opts = crate::scaffold::ScaffoldOptions {
+            max_size: 4.0,
+            ..Default::default()
+        };
+        let (mut s, _) = crate::scaffold::build(&r.vertices, &r.triangles, &tags, opts).unwrap();
+        let onto = |x: Vec3| (x * (10.0 / x.length()) - x) * factor;
+        for (t, _) in &s.boundary {
+            let [a, b, c] = t.map(|v| s.points[v]);
+            s.lift.faces.insert(sorted(*t), onto((a + b + c) / 3.0));
+            for (u, v) in edges(*t) {
+                let mid = (s.points[u] + s.points[v]) / 2.0;
+                s.lift.edges.insert(sorted([u, v]), onto(mid));
+            }
+        }
+        s
+    }
+
+    /// Keep rule (SW-18). Invariant: with the moves of the wall corners
+    /// (`Scaffold::lift`) the mesh has its wall corners where the moves
+    /// put them: the enclosed volume and the wall area are those of the
+    /// moved wall (the strict checks of the build compare them), so on a
+    /// sphere the volume lost to the flat triangles falls to less than
+    /// half, with layers and without. A move that would fold a piece of a
+    /// cell is taken back and counted, and the mesh still passes its
+    /// checks: here every corner is pushed inward by 40 times its distance
+    /// from the sphere, which no thin layer survives. Breaks when a row of
+    /// the layers or one side of a cell misses its move (the build then
+    /// fails its own checks), or when the fold check is dropped. The
+    /// command tests cover the wiring from a STEP file, not folds.
+    #[test]
+    fn wall_corners_follow_their_moves_and_fold_nowhere() {
+        let exact = 4.0 / 3.0 * std::f64::consts::PI * 1000.0;
+        for steps in [&[0.05, 0.07][..], &[]] {
+            let flat = {
+                let mut s = sphere_with_lift(1.0);
+                s.lift = WallLift::default();
+                build_volume_dual(s, steps).unwrap().0.measurements
+            };
+            assert_eq!(flat.wall_corners, None);
+            let (mesh, _) = build_volume_dual(sphere_with_lift(1.0), steps).unwrap();
+            let m = &mesh.measurements;
+            let moved = m.wall_corners.as_ref().unwrap();
+            assert!(moved.points_moved > 0 && moved.put_back == 0, "{moved:?}");
+            assert_eq!(moved.given_up, None);
+            assert!(
+                exact - m.volume < 0.5 * (exact - flat.volume) && m.volume < exact,
+                "{} and {} of {exact}",
+                m.volume,
+                flat.volume
+            );
+            assert_eq!(m.solver_rules.failing_cells, 0);
+        }
+        let (mesh, _) = build_volume_dual(sphere_with_lift(-40.0), &[0.05, 0.07]).unwrap();
+        let m = &mesh.measurements;
+        let moved = m.wall_corners.as_ref().unwrap();
+        assert!(moved.put_back > 0, "{moved:?}");
+        assert_eq!(m.solver_rules.failing_cells, 0);
     }
 
     /// Four tetrahedra round the edge ab; the shell triangle abc ends at

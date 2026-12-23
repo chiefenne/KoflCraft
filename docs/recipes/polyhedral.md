@@ -311,9 +311,10 @@ minutes:
 kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings hx.json --paraview
 ```
 
-The mesh has 567,581 cells in 15 zones: `water` (the tube side with both
+The mesh has 362,677 cells in 15 zones: `water` (the tube side with both
 headers) and `air` (the shell side) as fluids with three wall layers,
-and every solid as its own zone. The 63 contacts are interior faces
+and every solid as its own zone. The corners of the cells on walls and
+contacts lie on the exact cylinders and planes of the CAD file. The 63 contacts are interior faces
 shared by both zones. The boundary has `water_inlet`, `water_outlet`,
 `air_inlet`, `air_outlet` and `housing_wall`. `mesh-hx/settings.json`
 lists all 15 regions with kind and material: edit that list to change
@@ -347,8 +348,10 @@ with `inlet.json` = `{"surface": "elbow.step", "patches": "proposed.json",
 `outlet.json` the same for `opening_2` into `elbow.patches.json`. The mesh
 has 19,279 cells at coarse, none failing the solver rules; the wall lies
 within the chord tolerance of the exact CAD faces (`report.json`:
-`scaffold.wall_deviation`, `measured_against` "the exact STEP faces"), and
-the ports keep the area of their faces. Each CAD face goes whole to one
+`scaffold.wall_deviation`, `measured_against` "the exact STEP faces"), the
+corners of the cells' wall faces lie on the exact faces
+(`scaffold.build.wall_corners`), and the ports keep the area of their
+faces. Each CAD face goes whole to one
 patch. For small roundings or a map to look at in MurmelCraft, make the map
 at a finer resolution: add `"resolution": {"preset": "fine"}` to
 `propose.json`; the map keeps it, and the later calls need nothing more.

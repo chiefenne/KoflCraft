@@ -101,6 +101,23 @@ kofl mesh part.step out
   STL facet error does not raise the tolerance.
 - `report.json` measures the wall against the exact faces:
   `scaffold.wall_deviation.measured_against` is `"the exact STEP faces"`.
+- The cells of the polyhedral mesh have more wall corners than the surface
+  mesh has vertices: the middle of every surface edge and the centre of
+  every surface triangle. These lie on the exact faces too, and those of
+  an edge along a CAD edge on its curve (the rim of a port, a sharp
+  edge). Every layer row moves with its wall corner, and both sides of a
+  contact between two bodies move alike. `scaffold.build.wall_corners`
+  counts them (`corners`, `moved`, `moved_onto_edge_curves`,
+  `kept_too_far`, `largest_move`, `mean_move`); `wall_corners` gives the
+  points of the mesh that moved (`points_moved`) and the surface edges
+  and triangles whose corners were put back onto the triangle because a
+  cell would have folded (`put_back`: a flat cell under a curved wall has
+  less room than the move). A mesh that does not pass its checks with the
+  moves is built with flat wall faces and says why (`given_up`).
+  `"advanced": {"flat_wall_faces": true}` leaves every corner on the
+  triangles of the surface mesh, as an STL is meshed. Not with
+  `mesher.core` `voronoi`, and not at an opening whose mesh was moved
+  into the part ([what it gains](../research/wall-corners-on-exact-faces.md)).
 - A face the tessellator cannot mesh in its parameter plane, or a solid
   that is not closed, is refused with the face number or the count of
   open edges; `kofl call step.inspect` and the heal report list them.
@@ -208,7 +225,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above` |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)) |
 
 Unknown keys are refused, so a typo never passes silently.
 
