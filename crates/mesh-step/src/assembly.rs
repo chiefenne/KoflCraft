@@ -1105,8 +1105,7 @@ impl Assembly {
         let mut of_face: Vec<Option<[Side; 2]>> = vec![None; brep.faces.len()];
         let mut contact: BTreeMap<[usize; 2], (BTreeSet<usize>, f64)> = BTreeMap::new();
         let mut split = BTreeSet::new();
-        for t in 0..n {
-            let f = mesh.face_of[t];
+        for (t, &f) in mesh.face_of.iter().enumerate().take(n) {
             let at = [true, false].map(|behind| {
                 let r = root(&mut parent, 2 * t + usize::from(behind));
                 kind.get(&r).copied().unwrap_or(Side::Outside)
