@@ -2486,6 +2486,67 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
     }
 }
 
+// Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel,
+// whose hub and shroud curve from along the axis to outward and whose
+// outlet is the rim, from the bare surface with only its inlet and its
+// outlet named, is blocked whole as the stack of 16 blocks and passes the
+// gate as good; the rim keeps its patch as the outlet. The vane is thin
+// (0.16 at its middle, 2.7 long), so the two blocks at its nose are 0.006
+// wide, as short as the facets of the curved shroud are off its meridian
+// (4e-4). Breaks if the block vertices on the walls are moved onto the
+// wall and the points of the edges between them are not (those short
+// edges then leave their ends toward the wall and block.check refuses
+// the two nose blocks as not right-handed: the state before this test),
+// or if the rim is not offered as an opening. The two passages above
+// have straight meridians, whose stations lie on the walls' facets.
+#[test]
+fn a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::radial_vaned_sector();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("radial-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.5,
+        "{}",
+        g["gate"]
+    );
+    assert!(
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 30.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+    }
+}
+
 // Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
 // with a cambered, staggered vane (camber 40° at the mid radius, its nose
 // 29° off the axis at the hub and 48° at the shroud), from the bare

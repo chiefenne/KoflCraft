@@ -52,7 +52,11 @@
 //!    shroud. They are proposed as `periodic_1` and `periodic_2`, a
 //!    periodic pair turned about the axis (BC-04), as a wheel's passage
 //!    repeats; without such a wall the part (a ring, a bend) gets no
-//!    proposal. A general symmetry search
+//!    proposal. A face of such a passage that ends on both cut faces and
+//!    that the vane does not stand on is an opening, plane or not: the
+//!    vane stands on the hub and the shroud, and the flow of a radial
+//!    wheel leaves through its rim, a piece of a cylinder about the
+//!    axis. A general symmetry search
 //!    (Mitra, Guibas and Pauly 2006, "Partial and approximate symmetry
 //!    detection for 3D geometry") is not needed for this: the cut planes
 //!    are faces of the part, so the candidates are few and exact.
@@ -138,7 +142,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Suggestion {
-    /// A planar disc at the end of a pipe: an inlet or an outlet.
+    /// A planar disc at the end of a pipe, or a face of a wheel's passage
+    /// that its vane does not stand on: an inlet or an outlet.
     Opening,
     /// A plane on a side of the bounding box: a symmetry plane, a far
     /// field, an opening of a channel, or a wall.
@@ -425,17 +430,28 @@ fn vane_between(regions: &[Region], a: &[usize], b: &[usize], rim: &BTreeSet<usi
     false
 }
 
-/// The two cut faces of a sector (step 4 of the module's method): the
-/// sector, the regions of its first and its second face, and whether they
-/// are the cut faces of a passage of a vaned wheel, which do not meet.
-/// `None` when no pair of plane faces is like the cut faces of a sector,
-/// or more than one is.
-fn sector_cuts(
-    g: &FacetGeometry,
-    regions: &[Region],
-    tol: f64,
-    fit: f64,
-) -> Option<(Sector, [Vec<usize>; 2], bool)> {
+/// The faces of a passage that end on both cut faces (`rim`) and that no
+/// wall inside the part touches (no region clear of the cut faces `a` and
+/// `b` and of the rim): the vane stands on the hub and the shroud, so
+/// these are the openings of the passage.
+fn open_rim(regions: &[Region], a: &[usize], b: &[usize], rim: &BTreeSet<usize>) -> Vec<usize> {
+    let inside = |r: usize| !a.contains(&r) && !b.contains(&r) && !rim.contains(&r);
+    rim.iter()
+        .copied()
+        .filter(|&r| !regions[r].around.iter().any(|&q| inside(q)))
+        .collect()
+}
+
+/// What [`sector_cuts`] finds: the sector, the regions of its first and
+/// its second cut face, whether they are the cut faces of a passage of a
+/// vaned wheel, which do not meet, and then the faces of the passage its
+/// vane does not stand on ([`open_rim`]).
+type FoundCuts = (Sector, [Vec<usize>; 2], bool, Vec<usize>);
+
+/// The two cut faces of a sector (step 4 of the module's method). `None`
+/// when no pair of plane faces is like the cut faces of a sector, or more
+/// than one is.
+fn sector_cuts(g: &FacetGeometry, regions: &[Region], tol: f64, fit: f64) -> Option<FoundCuts> {
     // the plane faces the whole part lies behind, the regions of one plane
     // together: unit normal, a point, Σ area × centroid, area, regions
     let mut planes: Vec<(Vec3, Vec3, Vec3, f64, Vec<usize>)> = Vec::new();
@@ -516,7 +532,16 @@ fn sector_cuts(
             if found.is_some() {
                 return None;
             }
-            found = Some((sector, [planes[a].4.clone(), planes[b].4.clone()], !meet));
+            let open = match meet {
+                true => Vec::new(),
+                false => open_rim(regions, &planes[a].4, &planes[b].4, &at_a),
+            };
+            found = Some((
+                sector,
+                [planes[a].4.clone(), planes[b].4.clone()],
+                !meet,
+                open,
+            ));
         }
     }
     found
@@ -763,9 +788,19 @@ impl PatchSurface {
             Some(_) => None,
             None => half_cut(g, &regions, 10.0 * tol),
         };
-        let paired = matches!(sector, Some((.., true)));
+        let paired = matches!(sector, Some((.., true, _)));
+        // the openings of a passage that are no plane: a face from one
+        // cut face to the other that the vane does not stand on, as the
+        // rim a radial wheel's flow leaves through
+        if let Some((.., open)) = &sector {
+            for &r in open {
+                if regions[r].suggestion == Suggestion::Wall && regions[r].box_side.is_none() {
+                    regions[r].suggestion = Suggestion::Opening;
+                }
+            }
+        }
         let cuts: Option<(Sector, Vec<Vec<usize>>)> = match (sector, half) {
-            (Some((s, faces, _)), _) => Some((s, faces.to_vec())),
+            (Some((s, faces, ..)), _) => Some((s, faces.to_vec())),
             (None, Some((s, face, _))) => Some((s, vec![vec![face]])),
             (None, None) => None,
         };

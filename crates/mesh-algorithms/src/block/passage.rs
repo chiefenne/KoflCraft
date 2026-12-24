@@ -29,7 +29,11 @@
 //!    of the multi-element template of this crate (its thickness 5 % of the
 //!    chord, at most 30 % of a gap). The nose's direction is the wall's
 //!    mean normal over two ring thicknesses either side of the leading
-//!    edge; the lines from the ring leave it along that direction (or
+//!    edge. A corner beside the nose is the section's point whose normal
+//!    is nearest to 45° from that direction, and the ring's corner lies
+//!    out from it along that direction turned by 45°, so it keeps its
+//!    place from station to station whatever point a faceted nose offers.
+//!    The lines from the ring leave it along the nose's direction (or
 //!    square to it) and bend, as cubic curves, to run along the passage
 //!    into the inlet and across it into the cut lines, so a staggered,
 //!    cambered vane gets the layout of a vane in line with the passage
@@ -44,6 +48,13 @@
 //!    and the cut lines beside them the cells start at both ends from the
 //!    cell across the ring grown once, so the cells round the ring do not
 //!    jump in size where the short nose and tail meet the long sides.
+//!
+//! The hub and the shroud may curve (a radial wheel, whose flow turns
+//! from along the axis to outward): the stations and `m′` follow their
+//! meridional curves. The vane's rims, its open edges, need not lie on
+//! those curves exactly: on a faceted hub that curves along the passage
+//! they are off by the facets' chord error, and the sections at the hub
+//! and the shroud are read just inside them.
 //!
 //! Limits: the cut faces are planes through the axis; the vane reaches
 //! from the hub to the shroud and has one section at every station; the
@@ -80,6 +91,10 @@ const CORNER_TURN: f64 = std::f64::consts::FRAC_PI_4;
 /// Points of a vane's section closer than this share of its mean spacing
 /// are one.
 const SECTION_MERGE: f64 = 1e-3;
+/// How far from the hub and the shroud the vane's rims may lie, as a
+/// share of the span: the facets of a curved hub leave them off the
+/// meridional curve by their chord error.
+const RIM_REACH: f64 = 0.02;
 /// Samples of a station's meridional curve for `m′`.
 const MERIDIAN_SAMPLES: usize = 400;
 /// Points of a straight line of the plane on its curve in space.
@@ -677,14 +692,36 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
     let mut normals: Vec<P2> = (0..n).map(|i| normal(&s, i)).collect();
     normals[0] = n_le;
     normals[te] = n_te;
-    let turned = |i: usize, from: usize| {
+    let turn_of = |i: usize, from: usize| {
         let (a, b) = (normals[i], normals[from]);
-        (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos() >= CORNER_TURN - 1e-9
+        (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos()
     };
+    let turned = |i: usize, from: usize| turn_of(i, from) >= CORNER_TURN - 1e-9;
+    // of the first point that has turned by 45° and the one before it,
+    // the one whose normal is nearer to 45°
+    let nearer =
+        |found: Option<usize>, before: usize, from: usize, keep: &dyn Fn(usize) -> bool| {
+            found.map(|i| {
+                let near = |k: usize| (turn_of(k, from) - CORNER_TURN).abs();
+                if keep(before) && near(before) < near(i) {
+                    before
+                } else {
+                    i
+                }
+            })
+        };
     let low = (1..te).find(|&i| turned(i, 0));
+    let low = nearer(low, low.unwrap_or(1).wrapping_sub(1), 0, &|k| {
+        k >= 1 && k < te
+    });
     let tel = (1..te).rev().find(|&i| turned(i, te));
+    let tel = nearer(tel, tel.unwrap_or(0) + 1, te, &|k| k >= 1 && k < te);
     let teu = (te + 1..n).find(|&i| turned(i, te));
+    let teu = nearer(teu, teu.unwrap_or(1).wrapping_sub(1), te, &|k| {
+        k > te && k < n
+    });
     let up = (te + 1..n).rev().find(|&i| turned(i, 0));
+    let up = nearer(up, up.unwrap_or(0) + 1, 0, &|k| k > te && k < n);
     let idx = match (low, tel, teu, up) {
         (Some(a), Some(b), Some(c), Some(d)) if a < b && c < d => [0, a, b, te, c, d],
         _ => {
@@ -693,6 +730,19 @@ fn plane(t: f64, section: Vec<P2>, inlet: f64, outlet: f64, pitch: f64) -> Resul
             ));
         }
     };
+    // the ring's corners beside the nose and the tail lie where the wall
+    // has turned by 45°: out along the nose's (tail's) direction turned
+    // that far, and not along the normal of the point picked, which on a
+    // sharp, faceted nose swings by a facet's turn from one station to
+    // the next and takes the edges along the span with it
+    let rotate = |d: P2, by: f64| -> P2 {
+        let (sin, cos) = by.sin_cos();
+        [cos * d[0] - sin * d[1], sin * d[0] + cos * d[1]]
+    };
+    normals[idx[LOW]] = rotate(n_le, CORNER_TURN);
+    normals[idx[UP]] = rotate(n_le, -CORNER_TURN);
+    normals[idx[TEL]] = rotate(n_te, -CORNER_TURN);
+    normals[idx[TEU]] = rotate(n_te, CORNER_TURN);
     // the ring's outer side may not fold where the wall is concave
     let offset = |d: f64| -> Vec<P2> {
         (0..n)
@@ -953,17 +1003,42 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         // angles from the first cut face, across the passage
         thetas.push(theta.rem_euclid(std::f64::consts::TAU));
     }
-    let (tmin, tmax) = ts
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
-            (a.min(t), b.max(t))
-        });
-    let reach = 1e-6;
-    if !(tmin <= reach && tmax >= 1.0 - reach) {
+    // the vane's two rims, where it stands on the hub and on the shroud:
+    // its open edges. On a faceted hub that curves along the passage they
+    // lie a little off the meridional curve, either side of it.
+    let mut used: std::collections::HashMap<(usize, usize), usize> = Default::default();
+    for tri in p.vane_triangles {
+        for i in 0..3 {
+            let (a, b) = (tri[i], tri[(i + 1) % 3]);
+            *used.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    // the span shares of the hub rim's and the shroud rim's points
+    let none = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut low, mut high) = (none, none);
+    for (&(a, b), _) in used.iter().filter(|(_, n)| **n == 1) {
+        for t in [ts[a], ts[b]] {
+            let rim = if t < 0.5 { &mut low } else { &mut high };
+            *rim = (rim.0.min(t), rim.1.max(t));
+        }
+    }
+    let on = |rim: (f64, f64), at: f64| {
+        rim.0 <= rim.1 && rim.0 >= at - RIM_REACH && rim.1 <= at + RIM_REACH
+    };
+    if !(on(low, 0.0) && on(high, 1.0)) {
+        let say = |rim: (f64, f64)| match rim.0 <= rim.1 {
+            true => format!("from {:.3} to {:.3}", rim.0, rim.1),
+            false => "nowhere (the vane is closed there)".to_string(),
+        };
         return Err(format!(
-            "the vane reaches from span share {tmin:.3} to {tmax:.3}: the stack needs a vane from the hub to the shroud"
+            "the vane ends at the span shares {} and {}: the stack needs a vane that stands on the hub (0) and on the shroud (1)",
+            say(low),
+            say(high)
         ));
     }
+    // the sections at the hub and the shroud: just inside both rims
+    let reach = 1e-6;
+    let (tmin, tmax) = (low.1, high.0);
     let k_last = o.stations - 1;
     let shares: Vec<f64> = (0..o.stations).map(|k| k as f64 / k_last as f64).collect();
     let mut stations = Vec::with_capacity(o.stations);
@@ -1494,5 +1569,157 @@ mod tests {
         let (q, _) = crate::block::quality3d::measure(&g);
         assert_eq!(q.folded_corners, 0, "{q:?}");
         assert!(q.min_scaled_jacobian > 0.3, "{q:?}");
+    }
+
+    /// A meridian that runs along the axis for `a` from the radius `r0`,
+    /// turns outward on a quarter circle of radius `rho` and runs outward
+    /// for `b`: (`a`, `r`) at the share `u` of its length (as the radial
+    /// wheel test part).
+    fn axial_to_radial(r0: f64, a: f64, rho: f64, b: f64, u: f64) -> P2 {
+        let quarter = std::f64::consts::FRAC_PI_2 * rho;
+        let l = u * (a + quarter + b);
+        if l <= a {
+            [l, r0]
+        } else if l <= a + quarter {
+            let phi = (l - a) / rho;
+            [a + rho * phi.sin(), r0 + rho * (1.0 - phi.cos())]
+        } else {
+            [a + rho, r0 + rho + (l - a - quarter)]
+        }
+    }
+
+    // Invariant (BS-32): a vane between a hub and a shroud that curve
+    // from along the axis to outward (a radial wheel), read as an
+    // engineer's file has it, is stacked into the 16 blocks: the
+    // meridional curves are polylines of 56 pieces, and the vane's rims
+    // lie on the true curves, off the polylines by the chord error of
+    // their pieces (up to a thousandth of the span in the bends, nothing
+    // on the straight runs). The sections at the hub and at the shroud
+    // are read just inside the rims, the vane's open edges. Breaks if
+    // they are read just inside
+    // the lowest and the highest point of the vane instead (the level
+    // then crosses the few edges at that point only: "no closed loop",
+    // the state before this test), or if a rim off its curve by a chord
+    // error counts as a vane that stops short. The other stacks have
+    // straight meridians, which their rims lie on exactly.
+    #[test]
+    fn a_vane_on_a_curved_faceted_hub_is_stacked_from_its_rims() {
+        use std::f64::consts::{FRAC_PI_4, FRAC_PI_8, TAU};
+        let hub = |u: f64| axial_to_radial(1.0, 1.0, 2.0, 1.5, u);
+        let shroud = |u: f64| axial_to_radial(2.0, 1.0, 1.5, 1.0, u);
+        let (steps, around) = (10, 96);
+        let mut points = Vec::new();
+        for m in 0..=steps {
+            let s = m as f64 / steps as f64;
+            for i in 0..around {
+                let a = TAU * i as f64 / around as f64;
+                let u = 0.55 + 0.27 * a.cos();
+                let q = lerp(hub(u), shroud(u), s);
+                let theta = FRAC_PI_8 + 0.08 * a.sin() / q[1];
+                points.push(Vec3::new(q[1] * theta.cos(), q[1] * theta.sin(), q[0]));
+            }
+        }
+        let mut triangles = Vec::new();
+        for m in 0..steps {
+            for i in 0..around {
+                let (p, q) = (m * around + i, m * around + (i + 1) % around);
+                triangles.push([p, q, q + around]);
+                triangles.push([p, q + around, p + around]);
+            }
+        }
+        let line =
+            |f: &dyn Fn(f64) -> P2| -> Vec<P2> { (0..=56).map(|k| f(k as f64 / 56.0)).collect() };
+        let (hub_line, shroud_line) = (line(&hub), line(&shroud));
+        let passage = Passage {
+            origin: Vec3::ZERO,
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            start: Vec3::new(1.0, 0.0, 0.0),
+            pitch: FRAC_PI_4,
+            hub: &hub_line,
+            shroud: &shroud_line,
+            vane_points: &points,
+            vane_triangles: &triangles,
+        };
+        let s = stack(&passage, &StackOptions::default()).unwrap();
+        assert_eq!(s.topology.blocks.len(), 16);
+        // the sections at the hub and the shroud are whole: the leading
+        // edge half way between the cut lines, the chord the vane's
+        for plane in &s.planes {
+            assert!(
+                plane.section.len() > 90,
+                "t {}: {}",
+                plane.t,
+                plane.section.len()
+            );
+            assert!(
+                (plane.vertices[LE][1] - FRAC_PI_8).abs() < 1e-3,
+                "t {}",
+                plane.t
+            );
+            assert!(
+                (plane.vertices[TE][1] - FRAC_PI_8).abs() < 1e-3,
+                "t {}",
+                plane.t
+            );
+        }
+        // a vane that stops short of the shroud (its top row left out,
+        // open at 0.9 of the span) is refused in words
+        let short: Vec<[usize; 3]> = triangles[..2 * around * (steps - 1)].to_vec();
+        let why = stack(
+            &Passage {
+                vane_triangles: &short,
+                ..passage
+            },
+            &StackOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("stands on the hub (0) and on the shroud (1)"),
+            "{why}"
+        );
+    }
+
+    // Invariant: the ring's corners beside the nose and the tail stand
+    // 45° from the nose's and the tail's direction, whichever point of a
+    // faceted section the vane's corner fell on. A thin section (an
+    // ellipse of half axes 0.5 and 0.02, 48 points) turns by more than
+    // 45° from one point to the next at its nose, so the normal of the
+    // point picked is 73° off the nose's direction, and how far depends
+    // on the faceting; the ring's corner there lies out along the nose's
+    // direction turned by 45° all the same. Breaks if the ring's corner
+    // is laid out along the picked point's normal (the state before this
+    // test: the block edges along the span of the radial wheel test part
+    // zigzag from station to station). The round section's test above
+    // has even facets of 5.6°, whose normals are within 3° of 45° either
+    // way.
+    #[test]
+    fn the_ring_corners_of_a_thin_section_stand_45_degrees_from_its_nose() {
+        let c: Vec<P2> = (0..48)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 48.0;
+                [1.0 + 0.5 * a.cos(), 0.5 + 0.02 * a.sin()]
+            })
+            .collect();
+        let p = plane(0.5, c, 0.0, 2.0, 1.0).unwrap();
+        let out = |v: usize| {
+            let d = sub(p.vertices[O + v], p.vertices[v]);
+            d[1].atan2(d[0]).to_degrees()
+        };
+        // the nose points up the passage (180°), the tail down it (0°)
+        for (v, deg) in [
+            (LE, 180.0),
+            (LOW, 225.0),
+            (TEL, 315.0),
+            (TE, 0.0),
+            (TEU, 45.0),
+            (UP, 135.0),
+        ] {
+            let off = (out(v) - deg).rem_euclid(360.0);
+            assert!(
+                off.min(360.0 - off) < 1e-6,
+                "vertex {v}: {} for {deg}",
+                out(v)
+            );
+        }
     }
 }

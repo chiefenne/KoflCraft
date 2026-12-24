@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The rough-blocking test kit: one command that builds kofl and blocks
-five public test parts from their bare STL files, the way an engineer
+six public test parts from their bare STL files, the way an engineer
 would, on this machine.
 
     python3 tools/checks/rough_blocking.py
@@ -8,8 +8,8 @@ would, on this machine.
 For each part it runs `patch.propose`, names the openings it leaves open
 (`patch.set_role`), proposes the blocks (`kofl mesh PART PLAN --mesher
 block --plan`) and writes the mesh (`kofl mesh PLAN/blocks.json MESH
---confirm`); for the two wheel passages it also writes the whole wheel of
-eight turned copies. It prints one line per step: PASS or FAIL and the
+--confirm`); for the three wheel passages it also writes the whole wheel
+of eight turned copies. It prints one line per step: PASS or FAIL and the
 numbers that matter (the gate's verdict, the smallest scaled Jacobian,
 the worst face angle, the cells). Everything a step wrote and its whole
 output stay in target/rough-blocking-check/<part>/: open the
@@ -49,6 +49,7 @@ PARTS = [
     ("bowl-sector", [("zmax", "wall")], False),
     ("vaned-passage", [("zmin", "inlet"), ("zmax", "outlet")], True),
     ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], True),
+    ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], True),
 ]
 
 results = []
@@ -187,7 +188,7 @@ def proposed(path):
 
 def main():
     args = argparse.ArgumentParser(description="The rough-blocking test kit.")
-    args.add_argument("--part", help="your own STL file instead of the five test parts")
+    args.add_argument("--part", help="your own STL file instead of the six test parts")
     args.add_argument("--role", action="append", default=[], help="PATCH=ROLE, a role for a patch patch.propose left open")
     args = args.parse_args()
     if args.part:
@@ -210,7 +211,7 @@ def main():
     WORK.mkdir(parents=True)
     print(f"Rough-blocking test kit. Results and logs: {WORK.relative_to(REPO)}/. About a minute after the build.\n")
     ok = step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built) and step(
-        "write the five test parts",
+        "write the six test parts",
         ["cargo", "run", "--release", "--locked", "-q", "-p", "mesh-engine", "--example", "rough_blocking_parts", "--", str(WORK / "parts")],
         wrote,
     )

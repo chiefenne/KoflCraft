@@ -4561,6 +4561,149 @@ Limits: a vane staggered so far that its nose comes near a cut line
 little room to bend in; one vane; the cut faces are planes; the flow
 check runs by hand.
 
+### Step 1c, part 11: a radial wheel passage with a curved hub and shroud
+
+Maintainer's card of 2026-12-24 (radial wheel passage, curved hub): a
+made-up passage of a radial wheel, its hub and shroud curved from along
+the axis to outward and its outlet on the rim, blocked whole by `--plan`
+with gate good, and the same flow check on the passage and the wheel of
+eight. The first of the steps toward the passage of a real impeller.
+Modules `mesh_engine::proposals` (the rim), `mesh_algorithms::block::passage`
+(the stack) and `mesh_engine::block_propose::passage` (the walls).
+
+**Test part.** `ducts::radial_vaned_sector`: a 45° sector about z. The
+hub's meridian starts at radius 1, runs 1 along the axis, turns outward
+through a quarter circle of radius 2 and runs 1.5 outward to radius 4.5;
+the shroud's starts at radius 2, runs 1 along the axis, turns through a
+quarter circle of radius 1.5 and runs 1 outward to the same radius. The
+inlet is the ring at z = 0, the outlet the rim at radius 4.5 between
+z = 2.5 and z = 3, a piece of a cylinder. The two cut faces are the planes
+at 0° and 45°. The vane stands on the plane at 22.5° from 0.28 to 0.82 of
+the way along the meridians, straight from hub to shroud, its section an
+ellipse 0.16 thick with 96 points. The surfaces between hub and shroud are
+ruled; 10,428 facets, closed. Made here; no outside source. It joins the
+[test kit](../docs/rough-blocking-test.md) as its sixth part.
+
+**What stopped it.** Three things in a row, and a fourth that made the
+grid poor.
+
+1. `patch.propose` paired the cut faces and offered the inlet, but left
+   the rim among the walls: it is no plane and no side of the bounding
+   box. No outlet could be named, and the passage has no stack without
+   one.
+2. With the rim named by hand the stack was refused: "the vane's section
+   at span share 0.000 is no closed loop". The stack measures the span
+   share between the hub's and the shroud's meridian, which it holds as
+   lines through the surface's points. In a bend a facet of the hub lies
+   off that line by its chord error (up to a thousandth of the span on the
+   test part), so the vane's foot there reads as span share 0.001 and the
+   level 0 passes under it. On the straight hub of an axial wheel the foot
+   reads 0 to rounding.
+3. With that fixed `block.check` refused the topology: a block at the
+   vane's nose was "not a right-handed hexahedron" at a corner on the
+   shroud. The proposal moves every block vertex that lies on a wall onto
+   the wall's smooth surface (part 8), by 4e-4 here. The points of the
+   span edges and of the ring's lines between those vertices stayed where
+   the stack put them. An edge at the nose is 6e-3 long, so its first
+   point 4e-4 off turns the edge's direction at its end far enough to
+   turn the corner inside out.
+4. With that fixed the passage was blocked (scaled Jacobian 0.55), but
+   the span edges at the nose and the tail of the vane ran in a zigzag.
+   The ring's corners were put where the wall has turned 45° from the
+   nose's direction, and the ring left the corner along the wall's normal
+   at the section's point picked there. On a thin section (here about
+   1 in 17) the wall turns through 45° between two of its points at the
+   nose, so the picked point's normal stood well past the 45°, and by a
+   different angle from one station to the next (73° on the thin ellipse
+   of the unit test).
+
+**Method.** One rule each.
+
+1. *The rim is an opening.* Of the faces that run from one cut face to
+   the other (the rim of part 9), a face that no inside region touches is
+   one the vane does not stand on: the fluid passes through it. Such a
+   face that would be a wall is proposed as an opening (`opening_1`),
+   whatever its shape; the inlet, a plane on the bounding box, is offered
+   as before. Hub and shroud are touched by the vane and stay walls.
+2. *Sections just inside the vane's rims.* The vane is open where it
+   stands on the hub and on the shroud. The span shares of its two rims'
+   points give where it ends: the sections at the hub and at the shroud
+   are read just inside the highest point of the lower rim and the lowest
+   of the upper. A rim more than 2 % of the span off 0 or 1, or a vane
+   that is closed at an end, is refused with the shares it ends at.
+3. *The edges' points go with the vertices.* The points of every curved
+   edge of the hub's, the shroud's and the vane's block faces are moved
+   onto the wall's smooth surface as the vertices are.
+4. *Corners at 45°, exactly.* The corner beside the nose is the section's
+   point whose normal is nearest to 45° from the nose's direction, and the
+   ring leaves it at 45° from that direction, not along the point's own
+   normal. The tail's the same.
+
+**Benchmark** of the corner rule, the whole `--plan` from the bare STL on
+the three wheel passages of the test kit, smallest scaled Jacobian (SJ)
+and largest face angle:
+
+| Corner point, ring's direction there | Straight vane (part 8) | Cambered 40° (part 10) | Radial (this part) |
+|---|---|---|---|
+| first point turned 45° or more, the point's normal (before) | 0.770, 16.3° | 0.622, 45.3° | 0.552, 20.8° |
+| first point turned 45° or more, 45° exactly | 0.751, 19.0° | 0.639, 45.2° | 0.615, 20.3° |
+| point nearest to 45°, 45° exactly (kept) | 0.829, 14.6° | 0.638, 43.3° | 0.622, 20.3° |
+
+The exact direction alone helps the two thin or bent sections and costs
+the straight vane a little: its first point past 45° is past it by up to
+a facet's turn, and the ring then leaves it askew. The nearest point
+halves that offset. Growth and skewness move little (straight 2.76 to
+2.78 and 0.15 both; cambered 5.45 to 5.50 and 0.39 to 0.36; radial 4.02
+to 4.83 and 0.15 to 0.14). The straight vane's trial grid has one cell
+fewer along the span (2,112 cells, were 2,464).
+
+**Check.** The test part from the bare STL: `patch.propose` pairs the cut
+faces and offers `zmin` and `opening_1`; with the two named, `--plan`
+blocks the passage whole in 2.3 s: 16 blocks, 768 cells (34 round the
+vane, 1 across the ring, 3 from hub to shroud), gate good, SJ 0.62, the
+worst face at 20.3°, growth 4.83, skewness 0.14, no folded corner; the
+grid's volume is 0.13 % below the surface's. `--confirm` writes the
+passage (768 cells, the pair's faces matched) and the wheel of eight
+(6,144 cells). With `--level fine`: 5,496 cells, 6 from hub to shroud, 2
+across the ring, gate good, SJ 0.50, 29.3°, in 5.4 s. Tests:
+`the_rim_of_a_radial_wheel_passage_is_proposed_as_an_opening`,
+`a_vane_on_a_curved_faceted_hub_is_stacked_from_its_rims`,
+`the_ring_corners_of_a_thin_section_stand_45_degrees_from_its_nose` and,
+from the bare STL,
+`a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole`.
+The test kit runs the part as its sixth (34 steps).
+
+**FoehnCraft** (main 92f49f0, v2.2.0). It reads the passage (768 cells, no
+negative volume, no inverted face, largest face angle 20.29°, skewness
+0.144, the pair's two areas equal to 1e-15) and the wheel (6,144 cells,
+its volume eight times the passage's). Steady laminar flow, density 1,
+viscosity 0.01, speed 1 into the inlet along the axis, pressure 0 at the
+rim:
+
+| | Passage, pair | Wheel of 8 |
+|---|---|---|
+| Iterations to convergence | 57 | 57 |
+| Mean pressure at the inlet | 1.1667766 | 1.1667766 |
+| Axial force on the walls, per passage | 2.5844963 | 2.5844963 |
+| Velocity, largest difference to the wheel, every copy turned | 1.3e-8 (9e-9 of the largest speed, 1.47) | |
+| Pressure, largest difference to the wheel | 4.0e-9 | |
+
+On the passage FoehnCraft warns (BAL003) that its schemes add energy,
+2.5 % of the largest term of the kinetic energy balance, on this coarse
+grid; the wheel passes that check.
+
+Rules taken out to see a test fail: the rim left a wall, the sections
+read just inside the vane's lowest and highest point, the edges' points
+left where the stack put them, the ring's corners along the picked
+point's normal: each caught by its test.
+
+Limits: the cut faces are planes through the axis, so a wheel whose vanes
+are swept back, with a passage cut along curved faces between them, is
+not read (most radial impellers); one vane per passage; the cell size
+comes from the vane's perimeter, so a short vane in a wide passage gets
+few cells from hub to shroud at the default level; the flow check runs
+by hand.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)
