@@ -437,7 +437,9 @@ impl Lattice {
             .map(|g| TAU / g.iter().map(|g| g * g).sum::<f64>().sqrt().max(1e-300))
     }
 
-    /// The shortest cell in the region and the thinnest wall there.
+    /// The shortest cell in the region, which sets how fine a grid has to
+    /// be, and the thinnest wall there. Cells round an axis get narrower
+    /// than any wall towards it: those below half the widest do not count.
     pub fn finest(&self) -> (f64, Option<f64>) {
         let period = self.zone.generator.period();
         let mut short = period
@@ -446,11 +448,14 @@ impl Lattice {
             .fold(f64::INFINITY, |a, &b| a.min(b));
         let mut wall = self.wall();
         if let Some(r) = &self.report {
-            let cells = [r.cell_x, r.cell_y, r.cell_z];
+            let round = self.zone.around.map(|_| 0.5);
+            let cells = [(r.cell_x, None), (r.cell_y, round), (r.cell_z, None)];
             let least = cells
                 .iter()
-                .flatten()
-                .fold(f64::INFINITY, |a, s| a.min(s.min.value));
+                .filter_map(|(s, share)| {
+                    s.map(|s| s.min.value.max(share.unwrap_or(0.0) * s.max.value))
+                })
+                .fold(f64::INFINITY, f64::min);
             if least.is_finite() {
                 short = least;
             }

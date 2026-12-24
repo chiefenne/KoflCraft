@@ -415,6 +415,7 @@ gives `porous_solid` the joined field, with the housing's grid as a 3D
 texture (`grid_texels`) and `housing_params`. Of a graded zone the code
 holds which curves there are and the formulas, the uniform `PorousGrade`
 (`grade_params`, bound as `pg`) their numbers and the integrated phases,
-and the texture `porous_phases` the solved ones (`phase_grid`). The GPU
+and the texture `porous_phases` the solved ones (`phase_grid`);
+`porous_shortest(p, pz)` is the cell at a point, for the ray's steps. The GPU
 takes the gradient by central differences where the CPU uses dual numbers;
 the two agree to about 1e-4 of the cell size.

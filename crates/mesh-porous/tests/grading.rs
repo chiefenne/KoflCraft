@@ -227,6 +227,15 @@ fn cells_round_an_axis_close_without_a_seam() {
         let (a, b) = (l.solid([-r, 1e-9, z], None), l.solid([-r, -1e-9, z], None));
         near(a, b, 1e-6);
     }
+    // The cells that vanish at the axis do not make a piece's grid finer
+    // than it can be.
+    let request = CellRequest {
+        cells: [2, 1, 1],
+        resolution: 24,
+        length: None,
+    };
+    let piece = unit_cell(&zone(GYROID, frame), mesh_porous::Units::Mm, &request).unwrap();
+    assert!(piece.report.closed && piece.report.wetted_area > 0.0);
     let l = Lattice::piece(&zone(COMB, frame), [6, 1, 1], None).unwrap();
     // The middle of the ring of cells round r = 8.
     let r = 8.0;

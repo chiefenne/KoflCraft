@@ -94,7 +94,7 @@ pub const PARAMS: usize = 28;
 /// 1 honeycomb), `form` (TPMS: x form 0 sheet, 1 network, 2 surface,
 /// y wall, z level; honeycomb: x shape 0 square or rectangle, 2 hexagon,
 /// 3 triangle, y wall, z fillet), `pitch` (honeycomb pitch in xy, z the
-/// shortest cell anywhere), then the frame's three axes and its origin.
+/// shortest cell of [`Lattice::finest`]), then the frame's three axes and its origin.
 pub fn params(lattice: &Lattice) -> [f32; PARAMS] {
     let zone = &lattice.zone;
     let mut p = [0.0f32; PARAMS];
@@ -478,7 +478,9 @@ fn curves(c: &Curves, start: &str, first: usize) -> String {
 /// its gradient in the lattice frame.
 const TYPE: &str = r#"fn porous_type(ph: PorousPhase) -> vec4<f32> {
     let h = 1e-3;
-    let a = ph.at;
+    // The types repeat: near zero the differences keep their digits, also
+    // hundreds of cells away.
+    let a = ph.at - PorousTau * round(ph.at / PorousTau);
     let d = vec3<f32>(
         porous_raw(a.x + h, a.y, a.z) - porous_raw(a.x - h, a.y, a.z),
         porous_raw(a.x, a.y + h, a.z) - porous_raw(a.x, a.y - h, a.z),
@@ -714,6 +716,14 @@ fn porous_cell_b(c: vec2<f32>, down: f32, pz: Porous) -> bool {
 fn porous_corner(n: vec2<f32>, da: f32, m: vec2<f32>, db: f32) -> vec2<f32> {
     let det = n.x * m.y - n.y * m.x;
     return vec2<f32>(da * m.y - db * n.y, n.x * db - m.x * da) / det;
+}
+
+// The shortest cell at a world point (a honeycomb's: across its channels).
+fn porous_shortest(p: vec3<f32>, pz: Porous) -> f32 {
+    let ph = porous_phase(porous_in_frame(p, pz), pz);
+    let across = max(dot(ph.gx, ph.gx), dot(ph.gy, ph.gy));
+    let along = select(dot(ph.gz, ph.gz), 0.0, pz.cell.w > 0.5);
+    return PorousTau / sqrt(max(across, max(along, 1e-30)));
 }
 
 // A world point in the lattice frame.
