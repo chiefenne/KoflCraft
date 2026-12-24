@@ -494,17 +494,39 @@ fn used_patches(mesh: &DuctMesh) -> Vec<usize> {
 /// Boundary faces of one cell on one patch, merged into one polygon where
 /// they form a single loop, as the hand-off already does for the faces two
 /// cells share. A wide wall-layer cell then has one wall face whose centroid
-/// lies over the cell's, instead of many small ones beside it.
+/// lies over the cell's, instead of many small ones beside it. A cell at
+/// an edge of the wall has faces on both sides of the edge: they merge
+/// into one polygon per flat side.
 fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, usize)> {
-    let mut groups: std::collections::BTreeMap<(usize, usize), Vec<&Vec<usize>>> =
+    type Key = (usize, usize);
+    type Rings<'a> = Vec<&'a Vec<usize>>;
+    let mut by_cell: std::collections::BTreeMap<(usize, usize), Vec<&Vec<usize>>> =
         std::collections::BTreeMap::new();
     for f in &mesh.boundary {
-        groups.entry((f.owner, f.patch)).or_default().push(&f.nodes);
+        by_cell
+            .entry((f.owner, f.patch))
+            .or_default()
+            .push(&f.nodes);
+    }
+    // per set of pieces: the cell and the patch, and the pieces
+    let mut groups: Vec<(Key, Rings)> = Vec::with_capacity(by_cell.len());
+    for (key, rings) in by_cell {
+        let whole = rings.len() < 2
+            || single_loop(&rings).is_some_and(|ring| planar(&mesh.points, &ring, &rings));
+        if whole {
+            groups.push((key, rings));
+        } else {
+            groups.extend(
+                flat_sets(&mesh.points, &rings)
+                    .into_iter()
+                    .map(|set| (key, set)),
+            );
+        }
     }
     // the merged loop of each group, where there is one
     let merged: Vec<Option<Vec<usize>>> = groups
-        .values()
-        .map(|rings| {
+        .iter()
+        .map(|(_, rings)| {
             (rings.len() > 1)
                 .then(|| single_loop(rings))
                 .flatten()
@@ -516,7 +538,7 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
     // edge is not, the loops of the two sides can then be one ring: keep
     // the pieces of every group whose loop would meet another face.
     let mut count: HashMap<Vec<usize>, usize> = HashMap::new();
-    for (rings, m) in groups.values().zip(&merged) {
+    for ((_, rings), m) in groups.iter().zip(&merged) {
         match m {
             Some(ring) => *count.entry(sorted(ring)).or_default() += 1,
             None => {
@@ -550,6 +572,44 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
         out.push((face, tag));
     }
     out
+}
+
+/// The pieces one cell has on one patch as the sets that lie in one plane
+/// and hang together over edges.
+fn flat_sets<'a>(points: &[Vec3], rings: &[&'a Vec<usize>]) -> Vec<Vec<&'a Vec<usize>>> {
+    let mut edge: HashMap<(usize, usize), usize> = HashMap::new();
+    for (i, r) in rings.iter().enumerate() {
+        for k in 0..r.len() {
+            edge.insert((r[k], r[(k + 1) % r.len()]), i);
+        }
+    }
+    let mut set: Vec<usize> = (0..rings.len()).collect();
+    let root = |set: &[usize], mut i: usize| {
+        while set[i] != i {
+            i = set[i];
+        }
+        i
+    };
+    for (i, r) in rings.iter().enumerate() {
+        for k in 0..r.len() {
+            let Some(&j) = edge.get(&(r[(k + 1) % r.len()], r[k])) else {
+                continue;
+            };
+            let (a, b) = (root(&set, i), root(&set, j));
+            if a != b
+                && newell(points, r).dot(newell(points, rings[j])) > 0.0
+                && planar(points, r, &[rings[j]])
+            {
+                set[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut out: std::collections::BTreeMap<usize, Vec<&'a Vec<usize>>> =
+        std::collections::BTreeMap::new();
+    for (i, r) in rings.iter().enumerate() {
+        out.entry(root(&set, i)).or_default().push(*r);
+    }
+    out.into_values().collect()
 }
 
 /// Whether a merged boundary polygon is planar to roundoff. FoehnCraft fans
@@ -646,6 +706,72 @@ mod tests {
         let tent = [0, 1, 2, 3].map(|k| vec![k, (k + 1) % 4, 5]);
         let refs: Vec<&Vec<usize>> = tent.iter().collect();
         assert!(!planar(&p, &[0, 1, 2, 3], &refs));
+    }
+
+    /// Keep: a cell at an edge of the wall has boundary faces on both
+    /// sides of the edge, on one patch; they merge into one polygon per
+    /// flat side, wound as the pieces were. Until 2026-12-24 such a cell
+    /// kept all its pieces, because the pieces of the patch were merged
+    /// only when all of them lie in one plane; FoehnCraft then measures
+    /// each small piece of a flat cell against the cell centre (353
+    /// faces over 70 degrees on the duct assembly with swept plates, none
+    /// after). Dropping `flat_sets` breaks this; no other test has a cell
+    /// with wall faces in two planes.
+    #[test]
+    fn a_cell_at_a_wall_edge_gets_one_boundary_face_per_flat_side() {
+        let points: Vec<Vec3> = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [1., 1., 1.],
+            [0., 1., 1.],
+        ]
+        .iter()
+        .map(|&[x, y, z]| Vec3::new(x, y, z))
+        .collect();
+        // a cube: its bottom and its front are wall, each cut in two
+        let pieces = [vec![0, 3, 2], vec![0, 2, 1], vec![0, 1, 5], vec![0, 5, 4]];
+        let inner = [
+            vec![4, 5, 6, 7],
+            vec![3, 7, 6, 2],
+            vec![0, 4, 7, 3],
+            vec![1, 2, 6, 5],
+        ];
+        let mesh = DuctMesh {
+            points,
+            cells: Vec::new(),
+            boundary: (pieces.iter())
+                .map(|nodes| mesh_algorithms::duct::BoundaryFace {
+                    nodes: nodes.clone(),
+                    patch: 3,
+                    owner: 0,
+                })
+                .collect(),
+            measurements: Default::default(),
+            patches: Vec::new(),
+        };
+        let mut cells = vec![CellFaces {
+            faces: pieces.iter().chain(&inner).cloned().collect(),
+            zone: 0,
+        }];
+        let merged = merge_boundary(&mut cells, &mesh);
+        assert_eq!(merged.len(), 2, "{merged:?}");
+        assert!(merged.iter().all(|(_, tag)| *tag == 2), "{merged:?}");
+        for whole in [[0, 3, 2, 1], [0, 1, 5, 4]] {
+            assert!(
+                merged.iter().any(|(ring, _)| same_cycle(ring, &whole)),
+                "{merged:?}"
+            );
+            assert!(
+                cells[0].faces.iter().any(|f| same_cycle(f, &whole)),
+                "{:?}",
+                cells[0].faces
+            );
+        }
+        assert_eq!(cells[0].faces.len(), 6);
     }
 
     /// Keep: two quadrilateral faces of one polyhedron that share the edges
