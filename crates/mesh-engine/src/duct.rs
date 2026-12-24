@@ -4018,21 +4018,6 @@ fn load_joined(
     };
     let remesh_seconds = start.elapsed().as_secs_f64();
     let w = wall.stats;
-    // TMP-DUMP
-    if let Some(path) = std::env::var_os("KOFL_DUMP_WALL") {
-        use std::fmt::Write as _;
-        let mut out = String::new();
-        for v in &wall.vertices {
-            let _ = writeln!(out, "v {} {} {}", v.x, v.y, v.z);
-        }
-        for (t, tag) in wall.hull.iter().zip(&wall.tags) {
-            let _ = writeln!(out, "h {} {} {} {}", t[0], t[1], t[2], tag);
-        }
-        for (t, pair) in &wall.inner {
-            let _ = writeln!(out, "i {} {} {} {}", t[0], t[1], t[2], pair);
-        }
-        let _ = std::fs::write(path, out);
-    }
     if mesh_algorithms::trace_enabled() {
         eprintln!(
             "kofl trace: surface of the joined bodies {remesh_seconds:.1} s, {} rounds: {} boundary and {} inner triangles, edges {:.3e} to {:.3e}",

@@ -244,7 +244,10 @@ every solid a wall patch `<body>_wall`. The wall layers grow on the
 fluid's side of the walls. A plate or a tube wall with `"mesher": "thin_prisms"` in
 `domains.regions` is built as swept prisms, three cells across whatever
 the cell size ([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)); the
-report lists them under `swept_cells`. The corners of the cells on walls and
+report lists them under `swept_cells`. The side a tube wall is swept
+from is meshed with edges a little shorter along the axis, so that the
+other side, which carries the same triangles on another radius, is not
+squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). The corners of the cells on walls and
 contacts lie on the exact CAD faces
 ([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
 described in

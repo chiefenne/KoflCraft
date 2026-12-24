@@ -376,7 +376,7 @@ fn sound(before: &WallCheck, now: &WallCheck) -> Result<(), String> {
 
 /// The share of the way from the start radius of a tube wall to its far
 /// radius its start end is meshed for ([`start_stretch`]).
-pub const START_SHARE: f64 = 0.5;
+pub const START_SHARE: f64 = 0.35;
 
 /// The order the solids of `asks` are swept in: a solid whose side faces
 /// lie in the ends of others goes first.

@@ -1593,9 +1593,11 @@ tests = [
   "crates/mesh-algorithms/src/assembly_sweep.rs::the_heat_exchanger_gets_images_and_strips_on_tubes_and_plates",
   "crates/mesh-algorithms/src/assembly_sweep.rs::plates_that_stand_on_each_other_are_swept_in_an_order_that_fits",
   "crates/mesh-algorithms/src/assembly_sweep.rs::a_sweep_that_does_not_fit_leaves_the_solid_as_it_was",
+  "crates/mesh-algorithms/src/assembly_sweep.rs::the_start_end_of_a_tube_wall_is_meshed_between_its_two_radii",
+  "crates/mesh-algorithms/src/remesh.rs::the_edges_of_a_stretched_group_are_shorter_along_its_axis",
 ]
 commands = []
-gaps = "`kofl mesh` calls it for the plates and tube walls it builds as swept prisms (feature `thin-swept-cells`). The sweep runs after the remesh, so a strip quad is as long as the rim edge the free mesher chose and a far face keeps the start face's resolution. Plates and tube walls of STEP assemblies only."
+gaps = "`kofl mesh` calls it for the plates and tube walls it builds as swept prisms (feature `thin-swept-cells`). The sweep runs after the remesh, so a strip quad is as long as the rim edge the free mesher chose and a far face keeps the start face's resolution. The start end of a tube wall is meshed for a radius between its two (`assembly_sweep::start_stretch`, a measure of length per group in the remesher, `remesh::Stretch`), but the remesher answers that only in part (55 to 80 % of the stretch asked: its pass for the chord error splits by plain length), and the share is 0.35 of the way, not the middle: larger shares give better cells in the bore on the heat exchanger and wait for a fault at the hand-off to be mended. Plates and tube walls of STEP assemblies only."
 
 [[feature]]
 id = "thin-swept-cells"
@@ -1620,7 +1622,7 @@ tests = [
   "crates/mesh-algorithms/src/duct/swept.rs::a_rim_edge_without_its_strip_is_refused",
 ]
 commands = ["kofl mesh part.step out --settings regions.json"]
-gaps = "The fluid inside a swept tube pays for it: the bore carries the mesh of the outside pressed together (as many points, the rows of every plate the tube passes through), and on the heat exchanger 3,627 of 99,258 water cells have a face above 70 degrees against 1,122 of 79,297 with polyhedral tube walls; the size field does not know the sweep. A solid whose contact the scaffold changed, or that needs more splits than its budget, is given back to the polyhedral cells at the cost of a second surface and scaffold build. Three cells across, not settable, in rows of equal height. The quality figure of the report is for the faces between the block's own cells; the faces to the neighbours are judged by the hand-off evidence and by FoehnCraft. No fast end to end test has a tube wall (the fixture writer knows boxes and sheets): the heat exchanger's full run is that test, and the unit tests cover the recovery, the check and the prisms of a tube. STEP assemblies only; the mesher of a flow space file row does not reach `kofl mesh`."
+gaps = "The fluid inside a swept tube pays for it: the bore carries the triangles of the outside pressed together round the axis, and the median dual cells over such triangles have faces that stand askew (measured: 19 degrees in the slanted directions against 4). With the start end meshed for a radius between the two, 2,173 of 100,232 water cells of the heat exchanger have a face above 70 degrees (3,627 of 99,258 before, 1,122 of 79,297 with polyhedral tube walls); what is left would need cells above the wall layers that cope with squeezed triangles. A solid whose contact the scaffold changed, or that needs more splits than its budget, is given back to the polyhedral cells at the cost of a second surface and scaffold build. Three cells across, not settable, in rows of equal height. The quality figure of the report is for the faces between the block's own cells; the faces to the neighbours are judged by the hand-off evidence and by FoehnCraft. No fast end to end test has a tube wall (the fixture writer knows boxes and sheets): the heat exchanger's full run is that test, and the unit tests cover the recovery, the check and the prisms of a tube. STEP assemblies only; the mesher of a flow space file row does not reach `kofl mesh`."
 
 [[feature]]
 id = "region-proposal-table"

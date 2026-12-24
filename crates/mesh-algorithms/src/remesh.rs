@@ -1983,6 +1983,121 @@ pub(crate) mod tests {
             .is_err()
         );
     }
+    /// The exact round bar behind [`faceted_bar`]: its side and its caps.
+    struct RoundBar;
+    /// The two rim circles of [`RoundBar`].
+    struct BarRims;
+
+    impl Closest for RoundBar {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let side = Vec3::new(ux, uy, p.z.clamp(0.0, 4.0));
+            let k = r.min(1.0);
+            let cap = Vec3::new(ux * k, uy * k, if p.z < 2.0 { 0.0 } else { 4.0 });
+            let (ds, dc) = ((side - p).length(), (cap - p).length());
+            Some(if ds <= dc { (side, ds) } else { (cap, dc) })
+        }
+    }
+
+    impl Closest for BarRims {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let q = Vec3::new(ux, uy, if p.z < 2.0 { 0.0 } else { 4.0 });
+            Some((q, (q - p).length()))
+        }
+    }
+
+    /// Invariant (MD-24): the edges of a group with a [`Stretch`] meet
+    /// their target in its measure. The side of a round bar (radius 1,
+    /// length 4) with lengths along the axis counted twice gets edges
+    /// that are shorter along the axis than round it (by a fifth here;
+    /// the pass that splits facets too far from the round side works on
+    /// plain lengths and takes part of the stretch back), where the free
+    /// mesh has them alike; the caps (another group) are meshed as
+    /// before. Breaks when a split or a collapse measures the plain
+    /// length again, or when the stretch of one group is used for all.
+    /// The sweep test asks for a few per cent only, which a remesher
+    /// that ignores the stretch could miss by little.
+    #[test]
+    fn the_edges_of_a_stretched_group_are_shorter_along_its_axis() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        // the side facets are the first two of every four
+        let group: Vec<usize> = (0..t.len()).map(|f| usize::from(f % 4 >= 2)).collect();
+        let opts = RemeshOptions {
+            tolerance: 0.01,
+            min_size: 0.1,
+            max_size: 0.4,
+            ..Default::default()
+        };
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let table: std::collections::HashMap<usize, Stretch> = [(
+            0,
+            Stretch {
+                axis,
+                along: 2.0,
+                across: 1.0,
+            },
+        )]
+        .into();
+        let run = |stretch| {
+            let source = ExactSource {
+                surface: &RoundBar,
+                lines: &BarRims,
+                relaxed: &[],
+                stretch,
+            };
+            remesh_exact(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[],
+                Some(source),
+            )
+            .unwrap()
+        };
+        // mean length along the axis over mean length round it, and the
+        // number of triangles, of one group
+        let shape = |r: &Remeshed, g: usize| {
+            let (mut along, mut round, mut n) = (0.0, 0.0, 0);
+            for (tri, _) in r.triangles.iter().zip(&r.group).filter(|x| *x.1 == g) {
+                n += 1;
+                for k in 0..3 {
+                    let d = r.vertices[tri[(k + 1) % 3]] - r.vertices[tri[k]];
+                    along += d.z.abs();
+                    round += d.x.hypot(d.y);
+                }
+            }
+            (along / round, n)
+        };
+        let (free, stretched) = (run(None), run(Some(&table)));
+        assert_closed(&stretched.triangles);
+        let (was, _) = shape(&free, 0);
+        let (now, _) = shape(&stretched, 0);
+        assert!((0.8..1.25).contains(&was), "free side: {was}");
+        assert!(now < 0.9 * was, "side: {was} free, {now} stretched");
+        let ((_, n_was), (_, n_now)) = (shape(&free, 1), shape(&stretched, 1));
+        assert!(
+            (n_now as f64 / n_was as f64 - 1.0).abs() < 0.25,
+            "caps: {n_was} triangles free, {n_now} stretched"
+        );
+    }
+
     /// Invariant: in a complex no collapse puts a facet onto a facet of
     /// another sheet. Here a low cap of three facets lies over one flat
     /// facet with the same three corners (a thin pocket between two

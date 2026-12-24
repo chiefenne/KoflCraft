@@ -389,14 +389,19 @@ kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step m
 ```
 
 The report of that build lists the swept solids under `swept_cells`
-(the seven tube walls with about 6,300 to 6,600 cells each, the two tube
+(the seven tube walls with about 6,600 to 7,100 cells each, the two tube
 sheets about 1,250, the three baffles 950 to 990) and, under
 `scaffold.build.swept_surfaces`, every solid asked with what became of
-it. The mesh has about 408,000 cells (363,000 with polyhedral cells in
-all solids) and takes a little over two minutes, some ten seconds more.
-The swept tube walls cost quality in the water: the bore of a
-swept tube carries the mesh of its outside, so 3,627 of 99,258 water
-cells have a face above 70 degrees, against 1,122 of 79,297. To keep
+it. The mesh has about 429,000 cells (363,000 with polyhedral cells in
+all solids) and takes about two and a half minutes, some twenty seconds
+more.
+The swept tube walls cost quality in the water: the bore of a swept
+tube carries the triangles of its outside, narrower around the axis
+than along it. The outside is therefore meshed with edges a little
+shorter along the axis (`start_edges` in the row of a tube: `along_axis`
+0.9), which shares the squeeze between the two sides: 2,173 of 100,232
+water cells have a face above 70 degrees, against 1,122 of 79,297 (and
+3,627 of 99,258 before the outside was meshed so). To keep
 the plates swept and fill the tube walls with polyhedral cells, add
 `{"name": "tube_*", "mesher": "polyhedral"}` to `regions` (a longer
 pattern wins, so `tube_sheet_*` stays as it is).

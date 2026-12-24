@@ -1139,14 +1139,9 @@ impl StepInput {
                 })
             })
             .collect();
-        // TMP-SHARE
-        let share = std::env::var("KOFL_SWEEP_SHARE")
-            .ok()
-            .and_then(|s| s.parse::<f64>().ok())
-            .unwrap_or(START_SHARE);
         // the start end of a tube wall is meshed for a radius between its
         // two, so that its image on the far end is not squeezed alone
-        let stretch = start_stretch(swept, share);
+        let stretch = start_stretch(swept, START_SHARE);
         let start_edges = (swept.iter())
             .map(|a| {
                 (a.ends.iter().flatten())

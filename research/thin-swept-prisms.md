@@ -481,6 +481,91 @@ quality above; no fast end to end test has a tube (the fixture writer
 knows boxes and sheets, so the heat exchanger's full run is the test);
 three cells across in rows of equal thickness.
 
+### The start end of a tube wall (step 3c: fewer steep cells in the bore)
+
+Where the cost in the water comes from was measured on the heat
+exchanger (1.5 to 5.5 mm, read back by FoehnCraft), with four builds:
+no solid swept, all twelve, the tubes alone, the plates alone (the last
+stops at the hand-off for a reason of its own and is left out).
+
+| Water cells with a face above 70° | None swept | Tubes swept | All swept |
+|---|---|---|---|
+| All | 1,122 | 2,960 | 3,627 |
+| In the bores | 473 | 2,202 | 2,821 |
+
+The three readings of step 3b were told apart:
+
+- Not the rows of the plates: of the bore cells within 1 mm of a plate
+  2.3 % are steep, of the others 4.7 %; with the plates left polyhedral
+  the bores still have 2,202.
+- Not the number of points: the bore of one tube has 1,890 points swept
+  and 1,840 meshed for itself.
+- The squeeze. The bore is the outside pressed together round the axis
+  by 7.5 / 10.5: its edges are 0.70 times as long round the axis as
+  along it (0.98 on the outside). The median dual is not kept by such a
+  map: the face between the cells of two points stands square to their
+  line only while the two triangles at the edge are alike on both
+  sides, and a squeeze by s turns two lines that were square at 45° to
+  the axis by 2 atan(1/s) - 90°, 18.9° here. Measured per face (angle
+  between the face normal and the line of the two cell centres), by the
+  direction of that line: median 19 to 20° at 15 to 45° from the axis
+  and 4° across it, for the cells of the wall layers and for the cells
+  above them alike; 4° in every direction with a bore meshed for
+  itself. The steep faces are the tail of that: 330 between a layer
+  cell and the cell above it, 480 between two cells above the layers,
+  579 in the core (20, 21 and 189 with a free bore).
+
+Candidates for sharing the squeeze between the two ends (ALG-16). The
+start end is meshed in a measure of length in which it is even for a
+radius between the two, `share` of the way from the start radius to the
+far one (0: as before; 1: the far end is even and the start end carries
+it all). This is the constant metric tensor of anisotropic remeshing
+(for the general method see Lévy and Bonneel, *Variational anisotropic
+surface meshing with Voronoi parallel linear enumeration*, 2012; here
+only the lengths of the incremental remesher of Botsch and Kobbelt 2004
+are measured in it).
+
+| Candidate | What it is | Finding |
+|---|---|---|
+| Longer round the axis | Edges round the axis count less, so they come out longer | Fights the chord error, which limits just these edges: poorer triangles on the outside, steep air cells 713 to 1,205 at `share` 0.5 (water 2,960 to 1,941) |
+| Shorter along the axis | Edges along the axis count more, edges round it as they are | Kept. More points (the mesh grows), no fight with the chord error |
+
+Tubes swept, shorter along the axis:
+
+| `share` | Bore: round over along | Outside | Steep water cells | Steep air cells | All steep cells | Cells |
+|---|---|---|---|---|---|---|
+| 0 | 0.70 | 0.98 | 2,960 | 713 | 3,977 | 395,068 |
+| 0.35 | 0.76 | 1.06 | 2,132 | 701 | 3,180 | 417,664 |
+| 0.5 | 0.78 | 1.09 | 1,952 | 921 | 3,176 | 431,651 |
+| 0.7 | 0.83 | 1.16 | 1,625 | 992 | 2,930 | 450,394 |
+| none swept | 0.97 | 0.98 | 1,122 | 649 | 2,044 | 362,677 |
+
+The remesher answers the stretch only in part: at `share` 0.5 the two
+sides should read 0.83 and 1.17 and read 0.78 and 1.09. Its edges may be
+4/5 to 4/3 of their target, so a mesh inside that band is left alone,
+and its pass for the chord error splits the longest edge of a facet by
+plain length, which on a round face decides the final size. A round bar
+with lengths along the axis counted twice gets edges a fifth shorter
+along the axis, not half. A remesher that follows the measure fully
+would need that pass and the target size brought in line; not done.
+
+All twelve solids swept: `share` 0.35 gives 2,173 steep water cells
+(3,627 before), 3,269 steep cells in all (4,603), 429,127 cells
+(407,729), and the tube walls themselves 4 steep cells (42). `share`
+0.5 and 0.7 stop at the hand-off ("cells share 6 faces that do not merge
+into one polygon"), a fault of the cells beside a swept solid that the
+new surface only meets; 0.85 with the tubes alone stops in the check of
+one tube's block. Both are being mended for themselves.
+
+Outcome: `START_SHARE` 0.35, the largest setting that builds the heat
+exchanger today; the table says a larger one is better for the water
+and should be tried again when the hand-off fault is mended. Sharing
+the squeeze does not bring the water back to the 1,122 of a bore meshed
+for itself: a tube wall with a bore of 0.71 of its outside keeps a
+squeeze of that size between its two ends however it is shared. What is
+left would need cells above the wall layers that cope with squeezed
+triangles (not looked into), or polyhedral cells in such a thick wall.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra
