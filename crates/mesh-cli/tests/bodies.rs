@@ -182,8 +182,10 @@ fn row<'a>(table: &'a Value, name: &str) -> &'a Value {
 /// mesher menu and the reason: the two fluids of the heat exchanger get
 /// polyhedra with layers and the material their caps name, every solid
 /// of it is thin at the sizes of `kofl mesh` (tubes of 3 mm, plates of
-/// 6 mm) and gets swept prisms, which are not built yet, so `meshed_as`
-/// says polyhedral; every interface is listed with its area. The note on
+/// 6 mm); the tubes (bore to outside) and the plates (face to face) get
+/// swept prisms, which are not built yet, so `meshed_as` says
+/// polyhedral, and the housing with its nozzles cannot be swept and says
+/// which CAD face is in the way; every interface is listed with its area. The note on
 /// the one material of the file goes when the engineer sets materials,
 /// and the answer carries the `domains.regions` list for every region.
 /// Breaks when a fluid is left out, when a row's name is not the zone's,
@@ -200,7 +202,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert_eq!(r["format"], "koflcraft.domain-proposal");
     assert_eq!(
         r["summary"],
-        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 13})
+        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 12})
     );
     let names: Vec<&str> = r["regions"]
         .as_array()
@@ -238,6 +240,25 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert_eq!(tube["material"], "Kunststoff");
     assert_eq!(tube["mesher"], "thin_prisms");
     assert_eq!(tube["meshed_as"], "polyhedral");
+    assert_eq!(tube["sweep"]["shape"], "tube");
+    assert_eq!(
+        tube["sweep"]["faces"],
+        json!({"from": 1, "to": 1, "sides": 2})
+    );
+    assert_eq!(row(r, "baffle_1")["sweep"]["shape"], "plate");
+    assert_eq!(row(r, "baffle_1")["mesher"], "thin_prisms");
+    let housing = row(r, "housing");
+    assert_eq!(housing["mesher"], "polyhedral");
+    let why = housing["sweep"]["refused"].as_str().unwrap();
+    assert!(why.contains("it cannot be swept: CAD face"), "{why}");
+    assert!(
+        housing["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("A thin solid that cannot be swept")
+            && housing["reason"].as_str().unwrap().ends_with(why),
+        "{housing}"
+    );
     assert_eq!(tube["layers"], 0);
     assert_eq!(tube["changed"], false);
     let across = tube["cells_across"]["at_largest_size"].as_f64().unwrap();

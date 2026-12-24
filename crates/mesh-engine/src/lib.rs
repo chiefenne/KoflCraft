@@ -30,6 +30,7 @@ pub mod sizing;
 pub mod skeleton;
 pub mod step_input;
 pub mod surface;
+pub mod thin;
 pub mod zones;
 
 use std::fmt;

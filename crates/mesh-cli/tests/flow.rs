@@ -210,8 +210,12 @@ fn a_part_with_a_short_side_port_needs_a_duct() {
 /// one with a body in it. The proposed file holds the table of regions
 /// (MD-26): the tank's wall of 5 mm and the pipes of 1 mm are thin, the
 /// float is compact, both spaces are fluids with layers, and a file with
-/// the table still meshes. Breaks when the proposal leaves the table out,
-/// measures a part with the faces of another, or calls a small block thin.
+/// the table still meshes. Of the thin ones only the pipes can be swept
+/// (MD-24): the tank is five walls in one body and keeps polyhedral
+/// cells, with the wall that is in the way named. Breaks when the
+/// proposal leaves the table out, measures a part with the faces of
+/// another, calls a small block thin, or promises swept prisms for a
+/// body that has no single direction to sweep along.
 #[test]
 fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     let work = Work::of("flow-assemblies", "loose_pipe");
@@ -229,7 +233,7 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     assert_eq!(
         rows,
         [
-            ("tank", "thin_prisms", 5.0),
+            ("tank", "polyhedral", 5.0),
             ("pipe_left", "thin_prisms", 1.0),
             ("pipe_right", "thin_prisms", 1.0),
             ("float", "polyhedral", 4.0),
@@ -237,6 +241,17 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     );
     let note = proposed["solids"][3]["note"].as_str().unwrap();
     assert!(note.starts_with("A compact solid"), "{note}");
+    let note = proposed["solids"][0]["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("A thin solid that cannot be swept")
+            && note.contains("As a plate 5.00 mm thick it cannot be swept: CAD face"),
+        "{note}"
+    );
+    let note = proposed["solids"][1]["note"].as_str().unwrap();
+    assert!(
+        note.ends_with("swept from the bore to the outside."),
+        "{note}"
+    );
     let refused = work.refused(&["mesh", "part.flow.toml", "mesh", "--space", "fluid_1"]);
     assert!(refused.contains("3 gaps between parts"), "{refused}");
     assert!(
@@ -250,7 +265,8 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
     let check = work.run(&["flow", "check", "part.flow.toml"]);
     assert_eq!(check["gaps_to_decide"], serde_json::json!([]), "{check}");
     assert_eq!(check["solids"][0]["material"], "steel");
-    assert_eq!(check["solids"][0]["mesher"], "thin_prisms");
+    assert_eq!(check["solids"][0]["mesher"], "polyhedral");
+    assert_eq!(check["solids"][1]["mesher"], "thin_prisms");
     let fluids: Vec<(&str, &str)> = (check["fluids"].as_array().unwrap().iter())
         .map(|f| (f["name"].as_str().unwrap(), f["mesher"].as_str().unwrap()))
         .collect();
