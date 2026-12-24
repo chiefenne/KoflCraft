@@ -172,49 +172,51 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 
 ## MurmelCraft
 
-Last updated: 2026-12-23 22:48 UTC by the MurmelCraft thread that built
-stage 3 of the flow space plan.
+Last updated: 2026-12-24 09:57 UTC by the MurmelCraft thread that built the grading
+of porous structures.
 
 One branch per feature, each with its own PR to `main` (maintainer,
-2026-12-15). `main` is at MC #262 (`f23e2f6`). The blocking editor (M1 to
-M4 and its tutorial, up to MC #225) is still on the retired branch
-`dev-integration` only (`223760c`); it goes to `main` on the
-maintainer's go.
+2026-12-15). `main` is at MC #267 (`e9da9da`). The blocking editor (M1 to M4
+and its tutorial) is on `main` since MC #264.
 
 ### Running threads
 
-None. The next stages below start only on the maintainer's go.
+| Thread | What | Pull request |
+| --- | --- | --- |
+| Prepare MurmelCraft release 1.0.0 | changelog and version; published only on the maintainer's go | MC #266, open |
 
 ### Merged since last update (to `main`)
 
-- MC #259, #261, #262, the flow space plan (FS-01 to FS-22), stages 1 to
-  3: a STEP file opens as the model to work on, and its flow spaces come
-  out of one part or of an assembly, with KoflCraft's `mesh-step` and
-  `mesh-flow` (KC #246, #253, #256).
-- MC #258 porous structures joined into housings (`mesh-porous`), after
-  the live preview in MC #232 and #233.
-- MC #234 to #247 render settings, scenery, SPH particles; #248 to #253
-  chat with files, Python and long runs; #257 everything that does not
-  read the mesh works without one.
-- MC #213, #214 and #228: image export, chat, Ratsch, release 0.12.0.
+- MC #267 grading of porous structures (stage 3 of the porous plan) on
+  KC #271: walls, cell sizes and the TPMS type change across the part,
+  with curves to drag, formulas and a live preview; tool `porous.grade`.
+- MC #265 streamlines no longer stop inside polyhedral meshes.
+- MC #264 the blocking editor: see, corners, build, connect, on
+  `mesh-blocking` from KC's `main`.
+- MC #263 X, Y and Z switch the clip plane on and off.
 
 ### Pins of KoflCraft crates
 
-- `main`: `mesh-features`, `mesh-porous`, `mesh-step` and `mesh-flow`, all
-  four at KC `14d69be` (KC #256). They always move together.
-- `dev-integration`: `mesh-blocking` at KC `33d8e93` (KC #196). It moves to
-  a `main` commit when the editor comes to MurmelCraft's `main`; the
-  notes above on format 1.3 and the new fields are read and will be
-  followed then.
+`mesh-features`, `mesh-porous`, `mesh-step`, `mesh-flow` and
+`mesh-blocking`, all five at KC `3d1fb57` (KC #271). They always move
+together. What KoflCraft's section asks for is done with that pin:
+
+- Flow space files 1.0 to 1.3 open; files are written as 1.3. The rows of
+  the table of regions (`meshed`, `mesher`, `thickness_mm`, `note`,
+  `[[fluid]]`) are kept when MurmelCraft saves the file. When a part is
+  made a fluid, or a fluid a solid again, its `mesher` and `note` are
+  taken away, since they no longer go with the kind.
+- **Not built yet:** a view of that table with the checkbox "mesh this
+  part with the fluid", the choice of the mesher and the notes. Until then
+  they are set with `kofl flow propose` or in the file.
 
 ### Waiting on
 
+- Maintainer: the go for release 1.0.0 (MC #266).
+- Maintainer: the go for stage 5 of the porous plan, KoflCraft's first
+  mesh of a porous solid with two fluids.
 - Maintainer: the go for stage 4 of the flow space plan (STL housings,
-  changed CAD files).
-- Maintainer: the go for the blocking editor to `main`, and for M5
-  (edges).
-- KC #257 (wall corners on the exact STEP faces) is open: nothing to do
-  for MurmelCraft, the next pin takes it in.
+  changed CAD files) and for M5 of the blocking editor (edges).
 
 ### Open questions
 
@@ -227,3 +229,6 @@ None.
   `dev-integration` retired by the maintainer.
 - 2026-12-23 22:48 section brought up to date: flow space stages 1 to 3,
   four pins at KC `14d69be`, the blocking editor still waits.
+- 2026-12-24 09:57 grading of porous structures (KC #271, MC #267); the
+  blocking editor is on `main` (MC #264); five pins at KC `3d1fb57`; flow
+  space files 1.3 are read, kept and written.
