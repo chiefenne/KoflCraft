@@ -1356,10 +1356,8 @@ fn generate_run(
         WallMeasures::of(s.vertices(), &triangles, p)
     };
     let full_aim = match &step {
-        // of an assembly only the outer faces count, wound outward: its
-        // start mesh holds them
-        Some(x) if x.joined.is_none() => WallMeasures::exact(x, &full_patches)?,
-        _ => measured(&full_source, &full_patches),
+        Some(x) => WallMeasures::exact(x, &full_patches)?,
+        None => measured(&full_source, &full_patches),
     };
     let whole = step.as_ref().map(|input| ExactWall {
         input,
@@ -3296,7 +3294,13 @@ impl WallMeasures {
             volume: m.volume,
             ..Self::default()
         };
-        for (&tag, area) in input.face_patches(patches).iter().zip(m.areas) {
+        // a face inside an assembly has no triangle in the start mesh
+        let mut outer = vec![false; m.areas.len()];
+        for &f in &input.wall.face_of {
+            outer[f] = true;
+        }
+        let by_face = input.face_patches(patches);
+        for ((&tag, area), _) in (by_face.iter().zip(m.areas).zip(outer)).filter(|x| x.1) {
             *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += area;
         }
         Ok(out)
@@ -3987,15 +3991,13 @@ fn load_joined(
         thickness: None,
         complex: true,
     };
-    // as for one body: an outer boundary that misses the start mesh's
+    // as for one body: an outer boundary that misses the exact faces'
     // volume or a patch area by more than the build's limit is meshed
     // again with a tighter chord tolerance
-    let source_t: Vec<[usize; 3]> = surface
-        .facets()
-        .iter()
-        .map(|f| f.triangle.vertices)
-        .collect();
-    let aim = WallMeasures::of(surface.vertices(), &source_t, patches);
+    let aim = WallMeasures::exact(x, patches)?;
+    // the volume mesh is checked again, and its walls come out a little
+    // different: the exact faces leave it that room
+    let allowed = 0.9 * spec.max_relative_geometry_error;
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
     let wall = loop {
@@ -4003,7 +4005,14 @@ fn load_joined(
             return Err(invalid("the STEP file is no assembly"));
         };
         let miss = aim.miss(&WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags));
-        if miss <= spec.max_relative_geometry_error || misses.len() == WALL_TOLERANCE_RETRIES {
+        if mesh_algorithms::trace_enabled() {
+            eprintln!(
+                "kofl trace: joined wall at tolerance {tolerance:.3e} misses its volume or a patch area by {:.3} % (allowed {:.3} %)",
+                100.0 * miss,
+                100.0 * allowed
+            );
+        }
+        if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }
         misses.push(miss);

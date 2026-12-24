@@ -14,6 +14,10 @@ const ANGLES: [f64; 2] = [7.5, 3.75];
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measures {
     pub volume: f64,
+    /// The share of every face in the volume, so that the volume inside a
+    /// choice of faces, some of them turned, is a sum of shares (the outer
+    /// boundary of an assembly, where a cap may face into its space).
+    pub shares: Vec<f64>,
     /// Zero for a face that was not asked for.
     pub areas: Vec<f64>,
 }
@@ -36,12 +40,14 @@ pub fn measures(brep: &StepBrep, chosen: &[usize]) -> Result<Measures, String> {
         }
         let mut m = Measures {
             volume: 0.0,
+            shares: vec![0.0; brep.faces.len()],
             areas: vec![0.0; brep.faces.len()],
         };
         for (tri, &f) in t.triangles.iter().zip(&t.face_of) {
             let [a, b, c] = tri.map(|i| t.points[i]);
             let n = (b - a).cross(c - a);
             m.volume += a.dot(n) / 6.0;
+            m.shares[f] += a.dot(n) / 6.0;
             m.areas[f] += 0.5 * n.length();
         }
         Ok(m)
@@ -52,6 +58,12 @@ pub fn measures(brep: &StepBrep, chosen: &[usize]) -> Result<Measures, String> {
     let limit = |a: f64, b: f64| b + (b - a) / share;
     Ok(Measures {
         volume: limit(a.volume, b.volume),
+        shares: a
+            .shares
+            .iter()
+            .zip(&b.shares)
+            .map(|(&a, &b)| limit(a, b))
+            .collect(),
         areas: a
             .areas
             .iter()

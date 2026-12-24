@@ -340,6 +340,226 @@ impl Builder<'_> {
     }
 }
 
+/// A corner of the dual polygon of a start point, other than the point:
+/// the middle of its edge to another start vertex, or the centre of a
+/// start triangle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cut {
+    Middle(usize),
+    Centre(usize),
+}
+
+/// A part of the dual polygon of a start point between two of its
+/// corners, seen from the point.
+struct Sector {
+    /// The corners of start triangles at the point (triangle, corner),
+    /// each with which of its two small triangles lie in the sector: the
+    /// one from the first edge middle to the centre, the one from the
+    /// centre to the second edge middle.
+    corners: Vec<(usize, usize, [bool; 2])>,
+    /// The polygon corners where the sector begins and ends, where another
+    /// sector lies beside it there.
+    cuts: [Option<Cut>; 2],
+}
+
+impl Builder<'_> {
+    fn cut_node(&mut self, v: usize, cut: Cut, row: usize) -> usize {
+        match cut {
+            Cut::Middle(other) => self.middle(v, other, row),
+            Cut::Centre(t) => self.centre(t, row),
+        }
+    }
+}
+
+/// Whether the fan of the polygon `ring` from the average of its corners
+/// folds over (a triangle of the fan is turned against the polygon), and
+/// whether the polygon is curved. A solver takes a face as that fan
+/// (`crate::tangle`): folded in a plane it still covers the face, folded
+/// on a curved face it passes through itself.
+fn fan_folds(points: &[Vec3], ring: &[usize]) -> (bool, bool) {
+    let g = ring.iter().fold(Vec3::ZERO, |s, &i| s + points[i]) / ring.len() as f64;
+    let term = |k: usize| (points[ring[k]] - g).cross(points[ring[(k + 1) % ring.len()]] - g);
+    let normal = (0..ring.len()).fold(Vec3::ZERO, |s, k| s + term(k));
+    let folded = (0..ring.len()).any(|k| term(k).dot(normal) <= 0.0);
+    let (length, size) = (
+        normal.length(),
+        ring.iter()
+            .map(|&i| (points[i] - g).length())
+            .fold(0.0, f64::max),
+    );
+    let curved = length > 0.0
+        && ring
+            .iter()
+            .any(|&i| ((points[i] - g).dot(normal) / length).abs() > 1e-6 * size);
+    (folded, curved)
+}
+
+/// Whether every side of the polygon `ring` is seen from the front from
+/// its centre of area: the cell over it then has every side face turned
+/// away from its own centre, as the solver rules ask.
+fn seen_from_centre(points: &[Vec3], ring: &[usize]) -> bool {
+    let g = ring.iter().fold(Vec3::ZERO, |s, &i| s + points[i]) / ring.len() as f64;
+    let at = |k: usize| points[ring[k % ring.len()]];
+    let (mut normal, mut moment, mut area) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+    for k in 0..ring.len() {
+        normal = normal + (at(k) - g).cross(at(k + 1) - g);
+    }
+    for k in 0..ring.len() {
+        let a = (at(k) - g).cross(at(k + 1) - g).dot(normal);
+        moment = moment + (g + at(k) + at(k + 1)) * (a / 3.0);
+        area += a;
+    }
+    if area.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return false;
+    }
+    let c = moment / area;
+    (0..ring.len()).all(|k| (at(k) - c).cross(at(k + 1) - c).dot(normal) > 0.0)
+}
+
+/// The sectors to build the column of start point `v` from, where the
+/// one column over its whole dual polygon will not do: the solver's fan
+/// of that polygon folds over on a row that is curved (a point of a tube
+/// wall whose triangles leave its polygon with a corner turned in), so
+/// the faces between the cells of the column would pass through
+/// themselves. The polygon is cut from the point to its corners into the
+/// fewest sectors whose fans do not fold on any row, two of like size
+/// where two will do. With `force` the column is cut whatever its fans
+/// do (its cells as built break a solver rule). `None`: the one column
+/// stands.
+fn sectors(
+    b: &mut Builder,
+    v: usize,
+    corners_of: &[(usize, usize)],
+    on_rim: bool,
+    force: bool,
+) -> Option<Vec<Sector>> {
+    let n = b.solid.layers;
+    // the corners in their order round the point: each triangle runs
+    // from its edge to x to its edge to y, the next one starts at y
+    let by_x: HashMap<usize, (usize, usize)> = (corners_of.iter())
+        .map(|&(ti, j)| (b.solid.start[ti].0[(j + 1) % 3], (ti, j)))
+        .collect();
+    let ys: std::collections::HashSet<usize> = (corners_of.iter())
+        .map(|&(ti, j)| b.solid.start[ti].0[(j + 2) % 3])
+        .collect();
+    let first = if on_rim {
+        *corners_of
+            .iter()
+            .find(|&&(ti, j)| !ys.contains(&b.solid.start[ti].0[(j + 1) % 3]))?
+    } else {
+        *corners_of.iter().min()?
+    };
+    let mut ordered = vec![first];
+    while ordered.len() < corners_of.len() {
+        let (ti, j) = ordered[ordered.len() - 1];
+        ordered.push(*by_x.get(&b.solid.start[ti].0[(j + 2) % 3])?);
+    }
+    // the corners of the polygon in that order: half `i` of the polygon
+    // lies between corner `i` and corner `i + 1`
+    let m = ordered.len();
+    let mut ring: Vec<Cut> = Vec::with_capacity(2 * m + 1);
+    for &(ti, j) in &ordered {
+        let t = b.solid.start[ti].0;
+        ring.push(Cut::Middle(t[(j + 1) % 3]));
+        ring.push(Cut::Centre(ti));
+    }
+    let (ti, j) = ordered[m - 1];
+    ring.push(Cut::Middle(b.solid.start[ti].0[(j + 2) % 3]));
+    let halves = 2 * m;
+    // the nodes of every row
+    let rows: Vec<(usize, Vec<usize>)> = (0..=n)
+        .map(|row| {
+            let at = b.vertex(v, row);
+            let nodes = ring.iter().map(|&c| b.cut_node(v, c, row)).collect();
+            (at, nodes)
+        })
+        .collect();
+    // the polygon of the halves `from..to` (counted on round the point)
+    let polygon = |row: &(usize, Vec<usize>), from: usize, to: usize| -> Vec<usize> {
+        let mut out = Vec::with_capacity(to - from + 2);
+        if on_rim || to - from < halves {
+            out.push(row.0);
+        }
+        let last = if !on_rim && to - from == halves {
+            to - 1
+        } else {
+            to
+        };
+        out.extend((from..=last).map(|i| row.1[if on_rim { i } else { i % halves }]));
+        out
+    };
+    let whole: Vec<(bool, bool)> = (rows.iter())
+        .map(|r| fan_folds(&b.points, &polygon(r, 0, halves)))
+        .collect();
+    if !force && !whole.iter().any(|&(folded, curved)| folded && curved) {
+        return None;
+    }
+    let fine = |from: usize, to: usize| {
+        rows.iter().all(|r| {
+            let ring = polygon(r, from, to);
+            !fan_folds(&b.points, &ring).0 && seen_from_centre(&b.points, &ring)
+        })
+    };
+    // two sectors of like size where two will do
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut best = 0;
+    let starts = if on_rim { 1 } else { halves };
+    for a in 0..starts {
+        for c in a + 1..a + halves {
+            let (one, other) = if on_rim {
+                ((0, c), (c, halves))
+            } else {
+                ((a, c), (c, a + halves))
+            };
+            let least = (one.1 - one.0).min(other.1 - other.0);
+            if least > best && fine(one.0, one.1) && fine(other.0, other.1) {
+                best = least;
+                ranges = vec![one, other];
+            }
+        }
+    }
+    if ranges.is_empty() {
+        // else as few as it takes, each grown while its fan holds; one
+        // half alone is a triangle
+        let mut from = 0;
+        while from < halves {
+            let mut to = from + 1;
+            while to < halves && fine(from, to + 1) {
+                to += 1;
+            }
+            ranges.push((from, to));
+            from = to;
+        }
+    }
+    Some(
+        (ranges.iter())
+            .map(|&(from, to)| {
+                let mut corners: Vec<(usize, usize, [bool; 2])> = Vec::new();
+                for i in from..to {
+                    let (ti, j) = ordered[(i % halves) / 2];
+                    match corners.last_mut() {
+                        Some(last) if (last.0, last.1) == (ti, j) => last.2[i % 2] = true,
+                        _ => {
+                            let mut has = [false; 2];
+                            has[i % 2] = true;
+                            corners.push((ti, j, has));
+                        }
+                    }
+                }
+                // no sector lies beyond the two rim edges of a rim point
+                let open = |end: usize| on_rim && (end == 0 || end == halves);
+                Sector {
+                    corners,
+                    cuts: [
+                        (!open(from)).then(|| ring[from % halves]),
+                        (!open(to)).then(|| ring[to % halves]),
+                    ],
+                }
+            })
+            .collect(),
+    )
+}
+
 /// The volume of the wedge between two small triangles, `low` wound out
 /// of it.
 fn wedge_volume(p: &[Vec3], low: [usize; 3], high: [usize; 3]) -> f64 {
@@ -413,170 +633,260 @@ pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<
             b.rim.contains_key(&sorted2(v, t[(j + 1) % 3]))
                 || b.rim.contains_key(&sorted2(v, t[(j + 2) % 3]))
         });
-        for k in 0..n {
-            let owner = cells.len();
-            let (v0, v1) = (b.vertex(v, k), b.vertex(v, k + 1));
-            let mut faces: Vec<Vec<usize>> = Vec::new();
-            let mut volume = 0.0;
-            let mut inward = Vec3::ZERO;
-            for &(ti, j) in corners_of {
-                let (t, patch) = solid.start[ti];
-                let (x, y) = (t[(j + 1) % 3], t[(j + 2) % 3]);
-                let (c0, c1) = (b.centre(ti, k), b.centre(ti, k + 1));
-                if c0 == usize::MAX || c1 == usize::MAX {
-                    return Err("a start triangle has a vertex without its far point".into());
-                }
-                let (mx0, mx1) = (b.middle(v, x, k), b.middle(v, x, k + 1));
-                let (my0, my1) = (b.middle(v, y, k), b.middle(v, y, k + 1));
-                inward = inward + (b.points[c0] - b.points[v0]) + (b.points[c1] - b.points[v1]);
-                // the two small triangles at this corner, row k and k + 1
-                for (low, high) in [
-                    ([v0, mx0, c0], [v1, mx1, c1]),
-                    ([v0, c0, my0], [v1, c1, my1]),
-                ] {
-                    let vol = wedge_volume(&b.points, low, high);
-                    if vol <= 0.0 {
-                        return Err(format!(
-                            "a prism of the sweep has no volume at start vertex {v}, layer {k}"
-                        ));
-                    }
-                    volume += vol;
-                    // ends: out of the cell
-                    faces.push(low.to_vec());
-                    faces.push(vec![high[0], high[2], high[1]]);
-                    if k == 0 {
-                        boundary.push(BoundaryFace {
-                            nodes: low.to_vec(),
-                            patch,
-                            owner,
-                        });
-                    }
-                    if k + 1 == n {
-                        boundary.push(BoundaryFace {
-                            nodes: vec![high[0], high[2], high[1]],
-                            patch: solid.far_patch[ti],
-                            owner,
-                        });
-                    }
-                }
-                // towards the cells of x and y; on a rim edge along the
-                // line that parts the strip
-                for (other, m0, m1, forward) in [(x, mx0, mx1, true), (y, my0, my1, false)] {
-                    let e = sorted2(v, other);
-                    let mut path: Vec<usize> = Vec::new();
-                    if b.rim.contains_key(&e) {
-                        let q = strip[&(e, k)];
-                        let row = [b.on_surface(e[0], k), b.on_surface(e[1], k)];
-                        let has =
-                            |t: &[usize; 3], v: Option<usize>| v.is_some_and(|v| t.contains(&v));
-                        let low = (q.triangles.iter())
+        // one column of cells over the whole dual polygon of the point;
+        // where the solver's fan of that polygon folds over on a curved
+        // row (see `sectors`), a column over each of its sectors
+        let whole = Sector {
+            corners: corners_of
+                .iter()
+                .map(|&(ti, j)| (ti, j, [true; 2]))
+                .collect(),
+            cuts: [None; 2],
+        };
+        let (cells_before, boundary_before, total_before) = (cells.len(), boundary.len(), total);
+        let mut columns = vec![whole];
+        let mut split = false;
+        'column: loop {
+            for sector in &columns {
+                for k in 0..n {
+                    let owner = cells.len();
+                    let (v0, v1) = (b.vertex(v, k), b.vertex(v, k + 1));
+                    let mut faces: Vec<Vec<usize>> = Vec::new();
+                    let mut volume = 0.0;
+                    let mut inward = Vec3::ZERO;
+                    for &(ti, j, halves) in &sector.corners {
+                        let (t, patch) = solid.start[ti];
+                        let (x, y) = (t[(j + 1) % 3], t[(j + 2) % 3]);
+                        let (c0, c1) = (b.centre(ti, k), b.centre(ti, k + 1));
+                        if c0 == usize::MAX || c1 == usize::MAX {
+                            return Err(
+                                "a start triangle has a vertex without its far point".into()
+                            );
+                        }
+                        let (mx0, mx1) = (b.middle(v, x, k), b.middle(v, x, k + 1));
+                        let (my0, my1) = (b.middle(v, y, k), b.middle(v, y, k + 1));
+                        inward =
+                            inward + (b.points[c0] - b.points[v0]) + (b.points[c1] - b.points[v1]);
+                        // the two small triangles at this corner, row k and k + 1
+                        for ((low, high), _) in [
+                            ([v0, mx0, c0], [v1, mx1, c1]),
+                            ([v0, c0, my0], [v1, c1, my1]),
+                        ]
+                        .into_iter()
+                        .zip(halves)
+                        .filter(|h| h.1)
+                        {
+                            let vol = wedge_volume(&b.points, low, high);
+                            if vol <= 0.0 {
+                                return Err(format!(
+                                    "a prism of the sweep has no volume at start vertex {v}, layer {k}"
+                                ));
+                            }
+                            volume += vol;
+                            // ends: out of the cell
+                            faces.push(low.to_vec());
+                            faces.push(vec![high[0], high[2], high[1]]);
+                            if k == 0 {
+                                boundary.push(BoundaryFace {
+                                    nodes: low.to_vec(),
+                                    patch,
+                                    owner,
+                                });
+                            }
+                            if k + 1 == n {
+                                boundary.push(BoundaryFace {
+                                    nodes: vec![high[0], high[2], high[1]],
+                                    patch: solid.far_patch[ti],
+                                    owner,
+                                });
+                            }
+                        }
+                        // towards the cells of x and y; on a rim edge along the
+                        // line that parts the strip
+                        for ((other, m0, m1, forward), _) in
+                            [(x, mx0, mx1, true), (y, my0, my1, false)]
+                                .into_iter()
+                                .zip(halves)
+                                .filter(|h| h.1)
+                        {
+                            let e = sorted2(v, other);
+                            let mut path: Vec<usize> = Vec::new();
+                            if b.rim.contains_key(&e) {
+                                let q = strip[&(e, k)];
+                                let row = [b.on_surface(e[0], k), b.on_surface(e[1], k)];
+                                let has = |t: &[usize; 3], v: Option<usize>| {
+                                    v.is_some_and(|v| t.contains(&v))
+                                };
+                                let low = (q.triangles.iter())
                             .position(|t| has(t, row[0]) && has(t, row[1]))
                             .ok_or_else(|| format!("the strip of rim edge {e:?} at layer {k} has no triangle on its lower edge"))?;
-                        let (lower, upper) = (q.triangles[low], q.triangles[1 - low]);
-                        let shared: Vec<usize> = lower
-                            .iter()
-                            .copied()
-                            .filter(|v| upper.contains(v))
-                            .collect();
-                        let [d0, d1] = shared[..] else {
-                            return Err(format!(
-                                "the strip of rim edge {e:?} at layer {k} is no quadrilateral"
-                            ));
-                        };
-                        let (kl, ku, kd) = (sorted3(lower), sorted3(upper), sorted2(d0, d1));
-                        path.push(b.node(Key::Face(kl), |s| s.face_at(kl)));
-                        path.push(b.node(Key::Edge(kd), |s| s.edge_at(kd)));
-                        path.push(b.node(Key::Face(ku), |s| s.face_at(ku)));
-                        // the small triangles of the strip at this cell's
-                        // two corners
-                        let mine = [b.on_surface(v, k), b.on_surface(v, k + 1)];
-                        for t in q.triangles {
-                            for (corner, nodes) in b.small(t) {
-                                if mine.contains(&Some(corner)) {
-                                    faces.push(nodes.to_vec());
-                                    boundary.push(BoundaryFace {
-                                        nodes: nodes.to_vec(),
-                                        patch: q.patch,
-                                        owner,
-                                    });
+                                let (lower, upper) = (q.triangles[low], q.triangles[1 - low]);
+                                let shared: Vec<usize> = lower
+                                    .iter()
+                                    .copied()
+                                    .filter(|v| upper.contains(v))
+                                    .collect();
+                                let [d0, d1] = shared[..] else {
+                                    return Err(format!(
+                                        "the strip of rim edge {e:?} at layer {k} is no quadrilateral"
+                                    ));
+                                };
+                                let (kl, ku, kd) =
+                                    (sorted3(lower), sorted3(upper), sorted2(d0, d1));
+                                path.push(b.node(Key::Face(kl), |s| s.face_at(kl)));
+                                path.push(b.node(Key::Edge(kd), |s| s.edge_at(kd)));
+                                path.push(b.node(Key::Face(ku), |s| s.face_at(ku)));
+                                // the small triangles of the strip at this cell's
+                                // two corners
+                                let mine = [b.on_surface(v, k), b.on_surface(v, k + 1)];
+                                for t in q.triangles {
+                                    for (corner, nodes) in b.small(t) {
+                                        if mine.contains(&Some(corner)) {
+                                            faces.push(nodes.to_vec());
+                                            boundary.push(BoundaryFace {
+                                                nodes: nodes.to_vec(),
+                                                patch: q.patch,
+                                                owner,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            // (c, m) at row k, up the edge middles, back down the
+                            // centres; wound as the wedge's side
+                            let mut face = if forward {
+                                let mut f = vec![c0, m0];
+                                f.extend(path.iter().copied());
+                                f.extend([m1, c1]);
+                                f
+                            } else {
+                                let mut f = vec![m0, c0, c1, m1];
+                                f.extend(path.iter().rev().copied());
+                                f
+                            };
+                            face.dedup();
+                            faces.push(face);
+                        }
+                    }
+                    total += volume;
+                    let axis = (b.points[v0] + b.points[v1]) * 0.5;
+                    if split {
+                        // the faces towards the sectors beside this one, and a
+                        // point all of the sector is seen from: between the
+                        // point's upright edge and the sector's far corners
+                        let mut seen = (b.points[v0] + b.points[v1]) * 2.0;
+                        let mut count = 4.0;
+                        for f in &faces {
+                            for &i in f {
+                                seen = seen + b.points[i];
+                                count += 1.0;
+                            }
+                        }
+                        for (side, cut) in sector.cuts.iter().enumerate() {
+                            let Some(cut) = cut else { continue };
+                            let (c0, c1) = (b.cut_node(v, *cut, k), b.cut_node(v, *cut, k + 1));
+                            // on the rim the strips cut the upright edge in two
+                            let mut face = if side == 0 {
+                                vec![c0, v0, v1, c1]
+                            } else {
+                                vec![v0, c0, c1, v1]
+                            };
+                            if let (true, Some(x), Some(y)) =
+                                (on_rim, b.on_surface(v, k), b.on_surface(v, k + 1))
+                            {
+                                let e = sorted2(x, y);
+                                let middle = b.node(Key::Edge(e), |s| s.edge_at(e));
+                                face.insert(if side == 0 { 2 } else { 4 }, middle);
+                            }
+                            faces.push(face);
+                        }
+                        cells.push(Cell {
+                            element: Element::Polyhedron(Box::new(Polyhedron::new(
+                                faces,
+                                seen / count,
+                                None,
+                                volume,
+                            ))),
+                            layer: 0,
+                            region: 0,
+                        });
+                        continue;
+                    }
+                    if !on_rim {
+                        // the dual polygon of an inner point is seen whole from
+                        // the point itself
+                        cells.push(Cell {
+                            element: Element::Polyhedron(Box::new(Polyhedron::new(
+                                faces, axis, None, volume,
+                            ))),
+                            layer: 0,
+                            region: 0,
+                        });
+                        continue;
+                    }
+                    // a strict kernel point: beside the upright edge of the rim
+                    // point, towards the inside of both strips at it
+                    let reach = (faces.iter().flatten())
+                        .map(|&i| (b.points[i] - axis).length())
+                        .filter(|&l| l > 0.0)
+                        .fold(f64::INFINITY, f64::min);
+                    let mut inside = inward / (2 * corners_of.len()) as f64;
+                    let mut sides: Vec<Vec3> = Vec::new();
+                    for &(ti, j) in corners_of {
+                        let t = solid.start[ti].0;
+                        for other in [t[(j + 1) % 3], t[(j + 2) % 3]] {
+                            if b.rim.contains_key(&sorted2(v, other)) {
+                                let to = b.vertex(other, k);
+                                let d = b.points[to] - b.points[v0];
+                                if d.length() > 0.0 {
+                                    sides.push(d / d.length());
                                 }
                             }
                         }
                     }
-                    // (c, m) at row k, up the edge middles, back down the
-                    // centres; wound as the wedge's side
-                    let mut face = if forward {
-                        let mut f = vec![c0, m0];
-                        f.extend(path.iter().copied());
-                        f.extend([m1, c1]);
-                        f
-                    } else {
-                        let mut f = vec![m0, c0, c1, m1];
-                        f.extend(path.iter().rev().copied());
-                        f
-                    };
-                    face.dedup();
-                    faces.push(face);
-                }
-            }
-            total += volume;
-            let axis = (b.points[v0] + b.points[v1]) * 0.5;
-            if !on_rim {
-                // the dual polygon of an inner point is seen whole from
-                // the point itself
-                cells.push(Cell {
-                    element: Element::Polyhedron(Box::new(Polyhedron::new(
-                        faces, axis, None, volume,
-                    ))),
-                    layer: 0,
-                    region: 0,
-                });
-                continue;
-            }
-            // a strict kernel point: beside the upright edge of the rim
-            // point, towards the inside of both strips at it
-            let reach = (faces.iter().flatten())
-                .map(|&i| (b.points[i] - axis).length())
-                .filter(|&l| l > 0.0)
-                .fold(f64::INFINITY, f64::min);
-            let mut inside = inward / (2 * corners_of.len()) as f64;
-            let mut sides: Vec<Vec3> = Vec::new();
-            for &(ti, j) in corners_of {
-                let t = solid.start[ti].0;
-                for other in [t[(j + 1) % 3], t[(j + 2) % 3]] {
-                    if b.rim.contains_key(&sorted2(v, other)) {
-                        let to = b.vertex(other, k);
-                        let d = b.points[to] - b.points[v0];
-                        if d.length() > 0.0 {
-                            sides.push(d / d.length());
+                    if let [d, e] = sides[..] {
+                        // the bisector of the two rim edges, on the solid's side
+                        let up = b.points[v1] - b.points[v0];
+                        let mut bisector = d + e;
+                        if bisector.length() < 1e-6 {
+                            bisector = up.cross(d);
                         }
+                        if bisector.dot(inside) < 0.0 {
+                            bisector = bisector * -1.0;
+                        }
+                        inside = bisector;
                     }
+                    let length = inside.length();
+                    if length.is_nan() || length <= 0.0 || !reach.is_finite() {
+                        return Err(format!("no inside direction at rim vertex {v}"));
+                    }
+                    let witness = axis + inside * (0.05 * reach / length);
+                    cells.push(Cell {
+                        element: Element::Polyhedron(Box::new(Polyhedron::new(
+                            faces, witness, None, volume,
+                        ))),
+                        layer: 0,
+                        region: 0,
+                    });
                 }
             }
-            if let [d, e] = sides[..] {
-                // the bisector of the two rim edges, on the solid's side
-                let up = b.points[v1] - b.points[v0];
-                let mut bisector = d + e;
-                if bisector.length() < 1e-6 {
-                    bisector = up.cross(d);
-                }
-                if bisector.dot(inside) < 0.0 {
-                    bisector = bisector * -1.0;
-                }
-                inside = bisector;
+            if split {
+                break 'column;
             }
-            let length = inside.length();
-            if length.is_nan() || length <= 0.0 || !reach.is_finite() {
-                return Err(format!("no inside direction at rim vertex {v}"));
+            // a column whose cells break a solver rule as built (a side
+            // face its cell's centre sees from behind, where the polygon
+            // has a corner turned in) is cut into sectors as well
+            let fails = !verify::failing_cells(&b.points, &cells[cells_before..])?.is_empty();
+            match sectors(&mut b, v, corners_of, on_rim, fails) {
+                Some(parts) => {
+                    cells.truncate(cells_before);
+                    boundary.truncate(boundary_before);
+                    total = total_before;
+                    columns = parts;
+                    split = true;
+                }
+                None => break 'column,
             }
-            let witness = axis + inside * (0.05 * reach / length);
-            cells.push(Cell {
-                element: Element::Polyhedron(Box::new(Polyhedron::new(
-                    faces, witness, None, volume,
-                ))),
-                layer: 0,
-                region: 0,
-            });
         }
     }
     Ok(Block {
