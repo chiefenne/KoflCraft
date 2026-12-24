@@ -628,7 +628,7 @@ impl Part {
             solid += l * if convex { 180.0 - bend } else { 180.0 + bend };
             weight += l;
         }
-        (weight > 0.0).then(|| Loop {
+        (weight > 0.0).then_some(Loop {
             group: g,
             runs,
             facing: facing / weight,
