@@ -2215,15 +2215,7 @@ fn build_dual_once(
             None => split_reentrant(p, site, cell, &wall, &disks),
         };
         for part in first {
-            let split = split_invalid(
-                p,
-                cell,
-                part,
-                &parts,
-                &split_quads,
-                None,
-                &disks,
-            );
+            let split = split_invalid(p, cell, part, &parts, &split_quads, None, &disks);
             parts.extend(split);
         }
         if parts.len() > 1 {
@@ -2391,15 +2383,7 @@ fn build_dual_once(
                 })
                 .collect();
             let half = group.iter().map(|&k| cell.corners[k].volume).sum::<f64>() / 2.;
-            let pieces = split_invalid(
-                p,
-                cell,
-                group,
-                &earlier,
-                &split_quads,
-                Some(half),
-                &disks,
-            );
+            let pieces = split_invalid(p, cell, group, &earlier, &split_quads, Some(half), &disks);
             for (k, piece) in pieces.into_iter().enumerate() {
                 let id = if k == 0 { c } else { front.cells.len() };
                 for &corner in &piece {

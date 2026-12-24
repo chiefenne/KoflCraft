@@ -24,7 +24,7 @@
 //!   centres on the straight line between the edge middles (the caller
 //!   moves them there, see [`Corners`]) that face is flat.
 use super::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One quadrilateral of a side strip, as the surface mesh has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +66,12 @@ pub struct SweptSolid {
 pub struct Corners {
     pub edges: HashMap<[usize; 2], Vec3>,
     pub faces: HashMap<[usize; 3], Vec3>,
+    /// The surface points at which more than one cell of a neighbour
+    /// lies on the solid (a point on the rim of a plate the solid passes
+    /// through, a point whose cell beside the solid was split). A column
+    /// that is cut into sectors there is cut small (see `sectors`), and a
+    /// rim column with such a point between its ends is cut in any case.
+    pub parted: HashSet<usize>,
 }
 
 /// The cells of one swept solid, with points of their own.
@@ -75,6 +81,10 @@ pub struct Block {
     /// Every face on the solid's surface, owned by a cell of the block.
     pub boundary: Vec<BoundaryFace>,
     pub volume: f64,
+    /// How many columns were cut into sectors (see `sectors`), and how
+    /// many cells the block has more for it.
+    pub columns_cut: usize,
+    pub cells_from_cuts: usize,
 }
 
 /// The angle between a face and the line between the centres of its two
@@ -423,15 +433,22 @@ fn seen_from_centre(points: &[Vec3], ring: &[usize]) -> bool {
 /// the faces between the cells of the column would pass through
 /// themselves. The polygon is cut from the point to its corners into the
 /// fewest sectors whose fans do not fold on any row, two of like size
-/// where two will do. With `force` the column is cut whatever its fans
+/// where two will do. With `small` no sector takes more than two halves
+/// of corners: a cell of a neighbour that
+/// lies on a part of the polygon only then meets every sector in one
+/// piece, where it could meet a larger sector that goes round it on
+/// both sides in two, which no face between two cells can be. With `force` the column is cut whatever its fans
 /// do (its cells as built break a solver rule). `None`: the one column
-/// stands.
+/// stands. With `fails` (the cells of the column break a solver rule on
+/// their own) a curved column is cut also where its fans do not fold.
 fn sectors(
     b: &mut Builder,
     v: usize,
     corners_of: &[(usize, usize)],
     on_rim: bool,
     force: bool,
+    small: bool,
+    fails: bool,
 ) -> Option<Vec<Sector>> {
     let n = b.solid.layers;
     // the corners in their order round the point: each triangle runs
@@ -491,7 +508,11 @@ fn sectors(
     let whole: Vec<(bool, bool)> = (rows.iter())
         .map(|r| fan_folds(&b.points, &polygon(r, 0, halves)))
         .collect();
-    if !force && !whole.iter().any(|&(folded, curved)| folded && curved) {
+    if !force
+        && !whole
+            .iter()
+            .any(|&(folded, curved)| (folded || fails) && curved)
+    {
         return None;
     }
     let fine = |from: usize, to: usize| {
@@ -504,7 +525,7 @@ fn sectors(
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut best = 0;
     let starts = if on_rim { 1 } else { halves };
-    for a in 0..starts {
+    for a in 0..if small { 0 } else { starts } {
         for c in a + 1..a + halves {
             let (one, other) = if on_rim {
                 ((0, c), (c, halves))
@@ -524,7 +545,7 @@ fn sectors(
         let mut from = 0;
         while from < halves {
             let mut to = from + 1;
-            while to < halves && fine(from, to + 1) {
+            while to < halves && !(small && to - from == 2) && fine(from, to + 1) {
                 to += 1;
             }
             ranges.push((from, to));
@@ -571,6 +592,29 @@ fn wedge_volume(p: &[Vec3], low: [usize; 3], high: [usize; 3]) -> f64 {
 /// Refuses a surface that is not a sweep: a start edge with more than two
 /// triangles, a rim edge without its strip, a column of the wrong length.
 pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<Block, String> {
+    let (block, start_of) = build_columns(surface, solid, corners, &HashSet::new())?;
+    // the columns whose cells break a solver rule in the block as built
+    // (a side face its cell's centre sees from behind, where the polygon
+    // has a corner turned in) are cut into sectors, in a second build
+    let failing: HashSet<usize> = verify::failing_cells(&block.points, &block.cells)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| start_of[c])
+        .collect();
+    if failing.is_empty() {
+        return Ok(block);
+    }
+    Ok(build_columns(surface, solid, corners, &failing)?.0)
+}
+
+/// The block of [`build`] with the columns of the start vertices `cut`
+/// cut into sectors, and the start vertex of every cell.
+fn build_columns(
+    surface: &[Vec3],
+    solid: &SweptSolid,
+    corners: &Corners,
+    cut: &HashSet<usize>,
+) -> Result<(Block, Vec<usize>), String> {
     let n = solid.layers;
     if n == 0 || solid.start.is_empty() || solid.far_patch.len() != solid.start.len() {
         return Err(
@@ -627,6 +671,8 @@ pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<
     let mut cells: Vec<Cell> = Vec::new();
     let mut boundary: Vec<BoundaryFace> = Vec::new();
     let mut total = 0.0;
+    let mut start_of: Vec<usize> = Vec::new();
+    let (mut columns_cut, mut cells_from_cuts) = (0, 0);
     for (&v, corners_of) in &round {
         let on_rim = corners_of.iter().any(|&(ti, j)| {
             let t = solid.start[ti].0;
@@ -873,11 +919,29 @@ pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<
             if split {
                 break 'column;
             }
-            // a column whose cells break a solver rule as built (a side
-            // face its cell's centre sees from behind, where the polygon
-            // has a corner turned in) is cut into sectors as well
-            let fails = !verify::failing_cells(&b.points, &cells[cells_before..])?.is_empty();
-            match sectors(&mut b, v, corners_of, on_rim, fails) {
+            // cut: a column that fails in the block (see `build`), and a
+            // curved one whose cells fail on their own, their faces not
+            // yet joined to those of their neighbours
+            let alone = !verify::failing_cells(&b.points, &cells[cells_before..])
+                .unwrap_or_default()
+                .is_empty();
+            let fails = cut.contains(&v);
+            // where a neighbour is parted at an end of the column, a cut
+            // is a small one; where it is parted at a row between the ends
+            // of a rim column, whose two cells at that row each take half
+            // of the faces round the point, the column is cut so that each
+            // of its strips has cells of its own: a part of the neighbour
+            // then meets every cell here in one piece
+            let column = &solid.columns[&v];
+            let small = [column[0], column[column.len() - 1]]
+                .iter()
+                .any(|p| corners.parted.contains(p));
+            let fails = fails
+                || (on_rim
+                    && column[1..column.len() - 1]
+                        .iter()
+                        .any(|p| corners.parted.contains(p)));
+            match sectors(&mut b, v, corners_of, on_rim, fails, small, alone) {
                 Some(parts) => {
                     cells.truncate(cells_before);
                     boundary.truncate(boundary_before);
@@ -888,13 +952,23 @@ pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<
                 None => break 'column,
             }
         }
+        start_of.resize(cells.len(), v);
+        if split {
+            columns_cut += 1;
+            cells_from_cuts += cells.len() - cells_before - n;
+        }
     }
-    Ok(Block {
-        points: b.points,
-        cells,
-        boundary,
-        volume: total,
-    })
+    Ok((
+        Block {
+            points: b.points,
+            cells,
+            boundary,
+            volume: total,
+            columns_cut,
+            cells_from_cuts,
+        },
+        start_of,
+    ))
 }
 
 #[cfg(test)]

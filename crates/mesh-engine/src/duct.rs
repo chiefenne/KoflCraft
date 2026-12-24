@@ -1720,6 +1720,8 @@ fn generate_run(
                     "maximum_inner_non_orthogonality": b.maximum_non_orthogonality,
                     "inner_faces_above_70": b.faces_above_70,
                     "corners_left_flat": b.corners_left,
+                    "columns_cut": b.columns_cut,
+                    "cells_from_cuts": b.cells_from_cuts,
                 }));
             }
             lap("swept prisms");

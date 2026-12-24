@@ -1391,7 +1391,7 @@ impl StepInput {
         // of an assembly only the outer boundary counts, wound outward:
         // a face with a region on one side alone, turned where that
         // region lies in front of it (a cap that faces into its space)
-        let region = |s: Side| j.regions.iter().any(|r| r.side == s);
+        let region = |s: Side| j.region_of(s).is_some();
         let outer: Vec<(usize, bool)> = (0..self.brep.faces.len())
             .filter_map(|f| {
                 let [behind, front] = j.sides.of_face.get(f).copied()?;

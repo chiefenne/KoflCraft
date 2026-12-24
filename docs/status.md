@@ -1109,6 +1109,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `two_solids_that_touch_are_two_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_round_bore_between_caps_is_a_fluid_inside_its_tube` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `small_round_caps_meet_the_default_area_limit` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `two_tubes_in_a_block_carry_two_fluids_that_never_meet` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_room_between_six_plates_is_a_fluid_with_wall_layers` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
@@ -1149,6 +1150,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 
 - `thin_plates_are_swept_prisms_three_cells_across` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_thin_tube_wall_is_swept_prisms_in_a_small_assembly` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `round_solids_are_swept_with_the_default_settings` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `swept_prisms_for_a_region_of_an_stl_are_refused` in [crates/mesh-cli/tests/domains.rs](../crates/mesh-cli/tests/domains.rs)
