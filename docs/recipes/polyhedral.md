@@ -237,6 +237,13 @@ closes nothing stops the build with its name. Kind and material of a
 region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
 
+Small assemblies with round parts to try it on (a shaft in a sleeve, pipes
+with caps, a tube in a block, a tube through a plate) are in
+[test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
+with what each one gives today. A small round port may need a looser
+`advanced.max_relative_geometry_error` (0.01) than the default, and a file
+with a single solid and caps is not yet taken as an assembly.
+
 
 <a id="flow-space"></a>
 ## 253. Mesh the flow inside a housing drawn as metal

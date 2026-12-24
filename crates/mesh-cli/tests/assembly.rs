@@ -367,6 +367,228 @@ fn thin_plates_are_swept_prisms_three_cells_across() {
     }
 }
 
+/// (name, kind, volume in mm³) of the zones a round assembly must give;
+/// curved faces are cut into flat ones, so a volume holds to 0.6 % and
+/// the sum to 0.3 %.
+fn check_round_zones(s: &Value, wanted: &[(&str, &str, f64)]) {
+    let found = zones(s);
+    assert_eq!(found.len(), wanted.len(), "{found:?}");
+    let mut sums = (0.0, 0.0);
+    for ((name, kind, volume), (n, k, v)) in found.iter().zip(wanted) {
+        assert_eq!((name.as_str(), kind.as_str()), (*n, *k), "{found:?}");
+        let volume = 1e9 * volume;
+        assert!(
+            (volume / v - 1.0).abs() < 6e-3,
+            "{name}: {volume} mm3, not {v}"
+        );
+        sums = (sums.0 + volume, sums.1 + v);
+    }
+    assert!((sums.0 / sums.1 - 1.0).abs() < 3e-3, "{sums:?}");
+}
+
+/// The area in mm² of the contact between two zones holds to 0.5 %.
+fn check_round_contact(s: &Value, a: &str, b: &str, area: f64) {
+    let found = 1e6 * contact(s, a, b).unwrap_or_else(|| panic!("no contact {a}|{b}: {s}"));
+    assert!(
+        (found / area - 1.0).abs() < 5e-3,
+        "{a}|{b}: {found} mm2, not {area}"
+    );
+}
+
+const PI: f64 = std::f64::consts::PI;
+
+/// Invariant (MD-06, MD-10, MD-14): solids a CAD kernel wrote that touch
+/// on a cylinder are zones of one mesh joined by interior faces, with the
+/// default settings: a shaft in its sleeve (the whole bore), a collar
+/// round the middle of a shaft (the rims of the contact lie inside the
+/// shaft's face), and a block in the corner of a bracket (a contact on
+/// two planes that meet in an edge inside the mesh). Volumes and contact
+/// areas are those of the CAD kernel to the accuracy of flat faces, no
+/// face is inverted and no cell tangled. Breaks when the two sides of a
+/// curved contact get different points (the weld leaves an interface
+/// patch and the contact is missing) or when a rim inside a cylinder face
+/// is lost; the box fixtures have flat contacts only, and the heat
+/// exchanger is a full run.
+#[test]
+fn solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact() {
+    let (s, _) = summary("shaft_in_sleeve");
+    check_round_zones(
+        &s,
+        &[
+            ("sleeve", "solid", 2560.0 * PI),
+            ("shaft", "solid", 1440.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "sleeve", "shaft", 480.0 * PI);
+    let (s, _) = summary("collar_on_shaft");
+    check_round_zones(
+        &s,
+        &[
+            ("shaft", "solid", 1440.0 * PI),
+            ("collar", "solid", 1024.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "shaft", "collar", 192.0 * PI);
+    // Open point: the edge where the two planes of this contact meet is
+    // cut off by the cells (the contact has 783 mm² of 800, the block
+    // 7,985 mm³ of 8,000 at the default size), so flat faces are not
+    // exact here as they are on the box fixtures.
+    let (s, _) = summary("l_bracket");
+    let found = zones(&s);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!((1e9 * (found[0].2 + found[1].2) - 18000.0).abs() < 1e-3);
+    assert!((1e9 * found[1].2 / 8000.0 - 1.0).abs() < 5e-3, "{found:?}");
+    let area = 1e6 * contact(&s, "bracket", "block").unwrap();
+    assert!((area / 800.0 - 1.0).abs() < 3e-2, "{area}");
+}
+
+/// Invariant (MD-06, MD-10, MD-21): a round bore closed by two caps is a
+/// fluid zone named after its caps, with wall layers, between the solids
+/// a CAD kernel wrote, with the default settings: two pipes end to end
+/// (one fluid that wets two solids along one cylinder, the pipes in
+/// contact on a ring) and a tube in the bore of a block (block, tube wall
+/// and water nested on two cylinders). The caps are the patches
+/// `water_inlet` and `water_outlet`. Breaks when the fluid's side of a
+/// curved contact is not layered, when the ring between the pipes is
+/// welded to the bore, or when a cap's disc is not cut out of the plane
+/// of the pipe's end face.
+#[test]
+fn a_round_bore_between_caps_is_a_fluid_inside_its_tube() {
+    let (s, _) = summary("two_pipes");
+    check_round_zones(
+        &s,
+        &[
+            ("pipe_a", "solid", 1080.0 * PI),
+            ("pipe_b", "solid", 1080.0 * PI),
+            ("water", "fluid", 3840.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "pipe_a", "pipe_b", 36.0 * PI);
+    check_round_contact(&s, "pipe_a", "water", 480.0 * PI);
+    check_round_contact(&s, "pipe_b", "water", 480.0 * PI);
+    for cap in ["water_inlet", "water_outlet"] {
+        let area = 1e6 * patch(&s, cap)["area"].as_f64().unwrap();
+        assert!((area / (64.0 * PI) - 1.0).abs() < 2e-3, "{cap}: {area}");
+    }
+    let (s, _) = summary("tube_in_block");
+    check_round_zones(
+        &s,
+        &[
+            ("block", "solid", 80000.0 - 5000.0 * PI),
+            ("tube", "solid", 1800.0 * PI),
+            ("water", "fluid", 3200.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "block", "tube", 1000.0 * PI);
+    check_round_contact(&s, "tube", "water", 800.0 * PI);
+}
+
+/// The settings a small round port needs today: the disc of a cap of
+/// radius 6 or 7 mm misses the default 0.2 % on its area (open point).
+fn loose_ports() -> Value {
+    json!({"advanced": {"max_relative_geometry_error": 0.01}})
+}
+
+fn with_swept(mut settings: Value, names: &[&str]) -> Value {
+    let list: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"name": name, "mesher": "thin_prisms"}))
+        .collect();
+    settings["domains"] = json!({"regions": list});
+    settings
+}
+
+/// (swept, why) of a solid in the report's list of swept surfaces.
+fn swept_row(report: &Value, body: &str) -> (bool, String) {
+    let rows = report["scaffold"]["build"]["swept_surfaces"]
+        .as_array()
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r["body"] == body)
+        .unwrap_or_else(|| panic!("no row for {body} in {rows:?}"));
+    (
+        row["swept"].as_bool().unwrap(),
+        row["why"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+/// Invariant (MD-24): a tube wall with `mesher: thin_prisms` is built as
+/// a sweep from one of its cylinders to the other, three cells across,
+/// between polyhedral neighbours, in an assembly small enough for the
+/// fast run: the thin tube through a plate (the plate round it and the
+/// water in it stay polyhedral), and the plate alone swept round the
+/// polyhedral tube. Zones and contacts keep their volumes and areas, the
+/// swept solid has no inner face above 70 degrees, no face is inverted
+/// and no cell tangled. Of two pipes end to end only the first is swept:
+/// the second is given back with the reason and built of polyhedra, and
+/// the mesh is still whole. Breaks when the two ends of a tube's sweep
+/// lose their likeness in the scaffold, or when a solid that is given
+/// back takes the build down with it; before these fixtures only the
+/// full run of the heat exchanger swept a tube or gave a solid back.
+#[test]
+fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
+    let zones_wanted = [
+        ("plate", "solid", 6400.0 - 256.0 * PI),
+        ("tube", "solid", 600.0 * PI),
+        ("water", "fluid", 1960.0 * PI),
+    ];
+    for swept in ["tube", "plate"] {
+        let settings = with_swept(loose_ports(), &[swept]);
+        let (s, report, _) = summary_with("tube_through_plate", Some(settings));
+        check_round_zones(&s, &zones_wanted);
+        check_round_contact(&s, "plate", "tube", 64.0 * PI);
+        check_round_contact(&s, "tube", "water", 560.0 * PI);
+        assert_eq!(swept_row(&report, swept), (true, String::new()));
+        let cells = report["swept_cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 1, "{cells:?}");
+        assert_eq!(cells[0]["region"], swept);
+        assert_eq!(cells[0]["inner_faces_above_70"], 0, "{cells:?}");
+    }
+    let settings = with_swept(json!({}), &["pipe_a", "pipe_b"]);
+    let (s, report, _) = summary_with("two_pipes", Some(settings));
+    check_round_zones(
+        &s,
+        &[
+            ("pipe_a", "solid", 1080.0 * PI),
+            ("pipe_b", "solid", 1080.0 * PI),
+            ("water", "fluid", 3840.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "pipe_a", "pipe_b", 36.0 * PI);
+    assert!(swept_row(&report, "pipe_a").0);
+    let (swept, why) = swept_row(&report, "pipe_b");
+    assert!(!swept && why.contains("swept before"), "{why}");
+}
+
+/// Invariant (MD-06, MD-21, MD-24): two tubes with their own fluids
+/// through one block give five zones, the two fluids never meet, and
+/// both tube walls can be swept at once.
+#[test]
+#[ignore = "full run: two tubes in a block, polyhedral and swept (about 1 minute)"]
+fn two_tubes_in_a_block_carry_two_fluids_that_never_meet() {
+    let zones_wanted = [
+        ("block", "solid", 72000.0 - 5120.0 * PI),
+        ("tube_hot", "solid", 1120.0 * PI),
+        ("tube_cold", "solid", 1120.0 * PI),
+        ("hot", "fluid", 1440.0 * PI),
+        ("cold", "fluid", 1440.0 * PI),
+    ];
+    for swept in [&[][..], &["tube_hot", "tube_cold"][..]] {
+        let (s, report, _) =
+            summary_with("two_tubes_in_block", Some(with_swept(loose_ports(), swept)));
+        check_round_zones(&s, &zones_wanted);
+        check_round_contact(&s, "block", "tube_hot", 640.0 * PI);
+        check_round_contact(&s, "block", "tube_cold", 640.0 * PI);
+        check_round_contact(&s, "tube_hot", "hot", 480.0 * PI);
+        check_round_contact(&s, "tube_cold", "cold", 480.0 * PI);
+        assert!(contact(&s, "hot", "cold").is_none());
+        for body in swept {
+            assert!(swept_row(&report, body).0, "{body}");
+        }
+    }
+}
+
 /// Invariant (MD-06, MD-13, MD-26): `domains.regions` in the settings
 /// gives a body of a STEP file its kind and material by its name, a
 /// pattern with `*` gives them to every body it fits, and the exact name

@@ -1101,6 +1101,9 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 ### `kofl mesh` on a STEP assembly: solids and closed spaces as cell zones with shared contacts (M5b step 2c)
 
 - `two_solids_that_touch_are_two_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `a_round_bore_between_caps_is_a_fluid_inside_its_tube` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `two_tubes_in_a_block_carry_two_fluids_that_never_meet` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_room_between_six_plates_is_a_fluid_with_wall_layers` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `settings_that_do_not_fit_an_assembly_are_refused` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
@@ -1115,6 +1118,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 ### Bodies of a STEP assembly joined on their CAD faces: contacts, closed fluid spaces and caps (`domain.bodies`, M5b step 2a)
 
 - `two_blocks_that_overlap_in_part_share_one_face` in [crates/mesh-step/tests/assembly.rs](../crates/mesh-step/tests/assembly.rs)
+- `round_bodies_of_a_cad_kernel_join_on_their_cylinders` in [crates/mesh-step/tests/assembly.rs](../crates/mesh-step/tests/assembly.rs)
 - `a_block_standing_on_a_larger_one_cuts_a_hole` in [crates/mesh-step/tests/assembly.rs](../crates/mesh-step/tests/assembly.rs)
 - `three_blocks_meet_along_a_line` in [crates/mesh-step/tests/assembly.rs](../crates/mesh-step/tests/assembly.rs)
 - `plates_round_a_room_close_a_space` in [crates/mesh-step/tests/assembly.rs](../crates/mesh-step/tests/assembly.rs)
@@ -1138,6 +1142,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 ### Thin plates and tube walls of a STEP assembly as swept prisms: three cells across, joined face by face to the polyhedral cells around (`mesher: thin_prisms`, thin swept prisms parts 3a and 3b)
 
 - `thin_plates_are_swept_prisms_three_cells_across` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
+- `a_thin_tube_wall_is_swept_prisms_in_a_small_assembly` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `swept_prisms_for_a_region_of_an_stl_are_refused` in [crates/mesh-cli/tests/domains.rs](../crates/mesh-cli/tests/domains.rs)
