@@ -134,12 +134,14 @@ pub fn find(
 }
 
 /// The proposed flow space file of the parts, and what it makes: `file` is
-/// the name of the STEP file with the bytes `step`.
+/// the name of the STEP file with the bytes `step`. With `solids` every
+/// solid row says `meshed = true`: the parts are meshed with the fluid.
 pub fn propose_file(
     file: &str,
     step: &[u8],
     parts: &Parts,
     resolution: Option<Resolution>,
+    solids: bool,
 ) -> Result<(String, Value), EngineError> {
     let (brep, part) = part_of(step, parts)?;
     let found = part.openings();
@@ -178,6 +180,9 @@ pub fn propose_file(
         }
         Err(e) => json!({ "problem": problem(&e) }),
     };
+    for s in &mut flow.solids {
+        s.meshed = solids;
+    }
     report["found"] = openings_listing(&part, &found);
     report["solids"] = solids_listing(&flow);
     report["fluids"] = fluids_listing(&flow);
@@ -258,6 +263,7 @@ fn solids_listing(flow: &FlowFile) -> Value {
                 "name": s.name,
                 "kind": s.kind,
                 "material": s.material,
+                "meshed": s.meshed,
                 "mesher": s.mesher,
                 "thickness": s.thickness,
                 "note": s.note,

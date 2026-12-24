@@ -38,7 +38,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl flow find PART.step [--part NAME]... [--edge N|--face N] [--near X,Y,Z]
             [--gaps ask|close|keep] [--gap-limit X]
   kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME]... [--resolution coarse|normal|fine]
-            [--gaps ask|close|keep] [--gap-limit X]
+            [--gaps ask|close|keep] [--gap-limit X] [--solids]
   kofl flow check PART.flow.toml
   kofl porous new tpms|honeycomb OUTPUT.toml
   kofl porous inspect STRUCTURE.toml
@@ -366,12 +366,18 @@ fn flow_find_input(step: &OsString, flags: &[OsString]) -> Result<Value, Diagnos
 }
 
 /// The input of `flow.propose` from `kofl flow propose STEP [OUTPUT]
-/// [--part NAME]... [--resolution R] [--gaps G] [--gap-limit X]`: without an
-/// output the file gets the name of the STEP file.
+/// [--part NAME]... [--resolution R] [--gaps G] [--gap-limit X] [--solids]`:
+/// without an output the file gets the name of the STEP file.
 fn flow_propose_input(step: &OsString, rest: &[OsString]) -> Result<Value, Diagnostic> {
     let step = text(step)?;
     let mut input = json!({ "step": step });
-    let mut rest = rest;
+    // --solids stands alone: the solid rows of the file say meshed
+    let solids = |a: &&OsString| a.to_str() == Some("--solids");
+    if rest.iter().any(|a| solids(&a)) {
+        input["solids"] = json!(true);
+    }
+    let rest: Vec<OsString> = rest.iter().filter(|a| !solids(a)).cloned().collect();
+    let mut rest = &rest[..];
     if let [output, tail @ ..] = rest
         && !text(output)?.starts_with("--")
     {

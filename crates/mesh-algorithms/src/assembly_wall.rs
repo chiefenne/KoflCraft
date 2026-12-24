@@ -17,7 +17,7 @@ use mesh_core::geometry::Vec3;
 use mesh_step::assembly::{Assembly, Side, Sides};
 use mesh_step::tessellate::{TessOptions, tessellate};
 
-use crate::exact_source::step_complex;
+use crate::exact_source::step_complex_of;
 use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, remesh_exact};
 use crate::sizing::SizeField;
 
@@ -104,6 +104,24 @@ pub fn assembly_wall_in_parts(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
 ) -> Result<AssemblyWall, String> {
+    assembly_wall_of(assembly, tess, opts, part, field, &|side| {
+        side != Side::Outside
+    })
+}
+
+/// [`assembly_wall_in_parts`] for the bodies and spaces `kept` says are
+/// meshed: a face with none of them on either side (a face of a body that
+/// is left out, towards the surroundings or towards another such body) is
+/// not meshed. The sides of the faces are found with all bodies in place,
+/// so a body that is left out still bounds the spaces it touches.
+pub fn assembly_wall_of(
+    assembly: &Assembly,
+    tess: &TessOptions,
+    opts: RemeshOptions,
+    part: &dyn Fn(usize) -> usize,
+    field: Option<&SizeField>,
+    kept: &dyn Fn(Side) -> bool,
+) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
     }
@@ -154,14 +172,23 @@ pub fn assembly_wall_in_parts(
         class_of[f] = c;
     }
     trace("sides known");
-    let wall = step_complex(
-        brep,
-        tess,
-        opts.max_size,
-        &|f| class_of.get(f).copied().unwrap_or(0),
-        &[],
-        &[],
-    )?;
+    let chosen: Vec<usize> = (0..brep.faces.len())
+        .filter(|&f| {
+            let around = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+            around.into_iter().any(kept)
+        })
+        .collect();
+    // all faces: the empty list, which is the same start mesh as before
+    let chosen = if chosen.len() == brep.faces.len() {
+        Vec::new()
+    } else if chosen.is_empty() {
+        return Err("none of the bodies is meshed".into());
+    } else {
+        chosen
+    };
+    let wall = step_complex_of(brep, &chosen, tess, opts.max_size, &|f| {
+        class_of.get(f).copied().unwrap_or(0)
+    })?;
     trace("start mesh and edges ready");
     let keep = vec![false; wall.triangles.len()];
     let source = ExactSource {
