@@ -69,10 +69,45 @@ space file, through `mesh-flow`.
   `flow.propose` fills mesher, thickness and note (the thickness measure
   lives in `mesh-algorithms`, which MurmelCraft does not link). A file
   MurmelCraft writes itself has rows without them, which is valid.
-- **Not yet.** The solids of a flow space file are not meshed. For a
-  STEP assembly with caps in the CAD file, `domain.propose` gives the
-  same table with the list `kofl mesh` builds from; there `thin_prisms`
-  is built for plates (KC #266) and tube walls (KC #268).
+- **Meshed since KC #269**, see the next section. For a STEP assembly
+  with caps in the CAD file, `domain.propose` gives the same table with
+  the list `kofl mesh` builds from; `thin_prisms` is built for plates
+  (KC #266) and tube walls (KC #268).
+
+### The rows of the table reach the mesher (KC #269)
+
+The maintainer decided on 2026-12-24 that `kofl mesh part.flow.toml`
+builds fluids and solids together from the table, row by row, and that a
+new proposal leaves the solids out at first.
+
+- **Format version 1.3** of `koflcraft.flow-space`. 1.0 to 1.2 are still
+  read; files are written as 1.3. A `mesh-flow` pinned before KC #269
+  refuses a 1.3 file: pin a `main` commit from KC #269 on.
+- **New field** `Solid::meshed` (`bool`; key `meshed` in the `[[solid]]`
+  row, written after `material`). `false`, and absent in every older
+  file: the part is left out of the mesh and its faces are walls of the
+  fluid, as before. `true`: the part is a region of the same mesh as the
+  fluids, with the kind, the material and the mesher of its row. `Solid`
+  has `Default`, so `..Default::default()` in struct literals keeps
+  compiling.
+- **What a table view adds:** a checkbox per solid row ("mesh this part
+  with the fluid"), and one switch for all rows (`flow.propose` has
+  `solids: true`, `kofl flow propose ... --solids`). The mesher choice of
+  a row only matters while its box is ticked; keep showing it, since it
+  is the suggestion. `[[fluid]]` rows have no such key: every space the
+  file keeps is meshed.
+- **New in `mesh-flow`:** `Gap::filling() -> Option<&StepBrep>`, the
+  solid that fills a gap that is closed. Nothing else changed in its
+  interface.
+- **Changed in `mesh-step`:** `Assembly::sides` puts a body that touches
+  nothing (a block that floats in a tank) into the room it lies in: its
+  faces look at that space and the space lists it among its bodies.
+  Before, the room round such a body counted as the surroundings.
+- **What `kofl mesh` refuses**, with a sentence to show: a closed gap
+  between two parts that are both meshed (not built yet; leave one out),
+  and regions that touch nowhere because every part between them is left
+  out (mesh one space alone with `space`, or switch on a part that joins
+  them).
 
 ### What changes for MurmelCraft when it pins the `main` commit
 
@@ -124,6 +159,10 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 07:30 KC #268: tube walls with `thin_prisms` are built too,
   so every row whose `sweep` passes has `meshed_as: thin_prisms`. No
   change to `mesh-flow` or to the file format.
+- 2026-12-24 09:00 KC #269: flow space file 1.3, `Solid::meshed` per
+  row; `kofl mesh` builds the meshed solids with the fluids from the
+  file. `Gap::filling` is new; `Assembly::sides` finds a floating body
+  in its room.
 
 ---
 

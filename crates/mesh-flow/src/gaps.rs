@@ -113,6 +113,14 @@ impl Gap {
         self.fill.as_ref().err().map(String::as_str)
     }
 
+    /// The solid that fills it, where the parts are taken as if they
+    /// touched ([`Self::is_filled`]) and it can be filled: one body, its
+    /// faces on the faces of the two parts that look at each other and,
+    /// between them, the ends of the gap.
+    pub fn filling(&self) -> Option<&StepBrep> {
+        self.fill.as_ref().ok().filter(|_| self.is_filled())
+    }
+
     /// The solid that fills it.
     pub(crate) fn fill(&self) -> Result<StepBrep, String> {
         self.fill.clone().map_err(|why| {

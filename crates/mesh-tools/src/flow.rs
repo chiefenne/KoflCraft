@@ -130,6 +130,9 @@ pub struct ProposeInput {
     pub output: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
+    /// Whether the solid rows of the file say `meshed = true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solids: bool,
 }
 
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
@@ -159,7 +162,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         gap_limit: i.gap_limit,
         gaps: i.gaps.unwrap_or_default(),
     };
-    let (text, report) = flow_space::propose_file(&name, &step, &parts, i.resolution)?;
+    let (text, report) = flow_space::propose_file(&name, &step, &parts, i.resolution, i.solids)?;
     let (dir, entry) = ctx.target(&i.output)?;
     dir.write_new(&entry, text.as_bytes())
         .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?;
@@ -170,7 +173,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
         "blake3": mesh_engine::file_digest(text.as_bytes()),
     }]);
     r["next"] = json!(
-        "read the file, correct the names and roles and decide each gap, then flow.check it and give it to mesh.build as the geometry, with `space` where it holds several"
+        "read the file, correct the names and roles and decide each gap, set `meshed = true` on the solid rows that shall be meshed with the fluid, then flow.check it and give it to mesh.build as the geometry, with `space` where it holds several and no solid is meshed"
     );
     Ok(r)
 }

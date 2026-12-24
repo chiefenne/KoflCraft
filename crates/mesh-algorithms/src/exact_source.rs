@@ -450,6 +450,19 @@ pub fn step_complex(
     prepare(brep, &[], tess, cell, patch, keep, relax, true)
 }
 
+/// [`step_complex`] for the faces `faces` only (all when empty): the
+/// faces round the bodies and spaces that are meshed, where others of the
+/// assembly are left out. Every edge of them must still have two of them.
+pub fn step_complex_of(
+    brep: &StepBrep,
+    faces: &[usize],
+    tess: &TessOptions,
+    cell: f64,
+    patch: &dyn Fn(usize) -> usize,
+) -> Result<StepWall, String> {
+    prepare(brep, faces, tess, cell, patch, &[], &[], true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     brep: &StepBrep,
