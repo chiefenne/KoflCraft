@@ -1505,6 +1505,17 @@ pub(super) fn check_welded(
     change: Option<&SurfaceChange>,
 ) -> Result<Measurements, String> {
     let started = std::time::Instant::now();
+    // The faces a cell shares with a block that is added later are joined
+    // into one polygon for the rules, and a joined face on a curved side
+    // gives the cell a little less volume, which the cell of the block
+    // across gains. The volume that is compared with the surface is that
+    // of the cells with those faces as they are.
+    let unjoined: Option<f64> = if joined.is_empty() {
+        None
+    } else {
+        let table = FaceTable::new_mapped(cells, canon.clone())?;
+        Some(solver_rules_on(p, cells, &table)?.1.iter().sum())
+    };
     let (solver_rules, solver_volumes, _) = if canon.is_some() || !joined.is_empty() {
         let mut table = FaceTable::new_mapped(cells, canon)?;
         for face in boundary.iter().filter(|f| joined.contains(&f.patch)) {
@@ -1701,7 +1712,8 @@ pub(super) fn check_welded(
         );
     }
     let enclosed = surface.volume() + change.map_or(0.0, |c| c.volume);
-    if !volume.is_finite() || (volume / enclosed - 1.).abs() >= slip_tolerance {
+    let filled = unjoined.unwrap_or(volume);
+    if !volume.is_finite() || (filled / enclosed - 1.).abs() >= slip_tolerance {
         return Err(format!(
             "mesh volume {volume} differs from STL volume {enclosed}"
         ));

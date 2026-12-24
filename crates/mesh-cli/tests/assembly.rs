@@ -555,7 +555,10 @@ fn swept_row(report: &Value, body: &str) -> (bool, String) {
 /// the second is given back with the reason and built of polyhedra, and
 /// the mesh is still whole. Breaks when the two ends of a tube's sweep
 /// lose their likeness in the scaffold, or when a solid that is given
-/// back takes the build down with it; before these fixtures only the
+/// back takes the build down with it, or when the volume of the cells
+/// beside swept solids is compared with the surface after their curved
+/// faces are joined (tube and plate swept at once are then refused,
+/// "mesh volume differs"); before these fixtures only the
 /// full run of the heat exchanger swept a tube or gave a solid back.
 #[test]
 fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
@@ -575,6 +578,16 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
         assert_eq!(cells.len(), 1, "{cells:?}");
         assert_eq!(cells[0]["region"], swept);
         assert_eq!(cells[0]["inner_faces_above_70"], 0, "{cells:?}");
+    }
+    // tube and plate swept at once: all that is left in the scaffold is
+    // the water, whose cells share curved faces with the tube's prisms
+    let settings = with_swept(json!({}), &["plate", "tube"]);
+    let (s, report, _) = summary_with("tube_through_plate", Some(settings));
+    check_round_zones(&s, &zones_wanted);
+    check_round_contact(&s, "plate", "tube", 64.0 * PI);
+    check_round_contact(&s, "tube", "water", 560.0 * PI);
+    for body in ["plate", "tube"] {
+        assert_eq!(swept_row(&report, body), (true, String::new()));
     }
     let settings = with_swept(json!({}), &["pipe_a", "pipe_b"]);
     let (s, report, _) = summary_with("two_pipes", Some(settings));
