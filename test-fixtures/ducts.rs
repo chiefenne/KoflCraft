@@ -1624,6 +1624,31 @@ fn axial_to_radial(r0: f64, a: f64, rho: f64, b: f64, u: f64) -> (f64, f64) {
 /// Delaunay) over a grid of 56 steps along the meridian and 24 round the
 /// axis; the span has 10 steps.
 pub fn radial_vaned_sector() -> Duct {
+    radial_passage(0.0)
+}
+
+/// The passage of `radial_vaned_sector` with a swept-back vane, cut out
+/// of the wheel along curved faces that follow the vane (BS-32): every
+/// point of that passage at the share `u` of the way along the meridians
+/// is turned about the axis by tan(`sweep_deg`) ln(r(u) / r(0)), r the
+/// radius of the meridian half way between hub and shroud (1.5 at the
+/// inlet, 4.5 at the rim). The vane and the two cut faces are then
+/// logarithmic spirals where the passage runs outward: they leave the
+/// radius by `sweep_deg` there, by less in the bend (the turn grows with
+/// the radius, and the radius grows slowly where the passage still runs
+/// along the axis) and not at all before it, where the cut faces are
+/// planes. At 45° the vane's tail lies 48° round the axis from its nose,
+/// more than the passage is wide (45°), and the rim 63° round from the
+/// inlet. Hub, shroud, inlet and rim keep their surfaces (each is a
+/// surface of revolution); the roles are those of `radial_vaned_sector`,
+/// the cut faces role 3.
+pub fn swept_vaned_sector(sweep_deg: f64) -> Duct {
+    radial_passage(sweep_deg)
+}
+
+/// `radial_vaned_sector` swept back by `sweep_deg` (`swept_vaned_sector`;
+/// 0 for the passage between two planes).
+fn radial_passage(sweep_deg: f64) -> Duct {
     use std::f64::consts::{FRAC_PI_4, TAU};
     let (steps_u, steps_t, steps_s, around) = (56, 24, 10, 96);
     let hub = |u: f64| axial_to_radial(1.0, 1.0, 2.0, 1.5, u);
@@ -1632,6 +1657,15 @@ pub fn radial_vaned_sector() -> Duct {
     let meridian = move |s: f64, u: f64| {
         let (h, t) = (hub(u), shroud(u));
         ((1.0 - s) * h.0 + s * t.0, (1.0 - s) * h.1 + s * t.1)
+    };
+    // the turn about the axis at the share u of the meridian
+    let slope = sweep_deg.to_radians().tan();
+    let sweep = move |u: f64| {
+        if slope == 0.0 {
+            0.0
+        } else {
+            slope * (meridian(0.5, u).1 / meridian(0.5, 0.0).1).ln()
+        }
     };
     let us: Vec<f64> = (0..=steps_u).map(|k| k as f64 / steps_u as f64).collect();
     let ts: Vec<f64> = (0..=steps_t)
@@ -1652,6 +1686,7 @@ pub fn radial_vaned_sector() -> Duct {
     };
     let at = move |s: f64, t: f64, u: f64| -> Vec3 {
         let (z, r) = meridian(s, u);
+        let t = t + sweep(u);
         Vec3::new(r * t.cos(), r * t.sin(), z)
     };
     let mut d = Duct::default();
@@ -1693,12 +1728,14 @@ pub fn radial_vaned_sector() -> Duct {
             }
         }
     }
-    // the two cut planes: span by meridian
+    // the two cut faces: span by meridian, each piece facing round the
+    // axis, away from the passage
     for (j, sign) in [(0, -1.0), (steps_t, 1.0)] {
         let t = ts[j];
-        let out = Vec3::new(-t.sin(), t.cos(), 0.0) * sign;
         for m in 0..steps_s {
             for k in 0..steps_u {
+                let round = t + sweep((us[k] + us[k + 1]) / 2.0);
+                let out = Vec3::new(-round.sin(), round.cos(), 0.0) * sign;
                 let (a, b, c, e) = (
                     point(&mut d, ss[m], t, us[k]),
                     point(&mut d, ss[m + 1], t, us[k]),

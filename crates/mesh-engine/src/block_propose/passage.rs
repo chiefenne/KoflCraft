@@ -5,7 +5,10 @@
 //! shroud ([`passage::stack`]); its two cut faces keep their pair.
 //!
 //! **Reading the part.** The pair of the map gives the axis, the pitch
-//! and the first cut face, the one its turn carries onto the other. The
+//! and the first cut face, the one its turn carries onto the other; its
+//! facets go to the stack, which reads the cut line of every station
+//! from them (a plane through the axis or a curved face that follows a
+//! swept-back vane). The
 //! edges of the first cut face that it shares with walls make two chains
 //! from the inlet to the outlet: the meridional curves of hub and shroud.
 //! The vane is the wall that stays clear of the cut faces: the walls are
@@ -64,6 +67,9 @@ struct Read {
     shroud: Vec<P2>,
     vane_points: Vec<Vec3>,
     vane_triangles: Vec<[usize; 3]>,
+    /// The first cut face's facets.
+    cut_points: Vec<Vec3>,
+    cut_triangles: Vec<[usize; 3]>,
 }
 
 fn v3(a: [f64; 3]) -> Vec3 {
@@ -180,10 +186,19 @@ fn read(
     let (mut sum, mut area) = (Vec3::ZERO, 0.0);
     let mut chain_edges: Vec<(usize, usize)> = Vec::new();
     let mut at_inlet: std::collections::HashSet<usize> = Default::default();
+    let mut cut_index: HashMap<usize, usize> = HashMap::new();
+    let mut cut_points = Vec::new();
+    let mut cut_triangles = Vec::new();
     for (f, t) in tris.iter().enumerate() {
         if !on_first(f) {
             continue;
         }
+        cut_triangles.push(t.map(|v| {
+            *cut_index.entry(v).or_insert_with(|| {
+                cut_points.push(points[v]);
+                cut_points.len() - 1
+            })
+        }));
         let [a, b, c] = t.map(|v| points[v]);
         let w = 0.5 * (b - a).cross(c - a).length();
         sum = sum + (a + b + c) * (w / 3.0);
@@ -275,6 +290,8 @@ fn read(
         shroud,
         vane_points,
         vane_triangles,
+        cut_points,
+        cut_triangles,
     }))
 }
 
@@ -333,6 +350,8 @@ pub(super) fn propose_passage(
             shroud: &r.shroud,
             vane_points: &r.vane_points,
             vane_triangles: &r.vane_triangles,
+            cut_points: &r.cut_points,
+            cut_triangles: &r.cut_triangles,
         },
         &StackOptions {
             cells_around: opts.cells_around,
