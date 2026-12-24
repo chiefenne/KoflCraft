@@ -95,9 +95,6 @@ that MurmelCraft 1.0.0 writes for KoflCraft need this release.
 
 ### Known limits
 
-- Regions that touch nowhere, such as two fluids with every solid between
-  them left out, are refused in one mesh; mesh each space alone
-  (`--space`).
 - Contacts between parts are joined on planes, cylinders, cones and spheres
   from a flow space file, and on planes and cylinders from a STEP file with
   caps; not on tori and free-form faces. Parts that overlap are refused.
@@ -193,9 +190,6 @@ that MurmelCraft 1.0.0 writes for KoflCraft need this release.
   floats in a tank) is found in the space it lies in. It is a region
   inside the fluid, or with `meshed = false` a hole in it; before it was
   refused as a body that touches no space.
-- Refused for now, with the names: a closed gap between two parts that
-  are both meshed, and regions that touch nowhere because every part
-  between them is left out.
 - **Small STEP assemblies with round parts** in
   `test-fixtures/step-assemblies` (shaft in sleeve, collar on shaft, L
   bracket, pipe, two pipes, tube in block, tube through plate, two tubes
@@ -242,6 +236,16 @@ that MurmelCraft 1.0.0 writes for KoflCraft need this release.
   round the edge is split, one part per plane; before, one bent face per
   cell pair cut the edge off (783 mm² of 800 on `l_bracket.step`). The
   flat faces of the contact and the volumes of both solids are exact now.
+- **Regions that touch nowhere are meshed in one mesh.** A flow space
+  file with several spaces is meshed with all of them, a cell zone each
+  with its own inlets and outlets, also when no part is switched on (it
+  was refused until a space was named; `--space` still meshes one alone).
+  Groups of regions with a part left out between them, and bodies of a
+  STEP file that lie apart, are meshed too. The report lists the groups
+  (`domains.groups`), and with more than one the answer of `kofl mesh`
+  begins with them, so that a gap that was not meant shows. Heat
+  exchanger of the fixtures with all its metal left out: two fluids,
+  329,528 cells in a little over two minutes at coarse sizes.
 
 #### Thin plates and tube walls as swept prisms
 
