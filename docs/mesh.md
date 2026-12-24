@@ -691,7 +691,9 @@ lists them all.
 ### A STEP assembly: mesh the bodies
 
 `kofl mesh` reads a STEP file with two or more solids as an assembly: the
-bodies are the regions, and no settings are needed.
+bodies are the regions, and no settings are needed. One solid with
+surface bodies beside it is an assembly too: a pipe with a cap on each
+end is the pipe and the fluid its caps close.
 
 ```sh
 kofl mesh exchanger.step mesh
