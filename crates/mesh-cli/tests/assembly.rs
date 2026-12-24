@@ -523,18 +523,22 @@ fn the_heat_exchanger_is_one_mesh_of_fifteen_zones() {
 /// Invariant (MD-24): the same heat exchanger with swept prisms asked for
 /// its tubes, tube sheets and baffles is the same mesh of 15 zones and 63
 /// contacts with the same volumes, and its report says for each of the
-/// twelve solids what became of it: a plate is swept (three cells across
-/// over every point of its start face, which has a hole for every tube)
-/// or given back to the polyhedral cells with the reason, a tube wall is
-/// held back with the reason. Breaks when a swept plate does not join the
-/// tubes that pass through it or the fluids on its two faces (a contact is
-/// missing), when a plate that cannot be kept stops the build instead of
-/// being given back, or when a solid is left out of the report. The duct
-/// of the small assemblies has plates without holes and none that is
-/// given back.
+/// twelve solids what became of it: swept, with three cells across over
+/// every point of its start end (the outside of a tube wall, which is a
+/// ring; a flat face of a plate, with a hole for every tube), or given
+/// back to the polyhedral cells with the reason. All seven tube walls
+/// are swept. Breaks when the tetrahedral scaffold does not keep the
+/// bore of a tube as the image of its outside (the tube is given back,
+/// or the build does not end), when a swept solid does not join the
+/// solids that pass through it or the fluids on its two ends (a contact
+/// is missing), when a first layer cell of a fluid on a curved end is
+/// not judged with its wall faces as the one polygon they become (the
+/// hand-off refuses the mesh), or when a solid is left out of the
+/// report. The duct of the small assemblies has plates without holes
+/// and no tube.
 #[test]
-#[ignore = "full run: the heat exchanger with swept plates (about 3 minutes, 4 GB)"]
-fn the_heat_exchanger_takes_swept_prisms_in_its_plates() {
+#[ignore = "full run: the heat exchanger with swept tube walls and plates (about 3 minutes, 4 GB)"]
+fn the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates() {
     let report = heat_exchanger(Some("thin_prisms"));
     let surfaces = report["scaffold"]["build"]["swept_surfaces"]
         .as_array()
@@ -542,6 +546,7 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_plates() {
     assert_eq!(surfaces.len(), 12, "{surfaces:?}");
     let cells = report["swept_cells"].as_array().unwrap();
     let name = |v: &Value| v["body"].as_str().unwrap().to_string();
+    let tube = |v: &Value| name(v).starts_with("tube_") && !name(v).starts_with("tube_sheet_");
     let swept: Vec<&Value> = surfaces.iter().filter(|x| x["swept"] == true).collect();
     assert!(
         !swept.is_empty() && swept.len() == cells.len(),
@@ -549,20 +554,24 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_plates() {
     );
     for (surface, row) in swept.iter().zip(cells) {
         assert_eq!(surface["body"], row["region"]);
-        assert!(!name(surface).starts_with("tube_") || name(surface).starts_with("tube_sheet_"));
         let count = |v: &Value| v.as_u64().unwrap();
         // a face with holes has `1 - holes + (triangles + rim edges) / 2`
-        // points: a tube sheet holds all seven tubes, a baffle some
+        // points: the outside of a tube is a ring (one hole), a tube
+        // sheet holds all seven tubes, a baffle some
         let disc = 1 + (count(&surface["start_triangles"]) + count(&surface["rim_edges"])) / 2;
         let cells = count(&row["cells"]);
         assert_eq!(cells % 3, 0, "{row}");
         let holes = disc - cells / 3;
-        if name(surface).starts_with("tube_sheet_") {
+        if tube(surface) {
+            assert_eq!(holes, 1, "{row} {surface}");
+            assert_eq!(row["inner_faces_above_70"], 0, "{row}");
+        } else if name(surface).starts_with("tube_sheet_") {
             assert_eq!(holes, 7, "{row} {surface}");
         } else {
             assert!((1..=7).contains(&holes), "{row} {surface}");
         }
     }
+    assert_eq!(swept.iter().filter(|x| tube(x)).count(), 7, "{surfaces:?}");
     let left: Vec<&Value> = surfaces.iter().filter(|x| x["swept"] == false).collect();
     assert!(
         left.iter().all(|x| x["why"]
@@ -570,10 +579,12 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_plates() {
             .is_some_and(|w| w.contains("polyhedral cells"))),
         "{left:?}"
     );
-    let tubes = (left.iter())
-        .filter(|x| name(x).starts_with("tube_") && !name(x).starts_with("tube_sheet_"))
-        .count();
-    assert_eq!(tubes, 7, "{left:?}");
+    // the wall corners stay on the exact faces: no cell sent them back
+    assert!(
+        report["wall_corners"]["given_up"].is_null(),
+        "{}",
+        report["wall_corners"]
+    );
 }
 
 /// The heat exchanger meshed coarse, with `mesher` for its tubes, tube

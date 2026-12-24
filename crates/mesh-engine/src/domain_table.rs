@@ -241,8 +241,8 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
     }
     let mut table = Vec::new();
     let mut list = Vec::new();
-    let mut thin = 0usize;
     let mut swept = 0usize;
+    let mut tubes = 0usize;
     let mut unnamed: Vec<String> = Vec::new();
     let mut file_materials: Vec<String> = Vec::new();
     let pairs = |v: &Value, key: &str, with: &str| -> Vec<Value> {
@@ -326,15 +326,9 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             reason = format!("Set in the regions list. The table's own pick: {reason}");
             mesher = m;
         }
-        // swept prisms are built for plates; a tube wall keeps polyhedral
-        // cells until its sweep is built
-        let built = mesher != Mesher::ThinPrisms || matches!(sweep, Some(Ok(Shape::Plate)));
         if mesher == Mesher::ThinPrisms {
-            if built {
-                swept += 1;
-            } else {
-                thin += 1;
-            }
+            swept += 1;
+            tubes += usize::from(matches!(sweep, Some(Ok(Shape::Tube))));
         }
         let interfaces: Vec<Value> = if is_solid {
             let mut i = pairs(v, "touches", "body");
@@ -349,7 +343,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             "material": material,
             "material_from": material.as_ref().map(|_| material_from),
             "mesher": mesher,
-            "meshed_as": if built { mesher } else { Mesher::Polyhedral },
+            "meshed_as": mesher,
             "layers": if kind == ZoneKind::Fluid { LAYERS } else { 0 },
             "volume": v["volume"],
             "interfaces": interfaces,
@@ -380,15 +374,21 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
     }
     let mut notes: Vec<String> = Vec::new();
     if swept > 0 {
+        let what = match (swept - tubes, tubes) {
+            (plates, 0) => format!("{plates} thin plate{}", if plates == 1 { "" } else { "s" }),
+            (0, tubes) => format!(
+                "{tubes} thin tube wall{}",
+                if tubes == 1 { "" } else { "s" }
+            ),
+            (plates, tubes) => format!(
+                "{plates} thin plate{} and {tubes} thin tube wall{}",
+                if plates == 1 { "" } else { "s" },
+                if tubes == 1 { "" } else { "s" }
+            ),
+        };
         notes.push(format!(
-            "{swept} thin plate{} swept prisms: {THIN_CELLS} cells across, as columns of prisms over the points of one flat face (`mesher: thin_prisms` in `settings`). Set `mesher: polyhedral` for a row in `regions` to fill it with polyhedral cells instead.",
-            if swept == 1 { " gets" } else { "s get" }
-        ));
-    }
-    if thin > 0 {
-        notes.push(format!(
-            "{thin} thin tube wall{} would get swept prisms. They are built for plates so far: kofl mesh fills a tube wall with polyhedral cells (`meshed_as`), which resolves it with as many cells as `cells_across.at_smallest_size` says at best, and says so in its report.",
-            if thin == 1 { "" } else { "s" }
+            "{what} {} swept prisms: {THIN_CELLS} cells across, as columns of prisms over the points of one of the two large faces (`mesher: thin_prisms` in `settings`). Set `mesher: polyhedral` for a row in `regions` to fill it with polyhedral cells instead.",
+            if swept == 1 { "gets" } else { "get" }
         ));
     }
     file_materials.sort();
@@ -423,7 +423,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             "regions": table.len(),
             "fluids": table.iter().filter(|r| r["kind"] == "fluid").count(),
             "solids": table.iter().filter(|r| r["kind"] == "solid").count(),
-            "thin": thin + swept,
+            "thin": swept,
             "swept": swept,
         },
         "regions": table,

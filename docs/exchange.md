@@ -72,8 +72,7 @@ space file, through `mesh-flow`.
 - **Not yet.** The solids of a flow space file are not meshed. For a
   STEP assembly with caps in the CAD file, `domain.propose` gives the
   same table with the list `kofl mesh` builds from; there `thin_prisms`
-  is built for plates (KC #266), while a tube wall keeps polyhedral
-  cells until its sweep is built.
+  is built for plates (KC #266) and tube walls (KC #268).
 
 ### What changes for MurmelCraft when it pins the `main` commit
 
@@ -122,6 +121,9 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
   and `domain.propose` take `mesher` per region. No change to
   `mesh-flow`; the mesher of a flow file row does not reach the mesher
   yet, since the solids of a flow file are not meshed.
+- 2026-12-24 07:30 KC #268: tube walls with `thin_prisms` are built too,
+  so every row whose `sweep` passes has `meshed_as: thin_prisms`. No
+  change to `mesh-flow` or to the file format.
 
 ---
 

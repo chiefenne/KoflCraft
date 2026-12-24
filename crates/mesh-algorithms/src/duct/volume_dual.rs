@@ -33,6 +33,12 @@ impl WallLift {
 pub struct Scaffold {
     pub points: Vec<Vec3>,
     pub boundary: Vec<([usize; 3], usize)>,
+    /// Boundary tags whose faces are shared with the cells of a block
+    /// that is added after these cells are built (the prisms of a swept
+    /// solid, MD-24), each cell here with one cell there: the hand-off
+    /// joins the faces of one cell into one polygon, so the check of the
+    /// cells as exported does too.
+    pub joined: HashSet<usize>,
     pub tetrahedra: Vec<[usize; 4]>,
     /// Zero-thickness shell triangles inside the domain (SHL-01), each a
     /// face of two tetrahedra, counter-clockwise about its shell's normal,
@@ -2241,7 +2247,13 @@ fn build_dual_once(
     // the two sides of a welded interface as the hand-off joins them: each
     // node of a second side keyed by its twin of the first side
     let canon = weld_twins(p, &front.boundary, &scaffold.weld_sides)?;
-    let mut exported = verify::ExportedCheck::new(p, &front.cells, canon)?;
+    let mut exported = verify::ExportedCheck::new_joined(
+        p,
+        &front.cells,
+        canon,
+        &front.boundary,
+        &scaffold.joined,
+    )?;
     lap("first check");
     loop {
         let failing = exported.failing();
@@ -2385,6 +2397,7 @@ fn build_dual_once(
                     }
                 }
                 let (built, boundary) = build_part(p, cell, &piece, mapped[d], layered, id);
+                exported.join(&boundary, &scaffold.joined);
                 front.boundary.extend(boundary);
                 if k == 0 {
                     exported.remove(c, &front.cells[c].element);
@@ -2452,7 +2465,7 @@ fn build_dual_once(
         &front.boundary,
         steps.len(),
         interfaces,
-        canon,
+        (canon, &scaffold.joined),
         change.as_ref(),
     )?;
     measurements.merge = merged;

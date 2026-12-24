@@ -56,7 +56,7 @@ route yet. **helper**: prepares input or checks.
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
 | Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
 | Bodies of a STEP assembly | the solids of a STEP file joined on their CAD faces: every contact with its area, every closed space between them (a fluid) with volume and caps, what does not join | STEP | `domain.bodies` | helper (read only) |
-| Table of regions of a STEP assembly | one row per region (every solid, every closed space): kind, material, the suggested mesher with its reason (a fluid polyhedral with layers, a solid polyhedral, a thin solid swept prisms), interfaces; rows are changed by name and the answer carries the `domains.regions` list for `kofl mesh` | STEP | `domain.propose` | helper (read only); swept prisms are built for thin plates, for tube walls they are suggested only |
+| Table of regions of a STEP assembly | one row per region (every solid, every closed space): kind, material, the suggested mesher with its reason (a fluid polyhedral with layers, a solid polyhedral, a thin solid swept prisms), interfaces; rows are changed by name and the answer carries the `domains.regions` list for `kofl mesh` | STEP | `domain.propose` | helper (read only); swept prisms are built for thin plates and tube walls |
 | Flow space of a CAD part | the space the fluid fills inside a part drawn as metal: openings with a rank and a reason, caps over them, straight ducts in front, leaks shown; kept in a TOML file beside the STEP file | STEP | `kofl flow find`, `propose`, `check`, then `kofl mesh PART.flow.toml OUT` | helper |
 | Flow spaces of an assembly | the same for several parts together: cut along their contact, every gap listed to close or to keep, several fluids by name (air side, water side), parts kept with kind and material | STEP | as above, with `--part` for some of the parts, `--gaps`, and `kofl mesh … --space NAME` | helper |
 | STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
@@ -216,10 +216,10 @@ its measured thickness is under four cells of the largest size and under
 a quarter of its longest side; a thin solid that can be swept (a plate
 between two parallel planes, a tube wall between two cylinders about one
 axis) is suggested swept prisms (`mesher: thin_prisms`). `kofl mesh`
-builds them for plates: three cells through the thickness over every
-point of one flat face, joined face by face to the cells around; the
-list under `settings` carries the mesher. A tube wall is still filled
-with polyhedra, and the table says so (`meshed_as`). A thin solid that
+builds them: three cells through the thickness over every point of one
+of the two large faces (a flat face of a plate, the outside of a tube
+wall), joined face by face to the cells around; the list under
+`settings` carries the mesher. A thin solid that
 cannot (a housing with nozzles, a tank) keeps polyhedra, and the reason
 names the CAD face in the way. The `settings` of the answer is the settings
 file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.2)
@@ -235,7 +235,7 @@ space a `fluid` zone (`water`, else `space_1`); every contact is meshed
 once on its exact CAD face and shared by the cells of both sides; each
 cap is a boundary patch with the role its name says, and the outside of
 every solid a wall patch `<body>_wall`. The wall layers grow on the
-fluid's side of the walls. A plate with `"mesher": "thin_prisms"` in
+fluid's side of the walls. A plate or a tube wall with `"mesher": "thin_prisms"` in
 `domains.regions` is built as swept prisms, three cells across whatever
 the cell size ([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)); the
 report lists them under `swept_cells`. The corners of the cells on walls and
@@ -695,7 +695,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | the bodies of a STEP assembly as regions, with their contacts found from the bodies | `kofl mesh part.step out` (two or more solids): solids and closed spaces are the zones, contacts shared; contacts on cones, spheres, tori and free-form faces are not joined; `domains.regions` sets kind and material by name, a region cannot be renamed; not with `domains.contacts`, `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto | `domain.bodies` first; `domains` with the outer hull as STL for what the bodies do not give |
 | the bodies of an STL assembly as regions | not built | `domains` with the outer hull as STL and the contacts given as planes and surfaces of revolution, or a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)) |
 | `domains` with `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto; flat contacts that touch each other; contacts of another shape | refused (opening layers are left off) | median dual; planes that do not meet, surfaces of revolution |
-| tube walls as swept prisms (plates are built: `mesher: thin_prisms`); layers where two fluids touch | not built | a tube wall is meshed with polyhedra at the local size |
+| layers where two fluids touch | not built | none |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
