@@ -124,6 +124,18 @@ struct Flow {
     file: FlowFile,
     step: StepBrep,
     domain: Domain,
+    /// The solids that fill the gaps the file closes.
+    fills: Vec<Fill>,
+}
+
+/// The filling of a gap between two parts that is closed.
+struct Fill {
+    /// The number of the gap among the gaps of the part.
+    gap: usize,
+    parts: [String; 2],
+    /// Where the gap is and how wide ([`crate::flow::Gap::words`]).
+    words: String,
+    solid: StepBrep,
 }
 
 /// The STEP model in `data`, or the flow space file with it.
@@ -170,14 +182,34 @@ fn model(data: &[u8]) -> Result<(StepBrep, Option<Flow>), EngineError> {
         )));
     }
     let space = domain.space.brep.clone();
+    let fills = (part.gaps().iter().enumerate())
+        .filter_map(|(gap, g)| {
+            Some(Fill {
+                gap,
+                parts: g.parts.clone(),
+                words: g.words(),
+                solid: g.filling()?.clone(),
+            })
+        })
+        .collect();
     Ok((
         space,
         Some(Flow {
             file,
             step: brep,
             domain,
+            fills,
         }),
     ))
+}
+
+/// The first of the group `i` is in (union-find with path halving).
+fn root_of(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
 }
 
 /// What a flow space file says about the assembly made of its solids and
@@ -276,6 +308,40 @@ fn flow_assembly(flow: &Flow) -> Result<(StepBrep, FlowNames), EngineError> {
             ..body.clone()
         });
     }
+    // the fillings of the gaps that are closed: they keep the fluid in
+    // and are never meshed
+    let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for fill in &flow.fills {
+        let [a, b] = &fill.parts;
+        if meshed(a) && meshed(b) {
+            return Err(invalid(format!(
+                "the gap {} is closed, and both {a} and {b} are meshed with the fluid: their faces would lie that far apart in one mesh, and a closed gap between two meshed parts is not built yet. Leave one of the two out (meshed = false in its [[solid]] row), or close the gap in the CAD program, so that the parts touch",
+                fill.words
+            )));
+        }
+        let mut edges = BTreeMap::new();
+        for body in &fill.solid.bodies {
+            let b = out.bodies.len();
+            let name = format!(
+                "gap {} between {} and {}",
+                fill.gap + 1,
+                fill.parts[0],
+                fill.parts[1]
+            );
+            let at: Vec<usize> = (body.faces.iter())
+                .map(|&f| copy(&mut out, &fill.solid, &mut edges, f, b))
+                .collect();
+            filled.entry(fill.gap).or_default().extend(&at);
+            names.left.insert(name.clone());
+            out.bodies.push(StepBody {
+                name: name.clone(),
+                part: name,
+                shells: vec![at.clone()],
+                faces: at,
+                ..body.clone()
+            });
+        }
+    }
     // the faces that close the spaces and are no face of a solid
     let space = &d.space.brep;
     let mut edges = BTreeMap::new();
@@ -296,6 +362,16 @@ fn flow_assembly(flow: &Flow) -> Result<(StepBrep, FlowNames), EngineError> {
                     .roles
                     .insert(patch.name.clone(), patch_role(patch.role));
             }
+            continue;
+        }
+        // the end of a closed gap is a face of its filling
+        if let Source::Gap(g) = source {
+            for &new in filled.get(g).into_iter().flatten() {
+                names.wall_of.insert(new, patch.name.clone());
+            }
+            names
+                .roles
+                .insert(patch.name.clone(), patch_role(patch.role));
             continue;
         }
         let b = *sheet.entry(p).or_insert_with(|| {
@@ -874,10 +950,42 @@ impl StepInput {
                 }
             }
         }
-        if let Some(r) = touched.iter().position(|t| !t) {
+        if let Some(r) = touched.iter().position(|t| !t).filter(|_| flow.is_none()) {
             return Err(invalid(format!(
                 "the body {} touches no other body and no closed space: mesh it on its own, or see what is in the way ({LIST})",
                 regions[r].name
+            )));
+        }
+        // one mesh holds regions that hang together; with a flow space
+        // file the parts between two of them may be left out
+        let mut group: Vec<usize> = (0..regions.len()).collect();
+        for &(a, b) in &pairs {
+            let (x, y) = (root_of(&mut group, a), root_of(&mut group, b));
+            group[x.max(y)] = x.min(y);
+        }
+        let first = root_of(&mut group, 0);
+        if let Some(apart) = (1..regions.len()).find(|&r| root_of(&mut group, r) != first) {
+            let other = root_of(&mut group, apart);
+            let names = |g: usize, group: &mut Vec<usize>| -> String {
+                let list: Vec<&str> = (0..regions.len())
+                    .filter(|&r| root_of(group, r) == g)
+                    .map(|r| regions[r].name.as_str())
+                    .collect();
+                list.join(", ")
+            };
+            let (one, two) = (names(first, &mut group), names(other, &mut group));
+            return Err(invalid(format!(
+                "the regions do not hang together: ({one}) and ({two}) touch nowhere{}. One mesh holds regions that touch: {}",
+                if flow.is_some() {
+                    ", the parts between them are left out"
+                } else {
+                    ""
+                },
+                if flow.is_some() {
+                    "mesh a space with the parts round it alone (--space NAME, or keep = [\"NAME\"] in the file), or switch on a part that joins them (meshed = true in its [[solid]] row)"
+                } else {
+                    "see what is in the way (kofl call domain.bodies lists the bodies and how they touch)"
+                }
             )));
         }
         if pairs.len() > crate::domains::MAX_REGIONS {

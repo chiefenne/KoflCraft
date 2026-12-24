@@ -16,7 +16,12 @@ impl Work {
     }
 
     fn of(folder: &str, part: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("kofl-flow-{part}-{}", std::process::id()));
+        Self::named(folder, part, part)
+    }
+
+    /// [`Self::of`] in a folder of its own, for a second test on one part.
+    fn named(folder: &str, part: &str, name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("kofl-flow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -329,4 +334,156 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
         .collect();
     assert_eq!(names.len(), 4, "{names:?}");
     assert!(names.contains(&"fluid_2_inlet"), "{names:?}");
+}
+
+/// Keep rule (MD-06, MD-26, FS-16). Invariant: the table of regions in the
+/// flow space file decides what `kofl mesh` builds. A proposal leaves every
+/// solid out (`meshed = false`) and the mesh is the fluid alone; a row
+/// switched on makes that part a region of the same mesh, with the kind,
+/// the material and the mesher of its row, and the parts still left out
+/// stay walls of the fluid under the names the file gives them;
+/// `--solids` switches all on at once. Openings keep the names and roles of
+/// the file, and the space its name. Breaks when the rows are read and not
+/// used (the mesh stays the fluid alone), when a part that is left out is
+/// taken away before the join (the plate on it is then not cut where the
+/// two touch, and the cap beside it closes nothing), or when the faces of
+/// such a part are meshed as a region. A closed gap between two parts
+/// that are both meshed is refused with the gap and the two rows to
+/// change. The crates' tests never mesh a flow space with its solids.
+#[test]
+fn the_solids_of_a_flow_file_are_meshed_row_by_row() {
+    let work = Work::of("step-assemblies", "duct");
+    let proposed = work.run(&["flow", "propose", "part.step", "part.flow.toml"]);
+    let rows = proposed["solids"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|s| s["meshed"] == false), "{proposed}");
+    let regions = |out: &Value| -> Vec<(String, String, u64)> {
+        (out["report"]["domains"]["regions"].as_array())
+            .map(|list| {
+                (list.iter())
+                    .map(|r| {
+                        (
+                            r["name"].as_str().unwrap().to_string(),
+                            r["kind"].as_str().unwrap().to_string(),
+                            r["cells"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let patches = |out: &Value, role: &str| -> Vec<String> {
+        let mut names: Vec<String> = (out["report"]["patches"].as_array().unwrap().iter())
+            .filter(|p| p["role"] == role)
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    let volume = |out: &Value| out["report"]["volume"].as_f64().unwrap();
+    // nothing switched on: the fluid alone, as before
+    let alone = work.run(&["mesh", "part.flow.toml", "alone"]);
+    assert!(regions(&alone).is_empty(), "{:?}", regions(&alone));
+    assert!((volume(&alone) - 2.0).abs() < 1e-6, "{}", volume(&alone));
+    // the roof alone, of steel
+    work.edit(
+        "name = \"roof\"\nkind = \"solid\"\nmaterial = \"\"\nmeshed = false",
+        "name = \"roof\"\nkind = \"solid\"\nmaterial = \"steel\"\nmeshed = true",
+    );
+    let check = work.run(&["flow", "check", "part.flow.toml"]);
+    let on: Vec<bool> = (check["solids"].as_array().unwrap().iter())
+        .map(|s| s["meshed"].as_bool().unwrap())
+        .collect();
+    assert_eq!(on, [false, true, false, false]);
+    let one = work.run(&["mesh", "part.flow.toml", "one"]);
+    let found = regions(&one);
+    let names: Vec<(&str, &str)> = (found.iter())
+        .map(|(n, k, _)| (n.as_str(), k.as_str()))
+        .collect();
+    assert_eq!(names, [("roof", "solid"), ("water", "fluid")]);
+    assert!(found.iter().all(|r| r.2 > 0), "{found:?}");
+    assert!((volume(&one) - 2.56).abs() < 1e-6, "{}", volume(&one));
+    assert_eq!(
+        patches(&one, "wall"),
+        ["floor_wall", "north_wall", "roof_wall", "south_wall"]
+    );
+    assert_eq!(patches(&one, "inlet"), ["water_inlet"]);
+    assert_eq!(patches(&one, "outlet"), ["water_outlet"]);
+    let steel = (one["report"]["domains"]["regions"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .find(|r| r["name"] == "roof")
+    .unwrap();
+    assert_eq!(steel["material"], "steel");
+    let swept = one["report"]["swept_cells"].as_array().unwrap();
+    assert_eq!(swept.len(), 1, "{swept:?}");
+    // all four at once
+    std::fs::remove_file(work.0.join("part.flow.toml")).unwrap();
+    let all = work.run(&["flow", "propose", "part.step", "part.flow.toml", "--solids"]);
+    assert!(
+        (all["solids"].as_array().unwrap().iter()).all(|s| s["meshed"] == true),
+        "{all}"
+    );
+    let four = work.run(&["mesh", "part.flow.toml", "four"]);
+    let found = regions(&four);
+    let names: Vec<&str> = found.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(names, ["floor", "roof", "south", "north", "water"]);
+    assert!((volume(&four) - 3.92).abs() < 1e-6, "{}", volume(&four));
+    assert_eq!(four["report"]["swept_cells"].as_array().unwrap().len(), 4);
+    assert_eq!(patches(&four, "inlet"), ["water_inlet"]);
+
+    // a closed gap between two parts that are both meshed
+    let loose = Work::named("flow-assemblies", "loose_pipe", "loose_pipe-solids");
+    loose.run(&["flow", "propose", "part.step", "part.flow.toml", "--solids"]);
+    for _ in 0..3 {
+        loose.edit("state = \"ask\"", "state = \"close\"");
+    }
+    let refused = loose.refused(&["mesh", "part.flow.toml", "mesh"]);
+    assert!(
+        refused.contains("is closed, and both tank and pipe_left are meshed")
+            && refused.contains("meshed = false"),
+        "{refused}"
+    );
+}
+
+/// Keep rule (MD-06, MD-24, MD-26). Invariant: the heat exchanger drawn
+/// as metal only, with open nozzles and no caps, is meshed with all its 13
+/// parts and both fluids from its flow space file: 15 cell zones, the
+/// seven tube walls and five plates as swept prisms as their rows say,
+/// two inlets and two outlets under the names of the file. Breaks when
+/// the caps the flow space makes do not close the spaces of the joined
+/// parts (a cap edge that lies on no edge of a part), or when a row's
+/// mesher is lost on the way to the mesher. The fast test has flat
+/// plates only. About two and a half minutes and 4 GB: run it with
+/// `--ignored`.
+#[test]
+#[ignore = "about two and a half minutes and 4 GB"]
+fn the_open_heat_exchanger_is_meshed_with_its_metal_from_the_flow_file() {
+    let work = Work::of("heat-exchanger", "SHELL_TUBE_HX");
+    let proposed = work.run(&["flow", "propose", "part.step", "part.flow.toml", "--solids"]);
+    assert_eq!(proposed["solids"].as_array().unwrap().len(), 13);
+    std::fs::write(
+        work.0.join("hx.json"),
+        r#"{"size": {"min": 0.0015, "max": 0.0055}, "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006, "max_relative_geometry_error": 0.005}}"#,
+    )
+    .unwrap();
+    let out = work.run(&["mesh", "part.flow.toml", "mesh", "--settings", "hx.json"]);
+    let report = &out["report"];
+    let regions = report["domains"]["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 15);
+    let mut fluids: Vec<&str> = (regions.iter())
+        .filter(|r| r["kind"] == "fluid")
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    fluids.sort_unstable();
+    assert_eq!(fluids, ["fluid_1", "fluid_2"]);
+    assert!(regions.iter().all(|r| r["cells"].as_u64().unwrap() > 0));
+    assert_eq!(report["swept_cells"].as_array().unwrap().len(), 12);
+    let with = |role: &str| {
+        (report["patches"].as_array().unwrap().iter())
+            .filter(|p| p["role"] == role)
+            .count()
+    };
+    assert_eq!((with("inlet"), with("outlet")), (2, 2));
 }

@@ -170,6 +170,46 @@ fn plates_round_a_room_close_a_space() {
     assert!(close(area_of(&sides, &a, "south", "west"), 1.0, 1e-12));
 }
 
+/// Invariant (MD-06): a body that touches nothing is in the room it lies
+/// in. Six plates close a room of 3 x 3 x 3 with a block of 1 in its
+/// middle, and another block lies far outside: the room has the volume 26
+/// and the block in it among its bodies, the faces of that block look at
+/// the room, and the block outside looks at the surroundings. A search
+/// that goes only from face to face over shared edges takes the room round
+/// the floating block for the surroundings: the block is then cut out of
+/// no space, and a mesh of the room runs through it.
+#[test]
+fn a_block_that_floats_in_a_room_is_in_its_space() {
+    let mut model = empty();
+    block(&mut model, "floor", [0.0, 0.0, 0.0], [5.0, 5.0, 1.0]);
+    block(&mut model, "lid", [0.0, 0.0, 4.0], [5.0, 5.0, 5.0]);
+    block(&mut model, "west", [0.0, 0.0, 1.0], [1.0, 5.0, 4.0]);
+    block(&mut model, "east", [4.0, 0.0, 1.0], [5.0, 5.0, 4.0]);
+    block(&mut model, "south", [1.0, 0.0, 1.0], [4.0, 1.0, 4.0]);
+    block(&mut model, "north", [1.0, 4.0, 1.0], [4.0, 5.0, 4.0]);
+    block(&mut model, "float", [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]);
+    block(&mut model, "far", [8.0, 2.0, 2.0], [9.0, 3.0, 3.0]);
+    let (a, _, sides) = joined(&model, Preset::Coarse);
+    assert!(
+        a.problems.is_empty() && sides.problems.is_empty(),
+        "{:?} {:?}",
+        a.problems,
+        sides.problems
+    );
+    assert_eq!(sides.spaces.len(), 1);
+    let room = &sides.spaces[0];
+    assert!(close(room.volume, 26.0, 1e-12), "{}", room.volume);
+    assert_eq!(room.bodies, vec![0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(room.faces.len(), 12);
+    for (f, face) in a.brep.faces.iter().enumerate() {
+        match face.body {
+            6 => assert_eq!(sides.of_face[f], [Side::Body(6), Side::Space(0)]),
+            7 => assert_eq!(sides.of_face[f], [Side::Body(7), Side::Outside]),
+            _ => {}
+        }
+    }
+}
+
 /// Invariant (MD-10): bodies that run into each other are named and not
 /// joined silently. Two blocks that overlap by half have four pairs of
 /// faces on each other that look the same way; the report names both. A
