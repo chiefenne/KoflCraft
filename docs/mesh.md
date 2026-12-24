@@ -613,7 +613,7 @@ Each row of `regions` has:
 
 | Key | What it says |
 |---|---|
-| `name` | the name of the cell zone: the body's name, or the space's (`water`, else `space_1`) |
+| `name` | the name of the cell zone: the body's name, or the space's (`water` after caps named `water_inlet` and `water_outlet`, also `water_outlet_a`; a second space of that word is `water_2`; else `space_1`) |
 | `kind` | `fluid` for a space, `solid` for a body, unless changed |
 | `material` | the material tag: of a body from the file, of a space the name its openings share; `material_from` says which |
 | `mesher` | the suggested mesher: `polyhedral_layers`, `polyhedral` or `thin_prisms` |
@@ -711,7 +711,19 @@ kofl mesh exchanger.step mesh
 - Every solid is a cell zone of kind `solid`, named after its body, with
   the material the file names for it.
 - Every space the solids and caps close between them is a zone of kind
-  `fluid`, named as `domain.bodies` names it (`water`, else `space_1`).
+  `fluid`, named as `domain.bodies` names it: by the word its caps
+  share. `water_inlet` and `water_outlet` close `water`; a cap may count
+  its kind after the role (`water_outlet_a`, `water_outlet_2`: a T-piece
+  with three caps is still `water`); a second space with the same word
+  (the two sides of a closed valve) is `water_2`; a space whose caps
+  share no word is `space_1`.
+- Where two walls of a fluid meet at 45° or less (a plug that lies on
+  its seat, the edge of a wedge), the wall layers along the tip are as
+  high as the layers beside it on the wall: thinner than elsewhere, but
+  never flat.
+- A contact on a sphere (a ball in its socket) is not joined yet: the
+  run stops and names the two bodies. Contacts on planes, cylinders and
+  cones are joined.
 - `domains.regions` in the settings changes the kind and the material of
   a region by its name (see below).
 - Where two regions touch, their cells share faces and points

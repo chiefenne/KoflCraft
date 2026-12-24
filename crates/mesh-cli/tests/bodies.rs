@@ -168,6 +168,68 @@ fn fixture(name: &str) -> String {
     format!("test-fixtures/step-assemblies/{name}.step")
 }
 
+/// Invariant (MD-15, MD-19): a fluid is named by the word its caps share,
+/// also where a cap counts its kind after the role and where the word is
+/// taken: the T-piece with the caps `water_inlet`, `water_outlet_a` and
+/// `water_outlet_b` holds `water`, and the closed valve, whose plug parts
+/// the water, holds `water` at the inlet and `water_2` at the outlet.
+/// Before, the role had to end the name and a second space with a word
+/// in use fell back to its number: the engineer read `space_1` and
+/// `space_2` for water. The unit test of the word does not see the
+/// second space, and no other assembly has three openings on one fluid.
+#[test]
+fn a_fluid_is_named_after_its_caps_with_several_outlets_and_in_two_spaces() {
+    let spaces = |name: &str| -> Vec<(String, Vec<String>)> {
+        let (ok, e) = call(&json!({"file": fixture(name)}));
+        assert!(ok, "{e}");
+        assert_eq!(e["result"]["problems"], json!([]), "{name}");
+        (e["result"]["spaces"].as_array().unwrap().iter())
+            .map(|s| {
+                let caps = s["caps"].as_array().unwrap().iter();
+                (
+                    s["name"].as_str().unwrap().to_string(),
+                    caps.map(|c| c.as_str().unwrap().to_string()).collect(),
+                )
+            })
+            .collect()
+    };
+    let caps = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let tee = ["water_inlet", "water_outlet_a", "water_outlet_b"];
+    assert_eq!(spaces("tee"), [("water".to_string(), caps(&tee))]);
+    assert_eq!(
+        spaces("valve_closed"),
+        [
+            ("water".to_string(), caps(&["water_inlet"])),
+            ("water_2".to_string(), caps(&["water_outlet"])),
+        ]
+    );
+}
+
+/// Invariant (MD-10, MD-15): a contact on a sphere that the faces of two
+/// bodies cover all round is refused, and the two bodies are named: a
+/// whole sphere has no map to the plane in which the faces could be laid
+/// over each other. Before, the ball in its socket was listed as touching
+/// the block over its whole surface (803 mm² instead of the half, 402
+/// mm²) and the refusal named only "the body block is not closed". A
+/// change that drops the sentence, or one that joins the sphere without
+/// cutting it at the socket's rim, breaks this; the file is the only one
+/// with a contact on a sphere.
+#[test]
+fn a_contact_on_a_whole_sphere_is_refused_and_names_its_bodies() {
+    let (ok, e) = call(&json!({"file": fixture("ball_in_socket")}));
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    assert_eq!(r["summary"]["joined"], false, "{r}");
+    let problems = r["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|p| {
+            let p = p.as_str().unwrap();
+            p.contains("ball and block") && p.contains("whole sphere")
+        }),
+        "{problems:?}"
+    );
+}
+
 fn row<'a>(table: &'a Value, name: &str) -> &'a Value {
     table["regions"]
         .as_array()

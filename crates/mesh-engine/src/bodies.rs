@@ -20,7 +20,7 @@ use mesh_geometry::step_exact::to_core;
 use mesh_geometry::tessellate::tessellate;
 use serde_json::{Value, json};
 
-use crate::flow::file::stem;
+use crate::flow::file::{free_name, stem};
 use crate::{EngineError, ErrorCode};
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
@@ -28,14 +28,20 @@ fn invalid(e: impl std::fmt::Display) -> EngineError {
 }
 
 /// The names of the spaces of a joined model: the word their caps share
-/// (`water` for `water_inlet` and `water_outlet`), else `space_<n>`.
+/// (`water` for `water_inlet` and `water_outlet`), else `space_<n>`. A
+/// second space with the same word (the two sides of a closed valve) is
+/// `water_2`, as in a flow file; so is a space whose word is the name of a
+/// body.
 pub fn space_names(brep: &StepBrep, sides: &Sides) -> Vec<String> {
     let name = |b: usize| brep.bodies.get(b).map_or("?", |b| b.name.as_str());
     let mut names: Vec<String> = Vec::new();
     for (k, s) in sides.spaces.iter().enumerate() {
         let caps: Vec<&str> = s.caps.iter().map(|&b| name(b)).collect();
-        let wanted = stem(&caps).filter(|w| {
-            !names.contains(w) && !brep.bodies.iter().any(|b| b.name.eq_ignore_ascii_case(w))
+        let wanted = stem(&caps).map(|w| {
+            free_name(&w, |n| {
+                names.iter().any(|m| m == n)
+                    || brep.bodies.iter().any(|b| b.name.eq_ignore_ascii_case(n))
+            })
         });
         names.push(wanted.unwrap_or_else(|| format!("space_{}", k + 1)));
     }

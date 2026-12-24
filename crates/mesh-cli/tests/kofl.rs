@@ -1704,6 +1704,70 @@ fn a_coarse_round_pipe_retries_its_wall_and_settings_keep_the_tolerance() {
     assert_eq!(a["file_hash"], b["file_hash"]);
 }
 
+/// A straight duct whose cross-section is a triangle with the base 1 and
+/// the angle `apex_deg` opposite it, `length` long, as ASCII STL with the
+/// solids `inlet`, `outlet` and `wall`; with its volume.
+fn wedge_duct_stl(apex_deg: f64, length: f64) -> (String, f64) {
+    let h = 0.5 / (apex_deg.to_radians() / 2.0).tan();
+    let corner = [[-0.5, 0.0], [0.5, 0.0], [0.0, h]];
+    let at = |k: usize, z: f64| [corner[k % 3][0], corner[k % 3][1], z];
+    let solid = |name: &str, triangles: &[[[f64; 3]; 3]]| {
+        let mut s = format!("solid {name}\n");
+        for t in triangles {
+            s += "facet normal 0 0 0\nouter loop\n";
+            for p in t {
+                s += &format!("vertex {:e} {:e} {:e}\n", p[0], p[1], p[2]);
+            }
+            s += "endloop\nendfacet\n";
+        }
+        s + &format!("endsolid {name}\n")
+    };
+    let mut wall = Vec::new();
+    for k in 0..3 {
+        wall.push([at(k, 0.0), at(k + 1, 0.0), at(k + 1, length)]);
+        wall.push([at(k, 0.0), at(k + 1, length), at(k, length)]);
+    }
+    let stl = solid("inlet", &[[at(0, 0.0), at(2, 0.0), at(1, 0.0)]])
+        + &solid("outlet", &[[at(0, length), at(1, length), at(2, length)]])
+        + &solid("wall", &wall);
+    (stl, 0.5 * h * length)
+}
+
+/// Keep rule (SW-18). Invariant (PRI-02, CORE-09): a duct with an edge of
+/// 40° between two of its walls is meshed with wall layers: at the tip of
+/// a sharp wedge of fluid the layers take the share of the height their
+/// neighbours on the wall take, not none. The gap in front of a wall
+/// point on such an edge reads zero (the other wall begins at the point,
+/// and walls that face each other at 45° or less count as opposite), and
+/// a layer height squeezed to a share of that gap is no height: the
+/// layer cells along the edge were flat, and the build ended with
+/// "804 of 12092 cells fail the solver rules (pyramids 600, turned away
+/// 408)". The closed valve of the STEP assemblies shows the same at the
+/// rim where its plug lies on the seat, in a run of half a minute; no
+/// other fast test has two walls at less than 45°.
+#[test]
+fn a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge() {
+    let dir = fresh("sharp-edge");
+    let (stl, volume) = wedge_duct_stl(40.0, 0.5);
+    std::fs::write(dir.join("wedge.stl"), stl).unwrap();
+    let (ok, e) = kofl_in(&dir, &["mesh", "wedge.stl", "out"]);
+    assert!(ok, "{e}");
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join("out").join(file)).unwrap()).unwrap()
+    };
+    let s = &read("mesh-evidence.json")["summary"];
+    assert_eq!(s["inverted_faces"], 0, "{s}");
+    assert_eq!(s["tangled_cells"], 0, "{s}");
+    let built = s["total_volume"].as_f64().unwrap();
+    assert!((built / volume - 1.0).abs() < 1e-6, "{built} {volume}");
+    // every layer covers a ring of the inlet, down into the sharp corner
+    let report = read("report.json");
+    assert!(report["layer_polyhedra"].as_u64().unwrap() > 0, "{report}");
+    let rings = report["port_areas_by_layer"]["inlet"].as_array().unwrap();
+    assert!(rings.len() > 1, "{rings:?}");
+    assert!(rings.iter().all(|a| a.as_f64().unwrap() > 0.0), "{rings:?}");
+}
+
 /// Keep rule (SW-18). Invariant (MOT-09, MOT-11, AG-12, AG-15): the motion
 /// bundle is built and replayed through the command line alone: the
 /// estimate of `--check` is the cell count the build reports and builds

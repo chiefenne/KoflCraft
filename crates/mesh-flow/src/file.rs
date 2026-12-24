@@ -453,13 +453,26 @@ pub fn role_of_name(name: &str) -> Option<Role> {
 }
 
 /// The word the caps of one space share: `water` for `water_inlet` and
-/// `water_outlet`; `None` where they share none.
+/// `water_outlet`; `None` where they share none. A cap may count its kind
+/// after the word for its role: `water_outlet_a` and `water_outlet_2`
+/// are caps of `water` too.
 pub fn stem(caps: &[&str]) -> Option<String> {
+    // what may follow the role: nothing, a number, or a mark of up to
+    // three letters or digits after `_` or `-`
+    let mark = |tail: &str| -> bool {
+        let rest = tail.strip_prefix(['_', '-']).unwrap_or(tail);
+        let plain = rest.len() <= 3 && rest.chars().all(|c| c.is_ascii_alphanumeric());
+        tail.is_empty()
+            || (rest.len() < tail.len() && !rest.is_empty() && plain)
+            || (plain && rest.chars().all(|c| c.is_ascii_digit()))
+    };
     let cut = |name: &str| -> String {
         let lower = name.to_ascii_lowercase();
-        for end in ["_inlet", "_outlet", "_in", "_out", "-inlet", "-outlet"] {
-            if let Some(s) = lower.strip_suffix(end) {
-                return s.to_string();
+        for role in ["_inlet", "_outlet", "-inlet", "-outlet", "_in", "_out"] {
+            if let Some(at) = lower.rfind(role)
+                && mark(&lower[at + role.len()..])
+            {
+                return lower[..at].to_string();
             }
         }
         lower
@@ -1148,5 +1161,27 @@ mod tests {
         assert_eq!(stem(&["air_inlet", "water_outlet"]), None);
         assert_eq!(stem(&[]), None);
         assert_eq!(stem(&["_inlet"]), None);
+    }
+
+    /// Invariant: caps that count their kind after the role are caps of
+    /// one fluid: a T-piece with `water_inlet`, `water_outlet_a` and
+    /// `water_outlet_b` holds `water`. Breaks when the role must be the
+    /// end of the name again (the fluid was `space_1` then), or when any
+    /// tail is cut (`air_inlet_pipe` is a name of its own, and a word that
+    /// only holds `_in`, as `main_intake`, is no role).
+    #[test]
+    fn caps_that_are_counted_after_their_role_share_their_word() {
+        let tee = ["water_inlet", "water_outlet_a", "water_outlet_b"];
+        assert_eq!(stem(&tee).as_deref(), Some("water"));
+        assert_eq!(
+            stem(&["oil_in_1", "oil_out_2", "oil_outlet3"]).as_deref(),
+            Some("oil")
+        );
+        assert_eq!(stem(&["air_inlet_pipe", "air_outlet"]), None);
+        assert_eq!(
+            stem(&["main_intake_in", "main_intake_out"]).as_deref(),
+            Some("main_intake")
+        );
+        assert_eq!(stem(&["main_intake", "main_outlet"]), None);
     }
 }

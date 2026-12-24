@@ -18,7 +18,7 @@ import sys
 import gmsh
 
 occ = gmsh.model.occ
-out = sys.argv[1]
+out = sys.argv[1] if __name__ == "__main__" else "."
 
 
 def save(name, build):
@@ -154,7 +154,124 @@ def two_tubes_in_block():
     return parts, caps, fluids
 
 
-for f in (
+def join(*a):
+    """Several solids as one."""
+    return occ.fuse(list(a[0]), [d for x in a[1:] for d in x])[0]
+
+
+def quad(*corners):
+    """A flat cap with four corners."""
+    points = [occ.addPoint(*c) for c in corners]
+    lines = [occ.addLine(points[i], points[(i + 1) % 4]) for i in range(4)]
+    return (2, occ.addPlaneSurface([occ.addCurveLoop(lines)]))
+
+
+def flanges_with_gasket():
+    """Two pipes with flanges and a thin gasket between them: three solids
+    stacked on ring faces, and one fluid that wets all three along one
+    cylinder."""
+    parts = {
+        "pipe_a": join(tube(0, 30, 10, 8), tube(25, 5, 20, 10)),
+        "gasket": tube(30, 2, 20, 8),
+        "pipe_b": join(tube(32, 30, 10, 8), tube(32, 5, 20, 10)),
+    }
+    caps = {"water_inlet": disc(0, 0, 0, 8), "water_outlet": disc(0, 0, 62, 8)}
+    return parts, caps, {"water": [cyl(0, 0, 0, 0, 0, 62, 8)]}
+
+
+def finned_tube():
+    """A tube with three thin fins across a duct of air, water inside the
+    tube: two fluids, a tube through two walls, and fins that touch the
+    tube on its cylinder and the air on both sides."""
+    duct = less(
+        box(-30, -20, 0, 60, 40, 50),
+        box(-30, -17, 3, 60, 34, 44),
+        cyl(0, 0, 0, 0, 0, 50, 8),
+    )
+    parts = {"duct": duct, "tube": tube(-5, 60, 8, 6)}
+    for k, z in enumerate((14, 24, 34), 1):
+        parts[f"fin_{k}"] = tube(z, 1.5, 15, 8)
+    caps = {
+        "air_inlet": quad((-30, -17, 3), (-30, 17, 3), (-30, 17, 47), (-30, -17, 47)),
+        "air_outlet": quad((30, -17, 3), (30, 17, 3), (30, 17, 47), (30, -17, 47)),
+        "water_inlet": disc(0, 0, -5, 6),
+        "water_outlet": disc(0, 0, 55, 6),
+    }
+    air = less(
+        box(-30, -17, 3, 60, 34, 44),
+        cyl(0, 0, 3, 0, 0, 44, 8),
+        *[cyl(0, 0, z, 0, 0, 1.5, 15) for z in (14, 24, 34)],
+    )
+    return parts, caps, {"air": air, "water": [cyl(0, 0, -5, 0, 0, 60, 6)]}
+
+
+def valve(seated=False):
+    """A lifted plug over a conical seat in a valve body, the outlet
+    through a side bore: cones, a bore that meets a chamber from the side,
+    a stem in its guide, and a fluid that wets body and plug. `seated`:
+    the plug lies on the seat (the seat is the cone r = z - 14)."""
+
+    def bore():
+        return join(
+            [cyl(0, 0, 0, 0, 0, 20, 6)],
+            [(3, occ.addCone(0, 0, 20, 0, 0, 6, 6, 12))],
+            [cyl(0, 0, 26, 0, 0, 19, 12)],
+            [cyl(0, 0, 36, 20, 0, 0, 5)],
+        )
+
+    def plug(top):
+        z, low, high = (21, 7, 10) if seated else (23, 4, 9)
+        end = z + high - low
+        return join(
+            [(3, occ.addCone(0, 0, z, 0, 0, end - z, low, high))],
+            [cyl(0, 0, end, 0, 0, top - end, 3)],
+        )
+
+    body = less(box(-20, -20, 0, 40, 40, 60), *bore(), cyl(0, 0, 45, 0, 0, 15, 3))
+    parts = {"body": body, "plug": plug(60)}
+    caps = {
+        "water_inlet": disc(0, 0, 0, 6),
+        "water_outlet": (2, occ.addDisk(20, 0, 36, 5, 5, zAxis=[1, 0, 0])),
+    }
+    return parts, caps, {"water": less(bore()[0], *plug(45))}
+
+
+def valve_closed():
+    """The valve with its plug on the seat: the contact is a band of a
+    cone, and the water is two spaces (`water` below the plug, `water_2`
+    above it) that end in wedges of 45 degrees between plug and seat."""
+    return valve(seated=True)
+
+
+def tee():
+    """A main pipe with a branch: two bores that cross, two solids that
+    touch on a saddle-shaped band of a cylinder, and one fluid with three
+    openings."""
+    main = less(
+        cyl(-30, 0, 0, 60, 0, 0, 10), cyl(-30, 0, 0, 60, 0, 0, 8), cyl(0, 0, 0, 0, 0, 30, 6)
+    )
+    branch = less(
+        cyl(0, 0, 0, 0, 0, 30, 8), cyl(0, 0, 0, 0, 0, 30, 6), cyl(-30, 0, 0, 60, 0, 0, 10)
+    )
+    caps = {
+        "water_inlet": (2, occ.addDisk(-30, 0, 0, 8, 8, zAxis=[1, 0, 0])),
+        "water_outlet_a": (2, occ.addDisk(30, 0, 0, 8, 8, zAxis=[1, 0, 0])),
+        "water_outlet_b": disc(0, 0, 30, 6),
+    }
+    water = join([cyl(-30, 0, 0, 60, 0, 0, 8)], [cyl(0, 0, 0, 0, 0, 30, 6)])
+    return {"main": main, "branch": branch}, caps, {"water": water}
+
+
+def ball_in_socket():
+    """A ball half in a round socket of a block: a contact on a sphere
+    that the ball's own face covers all round. Not joined yet: the file is
+    the test of the refusal."""
+    block = less(box(-15, -15, 0, 30, 30, 12), (3, occ.addSphere(0, 0, 12, 8)))
+    return {"block": block, "ball": [(3, occ.addSphere(0, 0, 12, 8))]}, {}, {}
+
+
+new = (flanges_with_gasket, finned_tube, valve, valve_closed, tee, ball_in_socket)
+for f in () if __name__ != "__main__" else (
     shaft_in_sleeve,
     collar_on_shaft,
     l_bracket,
@@ -163,5 +280,6 @@ for f in (
     tube_in_block,
     tube_through_plate,
     two_tubes_in_block,
+    *new,
 ):
     save(f.__name__, f)
