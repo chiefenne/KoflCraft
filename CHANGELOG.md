@@ -722,6 +722,8 @@ that MurmelCraft 1.0.0 writes for KoflCraft need this release.
 - **Updated dependencies:** `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650,
   -0659: deeply nested JSON could end the MCP server) and `serde` 1.0.230
   (1.0.229 was withdrawn).
+- **Release files: an Intel Mac can build the Mac programs.** Run by hand, the Executables workflow takes the kind of Mac (`mac_runner`), for days when GitHub has no Mac with Apple silicon free; both kinds build the same universal programs.
+- The code passes the checks of Rust 1.101 (a new Clippy rule); nothing changes in what the programs do.
 
 ## 0.6.0 (2026-12-08) – block grids on CAD, an engine head template, rotor zones
 
