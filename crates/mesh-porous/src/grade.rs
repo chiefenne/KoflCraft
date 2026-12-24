@@ -341,6 +341,30 @@ pub struct Profile {
     pub points: Vec<[f64; 2]>,
 }
 
+impl ProfileSpec {
+    /// The profile as written, not checked.
+    pub fn profile(&self) -> Profile {
+        let ranged = |shape, over: [f64; 2], from, to, exponent| Profile {
+            shape,
+            over,
+            from,
+            to,
+            exponent,
+            points: Vec::new(),
+        };
+        match self {
+            ProfileSpec::Constant(c) => ranged(Shape::Linear, [0.0, 1.0], c.value, c.value, 1.0),
+            ProfileSpec::Linear(l) => ranged(Shape::Linear, l.over, l.from, l.to, 1.0),
+            ProfileSpec::Smooth(l) => ranged(Shape::Smooth, l.over, l.from, l.to, 1.0),
+            ProfileSpec::Power(l) => ranged(Shape::Power, l.over, l.from, l.to, l.exponent),
+            ProfileSpec::Table(t) => Profile {
+                points: t.points.clone(),
+                ..ranged(Shape::Table, [0.0, 1.0], 0.0, 0.0, 1.0)
+            },
+        }
+    }
+}
+
 impl Profile {
     pub fn at(&self, v: f64) -> f64 {
         if self.shape == Shape::Table {
@@ -608,24 +632,7 @@ pub(crate) struct Around<'a> {
 }
 
 fn check_profile(p: &ProfileSpec, at: &str, issues: &mut Vec<Issue>) -> Option<Profile> {
-    let ranged = |shape, over: [f64; 2], from, to, exponent| Profile {
-        shape,
-        over,
-        from,
-        to,
-        exponent,
-        points: Vec::new(),
-    };
-    let out = match p {
-        ProfileSpec::Constant(c) => ranged(Shape::Linear, [0.0, 1.0], c.value, c.value, 1.0),
-        ProfileSpec::Linear(l) => ranged(Shape::Linear, l.over, l.from, l.to, 1.0),
-        ProfileSpec::Smooth(l) => ranged(Shape::Smooth, l.over, l.from, l.to, 1.0),
-        ProfileSpec::Power(l) => ranged(Shape::Power, l.over, l.from, l.to, l.exponent),
-        ProfileSpec::Table(t) => Profile {
-            points: t.points.clone(),
-            ..ranged(Shape::Table, [0.0, 1.0], 0.0, 0.0, 1.0)
-        },
-    };
+    let out = p.profile();
     let before = issues.len();
     if ![out.from, out.to]
         .iter()
@@ -699,14 +706,21 @@ pub(crate) fn profile_of(axis: usize, around: bool) -> Option<usize> {
     }
 }
 
+/// The profiles that change the cells of `generator`, each with the
+/// lattice axis it changes: along x, y and z, in a cylindrical frame along
+/// r and z; a honeycomb's channels have no size along z.
+pub fn cell_profiles(generator: &Generator, around: bool) -> Vec<(usize, usize)> {
+    let comb = matches!(generator, Generator::Honeycomb(_));
+    (0..3)
+        .filter(|&i| !(comb && i == 2))
+        .filter_map(|i| profile_of(i, around).map(|p| (i, p)))
+        .collect()
+}
+
 fn check_cell(c: &CurvesSpec, at: &str, a: &Around, issues: &mut Vec<Issue>) -> Curves {
     let round = a.around.is_some();
-    let comb = matches!(a.generator, Generator::Honeycomb(_));
     let mut out = check_curves(c, at, a, issues);
-    let axes: Vec<(usize, usize)> = (0..3)
-        .filter(|&i| !(comb && i == 2))
-        .filter_map(|i| profile_of(i, round).map(|p| (i, p)))
-        .collect();
+    let axes = cell_profiles(a.generator, round);
     let refuse = |i: usize, name: &str| {
         let why = match (i, round) {
             (2, _) => "a honeycomb's channels run along z, so its cells have no size there",
