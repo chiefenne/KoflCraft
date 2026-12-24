@@ -2547,6 +2547,111 @@ fn a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole() {
     }
 }
 
+// Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel
+// whose vane is swept back by 45° and whose cut faces are curved and
+// follow the vane, from the bare surface with only its inlet and its
+// outlet named, is blocked whole as the stack of 16 blocks and passes the
+// gate as good; the cut lines of every station are read from the first
+// cut face, so the blocks lie between the curved faces, and the pair
+// keeps its turn about the axis. Breaks if the cut lines stay at the
+// angle of the cut face's start (the vane, which wraps 48° across a
+// pitch of 45°, then reaches a cut line: no layout), if the ring's
+// corners are the section's nearest points (they step along the nose
+// from station to station and the first grid is folded there: the gate
+// then sends the passage on or takes two minutes), or if the patch
+// proposal leaves the curved faces as walls. The passages above are cut
+// along planes.
+#[test]
+fn a_passage_with_a_swept_back_vane_is_blocked_whole_between_its_curved_cut_faces() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(45.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("swept-vane-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    // the cells lean with the vane where the lines across the passage
+    // meet the cut faces: no better than the cosine of the sweep
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.4,
+        "{}",
+        g["gate"]
+    );
+    assert!(
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 60.0,
+        "{}",
+        g["gate"]
+    );
+    // the first grid is sound: the smoother has nothing to untangle
+    assert!(
+        num(&g["gate"]["smoother_iterations"]) < 3000.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+        assert_eq!(
+            patch.periodic.is_some(),
+            role == PatchRole::Periodic,
+            "{name}"
+        );
+    }
+}
+
+// Invariant (BS-24): every block of a stacked passage is a right-handed
+// hexahedron, also the ring's thin block along the side of a vane swept
+// back by 50°, which is bent round the axis with the vane through 55°
+// on a hub that curves from along the axis to outward: `block.check`
+// passes the proposal. Breaks if each block is wound by the turn of its
+// own four corners against the span (that block is then wound inside
+// out and the passage is refused); at 45° the test above does not show
+// it. The gate is left out here: its smoother takes a minute on this
+// part.
+#[test]
+fn the_blocks_of_a_passage_swept_back_by_50_degrees_are_right_handed() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(50.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    let p = propose(&stl, &json, &options, &BTreeMap::new()).unwrap();
+    assert_eq!(p.report["complete"], true, "{}", p.report["blade_passage"]);
+    let t = p.topology.as_ref().unwrap();
+    assert_eq!(t.blocks.len(), 16);
+    block::check(t).unwrap();
+}
+
 // Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
 // with a cambered, staggered vane (camber 40° at the mid radius, its nose
 // 29° off the axis at the hub and 48° at the shroud), from the bare

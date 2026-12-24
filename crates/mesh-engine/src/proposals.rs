@@ -60,6 +60,21 @@
 //!    (Mitra, Guibas and Pauly 2006, "Partial and approximate symmetry
 //!    detection for 3D geometry") is not needed for this: the cut planes
 //!    are faces of the part, so the candidates are few and exact.
+//!
+//!    A passage whose vane is swept back is cut out of its wheel along
+//!    curved faces that follow the vane, and two planes cannot be its
+//!    cut faces. When no pair of planes was found, two curved faces are
+//!    the cut faces of such a passage when all of this holds: the same
+//!    faces end on both, they do not meet and a vane joins two of those
+//!    faces between them (as above); about the axis of the part's faces
+//!    of revolution (its hub, shroud and rim; the line their normals
+//!    meet, [`mesh_algorithms::block::sector::axis_of_revolution`]) each
+//!    looks away from the other; and the first, turned by the whole
+//!    fraction of a turn nearest to the angle between their centroids,
+//!    lies on the second, and the second turned back on the first (the
+//!    axis of that turn fitted to the two faces, as the walls' facets
+//!    give it only to their chord error). They are proposed as the same
+//!    periodic pair, its turn given with the pair (no planes say it).
 //! 5. A half model: a part of revolution cut by one plane through its
 //!    axis, as half a tank or half a chamber with a bowl. When step 4
 //!    found no sector, its cut face is a plane face the whole part lies
@@ -79,9 +94,10 @@
 
 use std::collections::BTreeSet;
 
-use mesh_algorithms::block::sector::{PlaneFace, Sector, half_model};
+use mesh_algorithms::block::sector::{PlaneFace, Sector, axis_of_revolution, half_model};
 use mesh_core::geometry::{Vec3, symmetric_eigen};
-use mesh_geometry::patches::FacetGeometry;
+use mesh_geometry::patches::{FacetGeometry, closest_point};
+use mesh_io::handoff::Motion;
 use serde::Serialize;
 
 use crate::artifact::point;
@@ -105,6 +121,17 @@ const SECTOR_ANGLE_TOLERANCE: f64 = 1e-3;
 /// normal leaves the plane through the axis and its centroid by at most
 /// this angle (a third of the angle one flat facet spans round the axis).
 const REVOLVED_DEG: f64 = 5.0;
+/// A curved cut face turned by the pitch lies on its partner within this
+/// share of its diagonal: the facets of the two faces need not be one
+/// another's copies, and each is off the curved face by its chord error.
+const TURNED_COPY_TOLERANCE: f64 = 5e-3;
+/// The corners of a curved cut face that are turned onto its partner, at
+/// most: every k-th corner of a face with more.
+const TURNED_SAMPLES: usize = 400;
+/// Rounds of the fit of the turn that carries one curved cut face onto
+/// the other ([`fitted_turn`]); it stops earlier once a round moves no
+/// corner by more than 1e-13 of the face's size.
+const TURN_ROUNDS: usize = 8;
 
 /// Options of a proposal.
 #[derive(Clone, Copy, Debug)]
@@ -208,8 +235,9 @@ pub struct Region {
 #[derive(Clone, Debug, Serialize)]
 pub struct SectorCuts {
     /// A point on the axis: the line the planes of the two cut faces meet
-    /// in, or the line in the cut plane of a half model that its walls
-    /// turn about.
+    /// in, the line one curved cut face of a passage is turned about onto
+    /// the other, or the line in the cut plane of a half model that its
+    /// walls turn about.
     pub axis_point: [f64; 3],
     /// Unit vector along the axis; the angle runs counter-clockwise about
     /// it from the first cut face to the second, through the part.
@@ -547,6 +575,285 @@ fn sector_cuts(g: &FacetGeometry, regions: &[Region], tol: f64, fit: f64) -> Opt
     found
 }
 
+/// The solution of a 6 x 6 system by elimination with pivoting; `None`
+/// when it has none.
+fn solve6(mut m: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
+    for k in 0..6 {
+        let pivot = (k..6).max_by(|&i, &j| m[i][k].abs().total_cmp(&m[j][k].abs()))?;
+        if m[pivot][k].is_nan() || m[pivot][k] == 0.0 {
+            return None;
+        }
+        m.swap(k, pivot);
+        b.swap(k, pivot);
+        for i in k + 1..6 {
+            let f = m[i][k] / m[k][k];
+            for j in k..6 {
+                m[i][j] -= f * m[k][j];
+            }
+            b[i] -= f * b[k];
+        }
+    }
+    let mut x = [0.0; 6];
+    for k in (0..6).rev() {
+        let rest: f64 = (k + 1..6).map(|j| m[k][j] * x[j]).sum();
+        x[k] = (b[k] - rest) / m[k][k];
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// `x` turned about the direction of `w` by its length (radians).
+fn spun(x: Vec3, w: Vec3) -> Vec3 {
+    let angle = w.length();
+    if angle == 0.0 {
+        return x;
+    }
+    let d = w / angle;
+    x * angle.cos() + d.cross(x) * angle.sin() + d * (d.dot(x) * (1.0 - angle.cos()))
+}
+
+/// The turn that carries the curved face `from` onto the face `to`: the
+/// line it is about, as a point and a unit direction along `near.axis`.
+///
+/// The axis of the walls (`near`, with the pitch as its angle) is fitted
+/// to the normals of faceted surfaces of revolution and is off by about
+/// their chord error. The two cut faces say the turn themselves, as two
+/// planes do by the line they meet in: starting from the turn about that
+/// axis, the rigid motion is moved, round by round, by the small turn and
+/// shift that bring the turned corners of `from` nearest to the planes of
+/// the facets of `to` they are closest to (point-to-plane registration,
+/// Chen and Medioni 1992, "Object modelling by registration of multiple
+/// range images"); a face that can slide along itself leaves some of the
+/// six numbers open, and the damped system then keeps them at nil. The
+/// motion found is a turn about a line with, at most, a small shift along
+/// it; the line is the axis, the angle stays the pitch (the caller checks
+/// that the turn by the pitch about it lays the faces on each other).
+/// `None` when the motion found is no turn.
+fn fitted_turn(
+    g: &FacetGeometry,
+    from: &[usize],
+    to: &[usize],
+    near: &Sector,
+    size: f64,
+) -> Option<(Vec3, Vec3)> {
+    let corners: Vec<Vec3> = from.iter().flat_map(|&f| g.corners(f)).collect();
+    let stride = corners.len().div_ceil(TURNED_SAMPLES).max(1);
+    // the motion as the images of the corners' start: a turn `w` about the
+    // point `c` and a shift `t`, after the turn about the walls' axis
+    let start: Vec<Vec3> = corners
+        .iter()
+        .step_by(stride)
+        .map(|&v| near.rotate(v, near.angle))
+        .collect();
+    let c = start.iter().fold(Vec3::ZERO, |s, &p| s + p) / start.len().max(1) as f64;
+    // the motion so far: x -> spun(x - c, w) + c + t, composed round by round
+    let (mut basis, mut shift) = (
+        [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ],
+        Vec3::ZERO,
+    );
+    let apply = |basis: &[Vec3; 3], shift: Vec3, x: Vec3| {
+        let d = x - c;
+        basis[0] * d.x + basis[1] * d.y + basis[2] * d.z + c + shift
+    };
+    for _ in 0..TURN_ROUNDS {
+        let mut m = [[0.0; 6]; 6];
+        let mut rhs = [0.0; 6];
+        for &x in &start {
+            let p = apply(&basis, shift, x);
+            let Some((q, n)) = to
+                .iter()
+                .map(|&f| (closest_point(p, g.corners(f)), g.normals[f]))
+                .min_by(|a, b| (a.0 - p).length().total_cmp(&(b.0 - p).length()))
+            else {
+                return None;
+            };
+            let arm = (p - c).cross(n);
+            let row = [arm.x, arm.y, arm.z, n.x, n.y, n.z];
+            let gap = n.dot(p - q);
+            for i in 0..6 {
+                for j in 0..6 {
+                    m[i][j] += row[i] * row[j];
+                }
+                rhs[i] -= row[i] * gap;
+            }
+        }
+        // damped: what the faces leave open stays at nil (the turns are
+        // weighed in the size squared)
+        let trace: f64 = (0..6).map(|i| m[i][i]).sum();
+        for (i, row) in m.iter_mut().enumerate() {
+            row[i] += 1e-12 * trace * if i < 3 { 1.0 } else { 1.0 / (size * size) }.min(1.0);
+        }
+        let x = solve6(m, rhs)?;
+        let (w, t) = (Vec3::new(x[0], x[1], x[2]), Vec3::new(x[3], x[4], x[5]));
+        basis = basis.map(|e| spun(e, w));
+        shift = spun(shift, w) + t;
+        if w.length() * size + t.length() <= 1e-13 * size {
+            break;
+        }
+    }
+    // the whole motion: the turn about the walls' axis, then the fitted
+    // one; its linear part by the images of the unit vectors
+    let whole = |x: Vec3| apply(&basis, shift, near.rotate(x, near.angle));
+    let zero = whole(Vec3::ZERO);
+    let image = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ]
+    .map(|e| whole(e) - zero);
+    // the axis of a turn from the part of its matrix that changes sign
+    // when it is turned over, the angle from that and the trace
+    let twice = Vec3::new(
+        image[1].z - image[2].y,
+        image[2].x - image[0].z,
+        image[0].y - image[1].x,
+    );
+    let sin = 0.5 * twice.length();
+    let cos = 0.5 * (image[0].x + image[1].y + image[2].z - 1.0);
+    let angle = sin.atan2(cos);
+    if sin <= 0.0 {
+        return None;
+    }
+    let axis = twice / twice.length();
+    // the point the turn leaves in place, in the plane through the origin
+    // square to the axis: for the shift t there, half of t + (axis x t) /
+    // tan(angle / 2)
+    let across = zero - axis * zero.dot(axis);
+    let fixed = (across + axis.cross(across) / (0.5 * angle).tan()) * 0.5;
+    // the point of the line nearest the walls' axis point
+    let origin = fixed + axis * (near.origin - fixed).dot(axis);
+    Some((origin, axis))
+}
+
+/// The two cut faces of a passage cut along curved faces that follow its
+/// swept vane (the second part of step 4 of the module's method). `None`
+/// when no pair of curved faces is like that, or more than one is.
+fn turned_cuts(g: &FacetGeometry, regions: &[Region]) -> Option<FoundCuts> {
+    // the pairs of curved faces the same other faces end on, which do not
+    // meet and have a vane between them
+    let curved =
+        |r: usize| regions[r].kind != Kind::Plane && regions[r].suggestion != Suggestion::Opening;
+    let mut pairs: Vec<(usize, usize, BTreeSet<usize>)> = Vec::new();
+    for a in (0..regions.len()).filter(|&r| curved(r)) {
+        for b in (a + 1..regions.len()).filter(|&r| curved(r)) {
+            let at_a: BTreeSet<usize> = regions[a].around.iter().copied().collect();
+            let at_b: BTreeSet<usize> = regions[b].around.iter().copied().collect();
+            if at_a == at_b && !at_a.contains(&b) && vane_between(regions, &[a], &[b], &at_a) {
+                pairs.push((a, b, at_a));
+            }
+        }
+    }
+    let mut found = None;
+    for (a, b, rim) in pairs {
+        // the axis: the line the normals of the faces that end on both
+        // meet (hub, shroud and rim turn about it)
+        let facets: Vec<usize> = rim
+            .iter()
+            .flat_map(|&r| regions[r].members.iter().copied())
+            .collect();
+        let vertices: Vec<Vec3> = facets.iter().flat_map(|&f| g.corners(f)).collect();
+        let triangles: Vec<[usize; 3]> = (0..facets.len())
+            .map(|f| [3 * f, 3 * f + 1, 3 * f + 2])
+            .collect();
+        let Some(fitted) = axis_of_revolution(&vertices, &triangles) else {
+            continue;
+        };
+        let frame = Sector::whole(fitted.origin, fitted.axis);
+        let round = frame.axis.cross(frame.start);
+        let angle_of = |x: Vec3| {
+            (x - frame.origin)
+                .dot(round)
+                .atan2((x - frame.origin).dot(frame.start))
+        };
+        // the whole fraction of a turn nearest to the angle from one
+        // centroid to the other
+        let (ca, cb) = (vec3(regions[a].centre), vec3(regions[b].centre));
+        let between = (angle_of(cb) - angle_of(ca) + std::f64::consts::PI)
+            .rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI;
+        let turns = std::f64::consts::TAU / between.abs();
+        if !turns.is_finite() || turns.round() < 3.0 {
+            continue;
+        }
+        let pitch = std::f64::consts::TAU / turns.round();
+        // the first is the one the turn carries onto the other; each looks
+        // away from the other round the axis (the mean of its normals
+        // round the axis: below zero where it looks against the rising
+        // angle)
+        let (first, second) = if between > 0.0 { (a, b) } else { (b, a) };
+        let facing = |r: usize| -> f64 {
+            regions[r]
+                .members
+                .iter()
+                .map(|&f| {
+                    g.areas[f] * g.normals[f].dot(frame.axis.cross(g.centroids[f] - frame.origin))
+                })
+                .sum()
+        };
+        if !(facing(first) < 0.0 && facing(second) > 0.0) {
+            continue;
+        }
+        let members = |r: usize| regions[r].members.iter().copied();
+        let size = {
+            let [lo, hi] = regions[first].bounds;
+            (vec3(hi) - vec3(lo)).length()
+        };
+        // the turn the two faces say themselves, nearer than the walls'
+        // normals give it
+        let near = Sector {
+            angle: pitch,
+            ..frame
+        };
+        let (m_first, m_second): (Vec<usize>, Vec<usize>) =
+            (members(first).collect(), members(second).collect());
+        let Some((origin, axis)) = fitted_turn(g, &m_first, &m_second, &near, size) else {
+            continue;
+        };
+        let frame = Sector {
+            origin,
+            axis,
+            ..Sector::whole(origin, axis)
+        };
+        // the first turned by the pitch lies on the second, and the second
+        // turned back on the first: how far the corners of `from`, turned
+        // by `by`, lie from `to`
+        let off = |from: usize, to: usize, by: f64| -> f64 {
+            let corners: Vec<Vec3> = members(from).flat_map(|f| g.corners(f)).collect();
+            let stride = corners.len().div_ceil(TURNED_SAMPLES).max(1);
+            corners
+                .iter()
+                .step_by(stride)
+                .map(|&v| {
+                    let p = frame.rotate(v, by);
+                    members(to)
+                        .map(|f| (closest_point(p, g.corners(f)) - p).length())
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .fold(0.0, f64::max)
+        };
+        let near = TURNED_COPY_TOLERANCE * size;
+        if off(first, second, pitch) > near || off(second, first, -pitch) > near {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let out = vec3(regions[first].centre) - frame.origin;
+        let out = out - frame.axis * out.dot(frame.axis);
+        let sector = Sector {
+            start: out / out.length().max(f64::MIN_POSITIVE),
+            angle: pitch,
+            ..frame
+        };
+        let open = open_rim(regions, &[first], &[second], &rim);
+        found = Some((sector, [vec![first], vec![second]], true, open));
+    }
+    found
+}
+
 /// The cut face of a half model (step 5 of the module's method): the
 /// sector of half a turn about the axis the other faces turn about, the
 /// region of the face and the share of the other faces that is a surface
@@ -783,6 +1090,20 @@ impl PatchSurface {
         // vertex of a tilted plane is off it by the rounding of its
         // coordinates, so the plane is ten times as thick as a box side
         let sector = sector_cuts(g, &regions, 10.0 * tol, fit_tolerance);
+        // or the two curved cut faces of a passage with a swept vane: no
+        // planes say their turn, so it goes with the pair
+        let (sector, turn) = match sector {
+            Some(found) => (Some(found), None),
+            None => {
+                let found = turned_cuts(g, &regions);
+                let turn = found.as_ref().map(|(s, ..)| Motion::Rotation {
+                    point: point(s.origin),
+                    axis: point(s.axis),
+                    angle_deg: s.angle.to_degrees(),
+                });
+                (found, turn)
+            }
+        };
         // or the one cut face of a half model
         let half = match sector {
             Some(_) => None,
@@ -923,7 +1244,7 @@ impl PatchSurface {
         // the first turned onto the second about the line their planes
         // meet in
         if paired {
-            map = self.set_periodic(&map, &cut_name(0), &cut_name(1), None)?.0;
+            map = self.set_periodic(&map, &cut_name(0), &cut_name(1), turn)?.0;
         }
         let needs_role = map
             .patches

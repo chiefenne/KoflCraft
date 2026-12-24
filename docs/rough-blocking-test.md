@@ -8,7 +8,7 @@ it on your own machine. You need Python 3 and cargo.
 
 ## 1. The test kit
 
-One command builds `kofl` and blocks six public test parts the way an
+One command builds `kofl` and blocks seven public test parts the way an
 engineer would:
 
 ```sh
@@ -18,7 +18,7 @@ python3 tools/checks/rough_blocking.py
 ```
 
 It prints one line per step, PASS or FAIL, and ends with
-`ALL 34 STEPS PASSED`. The six parts:
+`ALL 40 STEPS PASSED`. The seven parts:
 
 | Part | What it shows |
 |---|---|
@@ -28,12 +28,13 @@ It prints one line per step, PASS or FAIL, and ends with
 | vaned-passage | one passage of a wheel with a straight vane: a ring round the vane and H blocks, stacked from hub to shroud; the cut faces a periodic pair, written as one passage and as the wheel of eight |
 | cambered-vane-passage | the same with a cambered, staggered vane (camber 40°) |
 | radial-wheel-passage | one passage of a radial wheel: the hub and the shroud curve from along the axis to outward, the flow leaves through the rim; the same ring and H blocks, stacked from the curved hub to the curved shroud |
+| swept-vane-passage | the radial wheel with its vane swept back by 45°: the vane wraps further round the axis than one passage is wide, so the passage is cut along two curved faces that follow the vane; they are found as a periodic pair and the blocks lie between them (the cells lean with the vane at the cut faces: scaled Jacobian 0.43) |
 
 Each part's files are in `target/rough-blocking-check/<part>/`:
 
 - `plan/blocks.svg`: the proposed block edges on the part;
 - `mesh/foehncraft.vtkhdf`: the mesh, to open in ParaView;
-- `wheel/foehncraft.vtkhdf`: for the three passages, the whole wheel.
+- `wheel/foehncraft.vtkhdf`: for the four passages, the whole wheel.
 
 ## 2. Your own STL file
 
@@ -72,7 +73,7 @@ best cut so that each opening is a flat face.
 |---|---|
 | pipes and bends with round or rounded sections | junctions (tee, fork, header) |
 | revolved parts and stretches round an axis, whole, half or a sector | bodies in the flow other than one vane in a wheel passage |
-| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°, plane cut faces; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel) | a vane cambered 50° or more; curved cut faces, which a wheel with swept-back vanes needs (most radial impellers) |
+| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel); the cut faces planes through the axis or, for a vane swept back by up to about 50°, curved faces that follow the vane | a vane cambered 50° or more; a vane swept back by 55° or more (blocked with leaning cells and flagged, or its cut faces not found); a passage whose inlet reaches the axis |
 | | solid parts (structural meshes) |
 
 The gate says `good` when the smallest scaled Jacobian of the trial grid
