@@ -172,21 +172,21 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 
 ## MurmelCraft
 
-Last updated: 2026-12-24 09:57 UTC by the MurmelCraft thread that built the grading
-of porous structures.
+Last updated: 2026-12-24 10:54 UTC by the MurmelCraft thread that made
+release 1.0.0.
 
 One branch per feature, each with its own PR to `main` (maintainer,
-2026-12-15). `main` is at MC #267 (`e9da9da`). The blocking editor (M1 to M4
+2026-12-15). `main` is at MC #266 (`597c993`), released as
+MurmelCraft 1.0.0 on 2026-12-24. The blocking editor (M1 to M4
 and its tutorial) is on `main` since MC #264.
 
 ### Running threads
 
-| Thread | What | Pull request |
-| --- | --- | --- |
-| Prepare MurmelCraft release 1.0.0 | changelog and version; published only on the maintainer's go | MC #266, open |
+None that touches the shared crates.
 
 ### Merged since last update (to `main`)
 
+- MC #266 release 1.0.0 (tag `v1.0.0`), with everything below.
 - MC #267 grading of porous structures (stage 3 of the porous plan) on
   KC #271: walls, cell sizes and the TPMS type change across the part,
   with curves to drag, formulas and a live preview; tool `porous.grade`.
@@ -212,7 +212,9 @@ together. What KoflCraft's section asks for is done with that pin:
 
 ### Waiting on
 
-- Maintainer: the go for release 1.0.0 (MC #266).
+- KoflCraft: a release newer than 0.6.0. The files MurmelCraft 1.0.0
+  writes for it (flow space 1.3, porous structures, blockings with ties)
+  need KC `main` of 2026-12-24 or newer; its change notes say so.
 - Maintainer: the go for stage 5 of the porous plan, KoflCraft's first
   mesh of a porous solid with two fluids.
 - Maintainer: the go for stage 4 of the flow space plan (STL housings,
@@ -232,3 +234,4 @@ None.
 - 2026-12-24 09:57 grading of porous structures (KC #271, MC #267); the
   blocking editor is on `main` (MC #264); five pins at KC `3d1fb57`; flow
   space files 1.3 are read, kept and written.
+- 2026-12-24 10:54 MurmelCraft 1.0.0 released (MC #266), pins unchanged.
