@@ -1,1 +1,0 @@
-- **Release files: an Intel Mac can build the Mac programs.** Run by hand, the Executables workflow takes the kind of Mac (`mac_runner`), for days when GitHub has no Mac with Apple silicon free; both kinds build the same universal programs.

@@ -1,1 +1,0 @@
-- **No names of third-party test data in the repository**: the ICEM import docs, comments, research note and changelog no longer name the test case whose blocking files the layout was read from (the maintainer does not know its licence); they say "sample files". No code changes.

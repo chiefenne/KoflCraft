@@ -41,17 +41,16 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 0.6.0 (tag `v0.6.0`).** Milestone M1
-> is done and verified: clipped Voronoi polyhedra in a box, validated,
-> exported to VTU, Gmsh, OpenFOAM and FoehnCraft, driven from a CLI and an
-> MCP server. STL input with size sources and boundary patches (M2), nonconvex
-> ducts with prism layers carried out to the ports (M3 to M5) and a block-structured
-> mesher (MB1) work as prototypes, each graded with its gaps on the
-> [status page](docs/status.md). New in 0.6.0: a fold-free variational
-> block grid by default, whose nodes slide on cylinders, STL walls and exact
-> STEP faces, a hand-made all-hexahedra template of a 4-valve engine head,
-> polyhedral meshes free of tangled cells, and rotor and stator zones.
-> Every example of the
+> **Status: release 1.0.0 (tag `v1.0.0`).** New in 1.0.0: STEP assemblies
+> as one mesh of fluids and solids, thin plates and tube walls as swept
+> prisms, the flow space of metal parts found from their openings, blocks
+> proposed for pipes, parts of revolution and vaned wheel passages, porous
+> structures in housings, and part meshes of other programs connected.
+> From 1.0 on, every 1.x version reads the files that 1.0.0 reads; meshes
+> may still change from one version to the next. Box meshing (M1) is
+> verified; most other features are graded *partial* on the
+> [status page](docs/status.md): they work on the named test cases, with
+> their gaps listed. Every example of the
 > [example gallery](docs/gallery.md) and the
 > [application gallery](docs/applications.md) carries the exact commands
 > that made it. What changed is in
@@ -122,7 +121,7 @@ replay it are in
 
 KoflCraft makes the volume meshes that a cell-centred finite-volume solver
 needs: general polyhedral cells, prism layers at walls, named boundary
-patches and, later, several cell zones for conjugate heat transfer. Its first
+patches and several cell zones for conjugate heat transfer. Its first
 user is [Foehncraft](https://github.com/chiefenne/Foehncraft), which reads
 the meshes directly.
 
@@ -182,6 +181,23 @@ combination matrices) is in the
   cylinders, tori, STLs and exact STEP faces with keep or relax of CAD
   edges; edit tools, triangle and tet splits, T-junctions and a layout
   optimiser ([docs/block-mesher.md](docs/block-mesher.md)).
+- **STEP assemblies, fluids and solids in one mesh (M5b, partial).** Every
+  solid and every closed space of a STEP file becomes a cell zone, contacts
+  share their faces, walls lie on the exact CAD faces, thin plates and tube
+  walls are swept prisms, and a table of regions sets kind, material and
+  mesher per part ([recipes](docs/recipes/polyhedral.md)).
+- **Flow spaces (partial).** `kofl flow` finds the space inside metal parts
+  from their openings, one per fluid, and keeps it in a readable file that
+  `kofl mesh` takes.
+- **Automatic rough blocking (B4, partial).** `kofl mesh PART PLAN --mesher
+  block --plan` proposes the blocks of ducts, closed coils, parts of
+  revolution and their sectors, stepped chambers and vaned wheel passages;
+  you look at the picture and confirm ([recipes](docs/recipes/block.md)).
+- **Porous structures (partial).** TPMS lattices and honeycombs, graded
+  across the part and joined into a housing as one closed solid
+  ([docs/porous.md](docs/porous.md)).
+- **From other programs (partial).** `mesh.connect` joins Fluent part
+  meshes, `icem.import` takes over ICEM CFD blockings.
 - **Hand-off.** `foehncraft.vtkhdf` (blocked VTKHDF, default) or
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
@@ -505,6 +521,9 @@ Claude Code adds the server for the current folder only.
 | STL input, size sources and boundary patches | [docs/m2-stl.md](docs/m2-stl.md) |
 | The polyhedral mesher: nonconvex STL volumes and wall layers | [docs/nonconvex-duct.md](docs/nonconvex-duct.md) |
 | Block-structured meshes (templates, smoothing, edit tools) | [docs/block-mesher.md](docs/block-mesher.md) |
+| Feature lines: which edges the mesh follows | [docs/feature-lines.md](docs/feature-lines.md) |
+| Porous structures: lattices and honeycombs | [docs/porous.md](docs/porous.md) |
+| Trying the rough blocking on test parts or your own | [docs/rough-blocking-test.md](docs/rough-blocking-test.md) |
 | Motion bundles: the meshes of one cycle for moving bodies (format, tools) | [docs/motion-bundle.md](docs/motion-bundle.md) |
 | Examples with pictures, recipes, engineering applications | [docs/gallery.md](docs/gallery.md), [docs/recipes.md](docs/recipes.md), [docs/applications.md](docs/applications.md) |
 | Recorded chats with an AI assistant over MCP | [docs/chats.md](docs/chats.md) |
