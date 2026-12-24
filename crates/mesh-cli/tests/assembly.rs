@@ -433,9 +433,12 @@ const PI: f64 = std::f64::consts::PI;
 /// default settings: a shaft in its sleeve (the whole bore), a collar
 /// round the middle of a shaft (the rims of the contact lie inside the
 /// shaft's face), and a block in the corner of a bracket (a contact on
-/// two planes that meet in an edge inside the mesh). Volumes and contact
-/// areas are those of the CAD kernel to the accuracy of flat faces, no
-/// face is inverted and no cell tangled. Breaks when the two sides of a
+/// two planes that meet in an edge inside the mesh, exact to rounding).
+/// Volumes and contact areas are those of the CAD kernel to the accuracy
+/// of flat faces, no face is inverted and no cell tangled. Breaks when
+/// the cell of the bracket round the edge of its contact is left whole
+/// (one bent face per cell pair then cuts the edge off: 783 mm² of 800),
+/// when the two sides of a
 /// curved contact get different points (the weld leaves an interface
 /// patch and the contact is missing) or when a rim inside a cylinder face
 /// is lost; the box fixtures have flat contacts only, and the heat
@@ -460,17 +463,20 @@ fn solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact() {
         ],
     );
     check_round_contact(&s, "shaft", "collar", 192.0 * PI);
-    // Open point: the edge where the two planes of this contact meet is
-    // cut off by the cells (the contact has 783 mm² of 800, the block
-    // 7,985 mm³ of 8,000 at the default size), so flat faces are not
-    // exact here as they are on the box fixtures.
+    // the edge where the two planes of this contact meet is kept: the
+    // cell of the bracket round it is split, one part per plane, so the
+    // flat faces are exact as on the box fixtures
     let (s, _) = summary("l_bracket");
     let found = zones(&s);
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!((1e9 * (found[0].2 + found[1].2) - 18000.0).abs() < 1e-3);
-    assert!((1e9 * found[1].2 / 8000.0 - 1.0).abs() < 5e-3, "{found:?}");
+    for ((name, _, volume), wanted) in found.iter().zip([10000.0, 8000.0]) {
+        assert!(
+            (1e9 * volume / wanted - 1.0).abs() < 1e-9,
+            "{name}: {volume}"
+        );
+    }
     let area = 1e6 * contact(&s, "bracket", "block").unwrap();
-    assert!((area / 800.0 - 1.0).abs() < 3e-2, "{area}");
+    assert!((area - 800.0).abs() < 1e-6, "{area}");
 }
 
 /// Invariant (MD-06, MD-10, MD-21): a round bore closed by two caps is a

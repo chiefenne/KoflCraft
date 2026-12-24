@@ -1590,6 +1590,15 @@ fn generate_run(
                     })
                 })
             };
+            // a contact between two solids keeps its edges: see
+            // `Scaffold::crease_sides`
+            if let (Some(d), Some(l)) = (domains, &domain_labels) {
+                let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
+                input.crease_sides = (sides.iter().zip(&l.sides).enumerate())
+                    .filter(|&(k, (_, &(ra, rb)))| both(k) && solid(ra) && solid(rb))
+                    .flat_map(|(_, (&(a, b), _))| [a, b])
+                    .collect();
+            }
             input.weld_sides = (sides.iter().enumerate())
                 .filter(|&(k, _)| both(k))
                 .flat_map(|(_, &(a, b))| [a, b])

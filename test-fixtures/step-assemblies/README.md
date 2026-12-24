@@ -52,7 +52,7 @@ settings, with swept prisms (`mesher: thin_prisms`) and with the
 | `shaft_in_sleeve`, `collar_on_shaft`, `l_bracket`, `two_pipes`, `tube_in_block`, default settings | meshed, no inverted face, no tangled cell |
 | `pipe`, default settings | meshed as the pipe and its water (one solid with caps is an assembly too), 19,617 cells |
 | `tube_through_plate`, `two_tubes_in_block`, default settings | meshed. The wall is refined once until the caps (radius 7 and 6 mm) meet the default 0.2 % on their exact CAD area |
-| `l_bracket` | meshed, but the edge where the two planes of the contact meet is cut off: contact 783 mm² of 800, block 7,985 mm³ of 8,000 |
+| `l_bracket` | meshed, exact: contact 800 mm², block 8,000 mm³. The cell of the bracket round the edge where the two planes of the contact meet is split, one part per plane |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
 | `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | refused: "mesh volume ... differs from STL volume" |
