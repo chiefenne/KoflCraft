@@ -147,6 +147,60 @@ fn two_solids_that_touch_are_two_zones_with_a_shared_contact() {
     assert!((patch(&s, "post_wall")["area"].as_f64().unwrap() - 5.0).abs() < 1e-9);
 }
 
+/// Invariant (MD-06, MD-08): bodies of a STEP file that form groups which
+/// touch nowhere are meshed in one mesh all the same: two blocks that
+/// touch and a third half a block away give three zones with their exact
+/// volumes, one contact, and a wall patch round each body. The report
+/// lists the groups (`domains.groups`) and the answer of the command names
+/// them in its first sentence, so that a gap that was not meant shows.
+/// Breaks when a body that touches nothing is refused again, when the
+/// block apart gets no cells (no contact names its region), or when the
+/// groups are not told. Every other assembly here hangs together.
+#[test]
+fn bodies_apart_are_groups_of_one_mesh_and_are_named() {
+    let (ok, result, dir) = mesh("blocks_apart", None);
+    assert!(ok, "{result:#}");
+    let report = read(dir.join("out/report.json"));
+    let s = read(dir.join("out/mesh-evidence.json"))["summary"].clone();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (&s["inverted_faces"], &s["tangled_cells"]),
+        (&json!(0), &json!(0))
+    );
+    check_zones(
+        &s,
+        &[
+            ("left", "solid", 1.0),
+            ("right", "solid", 1.0),
+            ("far", "solid", 1.0),
+        ],
+    );
+    assert_eq!(s["contacts"].as_array().unwrap().len(), 1, "{s}");
+    assert!((contact(&s, "left", "right").unwrap() - 1.0).abs() < 1e-9);
+    assert!((patch(&s, "far_wall")["area"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    assert_eq!(
+        report["domains"]["groups"],
+        json!([["left", "right"], ["far"]])
+    );
+    let next = result["next"].as_str().unwrap();
+    assert!(
+        next.starts_with(
+            "The mesh holds 2 groups of regions that touch nowhere: (left, right), (far)."
+        ),
+        "{next}"
+    );
+    // one group is not spoken of
+    let (ok, result, dir) = mesh("two_blocks", None);
+    assert!(ok, "{result:#}");
+    let report = read(dir.join("out/report.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(report["domains"]["groups"], json!([["left", "right"]]));
+    assert!(
+        result["next"].as_str().unwrap().starts_with("Open "),
+        "{result}"
+    );
+}
+
 /// Invariant (MD-06, MD-13, MD-19): the room that six plates close
 /// between them is a fluid zone of its own with the room's volume, and
 /// its side of every wall grows the wall layers; the plates are solids

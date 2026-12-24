@@ -92,6 +92,17 @@ pub fn domain_from_facets<'a>(
     ClosedSurface::with_hollows(s.vertices, s.triangles, s.patch_names)
 }
 
+/// [`domain_from_facets`] for a domain in several closed pieces that
+/// touch nowhere ([`ClosedSurface::with_pieces`]): groups of regions with
+/// nothing meshed between them.
+pub fn domains_from_facets<'a>(
+    facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
+    facet_limit: Option<usize>,
+) -> Result<ClosedSurface, SurfaceError> {
+    let s = weld(facets, facet_limit)?;
+    ClosedSurface::with_pieces(s.vertices, s.triangles, s.patch_names)
+}
+
 fn weld<'a>(
     facets: impl IntoIterator<Item = ([Vec3; 3], &'a str)>,
     facet_limit: Option<usize>,

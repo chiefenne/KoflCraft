@@ -16,6 +16,7 @@ them again).
 |---|---|
 | `two_blocks.step` | two solids with one whole face in contact |
 | `block_on_block.step` | a contact whose rim lies inside the larger face |
+| `blocks_apart.step` | two blocks that touch and a third half a block away: groups of regions that touch nowhere, in one mesh |
 | `room.step` | six plates round a closed space: a fluid without caps |
 | `duct.step` | four plates and two caps: a fluid with an inlet and an outlet |
 

@@ -661,6 +661,29 @@ fn polyhedral(
     )?)
 }
 
+/// A sentence that names the groups of regions that touch nowhere
+/// (`domains.groups` of the report), or `None` where all regions hang
+/// together.
+fn apart(report: &Value) -> Option<String> {
+    let groups = report.pointer("/domains/groups")?.as_array()?;
+    if groups.len() < 2 {
+        return None;
+    }
+    let names: Vec<String> = (groups.iter())
+        .map(|g| {
+            let of: Vec<&str> = (g.as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            format!("({})", of.join(", "))
+        })
+        .collect();
+    Some(format!(
+        "The mesh holds {} groups of regions that touch nowhere: {}. If two of them should touch, a part between them is left out or there is a gap between their bodies (kofl call domain.bodies lists the bodies and how they touch).",
+        names.len(),
+        names.join(", ")
+    ))
+}
+
 /// The wall tolerance a build tightened (the scaffold of a polyhedral
 /// mesh, or of the polyhedra behind the cuts of an auto mesh; of several
 /// shells there, the tightest), if it did.
@@ -950,6 +973,12 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
             "Open {out}/{} in MurmelCraft or hand it to FoehnCraft. To change the mesh, edit {out}/settings.json and run kofl mesh again with --settings; output.paraview and output.gmsh (or --paraview, --gmsh) add the viewer files.",
             p.resolved.handoff.file_name()
         )
+    };
+    // regions in groups that touch nowhere are named, so that a gap
+    // between two bodies that was not meant shows
+    let next = match apart(&built.report) {
+        Some(note) => format!("{note} {next}"),
+        None => next,
     };
     let mut result = json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,

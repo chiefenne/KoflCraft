@@ -473,6 +473,20 @@ minute and a half each. The walls of every part are a patch
 another temperature than the housing. The starter case of one fluid is
 `bc.skeleton` with `"surface": "exchanger.flow.toml", "space": "air"`.
 
+Both fluids in one mesh: leave `--space` away.
+
+```
+kofl mesh exchanger.flow.toml mesh-both --settings hx.json
+```
+
+The mesh has two cell zones, one per fluid, each with its inlet and its
+outlet, and 329,528 cells in a little over two minutes (79,152 on the
+water side, 250,376 on the air side). The two touch nowhere, because the
+metal between them is left out; the answer says so in its first sentence
+("The mesh holds 2 groups of regions that touch nowhere") and the report
+lists the groups under `domains.groups`. FoehnCraft reads the mesh back
+as valid.
+
 This exchanger has no gaps. Where two parts have play between them, the
 file lists it as a `[[gap]]`: write `state = "close"` or `state = "keep"`
 into each, `kofl mesh` waits for it. Try it with
@@ -496,8 +510,8 @@ kofl flow check exchanger.flow.toml
 kofl mesh exchanger.flow.toml mesh-all --settings hx.json
 ```
 
-with the `hx.json` of recipe 256. No `--space`: with a solid switched on,
-every space of the file is meshed. The mesh has 15 cell zones, the 13
+with the `hx.json` of recipe 256. No `--space`: every space of the file
+is meshed. The mesh has 15 cell zones, the 13
 parts and `fluid_1` and `fluid_2`, and 434,309 cells in about four
 minutes. The seven tube walls and five plates are swept prisms,
 three cells across, as their rows say (`mesher = "thin_prisms"`), and the
