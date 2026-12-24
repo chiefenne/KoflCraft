@@ -842,9 +842,13 @@ the mesher of a solid:
   the flat triangle because the neighbour's cells could not follow the
   exact CAD face there), and `columns_cut` with `cells_from_cuts`: a
   column of prisms is cut from its point into sectors, each a column of
-  its own, where its cells would break a solver rule as one (a tube wall
-  point whose triangles leave a corner turned in) or where a cell of a
-  neighbour would meet one of them in two places. `scaffold.build.mirrored_splits`,
+  its own, where one of its cells, or the cell of a neighbour across
+  it, would break a solver rule in the solver file. That file holds one
+  face between two cells, so the pieces two cells share are judged as
+  the one polygon they become there: a column is cut where that polygon
+  would fold over on a curved wall or would be no single polygon, and at
+  a tube wall point whose triangles leave a corner turned in.
+  `scaffold.build.mirrored_splits`,
   `mirrored_flips` and `turned_ties` count what the tetrahedra needed to
   keep the two ends of the swept solids alike: edges split together
   with their image, pairs of edges turned together, and strip diagonals
