@@ -103,11 +103,12 @@ new proposal leaves the solids out at first.
   nothing (a block that floats in a tank) into the room it lies in: its
   faces look at that space and the space lists it among its bodies.
   Before, the room round such a body counted as the surroundings.
-- **What `kofl mesh` refuses**, with a sentence to show: a closed gap
-  between two parts that are both meshed (not built yet; leave one out),
-  and regions that touch nowhere because every part between them is left
-  out (mesh one space alone with `space`, or switch on a part that joins
-  them).
+- **What `kofl mesh` refuses**, with a sentence to show: regions that
+  touch nowhere because every part between them is left out (mesh one
+  space alone with `space`, or switch on a part that joins them).
+- **Closed gaps** (KC #272): between two meshed parts the filling of
+  the gap is part of one of them, and the two share their faces. Nothing
+  to show or to set for it; `state = "close"` of the `[[gap]]` is all.
 
 ### What changes for MurmelCraft when it pins the `main` commit
 
@@ -163,6 +164,9 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
   row; `kofl mesh` builds the meshed solids with the fluids from the
   file. `Gap::filling` is new; `Assembly::sides` finds a floating body
   in its room.
+- 2026-12-24 09:40 KC #272: a closed gap between two meshed parts
+  joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
+  file format.
 
 ---
 

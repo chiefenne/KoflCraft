@@ -347,9 +347,8 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
 /// used (the mesh stays the fluid alone), when a part that is left out is
 /// taken away before the join (the plate on it is then not cut where the
 /// two touch, and the cap beside it closes nothing), or when the faces of
-/// such a part are meshed as a region. A closed gap between two parts
-/// that are both meshed is refused with the gap and the two rows to
-/// change. The crates' tests never mesh a flow space with its solids.
+/// such a part are meshed as a region. The crates' tests never mesh a
+/// flow space with its solids.
 #[test]
 fn the_solids_of_a_flow_file_are_meshed_row_by_row() {
     let work = Work::of("step-assemblies", "duct");
@@ -432,19 +431,58 @@ fn the_solids_of_a_flow_file_are_meshed_row_by_row() {
     assert!((volume(&four) - 3.92).abs() < 1e-6, "{}", volume(&four));
     assert_eq!(four["report"]["swept_cells"].as_array().unwrap().len(), 4);
     assert_eq!(patches(&four, "inlet"), ["water_inlet"]);
+}
 
-    // a closed gap between two parts that are both meshed
-    let loose = Work::named("flow-assemblies", "loose_pipe", "loose_pipe-solids");
-    loose.run(&["flow", "propose", "part.step", "part.flow.toml", "--solids"]);
-    for _ in 0..3 {
-        loose.edit("state = \"ask\"", "state = \"close\"");
+/// Keep rule (MD-06, FS-16). Invariant: two meshed parts with a closed
+/// gap between them touch in the mesh. The roof of the duct lies 2 mm
+/// above its two side walls; with both gaps closed and all four plates
+/// meshed, the filling of each gap is part of the side wall under it (the
+/// part whose faces at the gap are the smaller), so the volume is that of
+/// the parts, the fluid and the two fillings to the last digit, roof and
+/// side wall share their faces, and the wall of the side wall runs on over
+/// the end of the filling: no edge of the surface is as short as the gap
+/// is wide. A side wall with a filling is not swept and says why; roof
+/// and floor are. Breaks when the filling stays a body of its own or goes
+/// to the roof (a strip 2 mm wide and 2 m long between two regions, and
+/// every tenth face of the mesh steeper than 70 degrees), or when the
+/// face between a part and its filling still makes a line on the wall.
+#[test]
+fn a_closed_gap_between_two_meshed_parts_joins_them() {
+    let work = Work::of("step-assemblies", "duct_gap");
+    let proposed = work.run(&["flow", "propose", "part.step", "part.flow.toml", "--solids"]);
+    assert_eq!(proposed["found"]["gaps"].as_array().unwrap().len(), 2);
+    for _ in 0..2 {
+        work.edit("state = \"ask\"", "state = \"close\"");
     }
-    let refused = loose.refused(&["mesh", "part.flow.toml", "mesh"]);
-    assert!(
-        refused.contains("is closed, and both tank and pipe_left are meshed")
-            && refused.contains("meshed = false"),
-        "{refused}"
-    );
+    let out = work.run(&["mesh", "part.flow.toml", "mesh"]);
+    let report = &out["report"];
+    let names: Vec<&str> = (report["domains"]["regions"].as_array().unwrap().iter())
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["floor", "roof", "south", "north", "fluid"]);
+    // fluid 2 x 1 x 1.002, four plates, two fillings of 2 x 0.2 x 0.002
+    let volume = report["volume"].as_f64().unwrap();
+    assert!((volume - 3.9256).abs() < 1e-9, "{volume}");
+    let build = &report["scaffold"]["build"];
+    let shortest = build["wall_edge_range"][0].as_f64().unwrap();
+    assert!(shortest > 0.01, "{shortest}");
+    assert_eq!(build["short_edges"], 0);
+    let rows = build["swept_surfaces"].as_array().unwrap();
+    let swept = |body: &str| {
+        let row = rows.iter().find(|r| r["body"] == body).unwrap();
+        (
+            row["swept"].as_bool().unwrap(),
+            row["why"].as_str().unwrap_or("").to_string(),
+        )
+    };
+    assert!(swept("floor").0 && swept("roof").0, "{rows:?}");
+    for wall in ["south", "north"] {
+        let (built, why) = swept(wall);
+        assert!(
+            !built && why.contains("the filling of the closed gap"),
+            "{why}"
+        );
+    }
 }
 
 /// Keep rule (MD-06, MD-24, MD-26). Invariant: the heat exchanger drawn

@@ -302,11 +302,18 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
 - **Regions must hang together.** One mesh holds regions that touch. Two
   fluids with every part between them left out are refused with their
   names: mesh each alone (`--space`), or switch on a part that joins them.
-- **A closed gap** keeps the fluid in, and its two parts stay apart: with
-  one of them meshed, the end of the gap is a narrow wall of the fluid and
-  the part has a wall towards the gap. With both parts meshed it is
-  refused for now (their faces would lie the width of the gap apart in one
-  mesh): leave one of the two out, or close the gap in the CAD program.
+- **A closed gap between two meshed parts** makes them touch: its
+  filling is part of one of the two, and that one and the other share
+  their faces there, so heat passes. The filling goes to the part whose
+  faces at the gap are the smaller (the wall with the hole, not the pipe
+  through it; the side wall, not the roof on it): the wall of that part
+  then runs on over the ends of the filling, and no strip as narrow as
+  the gap is left in the mesh. A part with a filling on it is not swept
+  (`scaffold.build.swept_surfaces` in the report says so) and gets
+  polyhedral cells; the other one keeps its swept prisms.
+- **A closed gap beside a part that is left out** keeps the fluid in:
+  the end of the gap is a narrow wall of the fluid, and a meshed part
+  has a wall towards the gap.
 - **A part that floats** in a space (a ball in a cage) is a region inside
   the fluid when it is switched on, and a hole in the fluid when it is
   not.

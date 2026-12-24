@@ -133,8 +133,8 @@ struct Fill {
     /// The number of the gap among the gaps of the part.
     gap: usize,
     parts: [String; 2],
-    /// Where the gap is and how wide ([`crate::flow::Gap::words`]).
-    words: String,
+    /// The CAD faces of each part that look at the other across it.
+    faces: [Vec<usize>; 2],
     solid: StepBrep,
 }
 
@@ -187,7 +187,7 @@ fn model(data: &[u8]) -> Result<(StepBrep, Option<Flow>), EngineError> {
             Some(Fill {
                 gap,
                 parts: g.parts.clone(),
-                words: g.words(),
+                faces: g.faces.clone(),
                 solid: g.filling()?.clone(),
             })
         })
@@ -224,6 +224,9 @@ struct FlowNames {
     rows: Vec<crate::domains::Region>,
     /// The solid parts that are left out of the mesh, by name.
     left: BTreeSet<String>,
+    /// The fillings of closed gaps that are part of a meshed part: the
+    /// name of the filling's body and of the part.
+    joined: Vec<(String, String)>,
     /// The patch of the faces of those parts that the fluid touches, by
     /// the face's number in the assembly's model.
     wall_of: std::collections::BTreeMap<usize, String>,
@@ -311,14 +314,43 @@ fn flow_assembly(flow: &Flow) -> Result<(StepBrep, FlowNames), EngineError> {
     // the fillings of the gaps that are closed: they keep the fluid in
     // and are never meshed
     let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let facing: Vec<usize> = (flow.fills.iter())
+        .flat_map(|f| f.faces.iter().flatten().copied())
+        .collect();
+    let areas = if facing.is_empty() {
+        Vec::new()
+    } else {
+        measures(model, &facing).map_err(invalid)?.areas
+    };
     for fill in &flow.fills {
+        // between two parts that are meshed the filling is part of one
+        // of them, so that the two touch: of the one whose faces at the
+        // gap are the smaller. Its faces beside the gap then run on over
+        // the ends of the filling (the wall of a hole over the ring round
+        // the pipe in it), and no narrow strip is left between two
+        // regions. Of two alike, the one that is not swept.
         let [a, b] = &fill.parts;
-        if meshed(a) && meshed(b) {
-            return Err(invalid(format!(
-                "the gap {} is closed, and both {a} and {b} are meshed with the fluid: their faces would lie that far apart in one mesh, and a closed gap between two meshed parts is not built yet. Leave one of the two out (meshed = false in its [[solid]] row), or close the gap in the CAD program, so that the parts touch",
-                fill.words
-            )));
-        }
+        let swept = |name: &str| {
+            (file.solids.iter())
+                .any(|s| s.name == name && s.mesher == Some(crate::flow::Mesher::ThinPrisms))
+        };
+        let facing = |k: usize| -> f64 {
+            (fill.faces[k].iter())
+                .map(|&f| areas.get(f).copied().unwrap_or(0.0))
+                .sum()
+        };
+        let owner = (meshed(a) && meshed(b)).then(|| {
+            let (of_a, of_b) = (facing(0), facing(1));
+            if of_b < 0.99 * of_a {
+                b
+            } else if of_a < 0.99 * of_b {
+                a
+            } else if swept(a) && !swept(b) {
+                b
+            } else {
+                a
+            }
+        });
         let mut edges = BTreeMap::new();
         for body in &fill.solid.bodies {
             let b = out.bodies.len();
@@ -333,6 +365,9 @@ fn flow_assembly(flow: &Flow) -> Result<(StepBrep, FlowNames), EngineError> {
                 .collect();
             filled.entry(fill.gap).or_default().extend(&at);
             names.left.insert(name.clone());
+            if let Some(owner) = owner {
+                names.joined.push((name.clone(), owner.clone()));
+            }
             out.bodies.push(StepBody {
                 name: name.clone(),
                 part: name,
@@ -477,6 +512,9 @@ pub struct JoinedRegion {
     pub material: Option<String>,
     /// The mesher a flow space file names for it.
     pub mesher: Option<crate::flow::Mesher>,
+    /// More bodies of the same region: the fillings of the closed gaps
+    /// that are taken to this part.
+    pub also: Vec<Side>,
 }
 
 /// The joined bodies of a STEP file with two or more solids.
@@ -497,6 +535,9 @@ pub struct Joined {
     /// Of the assembly of a flow space file: the role of the patches its
     /// file names (the others are walls).
     roles: Option<std::collections::BTreeMap<String, PatchRole>>,
+    /// The solids that are not swept although their row asks for it,
+    /// each with the reason.
+    held: Vec<(String, String)>,
 }
 
 impl Joined {
@@ -601,7 +642,13 @@ impl Joined {
 
     /// The region on `side` of a face (`None` for the open surroundings).
     pub fn region_of(&self, side: Side) -> Option<usize> {
-        self.regions.iter().position(|r| r.side == side)
+        (self.regions.iter()).position(|r| r.side == side || r.also.contains(&side))
+    }
+
+    /// The solids that are not swept although their row asks for it, each
+    /// with the reason.
+    pub fn held(&self) -> &[(String, String)] {
+        &self.held
     }
 }
 
@@ -819,6 +866,7 @@ impl StepInput {
             )));
         }
         // the regions: every solid, then every closed space
+        let mut held: Vec<(String, String)> = Vec::new();
         let mut regions: Vec<JoinedRegion> = region_names(brep, &sides)
             .into_iter()
             .map(|(side, name)| match side {
@@ -828,6 +876,7 @@ impl StepInput {
                     kind: ZoneKind::Solid,
                     material: brep.bodies[b].material.as_deref().map(handoff_name),
                     mesher: None,
+                    also: Vec::new(),
                 },
                 _ => JoinedRegion {
                     name,
@@ -835,6 +884,7 @@ impl StepInput {
                     kind: ZoneKind::Fluid,
                     material: None,
                     mesher: None,
+                    also: Vec::new(),
                 },
             })
             .collect();
@@ -873,6 +923,29 @@ impl StepInput {
                     r.mesher = row.mesher;
                 }
             }
+            // the filling of a closed gap between two meshed parts is
+            // part of one of them: the two then touch
+            let body = |name: &str| brep.bodies.iter().position(|b| b.name == name);
+            for (filling, part) in &flow.joined {
+                let (Some(f), Some(p)) = (body(filling), body(part)) else {
+                    continue;
+                };
+                let Some(r) = regions.iter_mut().find(|r| r.side == Side::Body(p)) else {
+                    continue;
+                };
+                r.also.push(Side::Body(f));
+                // swept prisms fill the part as it is drawn, not what is
+                // added to it
+                if r.mesher == Some(crate::flow::Mesher::ThinPrisms) {
+                    r.mesher = Some(crate::flow::Mesher::Polyhedral);
+                    held.push((
+                        r.name.clone(),
+                        format!(
+                            "the filling of the closed {filling} is part of it, which swept prisms do not fill, so it is filled with polyhedral cells"
+                        ),
+                    ));
+                }
+            }
         }
         if regions.len() > crate::domains::MAX_REGIONS {
             return Err(invalid(format!(
@@ -881,7 +954,8 @@ impl StepInput {
                 crate::domains::MAX_REGIONS
             )));
         }
-        let region_of = |side: Side| regions.iter().position(|r| r.side == side);
+        let region_of =
+            |side: Side| (regions.iter()).position(|r| r.side == side || r.also.contains(&side));
         let body_name = |f: usize| {
             brep.bodies
                 .get(brep.faces[f].body)
@@ -908,6 +982,8 @@ impl StepInput {
                         body_name(f)
                     )));
                 }
+                // between a part and a filling that is taken to it
+                (Some(a), Some(b)) if a == b && !cap => {}
                 (Some(a), Some(b)) if a == b => {
                     return Err(invalid(format!(
                         "the surface body {} lies inside {}: a sheet inside a region is not meshed from a STEP file yet (a zero-thickness shell is set with shells in the settings)",
@@ -1016,6 +1092,7 @@ impl StepInput {
                 pairs: pairs.into_iter().collect(),
                 patch,
                 roles: flow.map(|f| f.roles.clone()),
+                held,
             }),
         })
     }
@@ -1064,7 +1141,7 @@ impl StepInput {
             opts,
             &|f| parts.get(f).copied().unwrap_or(0),
             field,
-            &|side| j.region_of(side).is_some(),
+            &|side| (j.region_of(side)).map_or(Side::Outside, |r| j.regions[r].side),
         )
         .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
         let outcomes = sweep_walls(&mut wall, swept);
@@ -1094,6 +1171,7 @@ impl StepInput {
                     out.hull.push(over);
                     out.tags.push(class.part);
                 }
+                (Some(a), Some(b)) if a == b => {}
                 (Some(a), Some(b)) => {
                     let Some(k) = j.pairs.iter().position(|&p| p == (a.min(b), a.max(b))) else {
                         return Err(failed(
@@ -1134,6 +1212,12 @@ impl StepInput {
                     region.name
                 )));
             };
+            if !region.also.is_empty() {
+                return Err(invalid(format!(
+                    "domains.regions, {}: thin_prisms is not possible here: the filling of a closed gap is part of this region, and swept prisms fill the part as it is drawn. Take polyhedral for it",
+                    region.name
+                )));
+            }
             let found = mesh_geometry::sweep::sweep(&j.model, b, tol).map_err(|why| {
                 invalid(format!(
                     "domains.regions, {}: thin_prisms needs a body that can be swept. {why} Take polyhedral for it (kofl call domain.propose says which bodies can be swept)",

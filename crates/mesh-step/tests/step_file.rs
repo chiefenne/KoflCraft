@@ -10,8 +10,9 @@ use mesh_step::tessellate::{TessOptions, tessellate};
 type Case = (&'static str, Vec<Slab<'static>>, Vec<Slab<'static>>);
 
 /// The fixtures: two blocks side by side, a block on a larger one, six
-/// plates round a room, and four plates round a duct with a cap on each
-/// end.
+/// plates round a room, four plates round a duct with a cap on each
+/// end, and the same duct without caps whose roof lies 2 mm above its
+/// two side walls (two gaps to close).
 fn cases() -> Vec<Case> {
     vec![
         (
@@ -54,6 +55,16 @@ fn cases() -> Vec<Case> {
                 ("water_inlet", [0.0, 0.0, 0.0], [0.0, 1.0, 1.0]),
                 ("water_outlet", [2.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
             ],
+        ),
+        (
+            "duct_gap",
+            vec![
+                ("floor", [0.0, -0.2, -0.2], [2.0, 1.2, 0.0]),
+                ("roof", [0.0, -0.2, 1.002], [2.0, 1.2, 1.202]),
+                ("south", [0.0, -0.2, 0.0], [2.0, 0.0, 1.0]),
+                ("north", [0.0, 1.0, 0.0], [2.0, 1.2, 1.0]),
+            ],
+            vec![],
         ),
     ]
 }
