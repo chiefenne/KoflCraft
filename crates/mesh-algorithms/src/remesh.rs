@@ -165,6 +165,34 @@ pub struct ExactSource<'a> {
     /// start mesh turns sharply also inside smooth faces (near singular
     /// points), so its angles do not tell these edges.
     pub relaxed: &'a [(usize, usize)],
+    /// Groups whose edges are measured stretched ([`Stretch`]), by the
+    /// number of the group; `None`: all lengths as they are.
+    pub stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+}
+
+/// A measure of length for the facets of one group: what runs across
+/// `axis` (a unit vector) counts `across` times its length, what runs
+/// along it as it is. The edges of the group meet their target length in
+/// that measure, so with `across` below 1 they come out longer across the
+/// axis than along it, by 1 / `across`.
+///
+/// It is the constant metric tensor of anisotropic remeshing, for the one
+/// case that is needed: the start end of a swept tube wall, whose image on
+/// the other end is pressed together (or drawn apart) round the axis
+/// ([`crate::assembly_sweep`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub axis: Vec3,
+    pub along: f64,
+    pub across: f64,
+}
+
+impl Stretch {
+    /// The length of `d` in this measure.
+    pub fn length(&self, d: Vec3) -> f64 {
+        let along = self.axis * d.dot(self.axis);
+        (along * self.along + (d - along) * self.across).length()
+    }
 }
 
 /// Closest-point queries on triangles or segments.
@@ -358,6 +386,8 @@ struct Work<'a> {
     /// The source edges sharper than the feature angle that are not
     /// feature lines (see [`remesh_features`]): the wall goes over them.
     relaxed: Option<&'a ClosestSet>,
+    /// The groups whose lengths are measured stretched.
+    stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
     opts: RemeshOptions,
     stats: RemeshStats,
 }
@@ -495,6 +525,24 @@ impl Work<'_> {
 
     fn edge_target(&self, a: usize, b: usize) -> f64 {
         0.5 * (self.h[a] + self.h[b])
+    }
+
+    /// The length of the edge (a, b) that is held against its target:
+    /// its length, or its length in the measure of the group of one of
+    /// its facets ([`Stretch`]).
+    fn length(&self, a: usize, b: usize) -> f64 {
+        self.span(a, b, self.p[a] - self.p[b])
+    }
+
+    /// The length of `d` in the measure of the facets at the edge (a, b).
+    fn span(&self, a: usize, b: usize, d: Vec3) -> f64 {
+        let Some(table) = self.stretch else {
+            return d.length();
+        };
+        (self.vf[a].iter())
+            .filter(|&&f| self.t[f].contains(&b))
+            .find_map(|&f| table.get(&self.group[f]))
+            .map_or_else(|| d.length(), |s| s.length(d))
     }
 
     fn refresh(&mut self, v: usize) {
@@ -755,7 +803,7 @@ impl Work<'_> {
                 return false;
             }
             for v in t {
-                if v != b && (self.p[v] - target).length() > hi * self.edge_target(v, b) {
+                if v != b && self.span(a, v, self.p[v] - target) > hi * self.edge_target(v, b) {
                     return false;
                 }
             }
@@ -1371,6 +1419,7 @@ pub fn remesh_exact(
         thin: thin.as_ref(),
         local: local.as_ref(),
         relaxed: relaxed.as_ref(),
+        stretch: exact.and_then(|e| e.stretch),
         opts,
         stats: RemeshStats::default(),
     };
@@ -1421,7 +1470,7 @@ pub fn remesh_exact(
         let short = w
             .edges()
             .iter()
-            .filter(|&&(a, b)| (w.p[a] - w.p[b]).length() < SHORT * w.edge_target(a, b))
+            .filter(|&&(a, b)| w.length(a, b) < SHORT * w.edge_target(a, b))
             .count();
         if crate::trace_enabled() {
             eprintln!(
@@ -1440,7 +1489,7 @@ pub fn remesh_exact(
             if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l > hi * w.edge_target(a, b) {
                 w.split(a, b);
             }
@@ -1449,7 +1498,7 @@ pub fn remesh_exact(
             if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l < lo * w.edge_target(a, b) && !w.collapse(a, b, hi) {
                 w.collapse(b, a, hi);
             }
@@ -1472,7 +1521,7 @@ pub fn remesh_exact(
         if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l > hi * w.edge_target(a, b) {
             w.split(a, b);
         }
@@ -1483,7 +1532,7 @@ pub fn remesh_exact(
         if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l < 0.25 * w.edge_target(a, b) && !w.collapse(a, b, hi) {
             w.collapse(b, a, hi);
         }

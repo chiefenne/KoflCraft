@@ -3592,6 +3592,7 @@ fn load_scaffold(
                     surface: &mesh_algorithms::exact_source::MovedSurface(m),
                     lines: &mesh_algorithms::exact_source::MovedLines(m),
                     relaxed,
+                    stretch: None,
                 }),
             ),
             Some((w, followed, relaxed, None)) => remesh::remesh_exact(
@@ -3608,6 +3609,7 @@ fn load_scaffold(
                     surface: &w.faces,
                     lines: &w.curves,
                     relaxed,
+                    stretch: None,
                 }),
             ),
             None => remesh::remesh_features(
@@ -4016,6 +4018,21 @@ fn load_joined(
     };
     let remesh_seconds = start.elapsed().as_secs_f64();
     let w = wall.stats;
+    // TMP-DUMP
+    if let Some(path) = std::env::var_os("KOFL_DUMP_WALL") {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for v in &wall.vertices {
+            let _ = writeln!(out, "v {} {} {}", v.x, v.y, v.z);
+        }
+        for (t, tag) in wall.hull.iter().zip(&wall.tags) {
+            let _ = writeln!(out, "h {} {} {} {}", t[0], t[1], t[2], tag);
+        }
+        for (t, pair) in &wall.inner {
+            let _ = writeln!(out, "i {} {} {} {}", t[0], t[1], t[2], pair);
+        }
+        let _ = std::fs::write(path, out);
+    }
     if mesh_algorithms::trace_enabled() {
         eprintln!(
             "kofl trace: surface of the joined bodies {remesh_seconds:.1} s, {} rounds: {} boundary and {} inner triangles, edges {:.3e} to {:.3e}",
@@ -4174,17 +4191,23 @@ fn load_joined(
         let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
             .enumerate()
             .map(|(i, (ask, built))| match built {
-                Ok(s) => json!({
-                    "body": name(ask.body),
-                    "swept": true,
-                    "layers": s.layers,
-                    "from": if s.master == 0 { "start" } else { "far" },
-                    "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
-                    "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
-                    "neighbour_points_moved": s.moved,
-                    "neighbour_triangles_fanned": s.fanned,
-                    "neighbour_edges_flipped": s.flipped,
-                }),
+                Ok(s) => {
+                    let mut row = json!({
+                        "body": name(ask.body),
+                        "swept": true,
+                        "layers": s.layers,
+                        "from": if s.master == 0 { "start" } else { "far" },
+                        "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
+                        "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
+                        "neighbour_points_moved": s.moved,
+                        "neighbour_triangles_fanned": s.fanned,
+                        "neighbour_edges_flipped": s.flipped,
+                    });
+                    if let Some(Some([along, round])) = wall.start_edges.get(i) {
+                        row["start_edges"] = json!({"along_axis": along, "round_axis": round});
+                    }
+                    row
+                }
                 Err(why) => json!({"body": name(ask.body), "swept": false, "why": why}),
             })
             .collect();

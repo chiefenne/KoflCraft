@@ -21,7 +21,7 @@
 
 use std::collections::BTreeSet;
 
-use mesh_algorithms::assembly_sweep::{SweepAsk, Swept, sweep_walls};
+use mesh_algorithms::assembly_sweep::{START_SHARE, SweepAsk, Swept, start_stretch, sweep_walls};
 use mesh_algorithms::assembly_wall::assembly_wall_of;
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
@@ -671,6 +671,10 @@ pub struct JoinedWall {
     /// What became of the solids that were to be swept, one per ask: the
     /// surface as built, or why the solid kept its free triangles.
     pub swept: Vec<Result<Swept, String>>,
+    /// For every ask, where its start end was meshed in a measure of its
+    /// own (a tube wall, [`start_stretch`]): the lengths its edges were
+    /// aimed at along the axis and round it, as shares of the free size.
+    pub start_edges: Vec<Option<[f64; 2]>>,
 }
 
 /// A STEP model and its start mesh.
@@ -1135,6 +1139,21 @@ impl StepInput {
                 })
             })
             .collect();
+        // TMP-SHARE
+        let share = std::env::var("KOFL_SWEEP_SHARE")
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(START_SHARE);
+        // the start end of a tube wall is meshed for a radius between its
+        // two, so that its image on the far end is not squeezed alone
+        let stretch = start_stretch(swept, share);
+        let start_edges = (swept.iter())
+            .map(|a| {
+                (a.ends.iter().flatten())
+                    .find_map(|f| stretch.get(f))
+                    .map(|s| [1.0 / s.along, 1.0 / s.across])
+            })
+            .collect();
         let mut wall = assembly_wall_of(
             &j.assembly,
             &options,
@@ -1142,6 +1161,7 @@ impl StepInput {
             &|f| parts.get(f).copied().unwrap_or(0),
             field,
             &|side| (j.region_of(side)).map_or(Side::Outside, |r| j.regions[r].side),
+            &|f| stretch.get(&f).copied(),
         )
         .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
         let outcomes = sweep_walls(&mut wall, swept);
@@ -1156,6 +1176,7 @@ impl StepInput {
             stats: wall.stats,
             exact: wall.exact,
             swept: outcomes,
+            start_edges,
         };
         for (t, &c) in wall.triangles.iter().zip(&wall.class) {
             let Some(class) = wall.classes.get(c) else {
