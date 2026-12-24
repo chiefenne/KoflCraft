@@ -2,8 +2,11 @@
 
 A release is the annotated Git tag `v<version>` on `main` plus a GitHub
 release whose notes are that version's section of
-[CHANGELOG.md](../CHANGELOG.md). Versions follow semantic versioning; before
-1.0 a minor step (0.1 to 0.2) may change file formats and tool inputs.
+[CHANGELOG.md](../CHANGELOG.md). Versions follow semantic versioning:
+every 1.x version reads the files and settings that 1.0.0 reads and writes.
+A file format may gain optional entries under a new minor version of the
+format; removing or changing one needs KoflCraft 2.0. Meshes are not part of
+this promise: cell counts and shapes may change with any version.
 
 1. In a pull request (branch `release-v<version>-changelog`):
    - set `version` in `[workspace.package]` of `Cargo.toml` and run
