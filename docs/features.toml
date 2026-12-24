@@ -1543,6 +1543,7 @@ tests = [
   "crates/mesh-cli/tests/assembly.rs::two_solids_that_touch_are_two_zones_with_a_shared_contact",
   "crates/mesh-cli/tests/assembly.rs::solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact",
   "crates/mesh-cli/tests/assembly.rs::a_round_bore_between_caps_is_a_fluid_inside_its_tube",
+  "crates/mesh-cli/tests/assembly.rs::small_round_caps_meet_the_default_area_limit",
   "crates/mesh-cli/tests/assembly.rs::two_tubes_in_a_block_carry_two_fluids_that_never_meet",
   "crates/mesh-cli/tests/assembly.rs::the_room_between_six_plates_is_a_fluid_with_wall_layers",
   "crates/mesh-cli/tests/assembly.rs::a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet",
@@ -1606,6 +1607,7 @@ how = "A solid of a STEP assembly with `mesher: thin_prisms` in `domains.regions
 tests = [
   "crates/mesh-cli/tests/assembly.rs::thin_plates_are_swept_prisms_three_cells_across",
   "crates/mesh-cli/tests/assembly.rs::a_thin_tube_wall_is_swept_prisms_in_a_small_assembly",
+  "crates/mesh-cli/tests/assembly.rs::round_solids_are_swept_with_the_default_settings",
   "crates/mesh-cli/tests/assembly.rs::the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with",
   "crates/mesh-cli/tests/assembly.rs::the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates",
   "crates/mesh-cli/tests/domains.rs::swept_prisms_for_a_region_of_an_stl_are_refused",

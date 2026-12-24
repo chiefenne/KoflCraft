@@ -51,16 +51,16 @@ settings, with swept prisms (`mesher: thin_prisms`) and with the
 |---|---|
 | `shaft_in_sleeve`, `collar_on_shaft`, `l_bracket`, `two_pipes`, `tube_in_block`, default settings | meshed, no inverted face, no tangled cell |
 | `pipe`, default settings | meshed as the pipe and its water (one solid with caps is an assembly too), 19,617 cells |
-| `tube_through_plate`, `two_tubes_in_block`, default settings | refused: the area of a cap (radius 7 and 6 mm) differs from the CAD face by 0.3 % and 0.6 % (limit 0.2 %). A smaller `advanced.tolerance`, as the message suggests, does not help; `advanced.max_relative_geometry_error: 0.01` does |
+| `tube_through_plate`, `two_tubes_in_block`, default settings | meshed. The wall is refined once until the caps (radius 7 and 6 mm) meet the default 0.2 % on their exact CAD area |
 | `l_bracket` | meshed, but the edge where the two planes of the contact meet is cut off: contact 783 mm² of 800, block 7,985 mm³ of 8,000 |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
 | `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | refused: "mesh volume ... differs from STL volume" |
-| `shaft_in_sleeve`, sleeve swept (suggested) | refused: "mesh volume ... differs from STL volume" |
-| `collar_on_shaft`, collar swept (suggested) | refused: "scaffold wall deviates from the STL by 0.0001 (limit 0.0000548)" |
-| `tube_in_block`, tube swept (suggested) | refused: 2 tangled cells |
-| `two_tubes_in_block`, tubes swept | meshed (with the looser area limit) |
-| `two_tubes_in_block`, block and tubes swept (suggested) | refused after 4.5 minutes: "mesh volume ... differs from STL volume" |
+| `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 13,380 cells |
+| `collar_on_shaft`, collar swept (suggested) | meshed, 8,732 cells |
+| `tube_in_block`, tube swept (suggested) | meshed, 33,434 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
+| `two_tubes_in_block`, tubes swept | meshed, 68,388 cells |
+| `two_tubes_in_block`, block and tubes swept (suggested) | not run again; was refused after 4.5 minutes: "mesh volume ... differs from STL volume" |
 
 ## Provenance (LIC-10)
 

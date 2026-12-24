@@ -299,6 +299,9 @@ pub(crate) struct Built {
     /// Corners of its faces that lie where the neighbour left them
     /// instead of where the table of moves put them.
     pub corners_left: usize,
+    /// Columns cut into sectors, and the cells the solid has more for it.
+    pub columns_cut: usize,
+    pub cells_from_cuts: usize,
 }
 
 /// Build the prism columns of every solid of `plan` and add them to
@@ -370,6 +373,114 @@ pub(crate) fn append(
             }
         }
         let mut corners = Corners::default();
+        // the points where more than one cell of a neighbour lies on the
+        // solid: on an end shared with another swept solid (the rim cells
+        // of a plate round a tube), and where the faces of a meshed
+        // neighbour at the point have more than one owner (a cell that
+        // was split)
+        for ((t, on), far_on) in s.start.iter().zip(&s.far) {
+            for (t, on) in [(*t, on), (t.map(far_of), far_on)] {
+                if matches!(on, On::Side(k, _) if plan.between.contains(k)) {
+                    corners.parted.extend(t);
+                }
+            }
+        }
+        // a rim point where the rim bends on one meshed neighbour (the
+        // hole of a plate round a tube): the two cells of its column at a
+        // row would each share a curved face of both strips with the cell
+        // of the neighbour there, which the solver's fan can fold
+        let mut beside: BTreeMap<usize, Vec<(usize, On)>> = BTreeMap::new();
+        for (q, on) in s.strips.iter().filter(|(q, on)| q.layer == 0 && meshed(on)) {
+            for (v, other) in [(q.edge[0], q.edge[1]), (q.edge[1], q.edge[0])] {
+                beside.entry(v).or_default().push((other, *on));
+            }
+        }
+        for (v, sides) in &beside {
+            let [(a, on_a), (b, on_b)] = sides[..] else {
+                continue;
+            };
+            let at = |v: usize| plan.points[s.columns[&v][0]];
+            let (d, e) = (at(a) - at(*v), at(b) - at(*v));
+            let scale = d.length() * e.length();
+            // a bend of the rim, not a corner of it and not a straight run
+            if on_a == on_b && d.cross(e).length() > 1e-6 * scale && d.dot(e) < -0.5 * scale {
+                let column = &s.columns[v];
+                corners.parted.extend(&column[1..column.len() - 1]);
+            }
+        }
+        // the faces of the meshed neighbours at every point of theirs
+        let mut faces_at: HashMap<(i64, i64, i64), Vec<(usize, usize)>> = HashMap::new();
+        for (fi, f) in mesh.boundary.iter().enumerate() {
+            if theirs.contains(&f.patch) {
+                for (i, &v) in f.nodes.iter().enumerate() {
+                    (faces_at.entry(cell(mesh.points[v])).or_default()).push((fi, i));
+                }
+            }
+        }
+        // the neighbours' faces at a point of the solid: (owner, the
+        // nodes before and after the point in the face, its centre)
+        let faces_of = |x: Vec3| -> Vec<(usize, [usize; 2], Vec3)> {
+            let c = cell(x);
+            let mut out = Vec::new();
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let key = (c.0 + dx, c.1 + dy, c.2 + dz);
+                        for &(fi, i) in faces_at.get(&key).into_iter().flatten() {
+                            let f = &mesh.boundary[fi];
+                            let n = f.nodes.len();
+                            let centre = (f.nodes.iter())
+                                .fold(Vec3::ZERO, |s, &v| s + mesh.points[v])
+                                / n as f64;
+                            let beside = [f.nodes[(i + n - 1) % n], f.nodes[(i + 1) % n]];
+                            out.push((f.owner, beside, centre));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        for column in s.columns.values() {
+            for (row, &p) in column.iter().enumerate() {
+                let found = faces_of(plan.points[p]);
+                let Some(&(first, ..)) = found.first() else {
+                    continue;
+                };
+                if row == 0 || row + 1 == column.len() {
+                    // an end of the column: more than one cell there
+                    if found.iter().any(|f| f.0 != first) {
+                        corners.parted.insert(p);
+                    }
+                    continue;
+                }
+                // a row between the ends (a rim column): the cell of the
+                // solid below the row and the one above it each share the
+                // faces on their side of the row with the neighbour's
+                // cells; parted where such a share is in two pieces, which
+                // is no face between two cells
+                let up = plan.points[column[row + 1]] - plan.points[column[row - 1]];
+                let mut shares: BTreeMap<(usize, bool), Vec<[usize; 2]>> = BTreeMap::new();
+                for (owner, beside, centre) in found {
+                    let above = (centre - plan.points[p]).dot(up) > 0.0;
+                    shares.entry((owner, above)).or_default().push(beside);
+                }
+                let in_pieces = shares.values().any(|fan| {
+                    // a fan round the point is one piece when its faces
+                    // chain up: one face more than the nodes they share
+                    let mut nodes: HashMap<usize, usize> = HashMap::new();
+                    for b in fan {
+                        for &v in b {
+                            *nodes.entry(v).or_default() += 1;
+                        }
+                    }
+                    let shared = nodes.values().filter(|&&n| n == 2).count();
+                    shared + 1 < fan.len()
+                });
+                if in_pieces {
+                    corners.parted.insert(p);
+                }
+            }
+        }
         let mut left = 0;
         let mut lost: Option<Vec3> = None;
         let mut place = |flat: Vec3, lift: Option<&Vec3>, shared: bool| -> Option<Vec3> {
@@ -434,6 +545,8 @@ pub(crate) fn append(
             maximum_non_orthogonality: check.inner_non_orthogonality,
             faces_above_70: check.inner_faces_above_70,
             corners_left: left,
+            columns_cut: block.columns_cut,
+            cells_from_cuts: block.cells_from_cuts,
         });
         block.append_to(mesh, &check);
     }

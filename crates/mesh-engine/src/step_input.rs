@@ -1391,12 +1391,32 @@ pub fn read(data: &[u8], resolution: Option<Resolution>) -> Result<Option<StepIn
 
 impl StepInput {
     /// The volume and the face areas of the exact faces
-    /// ([`mesh_geometry::measure`]). The start mesh does not hold them: a
+    /// ([`mesh_geometry::measure`]); of an assembly, the volume inside its
+    /// outer boundary and the areas of the faces on it. The start mesh does not hold them: a
     /// circle in steps of 15 degrees has an area 1.1 % too small, five
     /// times what a mesh on the exact faces may miss, which would refine
     /// such a mesh in vain.
     pub fn exact_measures(&self) -> Result<Measures, EngineError> {
-        measures(&self.brep, &[]).map_err(invalid)
+        let Some(j) = &self.joined else {
+            return measures(&self.brep, &[]).map_err(invalid);
+        };
+        // of an assembly only the outer boundary counts, wound outward:
+        // a face with a region on one side alone, turned where that
+        // region lies in front of it (a cap that faces into its space)
+        let region = |s: Side| j.region_of(s).is_some();
+        let outer: Vec<(usize, bool)> = (0..self.brep.faces.len())
+            .filter_map(|f| {
+                let [behind, front] = j.sides.of_face.get(f).copied()?;
+                (region(behind) != region(front)).then_some((f, region(front)))
+            })
+            .collect();
+        let chosen: Vec<usize> = outer.iter().map(|o| o.0).collect();
+        let mut m = measures(&self.brep, &chosen).map_err(invalid)?;
+        m.volume = outer
+            .iter()
+            .map(|&(f, turned)| if turned { -m.shares[f] } else { m.shares[f] })
+            .sum();
+        Ok(m)
     }
 }
 

@@ -380,6 +380,7 @@ fn thin_plates_are_swept_prisms_three_cells_across() {
             let points =
                 1 + (count(&surface["start_triangles"]) + count(&surface["rim_edges"])) / 2;
             assert_eq!(count(&row["cells"]), 3 * points, "{row} {surface}");
+            assert_eq!(row["columns_cut"], 0, "{row}");
             let zone = (s["zones"].as_array().unwrap().iter())
                 .find(|z| z["name"] == *name)
                 .unwrap();
@@ -513,12 +514,6 @@ fn a_round_bore_between_caps_is_a_fluid_inside_its_tube() {
     check_round_contact(&s, "tube", "water", 800.0 * PI);
 }
 
-/// The settings a small round port needs today: the disc of a cap of
-/// radius 6 or 7 mm misses the default 0.2 % on its area (open point).
-fn loose_ports() -> Value {
-    json!({"advanced": {"max_relative_geometry_error": 0.01}})
-}
-
 fn with_swept(mut settings: Value, names: &[&str]) -> Value {
     let list: Vec<Value> = names
         .iter()
@@ -564,7 +559,7 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
         ("water", "fluid", 1960.0 * PI),
     ];
     for swept in ["tube", "plate"] {
-        let settings = with_swept(loose_ports(), &[swept]);
+        let settings = with_swept(json!({}), &[swept]);
         let (s, report, _) = summary_with("tube_through_plate", Some(settings));
         check_round_zones(&s, &zones_wanted);
         check_round_contact(&s, "plate", "tube", 64.0 * PI);
@@ -591,9 +586,80 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
     assert!(!swept && why.contains("swept before"), "{why}");
 }
 
+/// Invariant (MD-06, MD-24): a round solid with `mesher: thin_prisms`
+/// is swept with the default settings where it is most of the model, and
+/// where the points of its tube wall leave a dual polygon with a corner
+/// turned in: the sleeve round a shaft, the collar on a shaft, and the
+/// tube between a block and its water. Volumes and contacts are the CAD
+/// kernel's, no face is inverted and no cell tangled. Breaks when the
+/// wall of an assembly is measured against its own start mesh and not
+/// against the exact CAD faces (the collar's wall then stays too coarse
+/// for its sweep, and the sleeve fails the volume check), or when a
+/// column of prisms over such a polygon is built in one piece (the tube
+/// in the block then has two tangled cells).
+#[test]
+fn round_solids_are_swept_with_the_default_settings() {
+    type Zone<'a> = (&'a str, &'a str, f64);
+    let cases: [(&str, &str, &[Zone]); 3] = [
+        (
+            "shaft_in_sleeve",
+            "sleeve",
+            &[
+                ("sleeve", "solid", 2560.0 * PI),
+                ("shaft", "solid", 1440.0 * PI),
+            ],
+        ),
+        (
+            "collar_on_shaft",
+            "collar",
+            &[
+                ("shaft", "solid", 1440.0 * PI),
+                ("collar", "solid", 1024.0 * PI),
+            ],
+        ),
+        (
+            "tube_in_block",
+            "tube",
+            &[
+                ("block", "solid", 80000.0 - 5000.0 * PI),
+                ("tube", "solid", 1800.0 * PI),
+                ("water", "fluid", 3200.0 * PI),
+            ],
+        ),
+    ];
+    for (file, swept, zones_wanted) in cases {
+        let settings = with_swept(json!({}), &[swept]);
+        let (s, report, _) = summary_with(file, Some(settings));
+        check_round_zones(&s, zones_wanted);
+        assert_eq!(swept_row(&report, swept), (true, String::new()), "{file}");
+    }
+}
+
+/// Invariant (MD-06, MD-10): the caps of small round ports (radius 6 and
+/// 7 mm) pass the default limit on the area of a patch: the wall of an
+/// assembly is refined until it meets the exact CAD faces. Breaks when
+/// the area of a cap is compared with its own coarse start mesh, which
+/// no finer tolerance can then meet.
+#[test]
+fn small_round_caps_meet_the_default_area_limit() {
+    let (s, _) = summary("tube_through_plate");
+    check_round_zones(
+        &s,
+        &[
+            ("plate", "solid", 6400.0 - 256.0 * PI),
+            ("tube", "solid", 600.0 * PI),
+            ("water", "fluid", 1960.0 * PI),
+        ],
+    );
+    for cap in ["water_inlet", "water_outlet"] {
+        let area = 1e6 * patch(&s, cap)["area"].as_f64().unwrap();
+        assert!((area / (49.0 * PI) - 1.0).abs() < 2e-3, "{cap}: {area}");
+    }
+}
+
 /// Invariant (MD-06, MD-21, MD-24): two tubes with their own fluids
-/// through one block give five zones, the two fluids never meet, and
-/// both tube walls can be swept at once.
+/// through one block give five zones with the default settings, the two
+/// fluids never meet, and both tube walls can be swept at once.
 #[test]
 #[ignore = "full run: two tubes in a block, polyhedral and swept (about 1 minute)"]
 fn two_tubes_in_a_block_carry_two_fluids_that_never_meet() {
@@ -605,8 +671,7 @@ fn two_tubes_in_a_block_carry_two_fluids_that_never_meet() {
         ("cold", "fluid", 1440.0 * PI),
     ];
     for swept in [&[][..], &["tube_hot", "tube_cold"][..]] {
-        let (s, report, _) =
-            summary_with("two_tubes_in_block", Some(with_swept(loose_ports(), swept)));
+        let (s, report, _) = summary_with("two_tubes_in_block", Some(with_swept(json!({}), swept)));
         check_round_zones(&s, &zones_wanted);
         check_round_contact(&s, "block", "tube_hot", 640.0 * PI);
         check_round_contact(&s, "block", "tube_cold", 640.0 * PI);
@@ -811,12 +876,16 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates() {
         // points: the outside of a tube is a ring (one hole), a tube
         // sheet holds all seven tubes, a baffle some
         let disc = 1 + (count(&surface["start_triangles"]) + count(&surface["rim_edges"])) / 2;
-        let cells = count(&row["cells"]);
+        // without the cells of the columns that were cut into sectors
+        let cells = count(&row["cells"]) - count(&row["cells_from_cuts"]);
         assert_eq!(cells % 3, 0, "{row}");
         let holes = disc - cells / 3;
         if tube(surface) {
             assert_eq!(holes, 1, "{row} {surface}");
-            assert_eq!(row["inner_faces_above_70"], 0, "{row}");
+            // steep faces between its own cells only at the columns that
+            // were cut into sectors
+            let steep = count(&row["inner_faces_above_70"]);
+            assert!(steep <= count(&row["cells_from_cuts"]), "{row}");
         } else if name(surface).starts_with("tube_sheet_") {
             assert_eq!(holes, 7, "{row} {surface}");
         } else {
