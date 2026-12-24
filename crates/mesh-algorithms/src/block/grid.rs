@@ -900,7 +900,7 @@ fn line_fractions(
             c += wk * side.cells[end];
             w += wk;
         }
-        (w > 0.0).then(|| c / w)
+        (w > 0.0).then_some(c / w)
     };
     // where the nodes beside the ends go: (fraction now, fraction asked);
     // an end without a law's cell keeps the cell it has, so the line still

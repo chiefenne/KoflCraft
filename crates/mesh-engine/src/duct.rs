@@ -2603,7 +2603,7 @@ fn scaffold_shell_report(
                     "shell_edge_median": st.edge_lengths[1],
                     "shell_edge_max": st.edge_lengths[2],
                     "free_edge_piece_mean": (st.free_edge_pieces > 0)
-                        .then(|| st.free_edge_length / st.free_edge_pieces as f64),
+                        .then_some(st.free_edge_length / st.free_edge_pieces as f64),
                     "wall_line_splits": st.wall_line_splits,
                     "free_edge_splits": st.free_edge_splits,
                 },

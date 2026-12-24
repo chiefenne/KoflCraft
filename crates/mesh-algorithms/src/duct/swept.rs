@@ -66,13 +66,19 @@ pub struct SweptSolid {
 pub struct Corners {
     pub edges: HashMap<[usize; 2], Vec3>,
     pub faces: HashMap<[usize; 3], Vec3>,
-    /// The surface points at which more than one cell of a neighbour
-    /// lies on the solid (a point on the rim of a plate the solid passes
-    /// through, a point whose cell beside the solid was split). A column
-    /// that is cut into sectors there is cut small (see `sectors`), and a
-    /// rim column with such a point between its ends is cut in any case.
-    pub parted: HashSet<usize>,
+    /// The cell of a neighbour across every small triangle of the surface
+    /// that has one, by any number that tells the cells of the neighbours
+    /// apart. The hand-off joins the small triangles a cell shares with
+    /// one cell across into one polygon, so the cells are judged with
+    /// them joined, and a column whose cells fail so is cut into sectors
+    /// (see [`build`]).
+    pub across: HashMap<Piece, usize>,
 }
+
+/// One of the six small triangles of a surface triangle: the triangle by
+/// its sorted vertices, the vertex the small triangle lies at, and the
+/// other vertex of the edge whose middle it has.
+pub type Piece = ([usize; 3], usize, usize);
 
 /// The cells of one swept solid, with points of their own.
 pub struct Block {
@@ -80,6 +86,11 @@ pub struct Block {
     pub cells: Vec<Cell>,
     /// Every face on the solid's surface, owned by a cell of the block.
     pub boundary: Vec<BoundaryFace>,
+    /// Which small triangle of the surface every face of `boundary` is.
+    pub pieces: Vec<Option<Piece>>,
+    /// The cell across every face of `boundary`, as [`Corners::across`]
+    /// names it.
+    pub across: Vec<Option<usize>>,
     pub volume: f64,
     /// How many columns were cut into sectors (see `sectors`), and how
     /// many cells the block has more for it.
@@ -93,9 +104,10 @@ pub const STEEP: f64 = 70.0;
 
 /// What [`Block::check`] measured.
 pub struct BlockCheck {
-    /// The rules on the block alone. Its largest angles are measured on
-    /// the pieces of the surface faces before the hand-off joins them,
-    /// which overstates them for a flat cell: see `inner_non_orthogonality`.
+    /// The rules on the block alone, the faces a cell shares with one
+    /// cell across joined into one polygon as the hand-off joins them.
+    /// Its largest angles include the faces on the surface, which
+    /// overstates them for a flat cell: see `inner_non_orthogonality`.
     pub solver_rules: verify::SolverRules,
     /// The largest angle between a face two cells of the block share and
     /// the line between their centres, degrees.
@@ -109,11 +121,18 @@ pub struct BlockCheck {
 
 impl Block {
     /// The checks of a block on its own, its surface as boundary: every
-    /// cell passes the solver rules, every inner face is used by two
+    /// cell passes the solver rules with its faces to one cell across
+    /// joined as the hand-off joins them, every inner face is used by two
     /// cells in opposite order, every surface face by its owner, every
     /// volume is positive. `patches` is the number of patch ids.
     pub fn check(&self, patches: usize) -> Result<BlockCheck, String> {
-        let c = verify::check_edited(&self.points, &self.cells, &self.boundary, patches)?;
+        let c = verify::check_edited_joined(
+            &self.points,
+            &self.cells,
+            &self.boundary,
+            &self.across,
+            patches,
+        )?;
         let (inner_non_orthogonality, inner_faces_above_70) = self.inner_non_orthogonality();
         Ok(BlockCheck {
             solver_rules: c.solver_rules,
@@ -253,6 +272,8 @@ struct Builder<'a> {
     rim: HashMap<[usize; 2], ()>,
     ids: HashMap<Key, usize>,
     points: Vec<Vec3>,
+    /// What every point is.
+    keys: Vec<Key>,
 }
 
 impl Builder<'_> {
@@ -263,8 +284,23 @@ impl Builder<'_> {
         let x = at(self);
         let i = self.points.len();
         self.points.push(x);
+        self.keys.push(key);
         self.ids.insert(key, i);
         i
+    }
+    /// The small triangle of the surface a face on it is.
+    fn piece(&self, nodes: &[usize]) -> Option<Piece> {
+        let (mut vertex, mut edge, mut face) = (None, None, None);
+        for &i in nodes {
+            match self.keys[i] {
+                Key::Vertex(v) => vertex = Some(v),
+                Key::Edge(e) => edge = Some(e),
+                Key::Face(t) => face = Some(t),
+                _ => return None,
+            }
+        }
+        let (v, e) = (vertex?, edge?);
+        Some((face?, v, if e[0] == v { e[1] } else { e[0] }))
     }
     fn edge_at(&self, e: [usize; 2]) -> Vec3 {
         (self.corners.edges.get(&e).copied())
@@ -433,11 +469,12 @@ fn seen_from_centre(points: &[Vec3], ring: &[usize]) -> bool {
 /// the faces between the cells of the column would pass through
 /// themselves. The polygon is cut from the point to its corners into the
 /// fewest sectors whose fans do not fold on any row, two of like size
-/// where two will do. With `small` no sector takes more than two halves
-/// of corners: a cell of a neighbour that
-/// lies on a part of the polygon only then meets every sector in one
-/// piece, where it could meet a larger sector that goes round it on
-/// both sides in two, which no face between two cells can be. With `force` the column is cut whatever its fans
+/// where two will do. With `most` no sector takes more halves of
+/// corners than that: with two, the two small triangles of one corner of
+/// a start triangle, which a cell of a neighbour that lies on a part of
+/// the polygon only meets in one piece, where it could meet a larger
+/// sector that goes round it on both sides in two, which no face between
+/// two cells can be. With `force` the column is cut whatever its fans
 /// do (its cells as built break a solver rule). `None`: the one column
 /// stands. With `fails` (the cells of the column break a solver rule on
 /// their own) a curved column is cut also where its fans do not fold.
@@ -447,7 +484,7 @@ fn sectors(
     corners_of: &[(usize, usize)],
     on_rim: bool,
     force: bool,
-    small: bool,
+    most: Option<usize>,
     fails: bool,
 ) -> Option<Vec<Sector>> {
     let n = b.solid.layers;
@@ -525,7 +562,7 @@ fn sectors(
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut best = 0;
     let starts = if on_rim { 1 } else { halves };
-    for a in 0..if small { 0 } else { starts } {
+    for a in 0..if most.is_some() { 0 } else { starts } {
         for c in a + 1..a + halves {
             let (one, other) = if on_rim {
                 ((0, c), (c, halves))
@@ -545,7 +582,7 @@ fn sectors(
         let mut from = 0;
         while from < halves {
             let mut to = from + 1;
-            while to < halves && !(small && to - from == 2) && fine(from, to + 1) {
+            while to < halves && most.is_none_or(|m| to - from < m) && fine(from, to + 1) {
                 to += 1;
             }
             ranges.push((from, to));
@@ -591,20 +628,113 @@ fn wedge_volume(p: &[Vec3], low: [usize; 3], high: [usize; 3]) -> f64 {
 /// Build the cells of `solid`, whose vertices are indices into `surface`.
 /// Refuses a surface that is not a sweep: a start edge with more than two
 /// triangles, a rim edge without its strip, a column of the wrong length.
-pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<Block, String> {
-    let (block, start_of) = build_columns(surface, solid, corners, &HashSet::new())?;
-    // the columns whose cells break a solver rule in the block as built
-    // (a side face its cell's centre sees from behind, where the polygon
-    // has a corner turned in) are cut into sectors, in a second build
-    let failing: HashSet<usize> = verify::failing_cells(&block.points, &block.cells)
+///
+/// The columns whose cells break a solver rule in the block as the
+/// hand-off will write it (a side face its cell's centre sees from
+/// behind, where the polygon has a corner turned in; the faces to one
+/// cell across, joined into one polygon, that fold over or are no one
+/// polygon) are cut into sectors and the block is built again: first
+/// into the fewest sectors, then into sectors of one corner of a start
+/// triangle each, then into its halves, each a prism over one small
+/// triangle, whose faces on the two ends are flat. A joined face that
+/// folds can tangle the cell across and not the one here, so `beside`
+/// answers the cells of a block across which a cell of a neighbour fails
+/// (see [`Beside`]); their columns are cut in the same way.
+pub fn build(
+    surface: &[Vec3],
+    solid: &SweptSolid,
+    corners: &Corners,
+    beside: &mut dyn FnMut(&Block) -> Vec<usize>,
+) -> Result<Block, String> {
+    let mut cut: HashMap<usize, Cutting> = HashMap::new();
+    loop {
+        let (block, start_of) = build_columns(surface, solid, corners, &cut)?;
+        let failing: HashSet<usize> = verify::failing_cells_joined(
+            &block.points,
+            &block.cells,
+            &block.boundary,
+            &block.across,
+        )
         .unwrap_or_default()
         .into_iter()
-        .map(|c| start_of[c])
+        .chain(beside(&block))
+        .filter_map(|c| start_of.get(c).copied())
         .collect();
-    if failing.is_empty() {
-        return Ok(block);
+        let mut finer = false;
+        for v in failing {
+            let next = match cut.get(&v) {
+                None => Cutting::Fewest,
+                Some(Cutting::Fewest) => Cutting::Most(2),
+                Some(Cutting::Most(2)) => Cutting::Most(1),
+                Some(Cutting::Most(_)) => continue,
+            };
+            cut.insert(v, next);
+            finer = true;
+        }
+        // what still fails with every failing column cut to its halves
+        // is left to the check of the block
+        if !finer {
+            return Ok(block);
+        }
     }
-    Ok(build_columns(surface, solid, corners, &failing)?.0)
+}
+
+/// The cells of a mesh that lie beside the blocks added to it, judged as
+/// the hand-off will write them: with the faces a cell shares with one
+/// cell of a block joined into one polygon. The points of a block are
+/// not those of the mesh, so the faces on a block stay boundary faces
+/// here, each with the name of the cell across.
+pub struct Beside {
+    table: verify::FaceTable,
+}
+
+impl Beside {
+    pub fn new(cells: &[Cell]) -> Result<Self, String> {
+        Ok(Self {
+            table: verify::FaceTable::new(cells)?,
+        })
+    }
+
+    /// The cells from `from` on were added to the mesh.
+    pub fn add(&mut self, cells: &[Cell], from: usize) {
+        for (id, cell) in cells.iter().enumerate().skip(from) {
+            self.table.update(id, &cell.element, true);
+        }
+    }
+
+    /// Boundary face `ring` lies on a side behind which the cells of a
+    /// block will lie: the faces of one cell on one side are judged as
+    /// one polygon where they make one.
+    pub fn join_side(&mut self, ring: &[usize], side: usize) {
+        self.table.join(ring, side);
+    }
+
+    /// Boundary face `ring` is shared with the cell `name` of a block,
+    /// any number that tells the cells of the blocks apart.
+    pub fn join_cell(&mut self, ring: &[usize], name: usize) -> Result<(), String> {
+        self.table.join_cell(ring, name)
+    }
+
+    /// Those of the cells `ids` that are open, without volume, turned
+    /// inside out or tangled as joined now.
+    pub fn failing(&self, points: &[Vec3], cells: &[Cell], ids: &[usize]) -> Vec<usize> {
+        (ids.iter().copied())
+            .filter(|&id| {
+                verify::exported_cell(points, &self.table, cells, id)
+                    .0
+                    .bad()
+            })
+            .collect()
+    }
+}
+
+/// How the column of a start vertex is cut into sectors.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cutting {
+    /// Into the fewest sectors that will do.
+    Fewest,
+    /// Into sectors of at most this many halves of corners.
+    Most(usize),
 }
 
 /// The block of [`build`] with the columns of the start vertices `cut`
@@ -613,7 +743,7 @@ fn build_columns(
     surface: &[Vec3],
     solid: &SweptSolid,
     corners: &Corners,
-    cut: &HashSet<usize>,
+    cut: &HashMap<usize, Cutting>,
 ) -> Result<(Block, Vec<usize>), String> {
     let n = solid.layers;
     if n == 0 || solid.start.is_empty() || solid.far_patch.len() != solid.start.len() {
@@ -667,6 +797,7 @@ fn build_columns(
         rim,
         ids: HashMap::new(),
         points: Vec::new(),
+        keys: Vec::new(),
     };
     let mut cells: Vec<Cell> = Vec::new();
     let mut boundary: Vec<BoundaryFace> = Vec::new();
@@ -925,23 +1056,20 @@ fn build_columns(
             let alone = !verify::failing_cells(&b.points, &cells[cells_before..])
                 .unwrap_or_default()
                 .is_empty();
-            let fails = cut.contains(&v);
-            // where a neighbour is parted at an end of the column, a cut
-            // is a small one; where it is parted at a row between the ends
-            // of a rim column, whose two cells at that row each take half
-            // of the faces round the point, the column is cut so that each
-            // of its strips has cells of its own: a part of the neighbour
-            // then meets every cell here in one piece
-            let column = &solid.columns[&v];
-            let small = [column[0], column[column.len() - 1]]
-                .iter()
-                .any(|p| corners.parted.contains(p));
-            let fails = fails
-                || (on_rim
-                    && column[1..column.len() - 1]
-                        .iter()
-                        .any(|p| corners.parted.contains(p)));
-            match sectors(&mut b, v, corners_of, on_rim, fails, small, alone) {
+            let cutting = cut.get(&v);
+            let most = match cutting {
+                Some(Cutting::Most(m)) => Some(*m),
+                _ => None,
+            };
+            match sectors(
+                &mut b,
+                v,
+                corners_of,
+                on_rim,
+                cutting.is_some(),
+                most,
+                alone,
+            ) {
                 Some(parts) => {
                     cells.truncate(cells_before);
                     boundary.truncate(boundary_before);
@@ -958,11 +1086,17 @@ fn build_columns(
             cells_from_cuts += cells.len() - cells_before - n;
         }
     }
+    let pieces: Vec<Option<Piece>> = boundary.iter().map(|f| b.piece(&f.nodes)).collect();
+    let across = (pieces.iter())
+        .map(|piece| corners.across.get(piece.as_ref()?).copied())
+        .collect();
     Ok((
         Block {
             points: b.points,
             cells,
             boundary,
+            pieces,
+            across,
             volume: total,
             columns_cut,
             cells_from_cuts,
@@ -1096,7 +1230,7 @@ mod tests {
         for layers in [1, 3] {
             let (points, solid) = plate(layers);
             let corners = on_middle_lines(&points, &solid);
-            let block = build(&points, &solid, &corners).unwrap();
+            let block = build(&points, &solid, &corners, &mut |_| Vec::new()).unwrap();
             assert_eq!(block.cells.len(), 25 * layers);
             let check = block.check(5).unwrap();
             assert_eq!(check.solver_rules.failing_cells, 0);
@@ -1124,13 +1258,21 @@ mod tests {
     /// points round, 4 rows along the axis), the far end the bore (radius
     /// 0.8), the two flat ends are the strips.
     fn tube(layers: usize) -> (Vec<Vec3>, SweptSolid) {
-        let (n, rows, bore) = (16, 4, 0.8);
+        let angles: Vec<f64> = (0..16)
+            .map(|i| std::f64::consts::TAU * i as f64 / 16.0)
+            .collect();
+        tube_of(layers, &angles, &[0.0, 0.4, 0.8, 1.2])
+    }
+
+    /// The tube wall of [`tube`] with its points at the angles `angles`
+    /// round the axis and the heights `heights` along it.
+    fn tube_of(layers: usize, angles: &[f64], heights: &[f64]) -> (Vec<Vec3>, SweptSolid) {
+        let (n, rows, bore) = (angles.len(), heights.len(), 0.8);
         let at = |i: usize, j: usize| n * j + i % n;
         let mut points: Vec<Vec3> = Vec::new();
-        for j in 0..rows {
-            for i in 0..n {
-                let angle = std::f64::consts::TAU * i as f64 / n as f64;
-                points.push(Vec3::new(angle.cos(), angle.sin(), 0.4 * j as f64));
+        for &z in heights {
+            for &angle in angles {
+                points.push(Vec3::new(angle.cos(), angle.sin(), z));
             }
         }
         let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1212,7 +1354,7 @@ mod tests {
     fn the_prisms_of_a_tube_wall_close_and_fill_it() {
         let (points, solid) = tube(3);
         let corners = on_middle_lines(&points, &solid);
-        let block = build(&points, &solid, &corners).unwrap();
+        let block = build(&points, &solid, &corners, &mut |_| Vec::new()).unwrap();
         assert_eq!(block.cells.len(), 16 * 4 * 3);
         let check = block.check(5).unwrap();
         assert_eq!(check.solver_rules.failing_cells, 0);
@@ -1257,7 +1399,7 @@ mod tests {
         let e = sorted2(t[0], t[1]);
         let moved = (points[e[0]] + points[e[1]]) * 0.5 + Vec3::new(0.0, 0.0, -0.01);
         corners.edges.insert(e, moved);
-        let block = build(&points, &solid, &corners).unwrap();
+        let block = build(&points, &solid, &corners, &mut |_| Vec::new()).unwrap();
         assert!(block.points.contains(&moved));
         let plain = (points[e[0]] + points[e[1]]) * 0.5;
         assert!(!block.points.contains(&plain));
@@ -1269,7 +1411,119 @@ mod tests {
     fn a_rim_edge_without_its_strip_is_refused() {
         let (points, mut solid) = plate(2);
         solid.strips.pop();
-        let why = build(&points, &solid, &Corners::default()).err().unwrap();
+        let why = build(&points, &solid, &Corners::default(), &mut |_| Vec::new())
+            .err()
+            .unwrap();
         assert!(why.contains("no strip over all layers"), "{why}");
+    }
+
+    /// Invariant (MD-24): the cells of a swept solid are judged as the
+    /// hand-off writes them, with the small triangles a cell shares with
+    /// one cell across joined into one polygon, and a column whose cell
+    /// fails so is cut into sectors until it passes. Here one point of a
+    /// tube wall has a neighbour cell on three of the six triangles round
+    /// it and another on the rest, and the corners of its faces lie far
+    /// off the middle (two edge middles and one triangle centre far out,
+    /// the others near the point), as an uneven surface mesh leaves
+    /// them: every cell passes on its small triangles, but the polygon
+    /// of the three triangles, fanned from its mean, folds over on the
+    /// curved wall and tangles the cell. Breaks when the block is judged
+    /// with its boundary pieces apart (the first heat exchanger with
+    /// swept tubes and a finer wall was refused at the hand-off for one
+    /// such cell among 408,971), or when the failing column is not cut.
+    /// The other tests give no cell across, so nothing is joined there.
+    #[test]
+    fn a_face_joined_per_cell_across_that_folds_cuts_its_column() {
+        let (points, solid) = tube(3);
+        let v = 16 + 3;
+        // the corners of start triangles at v, in their order round it
+        let mut at: Vec<(usize, usize)> = Vec::new();
+        let first = (solid.start.iter())
+            .position(|(t, _)| t.contains(&v))
+            .unwrap();
+        let mut ti = first;
+        loop {
+            let t = solid.start[ti].0;
+            let j = t.iter().position(|&x| x == v).unwrap();
+            at.push((ti, j));
+            let y = t[(j + 2) % 3];
+            ti = (solid.start.iter())
+                .position(|(u, _)| {
+                    let k = u.iter().position(|&x| x == v);
+                    k.is_some_and(|k| u[(k + 1) % 3] == y)
+                })
+                .unwrap();
+            if ti == first {
+                break;
+            }
+        }
+        assert_eq!(at.len(), 6);
+        let (begin, len) = (2, 3);
+        let mut corners = on_middle_lines(&points, &solid);
+        let x_of = |k: usize| {
+            let (ti, j) = at[(begin + k) % 6];
+            solid.start[ti].0[(j + 1) % 3]
+        };
+        for (k, share) in [(0, 0.8), (1, 0.8), (len - 1, 0.2), (len, 0.2)] {
+            let x = x_of(k);
+            let middle = points[v] + (points[x] - points[v]) * share;
+            corners.edges.insert(sorted2(v, x), middle);
+        }
+        for k in 0..len {
+            let t = solid.start[at[(begin + k) % 6].0].0;
+            let c = (points[t[0]] + points[t[1]] + points[t[2]]) / 3.0;
+            // from the point through the centroid: 1.5 is the far edge
+            let share = if k == 0 { 1.05 } else { 0.3 };
+            let centre = points[v] + (c - points[v]) * share;
+            corners.faces.insert(sorted3(t), centre);
+        }
+        let apart = corners.clone();
+        for (k, &(ti, j)) in at.iter().enumerate() {
+            let t = solid.start[ti].0;
+            let inside = (k + 6 - begin) % 6 < len;
+            for x in [t[(j + 1) % 3], t[(j + 2) % 3]] {
+                corners
+                    .across
+                    .insert((sorted3(t), v, x), usize::from(inside));
+            }
+        }
+        // with its pieces apart every cell passes and no column is cut
+        let whole = build(&points, &solid, &apart, &mut |_| Vec::new()).unwrap();
+        assert_eq!(whole.columns_cut, 0);
+        assert!(whole.check(5).is_ok());
+        // joined per cell across, the first cell over the point tangles
+        let (uncut, start_of) = build_columns(&points, &solid, &corners, &HashMap::new()).unwrap();
+        let failing = verify::failing_cells_joined(
+            &uncut.points,
+            &uncut.cells,
+            &uncut.boundary,
+            &uncut.across,
+        )
+        .unwrap();
+        assert_eq!(failing.len(), 1, "{failing:?}");
+        assert_eq!(start_of[failing[0]], v);
+        let why = uncut.check(5).err().unwrap_or_default();
+        assert!(why.contains("tangled 1"), "{why}");
+        // so its column is cut, and the block passes as it will be written
+        let block = build(&points, &solid, &corners, &mut |_| Vec::new()).unwrap();
+        assert_eq!(block.columns_cut, 1);
+        assert!(block.cells_from_cuts > 0);
+        let check = block.check(5).unwrap();
+        assert_eq!(check.solver_rules.failing_cells, 0);
+        assert!((block.volume - whole.volume).abs() < 1e-12 * whole.volume);
+        // a cell of a neighbour that fails across cells of the block has
+        // their columns cut too, down to one prism per small triangle
+        let mut asked = 0;
+        let block = build(&points, &solid, &apart, &mut |block| {
+            asked += 1;
+            (0..block.cells.len().min(3)).collect()
+        })
+        .unwrap();
+        assert_eq!(asked, 4);
+        assert_eq!(block.columns_cut, 1);
+        // the first column stands on the rim: three corners of two
+        // halves each, three cells across
+        assert_eq!(block.cells_from_cuts, (6 - 1) * 3);
+        assert!(block.check(5).is_ok());
     }
 }
