@@ -1572,6 +1572,20 @@ commands = ["kofl call domain.bodies --input bodies.json"]
 gaps = "`kofl mesh` does not read the joined bodies yet: the surface mesh of the joined faces (non-manifold remesh on the exact faces) and the scaffold with a region on each side of every face are the next steps of M5b. Contacts are joined on planes and cylinders only; faces on each other on a cone, a sphere, a torus or a free-form surface are not joined, and edges that touch without crossing between vertices make the overlay refuse the surface (both named in `problems`). Nothing is moved to close a gap (no contact tolerance beyond the file's uncertainty, MD-09). STL assemblies are not joined. The other `domain.*` tools of MD-15 (name, kind, material, merge, split, domain map) and the proposal table (MD-26) are not built. Areas and volumes are measured on triangles (0.2 % at the fine resolution)."
 
 [[feature]]
+id = "thin-sweep-surface"
+title = "Surface mesh of thin solids that are swept: the far face is the image of the start face, the side faces are strips (thin swept prisms, part 2)"
+requirements = ["MD-24"]
+grade = "partial"
+how = "`mesh_algorithms::assembly_sweep::sweep_walls` changes the shared surface mesh of a STEP assembly solid by solid: every triangle of the start end is copied through the thickness (along the normal of a plate, along the radius of a tube wall) and replaces the free triangles of the far end; every rim edge gets one quad per layer up its column of points, split into two triangles, in place of the free triangles of the side faces; the free triangles of the neighbours are zipped to the new points (old points of a changed line move to the closest new one, edges with new points between are fanned, Lawson flips inside one flat face repair the fans). A solid is changed on a copy and kept only when the surface is as sound as before (no new open edge or doubled triangle, every body and space closed, volumes within 5 %, replaced faces within 2 % of their area); else it stays free and the answer says why. Plates are swept before the tubes that pass through them, a tube starts from the side that holds the plates' strips, a free plate from the end cut into more faces. Heat exchanger at 1.5 to 5.5 mm with three layers: all 7 tubes and 5 plates swept, 91,778 -> 101,664 triangles, smallest angle 5.1 degrees before and after, 0 open edges, volumes within 0.6 % (research/thin-swept-prisms.md)"
+tests = [
+  "crates/mesh-algorithms/src/assembly_sweep.rs::the_heat_exchanger_gets_images_and_strips_on_tubes_and_plates",
+  "crates/mesh-algorithms/src/assembly_sweep.rs::plates_that_stand_on_each_other_are_swept_in_an_order_that_fits",
+  "crates/mesh-algorithms/src/assembly_sweep.rs::a_sweep_that_does_not_fit_leaves_the_solid_as_it_was",
+]
+commands = []
+gaps = "Not called by `kofl mesh` yet: the cells of a swept solid (prism columns through the thickness) are the next step, and with polyhedral cells on this surface the flat strip quads leave flat cells (3 on the heat exchanger). The sweep runs after the remesh, so a strip quad is as long as the rim edge the free mesher chose and a far face keeps the start face's resolution. Plates and tube walls of STEP assemblies only."
+
+[[feature]]
 id = "region-proposal-table"
 title = "Table of regions of a STEP assembly: kind, material and a suggested mesher with its reason per region (`domain.propose`, M5b step 4)"
 requirements = ["MD-23", "MD-24", "MD-26", "MD-15"]
@@ -1587,7 +1601,7 @@ tests = [
   "crates/mesh-step/src/sweep.rs::tubes_and_plates_are_swept_and_a_housing_is_not",
 ]
 commands = ["kofl call domain.propose --input table.json"]
-gaps = "The thin mesher (swept prisms, MD-24) is not built: a row with `mesher: thin_prisms` is filled with polyhedral cells by `kofl mesh`, and the table says so (`meshed_as`). The mesher of a row cannot be changed yet, only kind and material; the list for the settings carries no mesher. The sweep check knows plates and tube walls only: a thin solid between cones, spheres or free-form faces, with a fillet or chamfer on its rim, or made of several walls (a housing with nozzles, a tank) is not swept and is not cut into sweepable pieces. The flow space file holds the same rows (version 1.2: `[[solid]]` with mesher, thickness and note, `[[fluid]]`), filled by `flow.propose`, but its solids are not meshed and its rows do not reach `kofl mesh` yet; block-structured and thin-wall rows of the menu are not offered. STEP assemblies only."
+gaps = "The thin mesher (swept prisms, MD-24) is not built: a row with `mesher: thin_prisms` is filled with polyhedral cells by `kofl mesh`, and the table says so (`meshed_as`); its surface mesh is (feature `thin-sweep-surface`). The mesher of a row cannot be changed yet, only kind and material; the list for the settings carries no mesher. The sweep check knows plates and tube walls only: a thin solid between cones, spheres or free-form faces, with a fillet or chamfer on its rim, or made of several walls (a housing with nozzles, a tank) is not swept and is not cut into sweepable pieces. The flow space file holds the same rows (version 1.2: `[[solid]]` with mesher, thickness and note, `[[fluid]]`), filled by `flow.propose`, but its solids are not meshed and its rows do not reach `kofl mesh` yet; block-structured and thin-wall rows of the menu are not offered. STEP assemblies only."
 
 [[feature]]
 id = "feature-lines"
