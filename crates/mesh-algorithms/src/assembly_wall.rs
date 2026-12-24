@@ -18,7 +18,7 @@ use mesh_step::assembly::{Assembly, Side, Sides};
 use mesh_step::tessellate::{TessOptions, tessellate};
 
 use crate::exact_source::step_complex_of;
-use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, remesh_exact};
+use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, Stretch, remesh_exact};
 use crate::sizing::SizeField;
 
 /// The faces of an assembly with the same two sides: one wall of the
@@ -104,7 +104,7 @@ pub fn assembly_wall_in_parts(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
 ) -> Result<AssemblyWall, String> {
-    assembly_wall_of(assembly, tess, opts, part, field, &|side| side)
+    assembly_wall_of(assembly, tess, opts, part, field, &|side| side, &|_| None)
 }
 
 /// [`assembly_wall_in_parts`] with every side taken for what `taken`
@@ -122,6 +122,7 @@ pub fn assembly_wall_of(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
     taken: &dyn Fn(Side) -> Side,
+    stretch: &dyn Fn(usize) -> Option<Stretch>,
 ) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
@@ -197,10 +198,15 @@ pub fn assembly_wall_of(
     })?;
     trace("start mesh and edges ready");
     let keep = vec![false; wall.triangles.len()];
+    // the measure of a class: that of its first face that has one
+    let stretched: HashMap<usize, Stretch> = (classes.iter().enumerate())
+        .filter_map(|(c, class)| Some((c, class.faces.iter().find_map(|&f| stretch(f))?)))
+        .collect();
     let source = ExactSource {
         surface: &wall.faces,
         lines: &wall.curves,
         relaxed: &wall.relaxed,
+        stretch: (!stretched.is_empty()).then_some(&stretched),
     };
     let r = remesh_exact(
         &wall.vertices,

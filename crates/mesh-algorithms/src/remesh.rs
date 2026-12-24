@@ -165,6 +165,34 @@ pub struct ExactSource<'a> {
     /// start mesh turns sharply also inside smooth faces (near singular
     /// points), so its angles do not tell these edges.
     pub relaxed: &'a [(usize, usize)],
+    /// Groups whose edges are measured stretched ([`Stretch`]), by the
+    /// number of the group; `None`: all lengths as they are.
+    pub stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+}
+
+/// A measure of length for the facets of one group: what runs across
+/// `axis` (a unit vector) counts `across` times its length, what runs
+/// along it as it is. The edges of the group meet their target length in
+/// that measure, so with `across` below 1 they come out longer across the
+/// axis than along it, by 1 / `across`.
+///
+/// It is the constant metric tensor of anisotropic remeshing, for the one
+/// case that is needed: the start end of a swept tube wall, whose image on
+/// the other end is pressed together (or drawn apart) round the axis
+/// ([`crate::assembly_sweep`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub axis: Vec3,
+    pub along: f64,
+    pub across: f64,
+}
+
+impl Stretch {
+    /// The length of `d` in this measure.
+    pub fn length(&self, d: Vec3) -> f64 {
+        let along = self.axis * d.dot(self.axis);
+        (along * self.along + (d - along) * self.across).length()
+    }
 }
 
 /// Closest-point queries on triangles or segments.
@@ -358,6 +386,8 @@ struct Work<'a> {
     /// The source edges sharper than the feature angle that are not
     /// feature lines (see [`remesh_features`]): the wall goes over them.
     relaxed: Option<&'a ClosestSet>,
+    /// The groups whose lengths are measured stretched.
+    stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
     opts: RemeshOptions,
     stats: RemeshStats,
 }
@@ -495,6 +525,24 @@ impl Work<'_> {
 
     fn edge_target(&self, a: usize, b: usize) -> f64 {
         0.5 * (self.h[a] + self.h[b])
+    }
+
+    /// The length of the edge (a, b) that is held against its target:
+    /// its length, or its length in the measure of the group of one of
+    /// its facets ([`Stretch`]).
+    fn length(&self, a: usize, b: usize) -> f64 {
+        self.span(a, b, self.p[a] - self.p[b])
+    }
+
+    /// The length of `d` in the measure of the facets at the edge (a, b).
+    fn span(&self, a: usize, b: usize, d: Vec3) -> f64 {
+        let Some(table) = self.stretch else {
+            return d.length();
+        };
+        (self.vf[a].iter())
+            .filter(|&&f| self.t[f].contains(&b))
+            .find_map(|&f| table.get(&self.group[f]))
+            .map_or_else(|| d.length(), |s| s.length(d))
     }
 
     fn refresh(&mut self, v: usize) {
@@ -755,7 +803,7 @@ impl Work<'_> {
                 return false;
             }
             for v in t {
-                if v != b && (self.p[v] - target).length() > hi * self.edge_target(v, b) {
+                if v != b && self.span(a, v, self.p[v] - target) > hi * self.edge_target(v, b) {
                     return false;
                 }
             }
@@ -1371,6 +1419,7 @@ pub fn remesh_exact(
         thin: thin.as_ref(),
         local: local.as_ref(),
         relaxed: relaxed.as_ref(),
+        stretch: exact.and_then(|e| e.stretch),
         opts,
         stats: RemeshStats::default(),
     };
@@ -1421,7 +1470,7 @@ pub fn remesh_exact(
         let short = w
             .edges()
             .iter()
-            .filter(|&&(a, b)| (w.p[a] - w.p[b]).length() < SHORT * w.edge_target(a, b))
+            .filter(|&&(a, b)| w.length(a, b) < SHORT * w.edge_target(a, b))
             .count();
         if crate::trace_enabled() {
             eprintln!(
@@ -1440,7 +1489,7 @@ pub fn remesh_exact(
             if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l > hi * w.edge_target(a, b) {
                 w.split(a, b);
             }
@@ -1449,7 +1498,7 @@ pub fn remesh_exact(
             if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l < lo * w.edge_target(a, b) && !w.collapse(a, b, hi) {
                 w.collapse(b, a, hi);
             }
@@ -1472,7 +1521,7 @@ pub fn remesh_exact(
         if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l > hi * w.edge_target(a, b) {
             w.split(a, b);
         }
@@ -1483,7 +1532,7 @@ pub fn remesh_exact(
         if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l < 0.25 * w.edge_target(a, b) && !w.collapse(a, b, hi) {
             w.collapse(b, a, hi);
         }
@@ -1934,6 +1983,121 @@ pub(crate) mod tests {
             .is_err()
         );
     }
+    /// The exact round bar behind [`faceted_bar`]: its side and its caps.
+    struct RoundBar;
+    /// The two rim circles of [`RoundBar`].
+    struct BarRims;
+
+    impl Closest for RoundBar {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let side = Vec3::new(ux, uy, p.z.clamp(0.0, 4.0));
+            let k = r.min(1.0);
+            let cap = Vec3::new(ux * k, uy * k, if p.z < 2.0 { 0.0 } else { 4.0 });
+            let (ds, dc) = ((side - p).length(), (cap - p).length());
+            Some(if ds <= dc { (side, ds) } else { (cap, dc) })
+        }
+    }
+
+    impl Closest for BarRims {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let q = Vec3::new(ux, uy, if p.z < 2.0 { 0.0 } else { 4.0 });
+            Some((q, (q - p).length()))
+        }
+    }
+
+    /// Invariant (MD-24): the edges of a group with a [`Stretch`] meet
+    /// their target in its measure. The side of a round bar (radius 1,
+    /// length 4) with lengths along the axis counted twice gets edges
+    /// that are shorter along the axis than round it (by a fifth here;
+    /// the pass that splits facets too far from the round side works on
+    /// plain lengths and takes part of the stretch back), where the free
+    /// mesh has them alike; the caps (another group) are meshed as
+    /// before. Breaks when a split or a collapse measures the plain
+    /// length again, or when the stretch of one group is used for all.
+    /// The sweep test asks for a few per cent only, which a remesher
+    /// that ignores the stretch could miss by little.
+    #[test]
+    fn the_edges_of_a_stretched_group_are_shorter_along_its_axis() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        // the side facets are the first two of every four
+        let group: Vec<usize> = (0..t.len()).map(|f| usize::from(f % 4 >= 2)).collect();
+        let opts = RemeshOptions {
+            tolerance: 0.01,
+            min_size: 0.1,
+            max_size: 0.4,
+            ..Default::default()
+        };
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let table: std::collections::HashMap<usize, Stretch> = [(
+            0,
+            Stretch {
+                axis,
+                along: 2.0,
+                across: 1.0,
+            },
+        )]
+        .into();
+        let run = |stretch| {
+            let source = ExactSource {
+                surface: &RoundBar,
+                lines: &BarRims,
+                relaxed: &[],
+                stretch,
+            };
+            remesh_exact(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[],
+                Some(source),
+            )
+            .unwrap()
+        };
+        // mean length along the axis over mean length round it, and the
+        // number of triangles, of one group
+        let shape = |r: &Remeshed, g: usize| {
+            let (mut along, mut round, mut n) = (0.0, 0.0, 0);
+            for (tri, _) in r.triangles.iter().zip(&r.group).filter(|x| *x.1 == g) {
+                n += 1;
+                for k in 0..3 {
+                    let d = r.vertices[tri[(k + 1) % 3]] - r.vertices[tri[k]];
+                    along += d.z.abs();
+                    round += d.x.hypot(d.y);
+                }
+            }
+            (along / round, n)
+        };
+        let (free, stretched) = (run(None), run(Some(&table)));
+        assert_closed(&stretched.triangles);
+        let (was, _) = shape(&free, 0);
+        let (now, _) = shape(&stretched, 0);
+        assert!((0.8..1.25).contains(&was), "free side: {was}");
+        assert!(now < 0.9 * was, "side: {was} free, {now} stretched");
+        let ((_, n_was), (_, n_now)) = (shape(&free, 1), shape(&stretched, 1));
+        assert!(
+            (n_now as f64 / n_was as f64 - 1.0).abs() < 0.25,
+            "caps: {n_was} triangles free, {n_now} stretched"
+        );
+    }
+
     /// Invariant: in a complex no collapse puts a facet onto a facet of
     /// another sheet. Here a low cap of three facets lies over one flat
     /// facet with the same three corners (a thin pocket between two

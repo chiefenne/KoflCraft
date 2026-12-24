@@ -798,13 +798,19 @@ the mesher of a solid:
   (by bore radius over outside radius), the two end rings one strip per
   layer.
 - The fluid in a swept tube pays for it. Its wall is no longer meshed
-  for itself: the bore has as many points as the outside, closer
-  together around the axis than along it, and it repeats the rows of
-  every plate the tube passes through. The cells of that fluid are more
-  and less regular (heat exchanger of the fixtures: 3.7 % of the water
-  cells have a face above 70 degrees, against 1.4 % with polyhedral
-  cells in the tube walls). To keep the bore's own mesh, give the tubes
-  `"mesher": "polyhedral"`.
+  for itself: the bore has the triangles of the outside, narrower
+  around the axis than along it, and the cells over such triangles have
+  faces that stand askew. So that the bore does not carry that alone,
+  the side a tube wall is swept from is meshed with edges a little
+  shorter along the axis than around it; the row of the tube in
+  `swept_surfaces` gives the aim as `start_edges` (`along_axis` 0.9
+  and `round_axis` 1 on the tubes of the heat exchanger: nine tenths of
+  the free length along the axis). The cells of that fluid are still
+  more and less regular than with a bore meshed for itself (heat
+  exchanger of the fixtures: 2.1 % of the water cells have a face above
+  70 degrees, against 1.4 % with polyhedral cells in the tube walls;
+  it was 3.7 % before the start side was meshed so). To keep the bore's
+  own mesh, give the tubes `"mesher": "polyhedral"`.
 - The body must be a plate or a tube wall as the sweep check of the
   table finds it (`sweep` of its row); thin it need not be. A body that
   cannot be swept is refused with the CAD face in the way.

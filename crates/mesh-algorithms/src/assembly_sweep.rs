@@ -35,6 +35,7 @@ use mesh_step::sweep::{Shape, Sweep};
 
 use crate::assembly_wall::{AssemblyWall, WallCheck};
 use crate::neighbours::KdTree;
+use crate::remesh::Stretch;
 
 /// How the points of a start face move to the far face.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -373,12 +374,13 @@ fn sound(before: &WallCheck, now: &WallCheck) -> Result<(), String> {
     Ok(())
 }
 
-/// Give the far face of every solid of `asks` the image of its start face
-/// and its side faces their strips (see the module). The answer has, per
-/// ask, what was built or why the solid was left as it was. The vertices
-/// of the wall are renumbered.
-pub fn sweep_walls(wall: &mut AssemblyWall, asks: &[SweepAsk]) -> Vec<Result<Swept, String>> {
-    // a solid whose side faces lie in the ends of others goes first
+/// The share of the way from the start radius of a tube wall to its far
+/// radius its start end is meshed for ([`start_stretch`]).
+pub const START_SHARE: f64 = 0.35;
+
+/// The order the solids of `asks` are swept in: a solid whose side faces
+/// lie in the ends of others goes first.
+fn order_of(asks: &[SweepAsk]) -> Vec<usize> {
     let sides_of_others = |i: usize| {
         let ends: HashSet<usize> = asks[i].ends.iter().flatten().copied().collect();
         (asks.iter().enumerate())
@@ -389,6 +391,101 @@ pub fn sweep_walls(wall: &mut AssemblyWall, asks: &[SweepAsk]) -> Vec<Result<Swe
     };
     let mut order: Vec<usize> = (0..asks.len()).collect();
     order.sort_by_key(|&i| (sides_of_others(i), i));
+    order
+}
+
+/// The end a solid is swept from (its start end, the master), given the
+/// faces of the solids swept before it (`frozen`), or why it cannot be
+/// swept after them.
+fn start_end(ask: &SweepAsk, frozen: &HashSet<usize>) -> Result<usize, String> {
+    if ask.sides.iter().any(|f| frozen.contains(f)) {
+        return Err(
+            "one of its side faces is an end of a part that was swept before it".to_string(),
+        );
+    }
+    let held = |e: usize| ask.ends[e].iter().any(|f| frozen.contains(f));
+    match (held(0), held(1)) {
+        (true, true) => Err("both of its ends carry faces of parts swept before it".to_string()),
+        (false, true) => Ok(1),
+        (true, false) => Ok(0),
+        // the end that is cut into more faces holds the lines the other
+        // end gets with the image (the rims of contacts)
+        (false, false) => Ok(usize::from(ask.ends[1].len() > ask.ends[0].len())),
+    }
+}
+
+/// The measure of length the faces of the start end of every tube wall of
+/// `asks` are to be meshed in (by the number of the face), so that the
+/// squeeze of the sweep is shared between its two ends.
+///
+/// The far end of a tube wall is its start end pressed together (or drawn
+/// apart) round the axis by the ratio of the two radii. A start end with
+/// triangles of even shape gives a far end whose triangles are that much
+/// narrower round the axis than along it, and the median dual cells over
+/// such triangles have faces that stand askew. Meshed evenly for a radius
+/// between the two, the start end is a little too wide and the far end a
+/// little too narrow: `share` 0 is the start radius (no stretch, the
+/// answer is empty), 1 the far radius, 0.5 the middle. The start end of a
+/// solid is found as [`sweep_walls`] finds it, taking every solid before
+/// it as swept.
+///
+/// The remesher answers a stretch only in part (its edges may be 4/5 to
+/// 4/3 of their target, and a mesh inside that band is left alone):
+/// measured on the tubes of a heat exchanger and on a pipe, 55 to 80 % of
+/// what is asked. [`START_SHARE`] is set with that in mind; see
+/// `research/thin-swept-prisms.md` for the benchmark.
+pub fn start_stretch(asks: &[SweepAsk], share: f64) -> HashMap<usize, Stretch> {
+    let mut out = HashMap::new();
+    let mut frozen: HashSet<usize> = HashSet::new();
+    for i in order_of(asks) {
+        let ask = &asks[i];
+        let Ok(master) = start_end(ask, &frozen) else {
+            continue;
+        };
+        frozen.extend(ask.ends.iter().flatten().chain(&ask.sides).copied());
+        let Motion::Tube {
+            axis, inner, outer, ..
+        } = ask.motion
+        else {
+            continue;
+        };
+        let (from, to) = if master == 0 {
+            (inner, outer)
+        } else {
+            (outer, inner)
+        };
+        let across = (from + share * (to - from)) / from;
+        if !(across > 0.0 && across.is_finite()) || (across - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        // only shorter edges: where the start end should be wider round
+        // the axis, it is made shorter along it by as much (its chord
+        // error and its size limit hold for the edges round the axis)
+        let (along, across) = if across < 1.0 {
+            (1.0 / across, 1.0)
+        } else {
+            (1.0, across)
+        };
+        for &f in &ask.ends[master] {
+            out.insert(
+                f,
+                Stretch {
+                    axis,
+                    along,
+                    across,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// Give the far face of every solid of `asks` the image of its start face
+/// and its side faces their strips (see the module). The answer has, per
+/// ask, what was built or why the solid was left as it was. The vertices
+/// of the wall are renumbered.
+pub fn sweep_walls(wall: &mut AssemblyWall, asks: &[SweepAsk]) -> Vec<Result<Swept, String>> {
+    let order = order_of(asks);
     let mut frozen: HashSet<usize> = HashSet::new();
     let mut before = wall.check();
     let mut out: Vec<Result<Swept, String>> =
@@ -492,22 +589,7 @@ fn sweep_one(
         }
         role.push(found.flatten());
     }
-    if ask.sides.iter().any(|f| frozen.contains(f)) {
-        return Err(
-            "one of its side faces is an end of a part that was swept before it".to_string(),
-        );
-    }
-    let held = |e: usize| ask.ends[e].iter().any(|f| frozen.contains(f));
-    let master = match (held(0), held(1)) {
-        (true, true) => {
-            return Err("both of its ends carry faces of parts swept before it".to_string());
-        }
-        (false, true) => 1,
-        (true, false) => 0,
-        // the end that is cut into more faces holds the lines the other
-        // end gets with the image (the rims of contacts)
-        (false, false) => usize::from(ask.ends[1].len() > ask.ends[0].len()),
-    };
+    let master = start_end(ask, frozen)?;
     let far = 1 - master;
     // +1 where the normals of a class point out of this solid
     let me = Side::Body(ask.body);
@@ -914,7 +996,7 @@ fn sweep_one(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assembly_wall::assembly_wall_in_parts;
+    use crate::assembly_wall::assembly_wall_of;
     use crate::remesh::RemeshOptions;
     use mesh_step::assembly::assemble;
     use mesh_step::resolution::{Resolution, model_size};
@@ -932,6 +1014,18 @@ mod tests {
     /// own, then every solid that can be swept swept with `layers`
     /// (`only`: these bodies alone).
     fn swept_wall(file: &str, max_size: f64, layers: usize, only: &[&str]) -> Case {
+        swept_wall_shared(file, max_size, layers, only, 0.0)
+    }
+
+    /// [`swept_wall`] with the start ends of the tube walls meshed for a
+    /// radius between their two ([`start_stretch`] with `share`).
+    fn swept_wall_shared(
+        file: &str,
+        max_size: f64,
+        layers: usize,
+        only: &[&str],
+        share: f64,
+    ) -> Case {
         let path = format!("{}/../../test-fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
         let model = read_step(&std::fs::read(path).unwrap()).unwrap();
         let joined = assemble(&model);
@@ -945,8 +1039,6 @@ mod tests {
             complex: true,
             ..RemeshOptions::default()
         };
-        let mut wall = assembly_wall_in_parts(&joined, &tess, opts, &|f| f, None).unwrap();
-        let before = wall.check();
         let tol = model.precision.unwrap_or(0.0).max(1e-9);
         let mut names = Vec::new();
         let mut asks = Vec::new();
@@ -959,6 +1051,12 @@ mod tests {
                 asks.push(SweepAsk::of(&model, &joined, b, &s, layers).unwrap());
             }
         }
+        let stretch = start_stretch(&asks, share);
+        let mut wall = assembly_wall_of(&joined, &tess, opts, &|f| f, None, &|side| side, &|f| {
+            stretch.get(&f).copied()
+        })
+        .unwrap();
+        let before = wall.check();
         let out = sweep_walls(&mut wall, &asks);
         Case {
             wall,
@@ -1135,6 +1233,87 @@ mod tests {
             "{:?}",
             now.space_volume
         );
+    }
+
+    /// How long the edges of the start end of the solid `name` are along
+    /// its axis, over how long they are round it (the means of the two
+    /// parts of every edge of its start triangles).
+    fn along_over_round(case: &Case, name: &str) -> f64 {
+        let i = case.out.iter().position(|(n, _)| n == name).unwrap();
+        let s = case.out[i].1.as_ref().unwrap();
+        let Motion::Tube { origin, axis, .. } = case.asks[i].motion else {
+            panic!("{name} is no tube");
+        };
+        let (mut along, mut round) = (0.0, 0.0);
+        for t in &s.master_triangles {
+            for k in 0..3 {
+                let (a, b) = (case.wall.vertices[t[k]], case.wall.vertices[t[(k + 1) % 3]]);
+                let radial = (a + b) * 0.5 - origin;
+                let radial = radial - axis * radial.dot(axis);
+                let tangent = axis.cross(radial);
+                let tangent = tangent / tangent.length();
+                along += (b - a).dot(axis).abs();
+                round += (b - a).dot(tangent).abs();
+            }
+        }
+        along / round
+    }
+
+    /// Invariant (MD-24): the start end of a tube wall is meshed in a
+    /// measure between its two radii, so that neither end carries the
+    /// whole squeeze of the sweep: `start_stretch` names the faces of the
+    /// end `sweep_walls` then starts from, and no face of a plate. A pipe
+    /// alone starts from its bore (8 mm, outside 10 mm) and gets shorter
+    /// edges round the axis there; a tube through a plate starts from its
+    /// outside (the rims of the plate are there) and gets shorter edges
+    /// along the axis. With `share` 0 nothing is asked and the mesh is
+    /// the free one. Breaks when the start end is guessed otherwise than
+    /// the sweep takes it (the stretch then lands on the far end, which
+    /// is thrown away), when the factor is turned round (the squeeze
+    /// grows), or when the remesher no longer measures the edges of a
+    /// group in its stretch. No other test asks for a stretch.
+    #[test]
+    fn the_start_end_of_a_tube_wall_is_meshed_between_its_two_radii() {
+        for (file, size, tube, start, want) in [
+            ("step-assemblies/pipe.step", 0.003, "pipe", 0, (1.0, 1.125)),
+            (
+                "step-assemblies/tube_through_plate.step",
+                0.002,
+                "tube",
+                1,
+                (1.0 / 0.9375, 1.0),
+            ),
+        ] {
+            let free = swept_wall(file, size, 3, &[]);
+            assert!(start_stretch(&free.asks, 0.0).is_empty(), "{file}");
+            let case = swept_wall_shared(file, size, 3, &[], 0.5);
+            assert_swept(&case);
+            let asked = start_stretch(&case.asks, 0.5);
+            let mut faces: Vec<usize> = asked.keys().copied().collect();
+            faces.sort_unstable();
+            let mut ends = Vec::new();
+            for (ask, (name, built)) in case.asks.iter().zip(&case.out) {
+                let s = built.as_ref().unwrap();
+                if matches!(ask.motion, Motion::Tube { .. }) {
+                    assert_eq!(name, tube, "{file}");
+                    assert_eq!(s.master, start, "{file}");
+                    ends.extend(ask.ends[s.master].iter().copied());
+                }
+            }
+            ends.sort_unstable();
+            assert_eq!(faces, ends, "{file}");
+            for s in asked.values() {
+                assert!((s.along - want.0).abs() < 1e-9, "{file}: {s:?}");
+                assert!((s.across - want.1).abs() < 1e-9, "{file}: {s:?}");
+            }
+            let (was, now) = (along_over_round(&free, tube), along_over_round(&case, tube));
+            eprintln!("{file}: along over round {was:.3} free, {now:.3} shared");
+            if start == 0 {
+                assert!(now > 1.03 * was, "{file}: {was} to {now}");
+            } else {
+                assert!(now < 0.99 * was, "{file}: {was} to {now}");
+            }
+        }
     }
 
     /// Invariant: a solid that cannot be given its sweep is left exactly
