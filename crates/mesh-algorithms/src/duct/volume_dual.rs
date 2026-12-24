@@ -67,6 +67,10 @@ pub struct Scaffold {
     /// shares one flat face per plane with the cell across, not one bent
     /// face that cuts the edge off.
     pub crease_sides: Vec<usize>,
+    /// Points known to lie inside a region, each with the region's
+    /// number: for a region that touches no other region, which no inner
+    /// surface names (regions in groups that touch nowhere).
+    pub region_points: Vec<(Vec3, usize)>,
     /// Boundary tags of contact sides that lie on a region without wall
     /// layers beside one that grows them (a solid beside a fluid, MD-13):
     /// the closed piece of the boundary with such a side never moves, and
@@ -1770,7 +1774,9 @@ fn prepare_within(
     let names = ids.iter().map(|id| id.to_string()).collect();
     // a shell that touches no wall is a closed piece of its own, and so
     // is each region of a scaffold cracked along closed contact surfaces
-    let surface = if scaffold.twins.is_empty() && scaffold.shell_sides.is_empty() {
+    // and each region that touches no other
+    let one = scaffold.region_points.is_empty();
+    let surface = if one && scaffold.twins.is_empty() && scaffold.shell_sides.is_empty() {
         ClosedSurface::with_hollows(surface_points, triangles, names)
     } else {
         ClosedSurface::with_pieces(surface_points, triangles, names)

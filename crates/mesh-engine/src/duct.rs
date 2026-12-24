@@ -4106,6 +4106,7 @@ fn load_joined(
         None,
     )
     .map_err(validated)?;
+    scaffold.region_points.clone_from(&wall.alone);
     // One the scaffold could not keep is built again without its sweep.
     let mut plan = crate::swept_cells::Plan::default();
     let mut kept_sizes: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();

@@ -1,0 +1,1 @@
+- The code passes the checks of Rust 1.101 (a new Clippy rule); nothing changes in what the programs do.
