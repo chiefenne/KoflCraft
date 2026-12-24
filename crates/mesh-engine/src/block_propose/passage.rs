@@ -11,7 +11,8 @@
 //! The vane is the wall that stays clear of the cut faces: the walls are
 //! split into pieces at their sharp edges, and every piece that touches
 //! neither cut face is the vane. The block vertices on the walls are then
-//! moved onto the wall as the grid reads it.
+//! moved onto the wall as the grid reads it, and the points of the edges
+//! between them with them.
 //!
 //! Limits: a vane that runs into the hub or the shroud without a sharp
 //! edge (a fillet) is not told apart from them; a part with no such wall is
@@ -358,19 +359,38 @@ pub(super) fn propose_passage(
         patches.wall_triangles.clone(),
         attach::SHARP_DEG,
     );
-    let mut on_wall: Vec<usize> = stacked
-        .hub_faces
-        .iter()
-        .chain(&stacked.shroud_faces)
-        .chain(&stacked.vane_faces)
-        .flatten()
-        .copied()
-        .collect();
+    let wall_faces = || {
+        stacked
+            .hub_faces
+            .iter()
+            .chain(&stacked.shroud_faces)
+            .chain(&stacked.vane_faces)
+    };
+    let onto_wall = |p: &mut [f64; 3]| {
+        if let Some((q, _)) = smooth.closest(v3(*p)) {
+            *p = [q.x, q.y, q.z];
+        }
+    };
+    let mut on_wall: Vec<usize> = wall_faces().flatten().copied().collect();
     on_wall.sort_unstable();
     on_wall.dedup();
     for v in on_wall {
-        if let Some((q, _)) = smooth.closest(v3(file.vertices[v])) {
-            file.vertices[v] = [q.x, q.y, q.z];
+        onto_wall(&mut file.vertices[v]);
+    }
+    // and the points of the edges of those faces with them: an edge whose
+    // ends moved and whose points between stayed would leave its ends
+    // toward the wall, and the short edges at a thin vane's nose are no
+    // longer than a curved hub's facets are off its meridian
+    let key = |a: usize, b: usize| (a.min(b), a.max(b));
+    let wall_edges: std::collections::HashSet<(usize, usize)> = wall_faces()
+        .flat_map(|f| (0..4).map(move |i| key(f[i], f[(i + 1) % 4])))
+        .collect();
+    for e in &mut file.edges {
+        if !wall_edges.contains(&key(e.vertices[0], e.vertices[1])) {
+            continue;
+        }
+        if let block::CurveFile::Spline { through } = &mut e.curve {
+            through.iter_mut().for_each(&onto_wall);
         }
     }
     // the patches of the stack by the map's: the walls, the inlet and the

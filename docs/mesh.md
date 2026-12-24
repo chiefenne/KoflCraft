@@ -992,7 +992,11 @@ closes on itself (a ring, a coil), which has no inlet and no outlet,
 a sector of a part of revolution between two symmetry planes, and one
 passage of a vaned wheel whose two cut faces are a turned periodic pair
 (a ring round the vane, H blocks beside it, stacked from hub to shroud;
-`patch.propose` pairs its cut faces from the bare surface).
+`patch.propose` pairs its cut faces from the bare surface). The hub and
+the shroud of the passage may be straight (an axial wheel) or curved from
+along the axis to outward (a radial wheel, whose outlet on the rim
+`patch.propose` offers as an opening); its cut faces are planes through
+the axis.
 
 A region's section layouts are:
 
