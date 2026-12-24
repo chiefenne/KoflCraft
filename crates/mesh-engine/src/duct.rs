@@ -3607,6 +3607,7 @@ fn load_scaffold(
                     surface: &mesh_algorithms::exact_source::MovedSurface(m),
                     lines: &mesh_algorithms::exact_source::MovedLines(m),
                     relaxed,
+                    stretch: None,
                 }),
             ),
             Some((w, followed, relaxed, None)) => remesh::remesh_exact(
@@ -3623,6 +3624,7 @@ fn load_scaffold(
                     surface: &w.faces,
                     lines: &w.curves,
                     relaxed,
+                    stretch: None,
                 }),
             ),
             None => remesh::remesh_features(
@@ -4206,17 +4208,23 @@ fn load_joined(
         let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
             .enumerate()
             .map(|(i, (ask, built))| match built {
-                Ok(s) => json!({
-                    "body": name(ask.body),
-                    "swept": true,
-                    "layers": s.layers,
-                    "from": if s.master == 0 { "start" } else { "far" },
-                    "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
-                    "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
-                    "neighbour_points_moved": s.moved,
-                    "neighbour_triangles_fanned": s.fanned,
-                    "neighbour_edges_flipped": s.flipped,
-                }),
+                Ok(s) => {
+                    let mut row = json!({
+                        "body": name(ask.body),
+                        "swept": true,
+                        "layers": s.layers,
+                        "from": if s.master == 0 { "start" } else { "far" },
+                        "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
+                        "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
+                        "neighbour_points_moved": s.moved,
+                        "neighbour_triangles_fanned": s.fanned,
+                        "neighbour_edges_flipped": s.flipped,
+                    });
+                    if let Some(Some([along, round])) = wall.start_edges.get(i) {
+                        row["start_edges"] = json!({"along_axis": along, "round_axis": round});
+                    }
+                    row
+                }
                 Err(why) => json!({"body": name(ask.body), "swept": false, "why": why}),
             })
             .collect();

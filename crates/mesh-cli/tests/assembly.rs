@@ -551,7 +551,10 @@ fn swept_row(report: &Value, body: &str) -> (bool, String) {
 /// water in it stay polyhedral), and the plate alone swept round the
 /// polyhedral tube. Zones and contacts keep their volumes and areas, the
 /// swept solid has no inner face above 70 degrees, no face is inverted
-/// and no cell tangled. Of two pipes end to end only the first is swept:
+/// and no cell tangled. The row of the swept tube says which lengths its
+/// start side was meshed for (`start_edges`: shorter along the axis, so
+/// that the bore does not carry the squeeze of the sweep alone); the row
+/// of the plate has none. Of two pipes end to end only the first is swept:
 /// the second is given back with the reason and built of polyhedra, and
 /// the mesh is still whole. Breaks when the two ends of a tube's sweep
 /// lose their likeness in the scaffold, or when a solid that is given
@@ -578,6 +581,20 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
         assert_eq!(cells.len(), 1, "{cells:?}");
         assert_eq!(cells[0]["region"], swept);
         assert_eq!(cells[0]["inner_faces_above_70"], 0, "{cells:?}");
+        // the outside of the tube wall (8 mm, bore 7 mm) is meshed for a
+        // radius 0.35 of the way to the bore: edges along the axis are
+        // aimed at 7.65 / 8 of the free length; a plate has no such aim
+        let rows = report["scaffold"]["build"]["swept_surfaces"]
+            .as_array()
+            .unwrap();
+        let row = rows.iter().find(|r| r["body"] == swept).unwrap();
+        if swept == "tube" {
+            let along = row["start_edges"]["along_axis"].as_f64().unwrap();
+            assert!((along - 0.95625).abs() < 1e-9, "{row}");
+            assert_eq!(row["start_edges"]["round_axis"], 1.0, "{row}");
+        } else {
+            assert!(row["start_edges"].is_null(), "{row}");
+        }
     }
     // tube and plate swept at once: all that is left in the scaffold is
     // the water, whose cells share curved faces with the tube's prisms
@@ -905,6 +922,9 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates() {
             // were cut into sectors
             let steep = count(&row["inner_faces_above_70"]);
             assert!(steep <= count(&row["cells_from_cuts"]), "{row}");
+            // outside 10.5 mm, bore 7.5 mm, 0.35 of the way: 9.45 / 10.5
+            let along = surface["start_edges"]["along_axis"].as_f64().unwrap();
+            assert!((along - 0.9).abs() < 1e-9, "{surface}");
         } else if name(surface).starts_with("tube_sheet_") {
             assert_eq!(holes, 7, "{row} {surface}");
         } else {
