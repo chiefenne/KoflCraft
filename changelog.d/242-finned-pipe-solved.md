@@ -1,1 +1,0 @@
-- **The finned pipe, solved.** Recipe and gallery entry 242: from one tool call to a steady conjugate heat transfer run in FoehnCraft, with the filled-in case, its settings and pictures of the mesh and the temperature.
