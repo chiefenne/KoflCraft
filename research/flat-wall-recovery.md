@@ -109,7 +109,34 @@ Question: two flat plates across a box of 2 × 1 × 1 (12 STL triangles), at x =
 
 The furnace is the mesh that Lawson's full rule broke. With the flips limited to the recovery's own pairs its layers do not collide, and it needs half the recovery points.
 
+## Flat tetrahedra on inner surfaces (2026-12-24)
+
+An inner surface (a zero-thickness shell, a contact between two regions) has tetrahedra on both sides, so a flat tetrahedron on two of its triangles cannot be left outside the way the outer wall does it. The surface has one diagonal of the planar quadrilateral, the tetrahedra on one side meet the other, and the flat one lies between. It must go: its corner of a dual cell has no volume, and when that cell is split (at a re-entrant edge, or because it fails a rule) the corner can end up as a cell of its own, which no further split mends.
+
+The sliver pass already removed most of them by edge removal around the other diagonal (Shewchuk 2002, the fan triangulation of the ring). It fails on a ring of four where the two points beside the corners lie on a line along that diagonal: then no fan separates the diagonal's two ends. This is what a strip of quadrilaterals makes (the side of a swept plate in a hole, a tube end as a ring of trapezoids): the six points lie on one sphere and the tetrahedralization is free to pick this arrangement.
+
+Candidates:
+
+| candidate | what it does | verdict |
+|---|---|---|
+| Edge removal on the tetrahedron's own side only | as before | leaves the ring-of-four case |
+| Turn, then edge removal on the far side | the surface takes the other diagonal (same plane, same normal side, same tag), the flat tetrahedron is then on the far side, and the old diagonal is removed there; undone when the far side has no room either | **built** (`turn_inner_diagonal`) |
+| A point at the centroid | as for a flat tetrahedron across a gap | not possible: the centroid lies in the surface |
+| Keep the flat corner with a neighbour in the dual | never split a corner of no volume off a cell | not built: it treats the symptom in two places (first split, split again), and the flat tetrahedron still bends the faces of its cell |
+
+Benchmark, heat exchanger assembly (13 solids, sizes 1.5 to 5.5 mm) with its tube sheets and baffles carrying the surface of a sweep (`research/thin-swept-prisms.md`), Linux x86_64:
+
+| | before | with the turn |
+|---|---|---|
+| flat tetrahedra left on inner surfaces | 10 | 0 |
+| cells of no volume at the first check | 8 | 0 |
+| cells that fail the solver rules at the end | 9 (mesh refused) | 0 |
+
+The same assembly with free triangles everywhere has none before or after: the free surface mesh does not line its points up. The turn changes two triangles of the surface mesh; the plane, the patch and the area stay, so the wall deviation and the exact faces behind the mesh are not touched. What depends on the very triangles of the surface (the swept solids of `research/thin-swept-prisms.md`) looks them up after the scaffold is built.
+
 ## Limits
+
+- A flat tetrahedron on an inner surface stays when neither side has room for the edge removal; nothing measured shows this case.
 
 - The region proposal (`regions.propose`) does not use these steps, so a surface like the seat chamber can still fail in it where the recovery blows up. Of the wall's own triangles only ties are flipped. A missing wall edge between two planar triangles that are not on one circle is still split once; since 2026-12-23 the edges that split leaves are flipped (second step above), which ends the cascades found so far. A wall that is not Delaunay in its plane still gets one recovery point per such edge. Lawson's full rule would avoid those points but broke the furnace layers; that collision needs a look first. The constrained Delaunay recovery (Shewchuk 2002; Si & Gärtner 2005) is the general answer.
 - A flat tetrahedron with no or one wall face, or one whose centroid lies closer than 0.15 spacings to the wall, stays. If its cells fail, the solver rules then refuse the mesh (`MESH006`).

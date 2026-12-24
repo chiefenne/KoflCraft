@@ -101,6 +101,10 @@ pub struct ScaffoldStats {
     /// Flat tetrahedra on two wall triangles of one plane that the flood
     /// had put inside, left out with the wall moved to their other faces.
     pub flat_wall_tetrahedra: usize,
+    /// Flat tetrahedra on two triangles of an inner surface that went
+    /// only after the surface took the other diagonal of their
+    /// quadrilateral.
+    pub turned_inner_diagonals: usize,
     pub interior_points: usize,
     pub tetrahedra: usize,
     pub refused: usize,
@@ -818,7 +822,7 @@ pub fn build_with_shells(
     // of the wall, removes it); an interior one by its circumcentre or a
     // random point near it (the perturbation of Li & Teng 2001).
     let on_wall: HashSet<usize> = surface.iter().flat_map(|(t, _, _)| *t).collect();
-    let surface_edges: HashSet<(usize, usize)> = surface
+    let mut surface_edges: HashSet<(usize, usize)> = surface
         .iter()
         .flat_map(|(t, _, _)| {
             (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))
@@ -835,7 +839,8 @@ pub fn build_with_shells(
         remove_slivers(
             &mut dt,
             &mut inside,
-            &surface_edges,
+            &mut surface,
+            &mut surface_edges,
             opts.sliver_quality,
             &mut stats,
         );
@@ -918,7 +923,8 @@ pub fn build_with_shells(
     remove_slivers(
         &mut dt,
         &mut inside,
-        &surface_edges,
+        &mut surface,
+        &mut surface_edges,
         opts.sliver_quality,
         &mut stats,
     );
@@ -987,11 +993,14 @@ pub fn build_with_shells(
 }
 
 /// Edge removal around every tetrahedron below the sliver quality, trying
-/// its edges that are not wall edges, longest first.
+/// its edges that are not wall edges, longest first. A flat one on two
+/// triangles of an inner surface that no edge removal mends is turned
+/// ([`turn_inner_diagonal`]).
 fn remove_slivers(
     dt: &mut Delaunay,
     inside: &mut Vec<bool>,
-    surface_edges: &HashSet<(usize, usize)>,
+    surface: &mut [([usize; 3], usize, bool)],
+    surface_edges: &mut HashSet<(usize, usize)>,
     sliver_quality: f64,
     stats: &mut ScaffoldStats,
 ) {
@@ -1023,6 +1032,7 @@ fn remove_slivers(
                 }
             }
             edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut gone = false;
             for (c, d, _) in edges {
                 if let Some(new) = dt.remove_edge(t, c, d, quality) {
                     for n in new {
@@ -1033,14 +1043,135 @@ fn remove_slivers(
                     }
                     removed += 1;
                     stats.removed_edges += 1;
+                    gone = true;
                     break;
                 }
+            }
+            if !gone
+                && quality(tet.map(|v| dt.points[v])) < FLAT_QUALITY
+                && turn_inner_diagonal(dt, inside, surface, surface_edges, t)
+            {
+                removed += 1;
+                stats.removed_edges += 1;
+                stats.turned_inner_diagonals += 1;
             }
         }
         if removed == 0 {
             break;
         }
     }
+}
+
+/// Mend the flat tetrahedron `t` that lies on two triangles of an inner
+/// surface in one plane. Four corners of a planar quadrilateral on one
+/// circle make both diagonals Delaunay edges: the surface has one, the
+/// tetrahedra on one side meet the other, and the tetrahedron of no
+/// volume lies between. Removing the other diagonal on that side is the
+/// first cure ([`remove_slivers`]); it fails where the tetrahedra around
+/// it leave no room (the points beside the two corners lie on a line
+/// parallel to the diagonal, as under a strip of quadrilaterals). Then
+/// the surface takes the other diagonal, which puts the flat tetrahedron
+/// on the far side, and the old diagonal is removed there. The two new
+/// triangles keep the plane, the side their normal points to and the
+/// tag. Undone when the far side has no room either. A flat tetrahedron
+/// left inside would be a cell corner of no volume, which a split of the
+/// cell leaves as a cell of its own.
+fn turn_inner_diagonal(
+    dt: &mut Delaunay,
+    inside: &mut Vec<bool>,
+    surface: &mut [([usize; 3], usize, bool)],
+    surface_edges: &mut HashSet<(usize, usize)>,
+    t: usize,
+) -> bool {
+    let tet = dt.tets[t];
+    let faces = FACES.map(|f| f.map(|k| tet[k]));
+    let keys = faces.map(sorted);
+    // the tetrahedron's faces that are triangles of an inner surface
+    let mut on: Vec<(usize, usize)> = Vec::new();
+    for (s, (triangle, _, shell)) in surface.iter().enumerate() {
+        if *shell {
+            let key = sorted(*triangle);
+            if let Some(i) = keys.iter().position(|k| *k == key) {
+                on.push((i, s));
+            }
+        }
+    }
+    let [(i, s), (j, u)] = on[..] else {
+        return false;
+    };
+    if surface[s].1 != surface[u].1 {
+        return false;
+    }
+    let normal = |f: [usize; 3]| {
+        let [a, b, c] = f.map(|v| dt.points[v]);
+        (b - a).cross(c - a)
+    };
+    let (n1, n2) = (normal(surface[s].0), normal(surface[u].0));
+    let (l1, l2) = (n1.length(), n2.length());
+    if l1 == 0.0 || l2 == 0.0 {
+        return false;
+    }
+    let (n1, n2) = (n1 / l1, n2 / l2);
+    if n1.dot(n2) <= 0.0 || n1.cross(n2).length() > PLANE_SINE {
+        return false;
+    }
+    let others: Vec<[usize; 3]> = (0..4)
+        .filter(|&k| k != i && k != j)
+        .map(|k| {
+            let f = faces[k];
+            if normal(f).dot(n1) < 0.0 {
+                [f[0], f[2], f[1]]
+            } else {
+                f
+            }
+        })
+        .collect();
+    let [g, h] = others[..] else {
+        return false;
+    };
+    // the old diagonal: the two corners both surface triangles have; the
+    // new one: the other two
+    let old: Vec<usize> = (tet.iter().copied())
+        .filter(|v| surface[s].0.contains(v) && surface[u].0.contains(v))
+        .collect();
+    let new: Vec<usize> = (tet.iter().copied()).filter(|v| !old.contains(v)).collect();
+    let (&[c, d], &[e, f]) = (&old[..], &new[..]) else {
+        return false;
+    };
+    let edge = |a: usize, b: usize| (a.min(b), a.max(b));
+    if surface_edges.contains(&edge(e, f)) {
+        return false;
+    }
+    let before = [surface[s].0, surface[u].0];
+    for triangle in before {
+        dt.constrained.remove(&sorted(triangle));
+    }
+    for (triangle, k) in [(g, s), (h, u)] {
+        dt.constrained.insert(sorted(triangle));
+        surface[k].0 = triangle;
+    }
+    surface_edges.remove(&edge(c, d));
+    surface_edges.insert(edge(e, f));
+    if let Some(made) = dt.remove_edge(t, c, d, quality) {
+        for n in made {
+            if n >= inside.len() {
+                inside.resize(n + 1, false);
+            }
+            inside[n] = true;
+        }
+        return true;
+    }
+    // no room on the far side either: as it was
+    for triangle in [g, h] {
+        dt.constrained.remove(&sorted(triangle));
+    }
+    for (triangle, k) in before.into_iter().zip([s, u]) {
+        dt.constrained.insert(sorted(triangle));
+        surface[k].0 = triangle;
+    }
+    surface_edges.remove(&edge(e, f));
+    surface_edges.insert(edge(c, d));
+    false
 }
 
 /// The mean ratio of a tetrahedron, 12 (3V)^(2/3) / Σ l²: 1 for the
@@ -1602,6 +1733,116 @@ mod tests {
                 })
                 .count();
             assert_eq!(owners, 1, "{t:?}");
+        }
+    }
+    // Keep rule (SW-18). Invariant: no tetrahedron of no volume stays on
+    // two triangles of an inner surface. The corners of a planar surface
+    // quadrilateral on one circle give one between its two diagonals;
+    // here the two points below lie on a line along the other diagonal
+    // b-d, so no fan around b-d is valid and edge removal on that side
+    // fails (as under a strip of quadrilaterals: the heat exchanger with
+    // swept tube sheets kept 10 such tetrahedra at its tube ends and got
+    // 9 cells of no volume, 2026-12-24). The surface then takes b-d and
+    // a-c is removed above. Breaks when the turn is dropped or leaves the
+    // surface, its constraints or its edges out of step with the
+    // tetrahedra; the arrangement is built by hand because six points on
+    // one sphere do not give it reliably through insertion. The second
+    // half has nothing above: the turn is undone and all is as it was.
+    #[test]
+    fn a_flat_tetrahedron_on_an_inner_surface_goes_when_the_surface_turns_its_diagonal() {
+        let points = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.3, 0.6, -1.0),
+            Vec3::new(-0.3, -0.6, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        let [a, b, c, d, p1, p2, q] = [0, 1, 2, 3, 4, 5, 6];
+        let positive = |t: [usize; 4]| {
+            let [x, y, z, w] = t.map(|v| points[v]);
+            if (y - x).dot((z - x).cross(w - x)) < 0.0 {
+                [t[1], t[0], t[2], t[3]]
+            } else {
+                t
+            }
+        };
+        let below = [[b, d, a, p1], [b, d, p1, p2], [b, d, p2, c]].map(positive);
+        let above = [[a, b, c, q], [a, c, d, q]].map(positive);
+        let edges_of = |surface: &[([usize; 3], usize, bool)]| -> HashSet<(usize, usize)> {
+            surface
+                .iter()
+                .flat_map(|(t, _, _)| {
+                    (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))
+                })
+                .collect()
+        };
+        let measure = |dt: &Delaunay| -> (f64, f64) {
+            let mut volume = 0.0;
+            let mut worst = 1.0_f64;
+            for t in (0..dt.tets.len()).filter(|&t| dt.alive[t]) {
+                let p = dt.tets[t].map(|v| dt.points[v]);
+                volume += (p[1] - p[0]).dot((p[2] - p[0]).cross(p[3] - p[0])) / 6.0;
+                worst = worst.min(quality(p));
+            }
+            (volume, worst)
+        };
+        for with_above in [true, false] {
+            let mut tets = vec![[a, b, c, d]];
+            tets.extend(below);
+            if with_above {
+                tets.extend(above);
+            }
+            let mut dt = Delaunay::from_tetrahedra(points.clone(), tets);
+            // the surface with the diagonal a-c, its normal up
+            let mut surface = vec![([a, b, c], 7, true), ([a, c, d], 7, true)];
+            dt.constrained = surface.iter().map(|(t, _, _)| sorted(*t)).collect();
+            let mut edges = edges_of(&surface);
+            let mut inside = vec![true; dt.tets.len()];
+            let mut stats = ScaffoldStats::default();
+            let (volume, worst) = measure(&dt);
+            assert!(worst < FLAT_QUALITY, "{worst}");
+            remove_slivers(
+                &mut dt,
+                &mut inside,
+                &mut surface,
+                &mut edges,
+                0.2,
+                &mut stats,
+            );
+            let (after, worst) = measure(&dt);
+            assert!((after - volume).abs() < 1e-12, "{after} {volume}");
+            assert_eq!(edges, edges_of(&surface));
+            assert_eq!(dt.constrained.len(), 2);
+            for (t, tag, shell) in &surface {
+                assert!(dt.constrained.contains(&sorted(*t)), "{t:?}");
+                assert_eq!((*tag, *shell), (7, true));
+                let [x, y, z] = t.map(|v| dt.points[v]);
+                assert!((y - x).cross(z - x).z > 0.0, "{t:?}");
+            }
+            if !with_above {
+                assert_eq!(stats.turned_inner_diagonals, 0);
+                assert_eq!(surface[0].0, [a, b, c]);
+                assert_eq!(surface[1].0, [a, c, d]);
+                assert!(worst < FLAT_QUALITY, "{worst}");
+                continue;
+            }
+            assert_eq!(stats.turned_inner_diagonals, 1, "{stats:?}");
+            assert!(worst > 0.05, "{worst}");
+            for (t, _, _) in &surface {
+                assert!(t.contains(&b) && t.contains(&d), "{surface:?}");
+                let key = sorted(*t);
+                let owners = (0..dt.tets.len())
+                    .filter(|&k| dt.alive[k] && inside[k])
+                    .filter(|&k| {
+                        FACES
+                            .iter()
+                            .any(|f| sorted(f.map(|i| dt.tets[k][i])) == key)
+                    })
+                    .count();
+                assert_eq!(owners, 2, "{t:?}");
+            }
         }
     }
 }
