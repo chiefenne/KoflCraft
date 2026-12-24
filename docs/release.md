@@ -43,7 +43,10 @@ installer of all three programs (`Kraxn.app` in a `.dmg`, a `.exe`, a
 
 To attach them to a release that exists already, run Executables by hand
 with `tag` = `v<version>` and *upload* checked (unchecked, it only builds,
-and the files are an artifact of the run). A pull request that changes
+and the files are an artifact of the run). When GitHub has no free Mac with
+Apple silicon (the Mac jobs end as cancelled or "not acquired by Runner"),
+no file is attached; run it with `mac_runner` = `macos-15-intel` then, which
+builds the same universal programs. A pull request that changes
 `executables.yml` builds everything without uploading. The Mac builds are
 signed with the Apple Developer ID and notarized by Apple (repository
 secrets `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
