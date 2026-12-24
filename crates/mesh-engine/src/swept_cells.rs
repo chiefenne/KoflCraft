@@ -3,10 +3,11 @@
 //! taken out before the polyhedral cells are made, and their prism
 //! columns ([`mesh_algorithms::duct::swept`]) are added to the finished
 //! mesh, where the weld of the contacts joins them to their neighbours.
+use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use mesh_algorithms::duct::swept::{Corners, StripQuad, SweptSolid};
+use mesh_algorithms::duct::swept::{Beside, Corners, Piece, StripQuad, SweptSolid};
 use mesh_algorithms::duct::{self, DuctMesh, Scaffold};
 use mesh_algorithms::scaffold::{Mirror, Mirrored};
 use mesh_core::geometry::Vec3;
@@ -288,6 +289,20 @@ pub(crate) fn neighbour_sides(plan: &Plan) -> Vec<(usize, usize)> {
     out
 }
 
+/// The cell on the other side of a face of a swept solid.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Across {
+    /// A cell of the mesh as it is: of a meshed neighbour, or of a swept
+    /// solid built before.
+    Cell(usize),
+    /// A cell of a swept solid that is built later: the solid, the start
+    /// vertex of the column, the layer.
+    Planned(usize, usize, usize),
+    /// Some cell of a swept solid that is not built yet, behind the
+    /// boundary faces of this patch.
+    Side(usize),
+}
+
 /// What became of one swept solid in the finished mesh.
 pub(crate) struct Built {
     pub region: usize,
@@ -330,8 +345,64 @@ pub(crate) fn append(
             (x.z / h).round() as i64,
         )
     };
+    // the cell every swept solid has at each of its surface triangles
+    // before any of its columns is cut: the layer of the cell (the solid
+    // and its triangle by sorted vertices), and the start vertex of the
+    // column of every surface point
+    let mut planned: HashMap<[usize; 3], Vec<(usize, usize)>> = HashMap::new();
+    let mut column_of: Vec<HashMap<usize, usize>> = Vec::with_capacity(plan.solids.len());
+    for (index, s) in plan.solids.iter().enumerate() {
+        let far_of = |v: usize| {
+            s.columns
+                .get(&v)
+                .and_then(|c| c.last().copied())
+                .unwrap_or(v)
+        };
+        for (t, _) in &s.start {
+            planned.entry(sorted3(*t)).or_default().push((index, 0));
+            (planned.entry(sorted3(t.map(far_of))).or_default())
+                .push((index, s.layers.saturating_sub(1)));
+        }
+        for (q, _) in &s.strips {
+            for t in q.triangles {
+                planned
+                    .entry(sorted3(t))
+                    .or_default()
+                    .push((index, q.layer));
+            }
+        }
+        column_of.push(
+            (s.columns.iter())
+                .flat_map(|(&v, column)| column.iter().map(move |&p| (p, v)))
+                .collect(),
+        );
+    }
+    let names: RefCell<HashMap<Across, usize>> = RefCell::new(HashMap::new());
+    let name = |a: Across| {
+        let mut names = names.borrow_mut();
+        let n = names.len();
+        *names.entry(a).or_insert(n)
+    };
+    // the cells beside the swept solids as they were judged when they
+    // were built: their faces on a solid joined per side
+    let mut beside = Beside::new(&mesh.cells)?;
+    let sides: HashSet<usize> = (plan.solids.iter())
+        .flat_map(|s| {
+            (s.start.iter().map(|(_, on)| *on))
+                .chain(s.far.iter().copied())
+                .chain(s.strips.iter().map(|(_, on)| *on))
+        })
+        .filter_map(|on| match on {
+            On::Side(k, own) if !plan.between.contains(&k) => Some(side(k, 1 - own)),
+            _ => None,
+        })
+        .collect();
+    for f in mesh.boundary.iter().filter(|f| sides.contains(&f.patch)) {
+        beside.join_side(&f.nodes, name(Across::Side(f.patch)));
+    }
+    let mut unmatched = 0usize;
     let mut out = Vec::with_capacity(plan.solids.len());
-    for s in &plan.solids {
+    for (index, s) in plan.solids.iter().enumerate() {
         let patch = |on: On| match on {
             On::Hull(tag) => hull(tag),
             On::Side(k, own) => side(k, own),
@@ -373,113 +444,42 @@ pub(crate) fn append(
             }
         }
         let mut corners = Corners::default();
-        // the points where more than one cell of a neighbour lies on the
-        // solid: on an end shared with another swept solid (the rim cells
-        // of a plate round a tube), and where the faces of a meshed
-        // neighbour at the point have more than one owner (a cell that
-        // was split)
-        for ((t, on), far_on) in s.start.iter().zip(&s.far) {
-            for (t, on) in [(*t, on), (t.map(far_of), far_on)] {
-                if matches!(on, On::Side(k, _) if plan.between.contains(k)) {
-                    corners.parted.extend(t);
-                }
-            }
-        }
-        // a rim point where the rim bends on one meshed neighbour (the
-        // hole of a plate round a tube): the two cells of its column at a
-        // row would each share a curved face of both strips with the cell
-        // of the neighbour there, which the solver's fan can fold
-        let mut beside: BTreeMap<usize, Vec<(usize, On)>> = BTreeMap::new();
-        for (q, on) in s.strips.iter().filter(|(q, on)| q.layer == 0 && meshed(on)) {
-            for (v, other) in [(q.edge[0], q.edge[1]), (q.edge[1], q.edge[0])] {
-                beside.entry(v).or_default().push((other, *on));
-            }
-        }
-        for (v, sides) in &beside {
-            let [(a, on_a), (b, on_b)] = sides[..] else {
-                continue;
-            };
-            let at = |v: usize| plan.points[s.columns[&v][0]];
-            let (d, e) = (at(a) - at(*v), at(b) - at(*v));
-            let scale = d.length() * e.length();
-            // a bend of the rim, not a corner of it and not a straight run
-            if on_a == on_b && d.cross(e).length() > 1e-6 * scale && d.dot(e) < -0.5 * scale {
-                let column = &s.columns[v];
-                corners.parted.extend(&column[1..column.len() - 1]);
-            }
-        }
-        // the faces of the meshed neighbours at every point of theirs
-        let mut faces_at: HashMap<(i64, i64, i64), Vec<(usize, usize)>> = HashMap::new();
-        for (fi, f) in mesh.boundary.iter().enumerate() {
-            if theirs.contains(&f.patch) {
-                for (i, &v) in f.nodes.iter().enumerate() {
-                    (faces_at.entry(cell(mesh.points[v])).or_default()).push((fi, i));
-                }
-            }
-        }
-        // the neighbours' faces at a point of the solid: (owner, the
-        // nodes before and after the point in the face, its centre)
-        let faces_of = |x: Vec3| -> Vec<(usize, [usize; 2], Vec3)> {
+        // the faces on the other side of the solid's contacts, by their
+        // corners: those of the cells of a meshed neighbour, and those of
+        // a swept solid built before this one
+        let across: HashSet<usize> = (s.start.iter().map(|(_, on)| *on))
+            .chain(s.far.iter().copied())
+            .chain(s.strips.iter().map(|(_, on)| *on))
+            .filter_map(|on| match on {
+                On::Side(k, own) => Some(side(k, 1 - own)),
+                On::Hull(_) => None,
+            })
+            .collect();
+        // one number for all points within the weld's reach of each other
+        let mut numbers: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        let number = |numbers: &HashMap<(i64, i64, i64), usize>, x: Vec3| {
             let c = cell(x);
-            let mut out = Vec::new();
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        let key = (c.0 + dx, c.1 + dy, c.2 + dz);
-                        for &(fi, i) in faces_at.get(&key).into_iter().flatten() {
-                            let f = &mesh.boundary[fi];
-                            let n = f.nodes.len();
-                            let centre = (f.nodes.iter())
-                                .fold(Vec3::ZERO, |s, &v| s + mesh.points[v])
-                                / n as f64;
-                            let beside = [f.nodes[(i + n - 1) % n], f.nodes[(i + 1) % n]];
-                            out.push((f.owner, beside, centre));
-                        }
-                    }
-                }
-            }
-            out
+            (-1..=1).find_map(|dx| {
+                (-1..=1).find_map(|dy| {
+                    (-1..=1).find_map(|dz| numbers.get(&(c.0 + dx, c.1 + dy, c.2 + dz)).copied())
+                })
+            })
         };
-        for column in s.columns.values() {
-            for (row, &p) in column.iter().enumerate() {
-                let found = faces_of(plan.points[p]);
-                let Some(&(first, ..)) = found.first() else {
-                    continue;
-                };
-                if row == 0 || row + 1 == column.len() {
-                    // an end of the column: more than one cell there
-                    if found.iter().any(|f| f.0 != first) {
-                        corners.parted.insert(p);
-                    }
-                    continue;
-                }
-                // a row between the ends (a rim column): the cell of the
-                // solid below the row and the one above it each share the
-                // faces on their side of the row with the neighbour's
-                // cells; parted where such a share is in two pieces, which
-                // is no face between two cells
-                let up = plan.points[column[row + 1]] - plan.points[column[row - 1]];
-                let mut shares: BTreeMap<(usize, bool), Vec<[usize; 2]>> = BTreeMap::new();
-                for (owner, beside, centre) in found {
-                    let above = (centre - plan.points[p]).dot(up) > 0.0;
-                    shares.entry((owner, above)).or_default().push(beside);
-                }
-                let in_pieces = shares.values().any(|fan| {
-                    // a fan round the point is one piece when its faces
-                    // chain up: one face more than the nodes they share
-                    let mut nodes: HashMap<usize, usize> = HashMap::new();
-                    for b in fan {
-                        for &v in b {
-                            *nodes.entry(v).or_default() += 1;
-                        }
-                    }
-                    let shared = nodes.values().filter(|&&n| n == 2).count();
-                    shared + 1 < fan.len()
-                });
-                if in_pieces {
-                    corners.parted.insert(p);
-                }
+        let mut owners: HashMap<[usize; 3], usize> = HashMap::new();
+        for (fi, f) in mesh.boundary.iter().enumerate() {
+            if !across.contains(&f.patch) {
+                continue;
             }
+            let &[a, b, c] = &f.nodes[..] else { continue };
+            let key = [a, b, c].map(|v| {
+                let x = mesh.points[v];
+                number(&numbers, x).unwrap_or_else(|| {
+                    let n = numbers.len();
+                    numbers.insert(cell(x), n);
+                    n
+                })
+            });
+            owners.insert(sorted3(key), fi);
         }
         let mut left = 0;
         let mut lost: Option<Vec3> = None;
@@ -524,6 +524,53 @@ pub(crate) fn append(
                 x.x, x.y, x.z
             ));
         }
+        // the cell across every small triangle of the solid's contacts
+        // (`Corners::across`): the owner of the face found there, or on
+        // a contact with a swept solid that is built later the cell that
+        // solid will have there
+        let edge_at = |e: [usize; 2]| {
+            (corners.edges.get(&e).copied())
+                .unwrap_or((plan.points[e[0]] + plan.points[e[1]]) * 0.5)
+        };
+        // the face of the mesh at a small triangle of the solid
+        let mut face_of: HashMap<Piece, usize> = HashMap::new();
+        let faces = (s.start.iter().zip(&s.far))
+            .flat_map(|((t, on), far_on)| [(*t, *on), (t.map(far_of), *far_on)])
+            .chain((s.strips.iter()).flat_map(|(q, on)| q.triangles.map(|t| (t, *on))));
+        for (t, on) in faces {
+            let On::Side(k, _) = on else { continue };
+            let key = sorted3(t);
+            let flat = (plan.points[t[0]] + plan.points[t[1]] + plan.points[t[2]]) / 3.0;
+            let centre = number(&numbers, corners.faces.get(&key).copied().unwrap_or(flat));
+            let later = (planned.get(&key).into_iter().flatten()).find(|x| x.0 != index);
+            for j in 0..3 {
+                let v = t[j];
+                for x in [t[(j + 1) % 3], t[(j + 2) % 3]] {
+                    let found = (|| {
+                        let at = number(&numbers, plan.points[v])?;
+                        let middle = number(&numbers, edge_at(sorted2(v, x)))?;
+                        owners.get(&sorted3([at, middle, centre?])).copied()
+                    })();
+                    let cell_across = match (found, later) {
+                        (Some(fi), _) => {
+                            face_of.insert((key, v, x), fi);
+                            Some(Across::Cell(mesh.boundary[fi].owner))
+                        }
+                        (None, Some(&(other, layer))) if plan.between.contains(&k) => {
+                            (column_of[other].get(&v))
+                                .map(|&column| Across::Planned(other, column, layer))
+                        }
+                        _ => None,
+                    };
+                    match cell_across {
+                        Some(a) => {
+                            corners.across.insert((key, v, x), name(a));
+                        }
+                        None => unmatched += 1,
+                    }
+                }
+            }
+        }
         let solid = SweptSolid {
             start: s.start.iter().map(|&(t, on)| (t, patch(on))).collect(),
             far_patch: s.far.iter().map(|&on| patch(on)).collect(),
@@ -536,7 +583,43 @@ pub(crate) fn append(
                 })
                 .collect(),
         };
-        let block = duct::swept::build(&plan.points, &solid, &corners)?;
+        // the cells across the solid's faces, and those of them that
+        // fail as they were judged so far
+        let mut touched: Vec<usize> =
+            (face_of.values().map(|&fi| mesh.boundary[fi].owner)).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        let before: HashSet<usize> = (beside.failing(&mesh.points, &mesh.cells, &touched))
+            .into_iter()
+            .collect();
+        let first = mesh.cells.len();
+        let mut why: Option<String> = None;
+        // the cells of the block across which a cell of the mesh fails
+        // once its faces are joined per cell of the block
+        let mut judge = |block: &duct::swept::Block| -> Vec<usize> {
+            let mut here: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (face, piece) in block.boundary.iter().zip(&block.pieces) {
+                let Some(&fi) = piece.as_ref().and_then(|p| face_of.get(p)) else {
+                    continue;
+                };
+                let across = &mesh.boundary[fi];
+                if let Err(e) =
+                    beside.join_cell(&across.nodes, name(Across::Cell(first + face.owner)))
+                {
+                    why.get_or_insert(e);
+                }
+                here.entry(across.owner).or_default().push(face.owner);
+            }
+            (beside.failing(&mesh.points, &mesh.cells, &touched))
+                .into_iter()
+                .filter(|c| !before.contains(c))
+                .flat_map(|c| here.remove(&c).unwrap_or_default())
+                .collect()
+        };
+        let block = duct::swept::build(&plan.points, &solid, &corners, &mut judge)?;
+        if let Some(why) = why {
+            return Err(why);
+        }
         let check = block.check(patches)?;
         out.push(Built {
             region: s.region,
@@ -548,7 +631,21 @@ pub(crate) fn append(
             columns_cut: block.columns_cut,
             cells_from_cuts: block.cells_from_cuts,
         });
+        let names_across = block.across.clone();
+        let faces_before = mesh.boundary.len();
         block.append_to(mesh, &check);
+        // the block's cells beside the solids built after it
+        beside.add(&mesh.cells, first);
+        for (f, across) in mesh.boundary[faces_before..].iter().zip(&names_across) {
+            if let Some(a) = across {
+                beside.join_cell(&f.nodes, *a)?;
+            }
+        }
+    }
+    if unmatched > 0 && mesh_algorithms::trace_enabled() {
+        eprintln!(
+            "kofl trace: swept prisms: {unmatched} small triangles on a contact have no face of a neighbour"
+        );
     }
     Ok(out)
 }
