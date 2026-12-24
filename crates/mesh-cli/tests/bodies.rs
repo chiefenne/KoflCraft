@@ -182,10 +182,9 @@ fn row<'a>(table: &'a Value, name: &str) -> &'a Value {
 /// mesher menu and the reason: the two fluids of the heat exchanger get
 /// polyhedra with layers and the material their caps name, every solid
 /// of it is thin at the sizes of `kofl mesh` (tubes of 3 mm, plates of
-/// 6 mm); the plates (face to face) get swept prisms and the list for
-/// the settings says so, the tubes (bore to outside) would get them, but
-/// they are built for plates so far, so their `meshed_as` says
-/// polyhedral, and the housing with its nozzles cannot be swept and says
+/// 6 mm); the plates (face to face) and the tube walls (outside to bore)
+/// get swept prisms and the list for the settings says so, and the
+/// housing with its nozzles cannot be swept and says
 /// which CAD face is in the way; every interface is listed with its
 /// area. A mesher the engineer picks for a row goes before the table's
 /// own, and one that does not fit the row is refused. The note on the
@@ -208,7 +207,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert_eq!(r["format"], "koflcraft.domain-proposal");
     assert_eq!(
         r["summary"],
-        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 12, "swept": 5})
+        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 12, "swept": 12})
     );
     let names: Vec<&str> = r["regions"]
         .as_array()
@@ -245,7 +244,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert_eq!(tube["kind"], "solid");
     assert_eq!(tube["material"], "Kunststoff");
     assert_eq!(tube["mesher"], "thin_prisms");
-    assert_eq!(tube["meshed_as"], "polyhedral");
+    assert_eq!(tube["meshed_as"], "thin_prisms");
     assert_eq!(tube["sweep"]["shape"], "tube");
     assert_eq!(
         tube["sweep"]["faces"],
@@ -285,8 +284,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert!(with.contains(&"water") && with.contains(&"air") && with.contains(&"baffle_2"));
     let notes = r["notes"].to_string();
     assert!(
-        notes.contains("5 thin plates get swept prisms: 3 cells across")
-            && notes.contains("7 thin tube walls would get swept prisms")
+        notes.contains("5 thin plates and 7 thin tube walls get swept prisms: 3 cells across")
             && notes.contains("Kunststoff"),
         "{notes}"
     );
@@ -324,7 +322,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
         "{why}"
     );
     assert_eq!(r2["summary"]["thin"], 11);
-    assert_eq!(r2["summary"]["swept"], 4);
+    assert_eq!(r2["summary"]["swept"], 11);
     let kept = r2["settings"]["domains"]["regions"]
         .as_array()
         .unwrap()

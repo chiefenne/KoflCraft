@@ -349,10 +349,8 @@ caps name. Every solid is thin at these sizes (`size.thin_below` is
 the baffles 6.0 mm, each measured on its own surface. The seven tubes
 (`sweep.shape: tube`, from the bore to the outside) and the five plates
 (`plate`, from one flat face to the other, round their holes) get
-`thin_prisms`. The plates are built so (`meshed_as: thin_prisms`): three
-cells through the 6 mm. For the tubes `meshed_as: polyhedral` says that
-`kofl mesh` fills them with polyhedral cells until the sweep of tube
-walls is built. The housing
+`thin_prisms` and are built so (`meshed_as: thin_prisms`): three cells
+through the 6 mm of a plate and through the 3 mm of a tube wall. The housing
 with its two nozzles cannot be swept in one go: it keeps `polyhedral`,
 and its `reason` names the CAD face in the way. `notes` says
 that the file gives every body the material `Kunststoff`.
@@ -382,14 +380,18 @@ recipe 254 to it, and build:
 kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings regions.json
 ```
 
-The report of that build lists the swept plates under `swept_cells`
-(the two tube sheets and two baffles, about 1,000 to 1,250 cells each)
-and, under `scaffold.build.swept_surfaces`, every solid asked with what
-became of it: the seven tubes are held back, and the middle baffle is
-given back to the polyhedral cells because the tetrahedra behind one of
-its contacts changed a triangle of its faces. To fill a plate with
-polyhedral cells yourself, add `{"name": "baffle_2", "mesher":
-"polyhedral"}` to `regions`.
+The report of that build lists the swept solids under `swept_cells`
+(the seven tube walls with about 6,300 to 6,600 cells each, the two tube
+sheets about 1,250, the three baffles 950 to 990) and, under
+`scaffold.build.swept_surfaces`, every solid asked with what became of
+it. The mesh has about 408,000 cells (363,000 with polyhedral cells in
+all solids) and takes a little over two minutes, some ten seconds more.
+The swept tube walls cost quality in the water: the bore of a
+swept tube carries the mesh of its outside, so 3,627 of 99,258 water
+cells have a face above 70 degrees, against 1,122 of 79,297. To keep
+the plates swept and fill the tube walls with polyhedral cells, add
+`{"name": "tube_*", "mesher": "polyhedral"}` to `regions` (a longer
+pattern wins, so `tube_sheet_*` stays as it is).
 
 A row made a fluid (`"kind": "fluid"`) gets layers. Reference in
 [mesh.md](../mesh.md#a-step-assembly-the-table-of-regions).

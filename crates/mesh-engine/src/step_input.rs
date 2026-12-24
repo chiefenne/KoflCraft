@@ -348,15 +348,6 @@ pub struct JoinedWall {
     pub swept: Vec<Result<Swept, String>>,
 }
 
-/// What [`StepInput::swept`] answers.
-#[derive(Default)]
-pub struct SweptAsks {
-    /// The solids to sweep.
-    pub asks: Vec<SweepAsk>,
-    /// The solids asked for that are not swept: name and reason.
-    pub held: Vec<(String, String)>,
-}
-
 /// A STEP model and its start mesh.
 pub struct StepInput {
     /// The model; of an assembly, its joined bodies.
@@ -727,16 +718,16 @@ impl StepInput {
 
     /// The solids `domains` asks swept prisms for (`mesher: thin_prisms`),
     /// each with its motion and faces. Refused with the reason when such
-    /// a solid cannot be swept ([`mesh_geometry::sweep::sweep`]). A tube
-    /// wall is held back with the reason: the tetrahedral scaffold does
-    /// not keep its faces yet, so it is filled with polyhedral cells.
-    pub fn swept(&self, domains: &crate::domains::DomainsConfig) -> Result<SweptAsks, EngineError> {
+    /// a solid cannot be swept ([`mesh_geometry::sweep::sweep`]).
+    pub fn swept(
+        &self,
+        domains: &crate::domains::DomainsConfig,
+    ) -> Result<Vec<SweepAsk>, EngineError> {
         let Some(j) = &self.joined else {
-            return Ok(SweptAsks::default());
+            return Ok(Vec::new());
         };
         let tol = j.model.precision.unwrap_or(0.0).max(1e-9);
         let mut asks = Vec::new();
-        let mut held = Vec::new();
         for (region, set) in j.regions.iter().zip(&domains.regions) {
             if set.mesher != Some(crate::flow::Mesher::ThinPrisms) {
                 continue;
@@ -753,16 +744,6 @@ impl StepInput {
                     region.name
                 ))
             })?;
-            if found.shape == mesh_geometry::sweep::Shape::Tube {
-                held.push((
-                    region.name.clone(),
-                    "swept prisms are built for plates so far; in a tube wall the tetrahedral \
-                     scaffold does not keep the faces of the sweep, so it is filled with \
-                     polyhedral cells"
-                        .to_string(),
-                ));
-                continue;
-            }
             let ask = SweepAsk::of(
                 &j.model,
                 &j.assembly,
@@ -773,7 +754,7 @@ impl StepInput {
             .map_err(|why| invalid(format!("domains.regions, {}: {why}", region.name)))?;
             asks.push(ask);
         }
-        Ok(SweptAsks { asks, held })
+        Ok(asks)
     }
 
     /// The start mesh as a closed shell, one facet per start triangle.
@@ -1014,16 +995,15 @@ mod tests {
     }
 
     // Keep rule (MD-24). Invariant: of the solids the settings ask swept
-    // prisms for, a plate becomes an ask of the sweep with three cells
-    // across, a tube wall is held back with the reason (the scaffold does
-    // not keep its faces yet) and stays with the polyhedral cells, and a
-    // body that cannot be swept is refused with the face in the way.
-    // Breaks when a tube wall goes to the sweep (each then costs a
-    // surface and a scaffold build before it is given back) or is dropped
-    // without a word in the report. The small assemblies have no tube;
-    // the mesh run that shows it is the heat exchanger's full run.
+    // prisms for, every plate and every tube wall becomes an ask of the
+    // sweep with three cells across, and a body that cannot be swept is
+    // refused with the face in the way. Breaks when a kind of solid the
+    // sweep handles is left out of the asks (it would be filled with
+    // polyhedral cells without a word) or when a body that cannot be
+    // swept gets through to the surface mesh. The small assemblies have
+    // no body that is refused.
     #[test]
-    fn of_the_solids_asked_swept_plates_go_on_and_tube_walls_are_held_back() {
+    fn the_solids_asked_swept_become_asks_of_the_sweep_or_are_refused() {
         const EXCHANGER: &[u8] = include_bytes!(
             "../../../test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step"
         );
@@ -1037,18 +1017,8 @@ mod tests {
             input.swept(&joined.domains(Some(&list)).unwrap())
         };
         let found = swept(&["tube_*", "tube_sheet_*", "baffle_*"]).unwrap();
-        assert_eq!((found.asks.len(), found.held.len()), (5, 7));
-        assert!(found.asks.iter().all(|a| a.layers == 3));
-        for (name, why) in &found.held {
-            assert!(
-                name.starts_with("tube_") && !name.starts_with("tube_sheet_"),
-                "{name}"
-            );
-            assert!(
-                why.contains("swept prisms are built for plates so far"),
-                "{why}"
-            );
-        }
+        assert_eq!(found.len(), 12);
+        assert!(found.iter().all(|a| a.layers == 3));
         let e = swept(&["housing"]).err().unwrap();
         assert!(
             e.message

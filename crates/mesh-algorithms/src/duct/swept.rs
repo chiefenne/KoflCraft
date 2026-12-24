@@ -736,6 +736,131 @@ mod tests {
         }
     }
 
+    /// A tube wall: the start end is the outside cylinder (radius 1, 16
+    /// points round, 4 rows along the axis), the far end the bore (radius
+    /// 0.8), the two flat ends are the strips.
+    fn tube(layers: usize) -> (Vec<Vec3>, SweptSolid) {
+        let (n, rows, bore) = (16, 4, 0.8);
+        let at = |i: usize, j: usize| n * j + i % n;
+        let mut points: Vec<Vec3> = Vec::new();
+        for j in 0..rows {
+            for i in 0..n {
+                let angle = std::f64::consts::TAU * i as f64 / n as f64;
+                points.push(Vec3::new(angle.cos(), angle.sin(), 0.4 * j as f64));
+            }
+        }
+        let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for v in 0..n * rows {
+            let on_rim = v / n == 0 || v / n == rows - 1;
+            let mut column = vec![v];
+            let rows_up: Vec<usize> = if on_rim {
+                (1..=layers).collect()
+            } else {
+                vec![layers]
+            };
+            for k in rows_up {
+                let inwards = 1.0 - (1.0 - bore) * k as f64 / layers as f64;
+                column.push(points.len());
+                points.push(Vec3::new(
+                    points[v].x * inwards,
+                    points[v].y * inwards,
+                    points[v].z,
+                ));
+            }
+            columns.insert(v, column);
+        }
+        let mut start = Vec::new();
+        for j in 0..rows - 1 {
+            for i in 0..n {
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                // out of the solid: away from the axis
+                start.push(([a, b, c], 3));
+                start.push(([a, c, d], 3));
+            }
+        }
+        let mut uses: HashMap<[usize; 2], usize> = HashMap::new();
+        for (t, _) in &start {
+            for j in 0..3 {
+                *uses.entry(sorted2(t[j], t[(j + 1) % 3])).or_default() += 1;
+            }
+        }
+        let mut strips = Vec::new();
+        for (t, _) in &start {
+            for j in 0..3 {
+                let (a, b) = (t[j], t[(j + 1) % 3]);
+                if uses[&sorted2(a, b)] != 1 {
+                    continue;
+                }
+                for k in 0..layers {
+                    let (a0, b0) = (columns[&a][k], columns[&b][k]);
+                    let (a1, b1) = (columns[&a][k + 1], columns[&b][k + 1]);
+                    strips.push(StripQuad {
+                        edge: [a, b],
+                        layer: k,
+                        triangles: [[b0, a0, a1], [b0, a1, b1]],
+                        patch: 5,
+                    });
+                }
+            }
+        }
+        let far_patch = vec![4; start.len()];
+        (
+            points,
+            SweptSolid {
+                start,
+                far_patch,
+                columns,
+                layers,
+                strips,
+            },
+        )
+    }
+
+    /// Invariant (MD-24): the prisms of a tube wall, whose far end is
+    /// smaller than its start end and whose ends are curved, close, pass
+    /// the solver rules and fill the wall between its two triangulated
+    /// cylinders. Breaks when the builder takes the far end for a shifted
+    /// copy of the start end (a plate): the rows between would not lie on
+    /// the lines from a point to its image, and the faces on the bore
+    /// would not be the six small triangles of the bore's own triangles.
+    /// The plate tests cannot see it: there the two ends are alike.
+    #[test]
+    fn the_prisms_of_a_tube_wall_close_and_fill_it() {
+        let (points, solid) = tube(3);
+        let corners = on_middle_lines(&points, &solid);
+        let block = build(&points, &solid, &corners).unwrap();
+        assert_eq!(block.cells.len(), 16 * 4 * 3);
+        let check = block.check(5).unwrap();
+        assert_eq!(check.solver_rules.failing_cells, 0);
+        // the wall between two prisms of 16 sides, 1.2 long
+        let ring = 8.0 * (std::f64::consts::TAU / 16.0).sin();
+        let wall = ring * (1.0 - 0.8 * 0.8) * 1.2;
+        assert!(
+            (block.volume / wall - 1.0).abs() < 0.01,
+            "{} against {wall}",
+            block.volume
+        );
+        // the two flat ends: rings of 16 trapezoids
+        assert!(
+            (check.areas[4] / (2.0 * ring * (1.0 - 0.8 * 0.8)) - 1.0).abs() < 1e-9,
+            "{:?}",
+            check.areas
+        );
+        // the bore is smaller than the outside by the ratio of the radii
+        assert!(
+            (check.areas[3] / check.areas[2] - 0.8).abs() < 0.01,
+            "{:?}",
+            check.areas
+        );
+        let surface_triangles = 2 * solid.start.len() + 2 * solid.strips.len();
+        assert_eq!(block.boundary.len(), 6 * surface_triangles);
+        assert!(
+            check.inner_non_orthogonality < 45.0,
+            "{}",
+            check.inner_non_orthogonality
+        );
+    }
+
     /// Invariant: the corners of the cell faces on the surface are where
     /// [`Corners`] puts them, so a neighbour that moved a corner onto the
     /// exact wall finds the same point. Breaks when the builder takes the

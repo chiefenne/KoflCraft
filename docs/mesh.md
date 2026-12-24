@@ -578,20 +578,19 @@ at `size.level` (default `coarse`). `size` in the answer says which sizes
 were used, where they come from and below which thickness a solid counts
 as thin (`thin_below`).
 
-Swept prisms are built for plates. A plate's row has `meshed_as:
-thin_prisms`, and the list under `settings` carries `"mesher":
-"thin_prisms"` for it, so a mesh built from that list has them. A tube
-wall has `mesher: thin_prisms` and `meshed_as: polyhedral`: `kofl mesh`
-fills it with polyhedral cells until the sweep of tube walls is built,
-and `cells_across.at_smallest_size` says how many of them fit across the
-wall at best. `summary.thin` counts the rows with `thin_prisms`,
+Swept prisms are built for plates and tube walls. Such a row has
+`meshed_as: thin_prisms`, and the list under `settings` carries
+`"mesher": "thin_prisms"` for it, so a mesh built from that list has
+them. `cells_across` says how many polyhedral cells would fit across
+the wall instead. `summary.thin` counts the rows with `thin_prisms`,
 `summary.swept` those that are built so.
 
 To change a row, give `regions` in the input: the same list the mesh
 settings take as `domains.regions` (below), with a name or a pattern,
 `kind`, `material` and `mesher`. `mesher` is your own pick for a row:
-`polyhedral` for a thin plate that shall be filled with polyhedral
-cells, `thin_prisms` for a plate the table does not call thin. A mesher
+`polyhedral` for a thin plate or tube wall that shall be filled with
+polyhedral cells, `thin_prisms` for a plate or tube wall the table does
+not call thin. A mesher
 that does not fit is refused: a fluid takes `polyhedral_layers` only,
 and `thin_prisms` needs a body that can be swept.
 
@@ -613,8 +612,7 @@ the list for every region. Save `settings` as a file and mesh with it:
 kofl mesh exchanger.step mesh --settings regions.json
 ```
 
-`notes` says what still needs a look: the plates that get swept prisms,
-tube walls that are filled with polyhedra, a file that gives every body the same material (CAD exports
+`notes` says what still needs a look: the plates and tube walls that get swept prisms, a file that gives every body the same material (CAD exports
 often lose the real ones), regions without a material. A file whose
 bodies do not join is refused with the first problem; `domain.bodies`
 lists them all.
@@ -692,7 +690,7 @@ list by name:
   material: copy that list, change it and pass it back with
   `--settings`.
 
-**Thin plates as swept prisms.** An entry of `domains.regions` may name
+**Thin plates and tube walls as swept prisms.** An entry of `domains.regions` may name
 the mesher of a solid:
 
 ```json
@@ -715,14 +713,28 @@ the mesher of a solid:
   the rim and the walls of its holes one strip per layer. The cells
   around it (a fluid with its layers, a solid, a tube through a hole,
   another swept plate) share its faces and points as at every contact.
-- The body must be a plate as the sweep check of the table finds it
-  (`sweep` of its row); thin it need not be. A body that cannot be swept
-  is refused with the CAD face in the way.
-- A tube wall with `thin_prisms` is filled with polyhedral cells for
-  now. A plate is given back to the polyhedral cells when its surface
-  cannot be swept as the cells need it, or when the tetrahedra behind a
-  contact changed a triangle of its faces; the build then goes on
-  without it.
+- A tube wall with `thin_prisms` gets its three cells the same way: a
+  column of prisms over every point of its outside, down to the bore,
+  each row a little narrower around than the one before. The bore
+  carries the triangles of the outside pressed together around the axis
+  (by bore radius over outside radius), the two end rings one strip per
+  layer.
+- The fluid in a swept tube pays for it. Its wall is no longer meshed
+  for itself: the bore has as many points as the outside, closer
+  together around the axis than along it, and it repeats the rows of
+  every plate the tube passes through. The cells of that fluid are more
+  and less regular (heat exchanger of the fixtures: 3.7 % of the water
+  cells have a face above 70 degrees, against 1.4 % with polyhedral
+  cells in the tube walls). To keep the bore's own mesh, give the tubes
+  `"mesher": "polyhedral"`.
+- The body must be a plate or a tube wall as the sweep check of the
+  table finds it (`sweep` of its row); thin it need not be. A body that
+  cannot be swept is refused with the CAD face in the way.
+- A solid is given back to the polyhedral cells when its surface cannot
+  be swept as the cells need it, when the tetrahedra behind a contact
+  changed a triangle of its faces, or when the tetrahedra cannot keep
+  its two ends alike without more extra points than its start end has;
+  the build then goes on without it.
 - The report says what became of every solid asked.
   `scaffold.build.swept_surfaces` has a row per solid: `swept: true`
   with the triangles of its start face, its rim edges and its layers,
@@ -732,7 +744,11 @@ the mesher of a solid:
   own cells), `inner_faces_above_70` (how many of those faces are above
   70 degrees) and `corners_left_flat` (corners of its faces that stay on
   the flat triangle because the neighbour's cells could not follow the
-  exact CAD face there).
+  exact CAD face there). `scaffold.build.mirrored_splits`,
+  `mirrored_flips` and `turned_ties` count what the tetrahedra needed to
+  keep the two ends of the swept solids alike: edges split together
+  with their image, pairs of edges turned together, and strip diagonals
+  turned back.
 - The regions of an STL have no CAD faces to sweep between:
   `thin_prisms` there is refused.
 
@@ -751,8 +767,8 @@ Limits for now: the median-dual core only; no `zones`, shells,
 region cannot be renamed, and the openings of a body made a fluid are
 part of its wall patch (give them patches with the `patch.*` tools); a
 file with one solid is meshed as before, as one region, whatever caps it
-has; a wall thinner than a cell gets one cell across unless it is a
-swept plate, and tube walls are not swept yet.
+has; a wall thinner than a cell gets one cell across unless it is
+swept.
 
 ## Mesher auto
 

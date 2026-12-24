@@ -3,11 +3,12 @@
 //! taken out before the polyhedral cells are made, and their prism
 //! columns ([`mesh_algorithms::duct::swept`]) are added to the finished
 //! mesh, where the weld of the contacts joins them to their neighbours.
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use mesh_algorithms::assembly_sweep::Swept;
 use mesh_algorithms::duct::swept::{Corners, StripQuad, SweptSolid};
 use mesh_algorithms::duct::{self, DuctMesh, Scaffold};
+use mesh_algorithms::scaffold::{Mirror, Mirrored};
 use mesh_core::geometry::Vec3;
 
 /// What a surface triangle of a swept solid lies on.
@@ -46,24 +47,6 @@ pub(crate) struct Plan {
     pub between: HashSet<usize>,
 }
 
-/// The surface mesh the scaffold was built from.
-pub(crate) struct Wall<'a> {
-    pub vertices: &'a [Vec3],
-    /// The outer boundary, wound outward, and the tag of every triangle.
-    pub hull: &'a [[usize; 3]],
-    pub tags: &'a [usize],
-    /// The triangles inside with the number of their pair of regions;
-    /// the normal points into the pair's second region.
-    pub inner: &'a [([usize; 3], usize)],
-}
-
-/// A triangle as the surface mesh draws it.
-#[derive(Clone, Copy)]
-enum Drawn {
-    Hull([usize; 3], usize),
-    Inner([usize; 3], usize),
-}
-
 fn sorted3(mut t: [usize; 3]) -> [usize; 3] {
     t.sort_unstable();
     t
@@ -71,10 +54,6 @@ fn sorted3(mut t: [usize; 3]) -> [usize; 3] {
 
 fn sorted2(a: usize, b: usize) -> [usize; 2] {
     [a.min(b), a.max(b)]
-}
-
-fn bits(p: Vec3) -> (u64, u64, u64) {
-    (p.x.to_bits(), p.y.to_bits(), p.z.to_bits())
 }
 
 /// A surface triangle of the scaffold as the swept solid `region` sees
@@ -106,126 +85,58 @@ fn seen(
 }
 
 /// Look up the swept solids in the scaffold as it was built (before the
-/// regions are labelled): `swept[i]` is a solid's region and its surface
-/// in the vertices of the surface mesh `wall`. A face on the outer
-/// boundary or between two swept solids is taken as the surface mesh
-/// draws it: no cell of the scaffold has to match it. A face against a
-/// region with cells of the scaffold must be in the scaffold as drawn (a
-/// strip quadrilateral with either diagonal). Returns one entry per
-/// solid: its faces, or why it cannot be built as a sweep.
+/// regions are labelled): `swept[i]` is a solid's region and its sweep as
+/// the scaffold kept it ([`mesh_algorithms::scaffold::build_with_mirrors`]),
+/// or why it did not. Returns one entry per solid: its faces with what
+/// each lies on, or why it cannot be built as a sweep.
 pub(crate) fn plan(
     scaffold: &Scaffold,
-    wall: &Wall,
     pairs: &[(usize, usize)],
-    swept: &[(usize, &Swept)],
+    swept: &[(usize, &Mirrored)],
 ) -> Vec<Result<Planned, String>> {
-    let vertices = wall.vertices;
-    let asked: HashSet<usize> = swept.iter().map(|&(region, _)| region).collect();
-    // the triangles of the surface mesh, by their vertices there
-    let drawn: HashMap<[usize; 3], Drawn> = (wall.hull.iter().zip(wall.tags))
-        .map(|(&t, &tag)| (sorted3(t), Drawn::Hull(t, tag)))
-        .chain((wall.inner.iter()).map(|&(t, k)| (sorted3(t), Drawn::Inner(t, k))))
-        .collect();
-    let at: HashMap<(u64, u64, u64), usize> = (scaffold.points.iter().enumerate())
-        .map(|(i, &p)| (bits(p), i))
-        .collect();
-    let id = |v: usize| -> Result<usize, String> {
-        (vertices.get(v).and_then(|&p| at.get(&bits(p)).copied()))
-            .ok_or_else(|| "the tetrahedral scaffold lost a point of its faces".to_string())
-    };
     let hull: HashMap<[usize; 3], usize> = (scaffold.boundary.iter().enumerate())
         .map(|(i, (t, _))| (sorted3(*t), i))
         .collect();
     let shell: HashMap<[usize; 3], usize> = (scaffold.shells.iter().enumerate())
         .map(|(i, (t, _))| (sorted3(*t), i))
         .collect();
-    let one = |region: usize, s: &Swept| -> Result<Planned, String> {
+    let one = |region: usize, s: &Mirror| -> Result<Planned, String> {
         let see = |t: [usize; 3]| seen(scaffold, pairs, region, &hull, &shell, t);
-        let ids =
-            |t: [usize; 3]| -> Result<[usize; 3], String> { Ok([id(t[0])?, id(t[1])?, id(t[2])?]) };
-        // A triangle of the surface mesh that nothing of the scaffold
-        // has to match: on the outer boundary, or between two swept
-        // solids. Wound out of the solid, in scaffold vertices.
-        let free = |t: [usize; 3]| -> Option<Result<([usize; 3], On), String>> {
-            match *drawn.get(&sorted3(t))? {
-                Drawn::Hull(tri, tag) => Some(ids(tri).map(|tri| (tri, On::Hull(tag)))),
-                Drawn::Inner(tri, k) => {
-                    let &(behind, into) = pairs.get(k)?;
-                    if into == region && asked.contains(&behind) {
-                        Some(ids([tri[0], tri[2], tri[1]]).map(|tri| (tri, On::Side(k, 0))))
-                    } else if behind == region && asked.contains(&into) {
-                        Some(ids(tri).map(|tri| (tri, On::Side(k, 1))))
-                    } else {
-                        None
-                    }
-                }
-            }
-        };
-        let face = |t: [usize; 3]| -> Result<([usize; 3], On), String> {
-            match free(t) {
-                Some(found) => found,
-                None => see(ids(t)?),
-            }
-        };
         let far_of = |v: usize| -> Result<usize, String> {
             (s.far.get(&v).copied())
                 .ok_or_else(|| "a point of the start end has no image".to_string())
         };
-        let mut start = Vec::with_capacity(s.master_triangles.len());
-        let mut far = Vec::with_capacity(s.master_triangles.len());
-        let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for t in &s.master_triangles {
-            let here = ids(*t)?;
-            start.push(face(*t)?);
-            far.push(face([far_of(t[0])?, far_of(t[1])?, far_of(t[2])?])?.1);
-            for (&v, &sv) in t.iter().zip(&here) {
-                if columns.contains_key(&sv) {
-                    continue;
+        let mut start = Vec::with_capacity(s.start.len());
+        let mut far = Vec::with_capacity(s.start.len());
+        let mut columns: BTreeMap<usize, Vec<usize>> = s.columns.clone();
+        for t in &s.start {
+            start.push(see(*t)?);
+            far.push(see([far_of(t[0])?, far_of(t[1])?, far_of(t[2])?])?.1);
+            for &v in t {
+                if let Entry::Vacant(free) = columns.entry(v) {
+                    free.insert(vec![v, far_of(v)?]);
                 }
-                let column: Vec<usize> = match s.columns.get(&v) {
-                    Some(c) => c.iter().map(|&x| id(x)).collect::<Result<_, _>>()?,
-                    None => vec![sv, id(far_of(v)?)?],
-                };
-                columns.insert(sv, column);
             }
         }
         let mut strips = Vec::with_capacity(s.rim.len() * s.layers);
         for &[a, b] in &s.rim {
-            let (sa, sb) = (id(a)?, id(b)?);
-            let (ca, cb) = (&columns[&sa], &columns[&sb]);
+            let (Some(ca), Some(cb)) = (s.columns.get(&a), s.columns.get(&b)) else {
+                return Err("a point of the rim has no point per layer".into());
+            };
             if ca.len() != s.layers + 1 || cb.len() != s.layers + 1 {
                 return Err("a point of the rim has no point per layer".into());
             }
-            let (Some(wa), Some(wb)) = (s.columns.get(&a), s.columns.get(&b)) else {
-                return Err("a point of the rim has no point per layer".into());
-            };
-            if wa.len() != s.layers + 1 || wb.len() != s.layers + 1 {
-                return Err("a point of the rim has no point per layer".into());
-            }
-            for k in 0..s.layers {
-                let ways = |q: [usize; 4]| {
-                    [
-                        [[q[0], q[1], q[2]], [q[0], q[2], q[3]]],
-                        [[q[0], q[1], q[3]], [q[1], q[2], q[3]]],
-                    ]
-                };
-                // as the surface mesh draws it where nothing has to
-                // match, else as the scaffold has it, either diagonal
-                let drawn_way = ways([wa[k], wb[k], wb[k + 1], wa[k + 1]])
-                    .iter()
-                    .find_map(|w| {
-                        let (t, on) = free(w[0])?.ok()?;
-                        let (u, on_u) = free(w[1])?.ok()?;
-                        (on == on_u).then_some(([t, u], on))
-                    });
-                let found = drawn_way.or_else(|| {
-                    ways([ca[k], cb[k], cb[k + 1], ca[k + 1]])
-                        .iter()
-                        .find_map(|w| {
-                            let (t, on) = see(w[0]).ok()?;
-                            let (u, on_u) = see(w[1]).ok()?;
-                            (on == on_u).then_some(([t, u], on))
-                        })
+            for (k, (x, y)) in ca.windows(2).zip(cb.windows(2)).enumerate() {
+                let q = [x[0], y[0], y[1], x[1]];
+                // either diagonal, as the scaffold has it
+                let ways = [
+                    [[q[0], q[1], q[2]], [q[0], q[2], q[3]]],
+                    [[q[0], q[1], q[3]], [q[1], q[2], q[3]]],
+                ];
+                let found = ways.iter().find_map(|w| {
+                    let (t, on) = see(w[0]).ok()?;
+                    let (u, on_u) = see(w[1]).ok()?;
+                    (on == on_u).then_some(([t, u], on))
                 });
                 let Some((triangles, on)) = found else {
                     return Err(
@@ -234,7 +145,7 @@ pub(crate) fn plan(
                 };
                 strips.push((
                     StripQuad {
-                        edge: [sa, sb],
+                        edge: [a, b],
                         layer: k,
                         triangles,
                         patch: 0,
@@ -252,7 +163,12 @@ pub(crate) fn plan(
             strips,
         })
     };
-    swept.iter().map(|&(region, s)| one(region, s)).collect()
+    (swept.iter())
+        .map(|&(region, s)| match s {
+            Ok(s) => one(region, s),
+            Err(why) => Err(why.clone()),
+        })
+        .collect()
 }
 
 /// Put the centres of the strip triangles of `solids` on the line between
@@ -350,6 +266,26 @@ pub(crate) fn prune(scaffold: &mut Scaffold, tet_region: &[usize], swept: &HashS
     scaffold.points = points;
     scaffold.layer_limit = layer_limit;
     scaffold.lift.copies = copies;
+}
+
+/// The neighbours' sides of the contacts of the solids of `plan`: inner
+/// surface and side (0 front, 1 back), each once. A cell of a neighbour
+/// shares its faces there with one prism.
+pub(crate) fn neighbour_sides(plan: &Plan) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = (plan.solids.iter())
+        .flat_map(|s| {
+            (s.start.iter().map(|(_, on)| *on))
+                .chain(s.far.iter().copied())
+                .chain(s.strips.iter().map(|(_, on)| *on))
+        })
+        .filter_map(|on| match on {
+            On::Side(k, own) if !plan.between.contains(&k) => Some((k, 1 - own)),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// What became of one swept solid in the finished mesh.
@@ -512,11 +448,10 @@ mod tests {
     /// contact with region 0 below it, two of its sides and its far end
     /// lie on the outer boundary, the side over the rim edge 0-1 is the
     /// contact with region 2. Answers the plan of the solid in a scaffold
-    /// with the inner triangles `shells` (in the vertices of the surface
-    /// mesh), whose points are numbered the other way round.
+    /// with the inner triangles `shells` and `extra` points.
     fn plan_in(shells: &[([usize; 3], usize)], extra: &[Vec3]) -> Result<Planned, String> {
         let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
-        let vertices = [
+        let mut points = vec![
             v(0.0, 0.0, 0.0),
             v(1.0, 0.0, 0.0),
             v(0.0, 1.0, 0.0),
@@ -524,73 +459,57 @@ mod tests {
             v(1.0, 0.0, 1.0),
             v(0.0, 1.0, 1.0),
         ];
-        let hull = [[3, 4, 5], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]];
-        let tags = [7; 5];
-        let inner = [([0, 1, 2], 0), ([0, 1, 4], 1), ([0, 4, 3], 1)];
-        let pairs = [(0, 1), (1, 2)];
-        let swept = Swept {
-            body: 0,
-            master: 0,
-            layers: 1,
-            far: BTreeMap::from([(0, 3), (1, 4), (2, 5)]),
-            columns: BTreeMap::from([(0, vec![0, 3]), (1, vec![1, 4]), (2, vec![2, 5])]),
-            master_triangles: vec![[0, 1, 2]],
-            rim: vec![[0, 1], [1, 2], [2, 0]],
-            moved: 0,
-            fanned: 0,
-            flipped: 0,
-        };
-        // the scaffold numbers the points the other way round
-        let last = vertices.len() - 1;
-        let s = |i: usize| if i <= last { last - i } else { i };
-        let mut points: Vec<Vec3> = vertices.iter().rev().copied().collect();
         points.extend_from_slice(extra);
+        let hull = [[3, 4, 5], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]];
         let scaffold = Scaffold {
             points,
-            shells: (shells.iter()).map(|&(t, k)| (t.map(s), k)).collect(),
+            boundary: hull.iter().map(|&t| (t, 7)).collect(),
+            shells: shells.to_vec(),
             ..Scaffold::default()
         };
-        let wall = Wall {
-            vertices: &vertices,
-            hull: &hull,
-            tags: &tags,
-            inner: &inner,
-        };
-        (plan(&scaffold, &wall, &pairs, &[(1, &swept)])
-            .into_iter()
-            .next())
-        .unwrap_or_else(|| Err("no plan".into()))
+        let pairs = [(0, 1), (1, 2)];
+        let kept: Mirrored = Ok(Mirror {
+            start: vec![[0, 1, 2]],
+            far: BTreeMap::from([(0, 3), (1, 4), (2, 5)]),
+            columns: BTreeMap::from([(0, vec![0, 3]), (1, vec![1, 4]), (2, vec![2, 5])]),
+            rim: vec![[0, 1], [1, 2], [2, 0]],
+            layers: 1,
+        });
+        (plan(&scaffold, &pairs, &[(1, &kept)]).into_iter().next())
+            .unwrap_or_else(|| Err("no plan".into()))
     }
 
-    // Keep rule (MD-24). Invariant: a face of a swept solid against a
-    // neighbour with cells of the scaffold must be in the scaffold as the
-    // surface mesh drew it, a side quadrilateral with either diagonal (the
-    // one the scaffold has is the one the cells take); a face on the outer
-    // boundary needs no match. Otherwise the solid is refused with the
-    // reason, which is what gives it back to the polyhedral cells. Breaks
-    // when a changed contact is accepted (the prisms then list faces the
-    // neighbour's cells do not have and the weld leaves holes between the
-    // zones), or when the diagonal of a side is taken from the surface
-    // mesh instead of the scaffold. No fast mesh run has a scaffold that
+    // Keep rule (MD-24). Invariant: every face of a swept solid must be
+    // a surface triangle of the scaffold, a side quadrilateral with either
+    // diagonal (the one the scaffold has is the one the cells take), and
+    // the plan says what each lies on: the outer boundary or a contact,
+    // wound out of the solid. Otherwise the solid is refused with the
+    // reason, which is what gives it back to the polyhedral cells; a
+    // solid the scaffold builder let go is refused with the builder's
+    // reason. Breaks when a changed contact is accepted (the prisms then
+    // list faces the neighbour's cells do not have and the weld leaves
+    // holes between the zones), when the winding of a contact is taken
+    // from the wrong side of its pair, or when a solid that was let go
+    // is planned all the same. No fast mesh run has a scaffold that
     // changes a contact, only the heat exchanger's full run.
     #[test]
-    fn a_swept_solid_needs_its_contacts_in_the_scaffold_as_drawn() {
-        // as drawn: the start seen from inside the solid, wound out of it
+    fn a_swept_solid_needs_its_faces_in_the_scaffold() {
+        // as built: the start seen from inside the solid, wound out of it
         let drawn = [([0, 1, 2], 0), ([0, 1, 4], 1), ([0, 4, 3], 1)];
         let found = plan_in(&drawn, &[]).unwrap_or_else(|why| panic!("{why}"));
         assert_eq!(found.region, 1);
-        assert_eq!(found.start, [([5, 3, 4], On::Side(0, 0))]);
+        assert_eq!(found.start, [([0, 2, 1], On::Side(0, 0))]);
         assert_eq!(found.far, [On::Hull(7)]);
         assert_eq!(found.columns.len(), 3);
-        assert_eq!(found.columns[&5], [5, 2]);
+        assert_eq!(found.columns[&0], [0, 3]);
         let on: Vec<On> = found.strips.iter().map(|s| s.1).collect();
         assert_eq!(on, [On::Side(1, 1), On::Hull(7), On::Hull(7)]);
-        assert_eq!(found.strips[0].0.triangles, [[5, 4, 1], [5, 1, 2]]);
+        assert_eq!(found.strips[0].0.triangles, [[0, 1, 4], [0, 4, 3]]);
         // the scaffold took the other diagonal of the side: the cells
         // take that one
         let turned = [([0, 1, 2], 0), ([0, 1, 3], 1), ([1, 4, 3], 1)];
         let found = plan_in(&turned, &[]).unwrap_or_else(|why| panic!("{why}"));
-        assert_eq!(found.strips[0].0.triangles, [[5, 4, 2], [4, 1, 2]]);
+        assert_eq!(found.strips[0].0.triangles, [[0, 1, 3], [1, 4, 3]]);
         // a point of the recovery in the start face, in the side
         let centre = Vec3::new(0.3, 0.3, 0.0);
         let split = [
@@ -615,5 +534,11 @@ mod tests {
             why.contains("changed a quadrilateral of its side faces"),
             "{why}"
         );
+        // a solid the builder let go keeps the builder's reason
+        let gone: Mirrored = Err("its two ends need too many points".into());
+        let scaffold = Scaffold::default();
+        let plans = plan(&scaffold, &[(0, 1)], &[(1, &gone)]);
+        let why: Vec<String> = plans.into_iter().filter_map(Result::err).collect();
+        assert_eq!(why, ["its two ends need too many points"]);
     }
 }

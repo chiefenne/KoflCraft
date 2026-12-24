@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Default)]
 pub struct Measurements {
@@ -531,6 +531,11 @@ pub(super) struct FaceTable {
     /// interface) and their twin: the faces are keyed by the twins, so the
     /// pieces of an interface are faces between two cells, as exported.
     canon: Option<Vec<usize>>,
+    /// Boundary faces a cell shares with one cell of a block that is added
+    /// later (the prisms of a swept solid), with their patch: the hand-off
+    /// joins those of one cell and one patch into one polygon, like the
+    /// faces to one neighbour.
+    joined: KeyMap<usize>,
 }
 
 impl FaceTable {
@@ -564,7 +569,29 @@ impl FaceTable {
             }
             map
         })?;
-        Ok(Self { shards, canon })
+        Ok(Self {
+            shards,
+            canon,
+            joined: KeyMap::default(),
+        })
+    }
+
+    /// See [`FaceTable::joined`]: boundary face `ring` of `patch` is one.
+    fn join(&mut self, ring: &[usize], patch: usize) {
+        let key = match &self.canon {
+            Some(c) => FaceKey::new(&ring.iter().map(|&v| c[v]).collect::<Vec<_>>()),
+            None => FaceKey::new(ring),
+        };
+        self.joined.insert(key, patch);
+    }
+
+    /// The patch of a boundary face that is joined with the others of its
+    /// cell and patch.
+    fn joined_patch(&self, ring: &[usize]) -> Option<usize> {
+        if self.joined.is_empty() {
+            return None;
+        }
+        self.joined.get(&FaceKey::new(ring)).copied()
     }
 
     fn shard_of(hash: u64, count: usize) -> usize {
@@ -624,6 +651,10 @@ impl FaceTable {
     }
 }
 
+/// The cells of a later block count down from here in [`Exported`]: one
+/// per patch of [`FaceTable::joined`].
+const LATER: usize = usize::MAX;
+
 /// One cell as the solver sees it after the hand-off: the faces it shares
 /// with one neighbour merged into one polygon. Buffers are reused from cell
 /// to cell.
@@ -682,9 +713,11 @@ impl Exported {
         self.across.clear();
         self.geometry.clear();
         for (i, ring) in self.rings.iter().enumerate() {
-            match table.other(ring, id) {
-                Some(other) => self.tagged.push((other, i)),
-                None => {
+            match (table.other(ring, id), table.joined_patch(ring)) {
+                (Some(other), _) => self.tagged.push((other, i)),
+                // a cell of a later block: no cell here has that number
+                (None, Some(patch)) => self.tagged.push((LATER - patch, i)),
+                (None, None) => {
                     self.merged.push(ring);
                     self.across.push(None);
                 }
@@ -694,23 +727,26 @@ impl Exported {
         self.tagged.sort_unstable();
         let mut unmergeable = false;
         for group in self.tagged.chunk_by(|a, b| a.0 == b.0) {
-            let other = group[0].0;
+            let later = group[0].0 > LATER / 2;
+            let other = (!later).then_some(group[0].0);
             if let [(_, i)] = group {
                 self.merged.push(self.rings.get(*i));
-                self.across.push(Some(other));
+                self.across.push(other);
                 continue;
             }
             let pieces: Vec<&[usize]> = group.iter().map(|&(_, i)| self.rings.get(i)).collect();
             match merge_rings(&pieces) {
                 Some(ring) => {
                     self.merged.push(&ring);
-                    self.across.push(Some(other));
+                    self.across.push(other);
                 }
                 None => {
-                    unmergeable = true;
+                    // the pieces to a later block that are not one polygon
+                    // belong to two of its cells: they stay as they are
+                    unmergeable |= !later;
                     for ring in pieces {
                         self.merged.push(ring);
-                        self.across.push(Some(other));
+                        self.across.push(other);
                     }
                 }
             }
@@ -986,12 +1022,29 @@ pub(super) struct ExportedCheck {
 
 impl ExportedCheck {
     /// `canon`: see [`FaceTable::canon`].
+    #[cfg(test)]
     pub(super) fn new(
         p: &[Vec3],
         cells: &[Cell],
         canon: Option<Vec<usize>>,
     ) -> Result<Self, String> {
-        let table = FaceTable::new_mapped(cells, canon)?;
+        Self::new_joined(p, cells, canon, &[], &HashSet::new())
+    }
+
+    /// [`ExportedCheck::new`] where the boundary faces of the patches
+    /// `joined` are shared with the cells of a block that is added later,
+    /// each cell here with one cell there (see [`FaceTable::joined`]).
+    pub(super) fn new_joined(
+        p: &[Vec3],
+        cells: &[Cell],
+        canon: Option<Vec<usize>>,
+        boundary: &[BoundaryFace],
+        joined: &HashSet<usize>,
+    ) -> Result<Self, String> {
+        let mut table = FaceTable::new_mapped(cells, canon)?;
+        for face in boundary.iter().filter(|f| joined.contains(&f.patch)) {
+            table.join(&face.nodes, face.patch);
+        }
         let (rules, _, failing) = solver_rules_on(p, cells, &table)?;
         if crate::trace_enabled() && rules.failing_cells > 0 {
             eprintln!(
@@ -1043,6 +1096,14 @@ impl ExportedCheck {
         let others = self.table.update(id, element, false);
         self.touched.insert(id);
         self.touched.extend(others);
+    }
+
+    /// Call with the boundary faces a split added, see
+    /// [`ExportedCheck::new_joined`].
+    pub(super) fn join(&mut self, boundary: &[BoundaryFace], joined: &HashSet<usize>) {
+        for face in boundary.iter().filter(|f| joined.contains(&f.patch)) {
+            self.table.join(&face.nodes, face.patch);
+        }
     }
 
     /// Call with the new element after cell `id` changed or was added.
@@ -1422,7 +1483,7 @@ pub(super) fn check_with_interface_count(
         boundary,
         layers,
         expected_interfaces,
-        None,
+        (None, &HashSet::new()),
         None,
     )
 }
@@ -1430,7 +1491,7 @@ pub(super) fn check_with_interface_count(
 /// [`check_with_interface_count`] with the solver rules taken on the mesh
 /// as exported when sides are welded after the build (`canon`, see
 /// [`FaceTable::canon`]): a face on a welded side is a face between two
-/// cells, not a boundary face.
+/// cells, not a boundary face. `joined`: see [`ExportedCheck::new_joined`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_welded(
     surface: &ClosedSurface,
@@ -1440,13 +1501,18 @@ pub(super) fn check_welded(
     boundary: &[BoundaryFace],
     layers: usize,
     expected_interfaces: usize,
-    canon: Option<Vec<usize>>,
+    (canon, joined): (Option<Vec<usize>>, &HashSet<usize>),
     change: Option<&SurfaceChange>,
 ) -> Result<Measurements, String> {
     let started = std::time::Instant::now();
-    let (solver_rules, solver_volumes, _) = match canon {
-        Some(c) => solver_rules_on(p, cells, &FaceTable::new_mapped(cells, Some(c))?)?,
-        None => solver_rules_and_volumes(p, cells)?,
+    let (solver_rules, solver_volumes, _) = if canon.is_some() || !joined.is_empty() {
+        let mut table = FaceTable::new_mapped(cells, canon)?;
+        for face in boundary.iter().filter(|f| joined.contains(&f.patch)) {
+            table.join(&face.nodes, face.patch);
+        }
+        solver_rules_on(p, cells, &table)?
+    } else {
+        solver_rules_and_volumes(p, cells)?
     };
     if crate::trace_enabled() {
         eprintln!(
@@ -2169,6 +2235,94 @@ mod tests {
         assert_eq!(merge_rings(&[&a, &b]), Some(vec![4, 5, 6, 8, 9, 7]));
         let apart = vec![10, 11, 12];
         assert_eq!(merge_rings(&[&a, &apart]), None);
+    }
+
+    /// Invariant (CORE-09, MD-24): the check of the cells as exported
+    /// joins the boundary faces a cell shares with one cell of a block
+    /// that is added later into one polygon, as the hand-off does once the
+    /// block is there. Breaks if those faces are judged one by one: this
+    /// first layer cell of the water in a tube of the heat exchanger
+    /// (0.1 mm high on a bore of 7 mm radius, in millimetres about its
+    /// middle) is sound with its ten wall triangles and tangled with the
+    /// one polygon they become beside the tube's prism. The check then
+    /// let it pass, and the hand-off refused the mesh for 4 such cells. The
+    /// mesh tests reach this only in the heat exchanger's long run.
+    #[test]
+    fn faces_shared_with_a_later_block_are_judged_as_one_polygon() {
+        let wall = [
+            [-0.3606, -1.5797, 0.3884],
+            [0.5356, -1.1098, 0.0449],
+            [1.1382, -0.3372, -0.3279],
+            [1.2442, 0.6244, -0.4277],
+            [1.0095, 1.4335, -0.1718],
+            [0.2820, 1.5462, 0.1649],
+            [-0.2932, 1.3739, 0.3680],
+            [-0.6595, 0.5351, 0.4707],
+            [-1.1904, -0.4832, 0.5848],
+            [-1.0406, -1.2395, 0.5566],
+        ];
+        let top = [
+            [-0.3879, -1.5794, 0.2961],
+            [0.4963, -1.1093, -0.0444],
+            [1.0909, -0.3368, -0.4122],
+            [1.1953, 0.6249, -0.5102],
+            [0.9643, 1.4338, -0.2566],
+            [0.2459, 1.5466, 0.0748],
+            [-0.3216, 1.3742, 0.2759],
+            [-0.6832, 0.5355, 0.3774],
+            [-1.2073, -0.4829, 0.4898],
+            [-1.0596, -1.2390, 0.4621],
+        ];
+        let mean = |ring: &[[f64; 3]; 10]| {
+            ring.iter()
+                .fold(Vec3::ZERO, |s, q| s + Vec3::new(q[0], q[1], q[2]))
+                / 10.0
+        };
+        // the wall vertex under the cell: 0.1 mm behind the ring of its faces
+        let out = mean(&wall) - mean(&top);
+        let vertex = mean(&wall) + out * (0.1 / out.length());
+        let p: Vec<Vec3> = (wall.iter().chain(&top))
+            .map(|q| Vec3::new(q[0], q[1], q[2]))
+            .chain([vertex])
+            .collect();
+        let (w, t) = (|i: usize| i % 10, |i: usize| 10 + i % 10);
+        let mut faces: Vec<Vec<usize>> = (0..10).map(|i| vec![20, w(i), w(i + 1)]).collect();
+        let triangles = faces.clone();
+        faces.push((0..10).map(|i| t(10 - i)).collect());
+        faces.push(vec![w(8), w(7), w(6), t(6), t(7), t(8)]);
+        faces.push(vec![w(6), w(5), w(4), t(4), t(5), t(6)]);
+        faces.push(vec![t(2), t(3), t(4), w(4), w(3), w(2)]);
+        faces.push(vec![w(9), w(8), t(8), t(9), t(0), w(0)]);
+        faces.push(vec![t(0), t(1), t(2), w(2), w(1), w(0)]);
+        let inside = (mean(&wall) + mean(&top)) / 2.0;
+        let cells = [Cell {
+            element: Element::Polyhedron(Box::new(Polyhedron::new(faces, inside, None, 1.0))),
+            layer: 1,
+            region: 0,
+        }];
+        let patch = WALL + 4;
+        let boundary: Vec<BoundaryFace> = (triangles.into_iter())
+            .map(|nodes| BoundaryFace {
+                nodes,
+                patch,
+                owner: 0,
+            })
+            .collect();
+        let alone = ExportedCheck::new(&p, &cells, None).expect("check");
+        assert!(alone.failing().is_empty(), "{:?}", alone.failing());
+        let joined = HashSet::from([patch]);
+        let beside =
+            ExportedCheck::new_joined(&p, &cells, None, &boundary, &joined).expect("check");
+        assert_eq!(beside.failing().keys().copied().collect::<Vec<_>>(), [0]);
+        let (verdict, merged) = beside.exported_cell(&p, &cells, 0);
+        assert_eq!(verdict.failure(), Some("tangled"));
+        // six faces and the wall polygon, which is no face to a cell here
+        assert_eq!(merged.len(), 7);
+        assert!(merged.iter().all(|f| f.0.is_none()));
+        // another patch is left as it is
+        let other = HashSet::from([patch + 1]);
+        let apart = ExportedCheck::new_joined(&p, &cells, None, &boundary, &other).expect("check");
+        assert!(apart.failing().is_empty());
     }
 
     /// Invariant: after cells change, the local re-check reports exactly the

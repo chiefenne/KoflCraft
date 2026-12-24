@@ -109,7 +109,7 @@ Limits, said in the table's reason and in `docs/features.toml`:
 - STL input has no CAD faces. Candidate 1 is not a substitute, as the
   table shows; planes and cylinders would have to be fitted first.
 
-## Part 2: the mesher (the surface, step 2, and the cells of plates, step 3a, are built)
+## Part 2: the mesher (the surface, step 2, and the cells, steps 3a and 3b, are built)
 
 How the polyhedral mesh of an assembly is made today, in the words this
 plan needs: one triangulation carries the faces of all regions
@@ -171,8 +171,8 @@ shell-side fluid, the bore only the tube-side fluid).
    today's free triangulation of every face. Done, see "The surface as
    built" below.
 3. Cells: the columns, their side faces from the neighbours' pieces, the
-   weld with the scaffold regions. Done for plates (step 3a), see "The
-   cells as built" below; tube walls are step 3b.
+   weld with the scaffold regions. Done for plates (step 3a) and tube
+   walls (step 3b), see "The cells as built" below.
 4. End to end on the heat exchanger: three cells across every tube wall
    and plate, cell count and time against today's polyhedral fill, and
    FoehnCraft reads the mesh.
@@ -382,16 +382,104 @@ strips of the plates' rims and holes (rows of 2 mm) and the fans of the
 zip. They were not separated further. A size field that knows the
 layers (shorter rim edges where a strip stands) would address both.
 
-Outcome: kept for plates. Limits: tube walls (step 3b); a plate that
-is given back costs a second build; three cells across in rows of equal
-height; the sweep runs after the remesh, so the size field does not
-know the layers.
+Outcome: kept for plates. Limits: a plate that is given back costs a
+second build; three cells across in rows of equal height; the sweep
+runs after the remesh, so the size field does not know the layers.
 
-Step 3b, tube walls (plan). The recovery of the scaffold has to treat a
-column as one thing: when it splits an edge of the start face it splits
-the image edge at the image point and the strip edges between; a tie is
-flipped only when all its images agree; a strip quad is restored by one
-flip. A group that cannot be kept is given back, as a plate is today.
+### The cells as built (step 3b: tube walls)
+
+What is different in a tube wall: its far end (the bore) is the image of
+its start end (the outside) pressed together around the axis by the
+ratio of the two radii, 7.5 mm to 10.5 mm on the tubes of the heat
+exchanger.
+Whether the conforming Delaunay scaffold keeps a surface edge depends on
+the angles of the two triangles at it, and pressing changes them.
+Measured on one tube: about 30 edges are Delaunay on the outside and
+not on the bore (the two angles opposite the edge sum to 155 to 179° on
+the outside and to 185 to 210° on the bore). The plain recovery mends
+each end for itself and the image is lost. Three ways to keep it were
+weighed (ALG-16):
+
+| Candidate | What it is | Finding (heat exchanger, 1.5 to 5.5 mm, twelve swept solids) |
+|---|---|---|
+| A. Split by class | The edges of a swept solid are tied in classes: an edge of the start end, its image and its copies on the rows of the rim. When one of a class is missing in the tetrahedralization, all are split at the same share | Built and measured: does not end. The new point of the bore makes a neighbour of the outside non-Delaunay and the other way round; the edges halve pass after pass until the point limit |
+| B. Turn in pairs, then split by class | Before any split, an edge inside the start end and its image are turned together when the other diagonals of both quadrilaterals are edges of the Delaunay tetrahedralization of the points: no new point, and the surface is the same sweep with other triangles. What is left is split as in A. A solid has a budget of one split per point of its start end, then it is let go and recovered as a plain surface | Built, chosen. Ends after 4 passes (194, 36, 7 and 2 classes): 160 pairs turned, 236 classes split, no solid let go |
+| C. A start end that is Delaunay on both ends | The surface mesher keeps an edge of the start end only when the angle rule holds for it and for its image | Not built. It would move the work into the surface mesher and need no points in the scaffold; the candidate if B's splits turn out not to be robust |
+
+The diagonal of a strip quadrilateral is a tie (four points on a circle
+in a plane): the tetrahedralization may take either. Where the swept
+solid needs the other one and both tetrahedra pairs exist, the four
+tetrahedra round the diagonal are replaced by the four round the other
+(the edge removal of Shewchuk 2002, *Two Discrete Optimization
+Algorithms for the Topological Improvement of Tetrahedral Meshes*): 207
+ties turned on the heat exchanger.
+
+Without a swept solid the recovery does what it did before, in the same
+order: the polyhedral mesh of the heat exchanger is the same to the
+cell (362,677). That had to be restored once: sorting the classes
+differently changed the numbering of the recovery points and with it
+one cell.
+
+Two more things had to change for the cells:
+
+- **The check joins what the hand-off joins.** The hand-off writes the
+  faces two cells share as one polygon. A first-layer cell of the water
+  (0.1 mm high) shares all its wall triangles with one prism of the
+  tube wall behind; joined on the curved bore they make a polygon whose
+  fan bulges by more than the cell's height, so the cell is sound for
+  the mesher and tangled in the file (4 of 420,573 cells, refused by
+  the hand-off). The mesher's check (`verify::ExportedCheck`,
+  `check_welded`) now joins the faces of a cell on the boundary patch
+  of one swept solid before it judges the cell, and the split-again
+  loop splits such a cell.
+- **An old slip in the polyhedral cells** showed up here and was mended
+  for itself: the side face of a corner piece took its winding from
+  edge middles that the wall-corner move shifts, so over a flat
+  tetrahedron it could be wound inwards. Two cells of 356,672 were
+  open and the whole mesh fell back to flat wall faces.
+
+Heat exchanger, 1.5 to 5.5 mm, read back by FoehnCraft (cells with a
+face above 70° are counted per cell by the largest value of its faces):
+
+| | Polyhedral fill | Tubes and plates swept |
+|---|---|---|
+| Cells | 362,677 | 407,729 (193,040 hexahedra, 214,683 polyhedra, 6 prisms) |
+| Cells in the seven tube walls | 26,393 | 45,624 |
+| Cells through a tube wall (3 mm) | 1 | 3 |
+| Cells in the five plates | 4,326 | 5,433 |
+| Faces above 70° non-orthogonality | 1,746 | 3,725 |
+| Largest non-orthogonality | 87.2° | 88.3° |
+| Faces above 70° between two cells of one swept solid | | 21 (12 in a tube sheet, 9 in two baffles; none in a tube wall, largest there 53 to 64°) |
+| Cells with a face above 70°: tube walls | 2 | 42 |
+| the same: plates | 9 | 0 |
+| the same: housing | 262 | 272 |
+| the same: air | 649 of 234,402 | 662 of 238,719 |
+| the same: water | 1,122 of 79,297 | 3,627 of 99,258 |
+| Cells with negative volume | 0 | 0 |
+| Tetrahedralization of the scaffold | 8.6 s | 16.2 s |
+
+All twelve solids are swept, the middle baffle too (it was given back
+in step 3a; the paired turns keep its contact).
+
+The cost is in the water. 2,647 of its steep cells are inside the bores
+(346 with the polyhedral fill): 1,151 more than 1 mm from the wall and
+1,208 in the band 0.35 to 0.6 mm from it, presumably where the core
+meets the wall layers, against 275 and 53. The bore of a swept tube is not
+meshed for itself any more: it has as many points as the outside, 0.71
+times as far apart around the axis as along it, it repeats the rows of
+2 mm of every baffle and tube sheet the tube passes through, and it
+carries the images of the split points. That reading fits where the
+cells are; no experiment separated the three. The candidate is the one
+of step 3a: a size field that knows the sweep (the start end sized for
+the middle radius, shorter rim edges where a strip stands).
+
+Outcome: kept, since three regular cells through every tube wall are
+what the heat transfer through it needs, and the mesh is valid. The
+price in the fluid inside the tube is written in the manual, with the
+way out (`"mesher": "polyhedral"` for the tubes). Limits: the water
+quality above; no fast end to end test has a tube (the fixture writer
+knows boxes and sheets, so the heat exchanger's full run is the test);
+three cells across in rows of equal thickness.
 
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:

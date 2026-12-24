@@ -1147,15 +1147,9 @@ fn generate_run(
         .transpose()?;
     let domains = joined_domains.as_ref().or(plan.domains.as_ref());
     // MD-24: the solids of the assembly that are swept
-    let (swept_solids, swept_held) = match (&step, &joined_domains) {
-        (Some(x), Some(d)) => {
-            let s = x.swept(d)?;
-            let held: Vec<Value> = (s.held.iter())
-                .map(|(body, why)| json!({"body": body, "swept": false, "why": why}))
-                .collect();
-            (s.asks, held)
-        }
-        _ => (Vec::new(), Vec::new()),
+    let swept_solids = match (&step, &joined_domains) {
+        (Some(x), Some(d)) => x.swept(d)?,
+        _ => Vec::new(),
     };
     if joined_domains.is_none() {
         let asked = (plan.domains.iter())
@@ -1373,7 +1367,6 @@ fn generate_run(
         moved: &[],
         exact: &full_aim,
         swept: &swept_solids,
-        held: &swept_held,
         planned: &swept_plan,
     });
     let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps, whole)?;
@@ -1471,7 +1464,6 @@ fn generate_run(
                 moved: &cut_ids,
                 exact: &full_aim,
                 swept: &swept_solids,
-                held: &swept_held,
                 planned: &swept_plan,
             }),
         )?;
@@ -1546,6 +1538,13 @@ fn generate_run(
             (swept_plan.borrow().solids.iter().map(|s| s.region)).collect();
         if let Some(l) = &domain_labels {
             crate::swept_cells::prune(&mut input, &l.tet_region, &swept_regions);
+            // a cell beside a swept solid shares its faces on it with one
+            // prism: the check of the cells as exported joins them
+            for (k, side) in crate::swept_cells::neighbour_sides(&swept_plan.borrow()) {
+                if let Some(&(front, back)) = sides.get(k) {
+                    input.joined.insert(if side == 0 { front } else { back });
+                }
+            }
         }
         if let (Some(d), Some(l)) = (domains, &domain_labels) {
             // a solid's side of a contact stays where it is: only the two
@@ -3262,8 +3261,6 @@ struct ExactWall<'a> {
     exact: &'a WallMeasures,
     /// The solids of an assembly that are swept (MD-24).
     swept: &'a [mesh_algorithms::assembly_sweep::SweepAsk],
-    /// The solids asked for that are not swept, as rows of the report.
-    held: &'a [Value],
     /// Out: those solids as the scaffold has them.
     planned: &'a std::cell::RefCell<crate::swept_cells::Plan>,
 }
@@ -3384,7 +3381,7 @@ fn load_scaffold(
             field.as_ref(),
             SweptTry {
                 asks: x.swept,
-                left: x.held.to_vec(),
+                left: Vec::new(),
                 planned: x.planned,
             },
             start,
@@ -4033,11 +4030,35 @@ fn load_joined(
             w.min_edge, b.min_size, b.max_size
         )));
     }
-    let (mut scaffold, st) = scaffold_build::build_with_shells(
+    // MD-24: the swept solids, which the scaffold keeps as sweeps
+    let asked: Vec<(usize, usize)> = (x.joined.iter())
+        .flat_map(|j| {
+            (swept.iter().zip(&wall.swept))
+                .enumerate()
+                .filter_map(move |(i, (ask, built))| {
+                    let region = j.region_of(mesh_geometry::assembly::Side::Body(ask.body))?;
+                    built.is_ok().then_some((i, region))
+                })
+        })
+        .collect();
+    let mirrors: Vec<scaffold_build::Mirror> = (asked.iter())
+        .filter_map(|&(i, _)| wall.swept[i].as_ref().ok())
+        .map(|s| scaffold_build::Mirror {
+            start: s.master_triangles.clone(),
+            far: s.far.clone(),
+            columns: s.columns.clone(),
+            rim: s.rim.clone(),
+            layers: s.layers,
+        })
+        .collect();
+    let (mut scaffold, st, mirrored) = scaffold_build::build_with_mirrors(
         &wall.vertices,
         &wall.hull,
         &wall.tags,
-        &wall.inner,
+        scaffold_build::Inner {
+            shells: &wall.inner,
+            mirrors: &mirrors,
+        },
         scaffold_build::ScaffoldOptions {
             max_size: b.max_size,
             rate: b.rate,
@@ -4048,29 +4069,16 @@ fn load_joined(
         None,
     )
     .map_err(validated)?;
-    // MD-24: the swept solids as the scaffold has them. One whose faces
-    // the scaffold changed is built again without its sweep.
+    // One the scaffold could not keep is built again without its sweep.
     let mut plan = crate::swept_cells::Plan::default();
+    let mut kept_sizes: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
     if let Some(j) = x.joined.as_ref().filter(|_| !swept.is_empty()) {
-        let asked: Vec<(usize, usize, &mesh_algorithms::assembly_sweep::Swept)> = (swept.iter())
-            .zip(&wall.swept)
-            .enumerate()
-            .filter_map(|(i, (ask, built))| {
-                let region = j.region_of(mesh_geometry::assembly::Side::Body(ask.body))?;
-                Some((i, region, built.as_ref().ok()?))
-            })
+        let solids: Vec<(usize, &scaffold_build::Mirrored)> = (asked.iter().zip(&mirrored))
+            .map(|(&(_, region), m)| (region, m))
             .collect();
-        let solids: Vec<(usize, &mesh_algorithms::assembly_sweep::Swept)> =
-            asked.iter().map(|&(_, region, s)| (region, s)).collect();
-        let drawn = crate::swept_cells::Wall {
-            vertices: &wall.vertices,
-            hull: &wall.hull,
-            tags: &wall.tags,
-            inner: &wall.inner,
-        };
-        let planned = crate::swept_cells::plan(&scaffold, &drawn, &j.pairs, &solids);
+        let planned = crate::swept_cells::plan(&scaffold, &j.pairs, &solids);
         let changed = (planned.iter().zip(&asked))
-            .find_map(|(p, &(i, _, _))| p.as_ref().err().map(|why| (i, why.clone())));
+            .find_map(|(p, &(i, _))| p.as_ref().err().map(|why| (i, why.clone())));
         if let Some((i, why)) = changed {
             let mut fewer = swept.to_vec();
             let ask = fewer.remove(i);
@@ -4093,6 +4101,11 @@ fn load_joined(
                 },
                 start,
             );
+        }
+        for (p, &(i, _)) in planned.iter().zip(&asked) {
+            if let Ok(p) = p {
+                kept_sizes.insert(i, (p.start.len(), p.strips.len() / p.layers.max(1)));
+            }
         }
         plan.solids = planned.into_iter().flatten().collect();
         let regions: std::collections::HashSet<usize> =
@@ -4133,6 +4146,9 @@ fn load_joined(
         "recovery_flips": st.recovery_flips,
         "flat_wall_tetrahedra": st.flat_wall_tetrahedra,
         "turned_inner_diagonals": st.turned_inner_diagonals,
+        "mirrored_splits": st.mirrored_splits,
+        "mirrored_flips": st.mirrored_flips,
+        "turned_ties": st.turned_ties,
         "interior_points": st.interior_points,
         "refused_points": st.refused,
         "encroached_points": st.encroached,
@@ -4153,14 +4169,15 @@ fn load_joined(
     if !swept.is_empty() || !released.is_empty() {
         let name = |b: usize| x.brep.bodies.get(b).map_or("?", |b| b.name.as_str());
         let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
-            .map(|(ask, built)| match built {
+            .enumerate()
+            .map(|(i, (ask, built))| match built {
                 Ok(s) => json!({
                     "body": name(ask.body),
                     "swept": true,
                     "layers": s.layers,
                     "from": if s.master == 0 { "start" } else { "far" },
-                    "start_triangles": s.master_triangles.len(),
-                    "rim_edges": s.rim.len(),
+                    "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
+                    "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
                     "neighbour_points_moved": s.moved,
                     "neighbour_triangles_fanned": s.fanned,
                     "neighbour_edges_flipped": s.flipped,
