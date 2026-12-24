@@ -1177,6 +1177,23 @@ fn build_part(
     (built, boundary)
 }
 
+/// The quadrilateral of a corner piece on the face of its tetrahedron
+/// through its vertex `v` and the vertices `x` and `y`: the vertex, the
+/// middle `ma` of edge vx, the point `f` of the face and the middle `mb` of
+/// edge vy, wound to face out of the tetrahedron, away from its fourth
+/// vertex `z`. The winding is read from the corners of the tetrahedron:
+/// the middle of a wall edge is moved onto the exact wall
+/// ([`WallLift`]), and over a flat tetrahedron a moved middle can lie on
+/// the other side of the face, which turned the quadrilateral inwards and
+/// left the part of a split cell that has it as a face not closed.
+fn corner_side(p: &[Vec3], [v, x, y, z]: [usize; 4], [ma, f, mb]: [usize; 3]) -> Vec<usize> {
+    if (p[x] - p[v]).cross(p[y] - p[v]).dot(p[z] - p[v]) > 0. {
+        vec![v, mb, f, ma]
+    } else {
+        vec![v, ma, f, mb]
+    }
+}
+
 /// A quadrilateral's nodes, sorted: the same key from both sides.
 fn quad_key(f: &[usize]) -> [usize; 4] {
     let mut k = [f[0], f[1], f[2], f[3]];
@@ -2063,15 +2080,13 @@ fn build_dual_once(
                 (others[1], others[2], others[0]),
                 (others[2], others[0], others[1]),
             ] {
-                let (mut ma, mut mb) = (cuts.mid(p, v, q[x]), cuts.mid(p, v, q[y]));
+                let (ma, mb) = (cuts.mid(p, v, q[x]), cuts.mid(p, v, q[y]));
                 let f = cuts.face(p, [v, q[x], q[y]]);
-                if (p[ma] - p[v]).cross(p[mb] - p[v]).dot(p[q[z]] - p[v]) > 0. {
-                    std::mem::swap(&mut ma, &mut mb);
-                }
                 hint = hint + p[ma] + p[f];
-                dual[t[i]].corners[corners[i]]
-                    .sides
-                    .push((sorted([t[i], t[x], t[y]]), vec![v, ma, f, mb]));
+                dual[t[i]].corners[corners[i]].sides.push((
+                    sorted([t[i], t[x], t[y]]),
+                    corner_side(p, [v, q[x], q[y], q[z]], [ma, f, mb]),
+                ));
             }
             dual[t[i]].corners[corners[i]].centre = hint / 8.;
         }
@@ -2728,6 +2743,41 @@ mod tests {
         let moved = m.wall_corners.as_ref().unwrap();
         assert!(moved.put_back > 0, "{moved:?}");
         assert_eq!(m.solver_rules.failing_cells, 0);
+    }
+
+    /// Invariant (CORE-04): the quadrilateral of a corner piece on a face
+    /// of its tetrahedron faces out of the tetrahedron, wherever the wall
+    /// moved the middles of its edges. Breaks if the winding is read from
+    /// the middles again: over a flat tetrahedron a middle moved onto the
+    /// exact wall lies beyond the fourth vertex, the quadrilateral turns
+    /// inwards, and the part of a split cell with that face is not closed
+    /// (2 of 356,672 cells of the heat exchanger with swept tube walls,
+    /// which sent the whole mesh back to flat wall faces). No other test
+    /// has a flat tetrahedron under a moved middle in a cell that is split.
+    #[test]
+    fn the_side_of_a_corner_piece_faces_out_whatever_the_wall_moved() {
+        let flat = 0.01;
+        let mut p = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.3, 0.3, flat),
+            Vec3::new(0.5, 0.0, 0.0),
+            Vec3::new(1.0 / 3.0, 1.0 / 3.0, 0.0),
+            Vec3::new(0.0, 0.5, 0.0),
+        ];
+        let out = |p: &[Vec3]| {
+            let ring = corner_side(p, [0, 1, 2, 3], [4, 5, 6]);
+            let normal = (p[ring[1]] - p[ring[0]]).cross(p[ring[2]] - p[ring[0]]);
+            (ring, normal.dot(p[3] - p[0]))
+        };
+        let (plain, side) = out(&p);
+        assert!(side < 0.0, "faces the fourth vertex: {plain:?}");
+        // the wall lifts the middle of the first edge five times as far as
+        // the tetrahedron is high
+        p[4].z = 5.0 * flat;
+        let (moved, _) = out(&p);
+        assert_eq!(moved, plain);
     }
 
     /// Four tetrahedra round the edge ab; the shell triangle abc ends at
