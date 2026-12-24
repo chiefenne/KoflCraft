@@ -18,6 +18,7 @@
 //!   it is a quadratic B-spline, whose gradient has no jumps.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use crate::body::Point;
 use crate::housing::{in_parallel, in_rows};
@@ -127,7 +128,7 @@ pub struct PhaseGrid {
     pub step: f64,
     pub nodes: [usize; 3],
     /// Per node, x fastest; the fourth is unused.
-    pub values: Vec<[f32; 4]>,
+    pub values: Arc<Vec<[f32; 4]>>,
 }
 
 impl PhaseGrid {
@@ -140,7 +141,7 @@ impl PhaseGrid {
             lo: region.lo.map(|x| x - 1.5 * step),
             step,
             nodes: size.map(|s| ((s / step - 1e-9).ceil() as usize + 4).min(GRID)),
-            values: Vec::new(),
+            values: Arc::default(),
         }
     }
 
@@ -283,7 +284,7 @@ impl Phases {
         }
         let mut out = Self::even(cell, around);
         out.wave = mean;
-        grid.values = vec![[0.0; 4]; count];
+        let mut values = vec![[0.0; 4]; count];
         for a in 0..3 {
             if around.is_some() && a == 1 {
                 continue;
@@ -305,14 +306,15 @@ impl Phases {
                 e.map(|x| x * rest[n])
             };
             let solved = least_squares(grid.nodes, grid.step, &toward);
-            for (v, s) in grid.values.iter_mut().zip(solved) {
+            for (v, s) in values.iter_mut().zip(solved) {
                 v[a] = s as f32;
             }
         }
         // Zero where the lattice starts, or at the region's nearest point.
         let start = [0, 1, 2].map(|k| 0.0f64.clamp(region.lo[k], region.hi[k]));
+        grid.values = Arc::new(values);
         let (zero, _) = grid.at(start);
-        for v in &mut grid.values {
+        for v in Arc::make_mut(&mut grid.values) {
             for (v, z) in v.iter_mut().zip(zero) {
                 *v -= z as f32;
             }
@@ -430,31 +432,45 @@ fn cosines(n: usize) -> Vec<f64> {
 /// inverse.
 fn transform(data: &[f64], nodes: [usize; 3], axis: usize, basis: &[f64], back: bool) -> Vec<f64> {
     let n = nodes[axis];
-    let entry = |i: usize, j: usize| {
+    // What entry `j` of a line gives to entry `i` of the new one.
+    let share = |i: usize, j: usize| {
         if back {
             basis[j * n + i]
         } else {
             basis[i * n + j]
         }
     };
+    let add = |to: &mut [f64], from: &[f64], m: f64| {
+        for (o, f) in to.iter_mut().zip(from) {
+            *o += m * f;
+        }
+    };
+    let (width, layer) = (nodes[0], nodes[0] * nodes[1]);
     let mut out = vec![0.0; data.len()];
-    if axis == 0 {
-        let rows: Vec<f64> = (0..n * n).map(|m| entry(m / n, m % n)).collect();
-        in_rows(&mut out, n, |row, line| {
-            let from = &data[row * n..][..n];
-            for (o, m) in line.iter_mut().zip(rows.chunks_exact(n)) {
-                *o = m.iter().zip(from).map(|(m, f)| m * f).sum();
+    if axis == 2 {
+        in_rows(&mut out, layer, |i, to| {
+            for (j, from) in data.chunks_exact(layer).enumerate() {
+                add(to, from, share(i, j));
             }
         });
         return out;
     }
-    let stride: usize = nodes[..axis].iter().product();
-    in_rows(&mut out, stride, |row, line| {
-        let block = row / n * n;
-        for j in 0..n {
-            let m = entry(row % n, j);
-            for (o, f) in line.iter_mut().zip(&data[(block + j) * stride..][..stride]) {
-                *o += m * f;
+    // Along x the shares of one entry stand side by side, so that a line
+    // too is made by adding whole rows.
+    let shares: Vec<f64> = (0..n * n).map(|m| share(m % n, m / n)).collect();
+    in_rows(&mut out, layer, |k, to| {
+        let from = &data[k * layer..][..layer];
+        if axis == 0 {
+            for (to, from) in to.chunks_exact_mut(width).zip(from.chunks_exact(width)) {
+                for (f, shares) in from.iter().zip(shares.chunks_exact(n)) {
+                    add(to, shares, *f);
+                }
+            }
+        } else {
+            for (i, to) in to.chunks_exact_mut(width).enumerate() {
+                for (j, from) in from.chunks_exact(width).enumerate() {
+                    add(to, from, share(i, j));
+                }
             }
         }
     });

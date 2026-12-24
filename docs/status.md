@@ -1363,6 +1363,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `a_honeycombs_cells_follow_their_size` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
 - `walls_keep_their_thickness_through_every_grading` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
 - `a_solved_size_field_says_what_it_reached` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
+- `phases_are_kept_only_while_the_cells_are` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
 - `cells_round_an_axis_close_without_a_seam` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
 - `a_blend_is_one_type_before_and_the_other_after` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)
 - `distances_are_true_in_a_turned_frame` in [crates/mesh-porous/tests/grading.rs](../crates/mesh-porous/tests/grading.rs)

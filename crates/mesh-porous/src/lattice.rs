@@ -115,13 +115,17 @@ pub struct Lattice {
 impl Lattice {
     /// A zone over a region of its own frame, without a housing.
     pub fn alone(zone: &Zone, region: Region) -> Result<Self, Issue> {
+        Self::alone_after(None, zone, region)
+    }
+
+    fn alone_after(before: Option<&Self>, zone: &Zone, region: Region) -> Result<Self, Issue> {
         if zone.grade.as_ref().is_some_and(|g| g.needs_housing()) {
             return Err(issue(
                 format!("zone \"{}\"", zone.name),
                 "its grading follows d_housing, so it needs its housing",
             ));
         }
-        let mut out = Self::new(zone, region, None)?;
+        let mut out = Self::new(before, zone, region, None)?;
         if !zone.is_plain() {
             out.report = Some(out.look(None, &|_| true));
         }
@@ -132,6 +136,18 @@ impl Lattice {
     /// each axis from the lattice's origin; round an axis `cells[0]` cells
     /// to every side of it. `length` is a honeycomb's along z.
     pub fn piece(zone: &Zone, cells: [usize; 3], length: Option<f64>) -> Result<Self, Issue> {
+        Self::piece_after(None, zone, cells, length)
+    }
+
+    /// [`Lattice::piece`] after a change: the phases of the lattice
+    /// `before` stay where the change leaves the cells as they are, since
+    /// solving them is most of the work.
+    pub fn piece_after(
+        before: Option<&Self>,
+        zone: &Zone,
+        cells: [usize; 3],
+        length: Option<f64>,
+    ) -> Result<Self, Issue> {
         let period = zone.generator.period();
         let longest = period.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
         let mut region = Region {
@@ -146,11 +162,21 @@ impl Lattice {
             region.lo = [-r, -r, 0.0];
             region.hi[1] = r;
         }
-        Self::alone(zone, region)
+        Self::alone_after(before, zone, region)
     }
 
     /// A zone in its housing.
     pub fn in_housing(zone: &Zone, shell: &Shell) -> Result<Self, Issue> {
+        Self::in_housing_after(None, zone, shell)
+    }
+
+    /// [`Lattice::in_housing`] after a change, as
+    /// [`Lattice::piece_after`].
+    pub fn in_housing_after(
+        before: Option<&Self>,
+        zone: &Zone,
+        shell: &Shell,
+    ) -> Result<Self, Issue> {
         let (lo, hi) = shell.body.bounds();
         let grown = shell.housing.wall;
         let mut region = Region {
@@ -165,7 +191,7 @@ impl Lattice {
                 region.hi[k] = region.hi[k].max(q[k] + grown);
             }
         }
-        let mut out = Self::new(zone, region, Some(&shell.baked))?;
+        let mut out = Self::new(before, zone, region, Some(&shell.baked))?;
         if !zone.is_plain() {
             let housed = Housed {
                 zone: &out.zone,
@@ -182,7 +208,31 @@ impl Lattice {
         Ok(out)
     }
 
-    fn new(zone: &Zone, region: Region, housing: Option<&Baked>) -> Result<Self, Issue> {
+    /// Whether `zone` over `region` has the same cells, whatever else is
+    /// different.
+    fn has_cells_of(&self, zone: &Zone, region: &Region) -> bool {
+        let cells = |z: &Zone| (z.around, z.frame, z.generator.period());
+        let (Some(a), Some(b)) = (&self.zone.grade, &zone.grade) else {
+            return false;
+        };
+        // The housing may be another one.
+        let moves = b.cell.as_ref().is_some_and(|c| {
+            let mut formulas = c.formulas.iter().flatten();
+            formulas.any(|f| f.uses(D_HOUSING))
+        });
+        !moves
+            && self.region == *region
+            && cells(&self.zone) == cells(zone)
+            && a.cell == b.cell
+            && a.distances == b.distances
+    }
+
+    fn new(
+        before: Option<&Self>,
+        zone: &Zone,
+        region: Region,
+        housing: Option<&Baked>,
+    ) -> Result<Self, Issue> {
         let period = zone.generator.period().map(|p| p.unwrap_or(1.0));
         let shortest = period.iter().fold(f64::INFINITY, |a, &b| a.min(b));
         let mut out = Self {
@@ -202,6 +252,10 @@ impl Lattice {
         let Some(c) = &g.cell else {
             return Ok(out);
         };
+        if let Some(b) = before.filter(|b| b.has_cells_of(zone, &region)) {
+            out.phases = b.phases.clone();
+            return Ok(out);
+        }
         let round = zone.around.is_some();
         let profile = |a: usize| profile_of(a, round).unwrap_or(1);
         if c.has_formula() {

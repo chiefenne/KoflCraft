@@ -3,8 +3,10 @@
 //! what a report says of a grading that cannot be made.
 
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 use mesh_porous::cell::{extract, sample};
+use mesh_porous::phase::How;
 use mesh_porous::{
     Body, BodyRequest, CellRequest, GradeChange, Grid, Housed, Lattice, Region, Shell, Structure,
     Zone, check, fused_body, parse, read, unit_cell, write,
@@ -213,6 +215,31 @@ fn a_solved_size_field_says_what_it_reached() {
     let wide = report(20.0);
     assert!(off(&slim) < 0.15 && off(&wide) > 2.0 * off(&slim));
     assert_eq!(wide.farthest_from_asked.unwrap().axis, 0);
+}
+
+/// Invariant: after a change of the wall the solved phases are the same
+/// ones, not solved again, so a slider stays smooth; after a change of the
+/// cells they are the new cells'. Phases kept too long draw cells that
+/// were asked for before.
+#[test]
+fn phases_are_kept_only_while_the_cells_are() {
+    let of = |wall: &str, slope: &str| {
+        let more = format!("[zone.grade.cell]\nformula = \"1 - {slope}*x\"");
+        zone(&GYROID.replace("wall = 0.3", wall), &more)
+    };
+    let grid = |l: &Lattice| match &l.phases.how {
+        How::Solved(g) => g.values.clone(),
+        _ => panic!("not solved"),
+    };
+    let first = Lattice::piece(&of("wall = 0.3", "0.02"), [2; 3], None).unwrap();
+    let after = |z: &Zone, cells| Lattice::piece_after(Some(&first), z, cells, None).unwrap();
+    let thicker = of("wall = 0.5", "0.02");
+    let kept = after(&thicker, [2; 3]);
+    assert!(Arc::ptr_eq(&grid(&kept), &grid(&first)));
+    assert_eq!(kept, Lattice::piece(&thicker, [2; 3], None).unwrap());
+    for (z, cells) in [(of("wall = 0.3", "0.03"), [2; 3]), (thicker, [3, 2, 2])] {
+        assert_eq!(after(&z, cells), Lattice::piece(&z, cells, None).unwrap());
+    }
 }
 
 /// Invariant: a whole number of cells goes round an axis without a seam:
