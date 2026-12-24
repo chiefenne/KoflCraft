@@ -433,9 +433,12 @@ const PI: f64 = std::f64::consts::PI;
 /// default settings: a shaft in its sleeve (the whole bore), a collar
 /// round the middle of a shaft (the rims of the contact lie inside the
 /// shaft's face), and a block in the corner of a bracket (a contact on
-/// two planes that meet in an edge inside the mesh). Volumes and contact
-/// areas are those of the CAD kernel to the accuracy of flat faces, no
-/// face is inverted and no cell tangled. Breaks when the two sides of a
+/// two planes that meet in an edge inside the mesh, exact to rounding).
+/// Volumes and contact areas are those of the CAD kernel to the accuracy
+/// of flat faces, no face is inverted and no cell tangled. Breaks when
+/// the cell of the bracket round the edge of its contact is left whole
+/// (one bent face per cell pair then cuts the edge off: 783 mm² of 800),
+/// when the two sides of a
 /// curved contact get different points (the weld leaves an interface
 /// patch and the contact is missing) or when a rim inside a cylinder face
 /// is lost; the box fixtures have flat contacts only, and the heat
@@ -460,17 +463,20 @@ fn solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact() {
         ],
     );
     check_round_contact(&s, "shaft", "collar", 192.0 * PI);
-    // Open point: the edge where the two planes of this contact meet is
-    // cut off by the cells (the contact has 783 mm² of 800, the block
-    // 7,985 mm³ of 8,000 at the default size), so flat faces are not
-    // exact here as they are on the box fixtures.
+    // the edge where the two planes of this contact meet is kept: the
+    // cell of the bracket round it is split, one part per plane, so the
+    // flat faces are exact as on the box fixtures
     let (s, _) = summary("l_bracket");
     let found = zones(&s);
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!((1e9 * (found[0].2 + found[1].2) - 18000.0).abs() < 1e-3);
-    assert!((1e9 * found[1].2 / 8000.0 - 1.0).abs() < 5e-3, "{found:?}");
+    for ((name, _, volume), wanted) in found.iter().zip([10000.0, 8000.0]) {
+        assert!(
+            (1e9 * volume / wanted - 1.0).abs() < 1e-9,
+            "{name}: {volume}"
+        );
+    }
     let area = 1e6 * contact(&s, "bracket", "block").unwrap();
-    assert!((area / 800.0 - 1.0).abs() < 3e-2, "{area}");
+    assert!((area - 800.0).abs() < 1e-6, "{area}");
 }
 
 /// Invariant (MD-06, MD-10, MD-21): a round bore closed by two caps is a
@@ -552,7 +558,10 @@ fn swept_row(report: &Value, body: &str) -> (bool, String) {
 /// the second is given back with the reason and built of polyhedra, and
 /// the mesh is still whole. Breaks when the two ends of a tube's sweep
 /// lose their likeness in the scaffold, or when a solid that is given
-/// back takes the build down with it; before these fixtures only the
+/// back takes the build down with it, or when the volume of the cells
+/// beside swept solids is compared with the surface after their curved
+/// faces are joined (tube and plate swept at once are then refused,
+/// "mesh volume differs"); before these fixtures only the
 /// full run of the heat exchanger swept a tube or gave a solid back.
 #[test]
 fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
@@ -586,6 +595,16 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
         } else {
             assert!(row["start_edges"].is_null(), "{row}");
         }
+    }
+    // tube and plate swept at once: all that is left in the scaffold is
+    // the water, whose cells share curved faces with the tube's prisms
+    let settings = with_swept(json!({}), &["plate", "tube"]);
+    let (s, report, _) = summary_with("tube_through_plate", Some(settings));
+    check_round_zones(&s, &zones_wanted);
+    check_round_contact(&s, "plate", "tube", 64.0 * PI);
+    check_round_contact(&s, "tube", "water", 560.0 * PI);
+    for body in ["plate", "tube"] {
+        assert_eq!(swept_row(&report, body), (true, String::new()));
     }
     let settings = with_swept(json!({}), &["pipe_a", "pipe_b"]);
     let (s, report, _) = summary_with("two_pipes", Some(settings));

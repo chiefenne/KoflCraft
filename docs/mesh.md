@@ -709,7 +709,10 @@ kofl mesh exchanger.step mesh
   a region by its name (see below).
 - Where two regions touch, their cells share faces and points
   (`interface: internal`). A contact is meshed once, on its exact CAD
-  face, for both sides.
+  face, for both sides. Where a contact between two solids turns round
+  an edge (a block in the corner of a bracket), the cell round the edge
+  is split, one part per plane, so the edge stays sharp and the flat
+  faces of the contact are exact.
 - The outer boundary gets a patch per cap, named after the cap with the
   role its name says (`water_inlet` is an inlet), and a wall patch
   `<body>_wall` for the outside of every solid. A patch map made with the

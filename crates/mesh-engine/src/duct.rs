@@ -1590,6 +1590,15 @@ fn generate_run(
                     })
                 })
             };
+            // a contact between two solids keeps its edges: see
+            // `Scaffold::crease_sides`
+            if let (Some(d), Some(l)) = (domains, &domain_labels) {
+                let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
+                input.crease_sides = (sides.iter().zip(&l.sides).enumerate())
+                    .filter(|&(k, (_, &(ra, rb)))| both(k) && solid(ra) && solid(rb))
+                    .flat_map(|(_, (&(a, b), _))| [a, b])
+                    .collect();
+            }
             input.weld_sides = (sides.iter().enumerate())
                 .filter(|&(k, _)| both(k))
                 .flat_map(|(_, &(a, b))| [a, b])
@@ -4007,6 +4016,7 @@ fn load_joined(
     let allowed = 0.9 * spec.max_relative_geometry_error;
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
+    let mut before = None;
     let wall = loop {
         let Some(wall) = x.joined_wall(&by_face, options(tolerance), field, swept)? else {
             return Err(invalid("the STEP file is no assembly"));
@@ -4019,10 +4029,21 @@ fn load_joined(
                 100.0 * allowed
             );
         }
+        // a miss that a finer tolerance does not shrink is no chord error
+        // of the wall (the rim of a round cap keeps its points where its
+        // chords are within the tolerance already): the first wall stands
+        if let (Some(&last), Some((first, at))) = (misses.last(), before.take())
+            && miss > 0.95 * last
+        {
+            misses.clear();
+            tolerance = at;
+            break first;
+        }
         if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }
         misses.push(miss);
+        before = Some((wall, tolerance));
         let v = tolerance / std::f64::consts::SQRT_2;
         let digits = 10f64.powi(3 - v.log10().ceil() as i32);
         tolerance = (v * digits).round() / digits;
@@ -4217,7 +4238,7 @@ fn load_joined(
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "the outer boundary at tolerance {} missed the start mesh of the STEP file by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
+                "the outer boundary at tolerance {} missed the exact faces of the STEP file by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
                 b.tolerance,
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
