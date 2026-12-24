@@ -777,7 +777,7 @@ impl StepInput {
         }
         let domain = flow.map(|f| f.domain);
         // the flow space of one part is one body, never an assembly
-        if domain.is_none() && brep.bodies.iter().filter(|b| b.solid).count() >= 2 {
+        if domain.is_none() && joins(&brep) {
             return Self::join(&brep, resolution, None);
         }
         let options = resolution.options(model_size(&brep)).map_err(|e| {
@@ -1355,15 +1355,27 @@ impl StepInput {
     }
 }
 
-/// Whether `data` is a STEP file with two or more solids: an assembly,
-/// whose bodies are the regions of the mesh. The flow space of one of its
-/// parts is not.
+/// Whether the bodies of a STEP file are an assembly: two or more solids,
+/// or one solid with surface bodies beside it (a pipe with a cap on each
+/// end: the pipe and the space the caps close are two regions).
+fn joins(brep: &StepBrep) -> bool {
+    let solids = brep.bodies.iter().filter(|b| b.solid).count();
+    solids >= 2 || (solids == 1 && brep.bodies.iter().any(|b| !b.solid))
+}
+
+/// Whether `data` is an assembly, whose bodies are the regions of the
+/// mesh: a STEP file with two or more solids or with one solid and caps
+/// ([`joins`]), or a flow space file with a solid that is meshed. The
+/// flow space alone is not.
 pub fn is_assembly(data: &[u8]) -> Result<bool, EngineError> {
-    if !is_step(data) || is_flow_space(data) {
+    if !is_step(data) {
         return Ok(false);
     }
-    let brep = read_step(data).map_err(invalid)?;
-    Ok(brep.bodies.iter().filter(|b| b.solid).count() >= 2)
+    if let Some(p) = flow_parts(data) {
+        let file = FlowFile::read(p.text).map_err(invalid)?;
+        return Ok(file.solids.iter().any(|s| s.meshed));
+    }
+    Ok(joins(&read_step(data).map_err(invalid)?))
 }
 
 /// The STEP model in `data` at `resolution`, or `None` for an STL or a
