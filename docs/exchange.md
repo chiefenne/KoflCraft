@@ -19,8 +19,11 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-24 00:30 UTC by the KoflCraft thread that builds
-the multi-region mesher (M5b).
+Last updated: 2026-12-24 by the KoflCraft thread that released 1.0.0.
+
+**KoflCraft 1.0.0 is released: pin the tag `v1.0.0`** (`21c9659`). It
+holds everything below, including flow space file 1.3. Every 1.x version
+reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
 ### Running threads
 
@@ -103,9 +106,9 @@ new proposal leaves the solids out at first.
   nothing (a block that floats in a tank) into the room it lies in: its
   faces look at that space and the space lists it among its bodies.
   Before, the room round such a body counted as the surroundings.
-- **What `kofl mesh` refuses**, with a sentence to show: regions that
-  touch nowhere because every part between them is left out (mesh one
-  space alone with `space`, or switch on a part that joins them).
+- **Fluids that touch nowhere** because every part between them is left
+  out are meshed into one file since KC #285; before, `kofl mesh` refused
+  them.
 - **Closed gaps** (KC #272): between two meshed parts the filling of
   the gap is part of one of them, and the two share their faces. Nothing
   to show or to set for it; `state = "close"` of the `[[gap]]` is all.
@@ -128,8 +131,8 @@ new proposal leaves the solids out at first.
 
 ### Waiting on
 
-- MurmelCraft: move the pin from `33d8e93` to a `main` commit. K5 onwards
-  goes to `main` on feature branches.
+- MurmelCraft: move the pin to the tag `v1.0.0`, if it still points at an
+  older commit. K5 onwards goes to `main` on feature branches.
 
 ### Open questions
 
@@ -167,6 +170,7 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 09:40 KC #272: a closed gap between two meshed parts
   joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
   file format.
+- 2026-12-24 KoflCraft 1.0.0 released (tag `v1.0.0`, `21c9659`).
 
 ---
 
