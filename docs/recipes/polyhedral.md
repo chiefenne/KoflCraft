@@ -237,6 +237,13 @@ closes nothing stops the build with its name. Kind and material of a
 region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
 
+Small assemblies with round parts to try it on (a shaft in a sleeve, pipes
+with caps, a tube in a block, a tube through a plate) are in
+[test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
+with what each one gives today. A small round port may need a looser
+`advanced.max_relative_geometry_error` (0.01) than the default, and a file
+with a single solid and caps is not yet taken as an assembly.
+
 
 <a id="flow-space"></a>
 ## 253. Mesh the flow inside a housing drawn as metal
@@ -435,7 +442,8 @@ mesher = "polyhedral_layers"
 ```
 
 Set the materials there. A fluid row goes by the name of its space, so
-rename `fluid_1` in it too. The solids are not meshed from this file yet.
+rename `fluid_1` in it too. Every solid row says `meshed = false`: the
+metal is left out, and recipe 269 switches it on.
 
 Then mesh each fluid. With these coarse sizes (`hx.json`)
 
@@ -463,7 +471,45 @@ file lists it as a `[[gap]]`: write `state = "close"` or `state = "keep"`
 into each, `kofl mesh` waits for it. Try it with
 `test-fixtures/flow-assemblies/loose_pipe.step`. Reference in
 [mesh.md](../mesh.md#the-flow-spaces-of-an-assembly). To mesh the metal and
-both fluids in one mesh, see recipe 254.
+both fluids in one mesh, see recipe 269 (this file) or recipe 254 (the
+CAD file with caps).
+
+<a id="flow-assembly-solids"></a>
+## 269. Mesh the metal and both fluids from the flow space file
+
+The heat exchanger of recipe 256 again, with open nozzles and no caps in
+the CAD file, now with its 13 parts in the same mesh as the two fluids.
+The table of regions in the flow space file says which parts: every
+`[[solid]]` row has a line `meshed`. `--solids` writes `true` into all of
+them:
+
+```
+kofl flow propose exchanger.step exchanger.flow.toml --solids
+kofl flow check exchanger.flow.toml
+kofl mesh exchanger.flow.toml mesh-all --settings hx.json
+```
+
+with the `hx.json` of recipe 256. No `--space`: with a solid switched on,
+every space of the file is meshed. The mesh has 15 cell zones, the 13
+parts and `fluid_1` and `fluid_2`, and 407,692 cells in about two and a
+half minutes. The seven tube walls and five plates are swept prisms,
+three cells across, as their rows say (`mesher = "thin_prisms"`), and the
+housing has polyhedral cells. Inlets and outlets carry the names and
+roles of the file. FoehnCraft reads the mesh back as valid.
+
+To leave a part out, write `meshed = false` into its row: its faces are
+then walls of the fluid (`housing_wall`), and a meshed part that lies on
+it gets a wall there. To set the material of a zone, write it into the
+row. A proposal without `--solids` starts with every part left out, which
+is the mesh of recipe 256. Reference in
+[mesh.md](../mesh.md#the-metal-in-the-same-mesh).
+
+Parts with play between them are meshed the same way: close the gaps
+(`state = "close"`) and the parts touch in the mesh. With
+`test-fixtures/flow-assemblies/loose_pipe.step`, `--solids`, all three
+gaps closed and `"advanced": {"max_relative_geometry_error": 0.012}`,
+tank, both pipes, the float and the two fluids are six zones in 126,250
+cells, in about a minute.
 
 
 <a id="step"></a>

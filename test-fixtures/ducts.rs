@@ -1586,3 +1586,231 @@ fn vaned_passage(vane: &[(f64, f64)]) -> Duct {
     }
     d
 }
+
+/// A point of a meridian that starts at the height 0 and the radius `r0`,
+/// runs along the axis for `a`, turns outward on a quarter circle of
+/// radius `rho` and runs outward for `b`: (height, radius) at the share
+/// `u` of its length.
+fn axial_to_radial(r0: f64, a: f64, rho: f64, b: f64, u: f64) -> (f64, f64) {
+    let quarter = std::f64::consts::FRAC_PI_2 * rho;
+    let l = u * (a + quarter + b);
+    if l <= a {
+        (l, r0)
+    } else if l <= a + quarter {
+        let phi = (l - a) / rho;
+        (a + rho * phi.sin(), r0 + rho * (1.0 - phi.cos()))
+    } else {
+        (a + rho, r0 + rho + (l - a - quarter))
+    }
+}
+
+/// One passage of a made-up radial wheel (BS-32): the flow enters along
+/// the z axis and leaves outward. The hub starts at the radius 1 and the
+/// shroud at the radius 2, both at z = 0; each runs along the axis for 1,
+/// turns outward on a quarter circle (radius 2 for the hub, 1.5 for the
+/// shroud) and runs outward to the radius 4.5, where the passage is 0.5
+/// high (the hub at z = 3, the shroud at z = 2.5). The inlet is the ring
+/// at z = 0 (role 1), the outlet the piece of the cylinder of radius 4.5
+/// (role 2); the planes at the angles 0 and 45° cut the passage out of the
+/// wheel (eight vanes; role 3). One vane stands half way between them on
+/// the plane at 22.5°, from the hub to the shroud: along each meridian it
+/// reaches from the share 0.28 of the length to the share 0.82 (it starts
+/// in the bend and ends on the way out), and its thickness is an ellipse
+/// along that stretch, 0.16 at its middle, in 96 pieces. Hub, shroud and
+/// vane are wall (role 0). The surfaces between hub and shroud are ruled:
+/// the point at the share `s` of the span lies on the straight line from
+/// the hub's point to the shroud's at the same share of their lengths.
+/// The hub and the shroud are triangulated round the vane (constrained
+/// Delaunay) over a grid of 56 steps along the meridian and 24 round the
+/// axis; the span has 10 steps.
+pub fn radial_vaned_sector() -> Duct {
+    use std::f64::consts::{FRAC_PI_4, TAU};
+    let (steps_u, steps_t, steps_s, around) = (56, 24, 10, 96);
+    let hub = |u: f64| axial_to_radial(1.0, 1.0, 2.0, 1.5, u);
+    let shroud = |u: f64| axial_to_radial(2.0, 1.0, 1.5, 1.0, u);
+    // (height, radius) at the share s of the span and u of the meridian
+    let meridian = move |s: f64, u: f64| {
+        let (h, t) = (hub(u), shroud(u));
+        ((1.0 - s) * h.0 + s * t.0, (1.0 - s) * h.1 + s * t.1)
+    };
+    let us: Vec<f64> = (0..=steps_u).map(|k| k as f64 / steps_u as f64).collect();
+    let ts: Vec<f64> = (0..=steps_t)
+        .map(|j| FRAC_PI_4 * j as f64 / steps_t as f64)
+        .collect();
+    let ss: Vec<f64> = (0..=steps_s).map(|m| m as f64 / steps_s as f64).collect();
+    // the vane's section at the span share s: (share of the meridian,
+    // angle), counter-clockwise
+    let (mid, half_chord, half_thick) = (0.55, 0.27, 0.08);
+    let section = move |s: f64| -> Vec<(f64, f64)> {
+        (0..around)
+            .map(|i| {
+                let a = TAU * i as f64 / around as f64;
+                let u = mid + half_chord * a.cos();
+                (u, FRAC_PI_4 / 2.0 + half_thick * a.sin() / meridian(s, u).1)
+            })
+            .collect()
+    };
+    let at = move |s: f64, t: f64, u: f64| -> Vec3 {
+        let (z, r) = meridian(s, u);
+        Vec3::new(r * t.cos(), r * t.sin(), z)
+    };
+    let mut d = Duct::default();
+    let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut point = |d: &mut Duct, s: f64, t: f64, u: f64| -> usize {
+        let p = at(s, t, u);
+        *index
+            .entry([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .or_insert_with(|| {
+                d.vertices.push(p);
+                d.vertices.len() - 1
+            })
+    };
+    // a triangle facing `out`
+    let face = |d: &mut Duct, t: [usize; 3], role: usize, out: Vec3| {
+        let [a, b, c] = t.map(|i| d.vertices[i]);
+        let t = if (b - a).cross(c - a).dot(out) < 0.0 {
+            [t[0], t[2], t[1]]
+        } else {
+            t
+        };
+        d.triangles.push(t);
+        d.roles.push(role);
+    };
+    // the inlet and the outlet: span by angle, facing away from the passage
+    for (k, inward, role) in [(0, 1, 1), (steps_u, steps_u - 1, 2)] {
+        for m in 0..steps_s {
+            for j in 0..steps_t {
+                let (sm, tm) = ((ss[m] + ss[m + 1]) / 2.0, (ts[j] + ts[j + 1]) / 2.0);
+                let out = at(sm, tm, us[k]) - at(sm, tm, us[inward]);
+                let (a, b, c, e) = (
+                    point(&mut d, ss[m], ts[j], us[k]),
+                    point(&mut d, ss[m + 1], ts[j], us[k]),
+                    point(&mut d, ss[m + 1], ts[j + 1], us[k]),
+                    point(&mut d, ss[m], ts[j + 1], us[k]),
+                );
+                face(&mut d, [a, b, c], role, out);
+                face(&mut d, [a, c, e], role, out);
+            }
+        }
+    }
+    // the two cut planes: span by meridian
+    for (j, sign) in [(0, -1.0), (steps_t, 1.0)] {
+        let t = ts[j];
+        let out = Vec3::new(-t.sin(), t.cos(), 0.0) * sign;
+        for m in 0..steps_s {
+            for k in 0..steps_u {
+                let (a, b, c, e) = (
+                    point(&mut d, ss[m], t, us[k]),
+                    point(&mut d, ss[m + 1], t, us[k]),
+                    point(&mut d, ss[m + 1], t, us[k + 1]),
+                    point(&mut d, ss[m], t, us[k + 1]),
+                );
+                face(&mut d, [a, b, c], 3, out);
+                face(&mut d, [a, c, e], 3, out);
+            }
+        }
+    }
+    // the vane: span by its section, each piece facing into the vane
+    // (toward the plane it stands on)
+    for m in 0..steps_s {
+        let (lo, hi) = (section(ss[m]), section(ss[m + 1]));
+        for v in 0..around {
+            let w = (v + 1) % around;
+            let (a, b, c, e) = (
+                point(&mut d, ss[m], lo[v].1, lo[v].0),
+                point(&mut d, ss[m + 1], hi[v].1, hi[v].0),
+                point(&mut d, ss[m + 1], hi[w].1, hi[w].0),
+                point(&mut d, ss[m], lo[w].1, lo[w].0),
+            );
+            let sm = (ss[m] + ss[m + 1]) / 2.0;
+            let (um, tm) = ((lo[v].0 + lo[w].0) / 2.0, (lo[v].1 + lo[w].1) / 2.0);
+            let into = at(sm, FRAC_PI_4 / 2.0, mid + 0.9 * (um - mid)) - at(sm, tm, um);
+            face(&mut d, [a, b, c], 0, into);
+            face(&mut d, [a, c, e], 0, into);
+        }
+    }
+    // the hub and the shroud: the grid in (meridian, angle) round the
+    // vane, triangulated in the plane (length along the meridian, arc at
+    // the vane's middle)
+    for (s, other) in [(0.0, 0.5), (1.0, 0.5)] {
+        let vane = section(s);
+        let inside = |u: f64, t: f64| -> bool {
+            let mut odd = false;
+            for i in 0..around {
+                let (a, b) = (vane[i], vane[(i + 1) % around]);
+                if (a.1 > t) != (b.1 > t) && u < a.0 + (t - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                    odd = !odd;
+                }
+            }
+            odd
+        };
+        let length: f64 = (0..steps_u)
+            .map(|k| {
+                let (a, b) = (meridian(s, us[k]), meridian(s, us[k + 1]));
+                ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
+            })
+            .sum();
+        let radius = meridian(s, mid).1;
+        let h = length / steps_u as f64;
+        let mut cdt = mesh_algorithms::planar::Cdt::new([0.0, 0.0], [length, radius * FRAC_PI_4]);
+        let mut param: HashMap<usize, (f64, f64)> = HashMap::new();
+        let mut add = |cdt: &mut mesh_algorithms::planar::Cdt, u: f64, t: f64| -> usize {
+            let id = cdt
+                .insert([u * length, radius * t])
+                .expect("a point of the hub or shroud");
+            param.insert(id, (u, t));
+            id
+        };
+        let mut rim = Vec::new();
+        for &u in &us {
+            rim.push(add(&mut cdt, u, 0.0));
+        }
+        for &t in &ts[1..] {
+            rim.push(add(&mut cdt, 1.0, t));
+        }
+        for &u in us.iter().rev().skip(1) {
+            rim.push(add(&mut cdt, u, FRAC_PI_4));
+        }
+        for &t in ts.iter().rev().skip(1).take(steps_t - 1) {
+            rim.push(add(&mut cdt, 0.0, t));
+        }
+        let hole: Vec<usize> = vane.iter().map(|&(u, t)| add(&mut cdt, u, t)).collect();
+        for &u in &us[1..steps_u] {
+            for &t in &ts[1..steps_t] {
+                // clear of the vane by a third of a step
+                let near = vane.iter().any(|&(vu, vt)| {
+                    (((vu - u) * length).powi(2) + (radius * (vt - t)).powi(2)).sqrt() < h / 3.0
+                });
+                if !inside(u, t) && !near {
+                    add(&mut cdt, u, t);
+                }
+            }
+        }
+        for loop_ in [&rim, &hole] {
+            for i in 0..loop_.len() {
+                cdt.constrain(loop_[i], loop_[(i + 1) % loop_.len()])
+                    .expect("a side of the hub or shroud");
+            }
+        }
+        cdt.label_regions();
+        for t in 0..cdt.tris.len() {
+            if !cdt.alive[t] || cdt.region[t] == 0 {
+                continue;
+            }
+            let ids = cdt.tris[t];
+            let (u, a) = ids.iter().fold((0.0, 0.0), |m, v| {
+                let (u, a) = param[v];
+                (m.0 + u / 3.0, m.1 + a / 3.0)
+            });
+            if inside(u, a) {
+                continue;
+            }
+            let tri = ids.map(|v| {
+                let (u, a) = param[&v];
+                point(&mut d, s, a, u)
+            });
+            face(&mut d, tri, 0, at(s, a, u) - at(other, a, u));
+        }
+    }
+    d
+}

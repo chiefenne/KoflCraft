@@ -170,6 +170,46 @@ fn plates_round_a_room_close_a_space() {
     assert!(close(area_of(&sides, &a, "south", "west"), 1.0, 1e-12));
 }
 
+/// Invariant (MD-06): a body that touches nothing is in the room it lies
+/// in. Six plates close a room of 3 x 3 x 3 with a block of 1 in its
+/// middle, and another block lies far outside: the room has the volume 26
+/// and the block in it among its bodies, the faces of that block look at
+/// the room, and the block outside looks at the surroundings. A search
+/// that goes only from face to face over shared edges takes the room round
+/// the floating block for the surroundings: the block is then cut out of
+/// no space, and a mesh of the room runs through it.
+#[test]
+fn a_block_that_floats_in_a_room_is_in_its_space() {
+    let mut model = empty();
+    block(&mut model, "floor", [0.0, 0.0, 0.0], [5.0, 5.0, 1.0]);
+    block(&mut model, "lid", [0.0, 0.0, 4.0], [5.0, 5.0, 5.0]);
+    block(&mut model, "west", [0.0, 0.0, 1.0], [1.0, 5.0, 4.0]);
+    block(&mut model, "east", [4.0, 0.0, 1.0], [5.0, 5.0, 4.0]);
+    block(&mut model, "south", [1.0, 0.0, 1.0], [4.0, 1.0, 4.0]);
+    block(&mut model, "north", [1.0, 4.0, 1.0], [4.0, 5.0, 4.0]);
+    block(&mut model, "float", [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]);
+    block(&mut model, "far", [8.0, 2.0, 2.0], [9.0, 3.0, 3.0]);
+    let (a, _, sides) = joined(&model, Preset::Coarse);
+    assert!(
+        a.problems.is_empty() && sides.problems.is_empty(),
+        "{:?} {:?}",
+        a.problems,
+        sides.problems
+    );
+    assert_eq!(sides.spaces.len(), 1);
+    let room = &sides.spaces[0];
+    assert!(close(room.volume, 26.0, 1e-12), "{}", room.volume);
+    assert_eq!(room.bodies, vec![0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(room.faces.len(), 12);
+    for (f, face) in a.brep.faces.iter().enumerate() {
+        match face.body {
+            6 => assert_eq!(sides.of_face[f], [Side::Body(6), Side::Space(0)]),
+            7 => assert_eq!(sides.of_face[f], [Side::Body(7), Side::Outside]),
+            _ => {}
+        }
+    }
+}
+
 /// Invariant (MD-10): bodies that run into each other are named and not
 /// joined silently. Two blocks that overlap by half have four pairs of
 /// faces on each other that look the same way; the report names both. A
@@ -343,4 +383,102 @@ fn the_join_is_the_same_in_every_run() {
     let model = fixture("heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step");
     let (a, b) = (assemble(&model), assemble(&model));
     assert!(a.brep == b.brep && a.front == b.front && a.source == b.source);
+}
+
+/// The round assemblies of `test-fixtures/step-assemblies` (written by a
+/// CAD kernel, `make.py` there), each with what its join must find:
+/// contacts (two bodies, area in mm²) and fluids (volume in mm³).
+type Round = (
+    &'static str,
+    &'static [(&'static str, &'static str, f64)],
+    &'static [f64],
+);
+
+const PI: f64 = std::f64::consts::PI;
+
+fn round_assemblies() -> Vec<Round> {
+    vec![
+        // the whole bore of the sleeve: 2 π 6 × 40
+        ("shaft_in_sleeve", &[("sleeve", "shaft", 480.0 * PI)], &[]),
+        // a band of the shaft's cylinder: 2 π 6 × 16
+        ("collar_on_shaft", &[("shaft", "collar", 192.0 * PI)], &[]),
+        // two flat faces 20 × 20 that meet in an edge
+        ("l_bracket", &[("bracket", "block", 800.0)], &[]),
+        // one solid and two caps: a fluid, no contact
+        ("pipe", &[], &[3840.0 * PI]),
+        // a ring between the pipes, π (10² − 8²)
+        (
+            "two_pipes",
+            &[("pipe_a", "pipe_b", 36.0 * PI)],
+            &[3840.0 * PI],
+        ),
+        (
+            "tube_in_block",
+            &[("block", "tube", 1000.0 * PI)],
+            &[3200.0 * PI],
+        ),
+        // the wall of the plate's hole: 2 π 8 × 4
+        (
+            "tube_through_plate",
+            &[("plate", "tube", 64.0 * PI)],
+            &[1960.0 * PI],
+        ),
+        (
+            "two_tubes_in_block",
+            &[
+                ("block", "tube_hot", 640.0 * PI),
+                ("block", "tube_cold", 640.0 * PI),
+            ],
+            &[1440.0 * PI, 1440.0 * PI],
+        ),
+    ]
+}
+
+/// Invariant (MD-10, MD-21): bodies a CAD kernel wrote join on cylinders
+/// as on planes. A shaft in its sleeve, a collar round the middle of a
+/// shaft (the rims of the contact lie inside the shaft's face), a block in
+/// the corner of a bracket (a contact on two planes), pipes end to end,
+/// tubes in the bores of a block and a tube through a plate: every pair
+/// that touches is one contact with the area of the shared face, the
+/// closed bores between caps are the fluids with their volumes, and no
+/// problem is listed. Curved faces are cut into triangles, so areas hold
+/// to 0.5 % and volumes to 1 % (a bore of radius 6 is a polygon of about
+/// 35 sides at the normal resolution). Breaks when the faces of two bodies on the same
+/// cylinder are not overlaid (no contact, or a contact of the wrong
+/// area), when a seam of the kernel's cylinder faces is taken as a rim,
+/// or when a cap closes no space; the box fixtures have only planes.
+#[test]
+fn round_bodies_of_a_cad_kernel_join_on_their_cylinders() {
+    for (name, contacts, fluids) in round_assemblies() {
+        let data = std::fs::read(format!(
+            "{}/../../test-fixtures/step-assemblies/{name}.step",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let model = read_step(&data).unwrap();
+        let (a, _, sides) = joined(&model, Preset::Normal);
+        assert!(
+            a.problems.is_empty() && sides.problems.is_empty(),
+            "{name}: {:?} {:?}",
+            a.problems,
+            sides.problems
+        );
+        assert_eq!(sides.contacts.len(), contacts.len(), "{name}");
+        for (x, y, area) in contacts {
+            // the files are in millimetres, the join answers in metres
+            let found = 1e6 * area_of(&sides, &a, x, y);
+            assert!(
+                close(found, *area, 5e-3),
+                "{name} {x}|{y}: {found}, not {area}"
+            );
+        }
+        let mut found: Vec<f64> = sides.spaces.iter().map(|s| 1e9 * s.volume).collect();
+        found.sort_by(f64::total_cmp);
+        let mut wanted = fluids.to_vec();
+        wanted.sort_by(f64::total_cmp);
+        assert_eq!(found.len(), wanted.len(), "{name}: {found:?}");
+        for (f, w) in found.iter().zip(&wanted) {
+            assert!(close(*f, *w, 1e-2), "{name}: {found:?}, not {wanted:?}");
+        }
+    }
 }

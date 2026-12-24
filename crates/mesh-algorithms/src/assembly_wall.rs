@@ -17,7 +17,7 @@ use mesh_core::geometry::Vec3;
 use mesh_step::assembly::{Assembly, Side, Sides};
 use mesh_step::tessellate::{TessOptions, tessellate};
 
-use crate::exact_source::step_complex;
+use crate::exact_source::step_complex_of;
 use crate::remesh::{ExactSource, RemeshOptions, RemeshStats, remesh_exact};
 use crate::sizing::SizeField;
 
@@ -104,6 +104,25 @@ pub fn assembly_wall_in_parts(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
 ) -> Result<AssemblyWall, String> {
+    assembly_wall_of(assembly, tess, opts, part, field, &|side| side)
+}
+
+/// [`assembly_wall_in_parts`] with every side taken for what `taken`
+/// says: a body that is left out for the surroundings
+/// ([`Side::Outside`]), a body that is part of another (the filling of a
+/// gap that is closed onto a part) for that other. A face with the same
+/// on both sides is not meshed, and the classes of the faces are those of
+/// the sides as taken, so that the wall of a part runs on over what is
+/// added to it. The sides of the faces are found with all bodies in
+/// place, so a body that is left out still bounds the spaces it touches.
+pub fn assembly_wall_of(
+    assembly: &Assembly,
+    tess: &TessOptions,
+    opts: RemeshOptions,
+    part: &dyn Fn(usize) -> usize,
+    field: Option<&SizeField>,
+    taken: &dyn Fn(Side) -> Side,
+) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
     }
@@ -131,8 +150,13 @@ pub fn assembly_wall_in_parts(
     let mut index: BTreeMap<(Side, Side, Option<usize>, usize), usize> = BTreeMap::new();
     let mut classes: Vec<WallClass> = Vec::new();
     let mut class_of = vec![0usize; brep.faces.len()];
+    let around = |f: usize| {
+        (sides.of_face.get(f).copied())
+            .unwrap_or([Side::Outside; 2])
+            .map(taken)
+    };
     for (f, face) in brep.faces.iter().enumerate() {
-        let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+        let [behind, front] = around(f);
         let cap = brep
             .bodies
             .get(face.body)
@@ -154,14 +178,23 @@ pub fn assembly_wall_in_parts(
         class_of[f] = c;
     }
     trace("sides known");
-    let wall = step_complex(
-        brep,
-        tess,
-        opts.max_size,
-        &|f| class_of.get(f).copied().unwrap_or(0),
-        &[],
-        &[],
-    )?;
+    let chosen: Vec<usize> = (0..brep.faces.len())
+        .filter(|&f| {
+            let [behind, front] = around(f);
+            behind != front
+        })
+        .collect();
+    // all faces: the empty list, which is the same start mesh as before
+    let chosen = if chosen.len() == brep.faces.len() {
+        Vec::new()
+    } else if chosen.is_empty() {
+        return Err("none of the bodies is meshed".into());
+    } else {
+        chosen
+    };
+    let wall = step_complex_of(brep, &chosen, tess, opts.max_size, &|f| {
+        class_of.get(f).copied().unwrap_or(0)
+    })?;
     trace("start mesh and edges ready");
     let keep = vec![false; wall.triangles.len()];
     let source = ExactSource {

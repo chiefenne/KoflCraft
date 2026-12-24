@@ -21,9 +21,9 @@ use crate::part::{Part, Rim, chosen_solids, place};
 use crate::space::{FlowSpace, Opening, Refusal, Role, Source};
 
 pub const FORMAT: &str = "koflcraft.flow-space";
-pub const FORMAT_VERSION: &str = "1.2";
+pub const FORMAT_VERSION: &str = "1.3";
 /// The versions this program reads.
-const READS: [&str; 3] = ["1.0", "1.1", FORMAT_VERSION];
+const READS: [&str; 4] = ["1.0", "1.1", "1.2", FORMAT_VERSION];
 /// How the name of a flow space file ends.
 pub const SUFFIX: &str = ".flow.toml";
 /// The patch of every wall without a name of its own.
@@ -177,6 +177,10 @@ pub struct Solid {
     pub kind: Kind,
     /// The name of its material; empty: none is known.
     pub material: String,
+    /// Whether the part is meshed with the fluid, as its own region
+    /// (KoflCraft MD-06). `false`, and in every file before 1.3: it is
+    /// left out, and the faces of it the fluid touches are walls.
+    pub meshed: bool,
     /// The mesher chosen for it; `None`: not said (a file before 1.2).
     pub mesher: Option<Mesher>,
     /// Its thickness as measured when the file was written (metres).
@@ -359,6 +363,8 @@ struct RawSolid {
     kind: Kind,
     #[serde(default)]
     material: String,
+    #[serde(default)]
+    meshed: bool,
     #[serde(default)]
     mesher: Option<Mesher>,
     #[serde(default)]
@@ -616,6 +622,7 @@ impl FlowFile {
                     name: s.name,
                     kind: s.kind,
                     material: s.material,
+                    meshed: s.meshed,
                     mesher: s.mesher,
                     thickness: s.thickness_mm.map(|t| t * 1e-3),
                     note: s.note,
@@ -1016,12 +1023,13 @@ impl FlowFile {
         }
         if !self.solids.is_empty() {
             line(String::new());
-            line("# The table of regions. First the solid parts, for the heat transfer in".into());
-            line("# them. kind: solid, porous or fluid. mesher: polyhedral, or thin_prisms".into());
-            line("# for a thin solid (polyhedral_layers for a part made a fluid).".into());
+            line("# The table of regions. First the solid parts. meshed: true builds the".into());
+            line("# part with the fluid, as a region of its own, for the heat transfer in".into());
+            line("# it; false leaves it out, and its faces are walls of the fluid.".into());
+            line("# kind: solid, porous or fluid. mesher: polyhedral, or thin_prisms for a".into());
+            line("# thin solid (polyhedral_layers for a part made a fluid).".into());
             line("# thickness_mm is measured and note says why the mesher was suggested;".into());
-            line("# both are written by the program. The solids are kept here and not".into());
-            line("# meshed yet.".into());
+            line("# both are written by the program.".into());
         }
         for s in &self.solids {
             line(String::new());
@@ -1029,6 +1037,7 @@ impl FlowFile {
             line(format!("name = {}", quoted(&s.name)));
             line(format!("kind = {}", quoted(s.kind.name())));
             line(format!("material = {}", quoted(&s.material)));
+            line(format!("meshed = {}", s.meshed));
             if let Some(m) = s.mesher {
                 line(format!("mesher = {}", quoted(m.name())));
             }

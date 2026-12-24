@@ -318,6 +318,45 @@ fn the_cut_faces_of_a_vaned_wheel_passage_are_proposed_as_a_periodic_pair() {
     assert!(!p.sector.as_ref().unwrap().paired);
 }
 
+/// Keep rule (SW-18). Invariant (BC-03, BS-32): one passage of a radial
+/// wheel, whose flow leaves outward through the rim (a piece of a cylinder
+/// about the wheel's axis, no plane), gets that rim as an opening for the
+/// engineer to name: `opening_1`, without a role, beside the inlet plane
+/// `zmin`. The rim is told from the hub and the shroud, which also run
+/// from one cut face to the other, by the vane: it stands on the hub and
+/// the shroud and touches no opening. Breaks if a face that is no plane
+/// stays a wall (the state before this test: the rim in `walls`, a
+/// passage with an inlet and no outlet to name), or if every face from
+/// cut to cut becomes an opening (the hub and the shroud then need a
+/// role, here and on the axial passage, whose test above keeps its two
+/// plane openings alone). No other test has an opening that is no plane.
+#[test]
+fn the_rim_of_a_radial_wheel_passage_is_proposed_as_an_opening() {
+    let p = proposal_of(&ducts::radial_vaned_sector());
+    assert_eq!(
+        names(&p),
+        [
+            ("opening_1", PatchRole::Unspecified),
+            ("zmin", PatchRole::Unspecified),
+            ("periodic_1", PatchRole::Periodic),
+            ("periodic_2", PatchRole::Periodic),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["opening_1", "zmin"]);
+    assert!(p.sector.as_ref().expect("a passage").paired);
+    // the opening is the rim: the cylinder of radius 4.5 about the z axis
+    let rim: Vec<_> = p
+        .regions
+        .iter()
+        .filter(|r| r.patch == "opening_1")
+        .collect();
+    assert_eq!(rim.len(), 1);
+    assert_eq!(rim[0].kind, Kind::Cylinder);
+    assert!((rim[0].radius.unwrap() - 4.5).abs() < 1e-9);
+    assert_eq!(rim[0].suggestion, Suggestion::Opening);
+}
+
 /// A square duct of side 1 with a 90° bend of radius 1.5 between two legs
 /// of length 2, from the plane x = 0 to the plane y = 3.5.
 fn square_bend() -> ducts::Duct {

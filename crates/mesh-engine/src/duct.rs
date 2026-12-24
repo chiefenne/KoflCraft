@@ -3385,7 +3385,10 @@ fn load_scaffold(
             field.as_ref(),
             SweptTry {
                 asks: x.swept,
-                left: Vec::new(),
+                left: (x.input.joined.iter())
+                    .flat_map(|j| j.held())
+                    .map(|(body, why)| json!({"body": body, "swept": false, "why": why}))
+                    .collect(),
                 planned: x.planned,
             },
             start,

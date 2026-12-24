@@ -8,12 +8,13 @@ mod ducts;
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| "parts".into());
-    let parts: [(&str, ducts::Duct); 5] = [
+    let parts: [(&str, ducts::Duct); 6] = [
         ("bent-pipe", ducts::bent_pipe()),
         ("stepped-chamber", ducts::stepped_chamber(false, 48)),
         ("bowl-sector", ducts::bowl_sector(0.0, 0.0)),
         ("vaned-passage", ducts::vaned_sector()),
         ("cambered-vane-passage", ducts::cambered_vaned_sector()),
+        ("radial-wheel-passage", ducts::radial_vaned_sector()),
     ];
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("cannot make {dir}: {e}");
