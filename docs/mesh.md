@@ -178,8 +178,9 @@ kofl mesh housing.flow.toml out
 - The mesh is held to the volume and the areas of the exact faces. Opening
   layers are off (`layers.openings.count` turns them on; along short
   nozzles there is little room for them).
-- One mesh holds one space. A mesh of the metal too comes later.
-  MurmelCraft makes the same file with the mouse.
+- A part with several spaces gives one mesh with a zone per space, and
+  the metal can be meshed with them (both below). MurmelCraft makes the
+  same file with the mouse.
 
 ### The flow spaces of an assembly
 
@@ -190,7 +191,8 @@ together:
 ```sh
 kofl flow propose exchanger.step exchanger.flow.toml   # all parts the file shows
 kofl flow check exchanger.flow.toml                    # the spaces, the gaps, the parts
-kofl mesh exchanger.flow.toml water --space fluid_1
+kofl mesh exchanger.flow.toml both                     # every space, a zone each
+kofl mesh exchanger.flow.toml water --space fluid_1    # or one of them alone
 kofl mesh exchanger.flow.toml air --space fluid_2
 ```
 
@@ -224,8 +226,11 @@ kofl mesh exchanger.flow.toml air --space fluid_2
   (`space = "fluid_1"`; where the CAD file names its caps `water_inlet` and
   `water_outlet`, the space is `water`). Rename them as you like. Two
   spaces with different names that meet are refused, with the way from one
-  into the other. `--space NAME` picks the one to mesh, for `bc.skeleton`
-  too (`space`); `keep = ["water"]` writes the choice into the file.
+  into the other. `kofl mesh` takes all spaces of the file into one mesh,
+  each a cell zone with its own inlets and outlets (MD-08); they touch
+  nowhere, the parts between them are left out. `--space NAME` picks one
+  to mesh alone, for `bc.skeleton` too (`space`); `keep = ["water"]`
+  writes the choice into the file.
 - **The walls** of each part are a patch of their own, `<part>_wall`
   (`wall_per_part = false` makes one `wall` of them).
 - **The parts** keep their name, kind and material in `[[solid]]`; the
@@ -283,9 +288,8 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
   the material of its row. Where two of them touch they share their faces
   (a conformal interface, as in a
   [STEP assembly](#a-step-assembly-the-table-of-regions)). No `--space` is
-  needed: with a solid switched on all spaces of the file are meshed;
-  `--space NAME` or `keep` still takes one of them, with the parts that
-  are switched on.
+  needed: all spaces of the file are meshed; `--space NAME` or `keep`
+  still takes one of them, with the parts that are switched on.
 - **The mesher of a row is built.** `thin_prisms` gives a plate or a tube
   wall three cells through its thickness, `polyhedral` cells like the
   fluid's without wall layers. A row that asks swept prisms for a part that
@@ -299,9 +303,12 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
   the meshed one).
 - **Names and roles** of the openings are those of the file: `water_inlet`
   with `role = "inlet"` is the inlet patch of the zone `water`.
-- **Regions must hang together.** One mesh holds regions that touch. Two
-  fluids with every part between them left out are refused with their
-  names: mesh each alone (`--space`), or switch on a part that joins them.
+- **Regions need not hang together.** Two fluids with every part between
+  them left out, or two tube walls with the block between them left out,
+  are groups of regions that touch nowhere, and one mesh holds them all.
+  The report lists the groups (`domains.groups`), and the answer of
+  `kofl mesh` names them in its first sentence when there is more than
+  one, so that a part left out by mistake shows.
 - **A closed gap between two meshed parts** makes them touch: its
   filling is part of one of the two, and that one and the other share
   their faces there, so heat passes. The filling goes to the part whose
@@ -726,8 +733,13 @@ kofl mesh exchanger.step mesh
 The report's `domains` section and the evidence list the zones, their
 volumes and the contacts as for `domains`. Check a new file with
 `domain.bodies` first: bodies that do not join, a cap that closes
-nothing, a surface body inside a fluid and a body that touches nothing
-stop the build with the body's name.
+nothing and a surface body inside a fluid stop the build with the body's
+name. Bodies that touch no other body are meshed all the same, as
+groups of regions of one mesh: `domains.groups` of the report lists
+which regions hang together, and with more than one group the answer of
+`kofl mesh` begins with them ("The mesh holds 2 groups of regions that
+touch nowhere: (left, right), (far)."). Where two of them should touch,
+there is a gap between the bodies in the CAD file.
 
 **Kind and material of a region.** CAD files rarely carry them right (an
 export may call every body the same plastic), so the settings take a

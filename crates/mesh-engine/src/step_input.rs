@@ -128,6 +128,16 @@ struct Flow {
     fills: Vec<Fill>,
 }
 
+impl Flow {
+    /// Whether the file is meshed as an assembly, its spaces and its
+    /// meshed solids the regions of one mesh: with a solid that is
+    /// meshed, or with more than one space (they touch nowhere, each is a
+    /// region for itself). One space alone is one body.
+    fn in_regions(&self) -> bool {
+        self.file.solids.iter().any(|s| s.meshed) || self.domain.space.brep.bodies.len() > 1
+    }
+}
+
 /// The filling of a gap between two parts that is closed.
 struct Fill {
     /// The number of the gap among the gaps of the part.
@@ -152,18 +162,6 @@ fn model(data: &[u8]) -> Result<(StepBrep, Option<Flow>), EngineError> {
     let refused = |e: Refusal| invalid(format!("the flow space: {e}"));
     let part = file.part(&brep).map_err(|e| refused(Refusal::Other(e)))?;
     let domain = file.domain_of(&part).map_err(refused)?;
-    let names: Vec<&str> = (domain.space.brep.bodies.iter())
-        .map(|b| b.name.as_str())
-        .collect();
-    // with a solid that is meshed, every space is a region of one mesh
-    let solids = file.solids.iter().any(|s| s.meshed);
-    if let ([first, _, ..], false) = (&names[..], solids) {
-        return Err(invalid(format!(
-            "the openings lead to {} separate flow spaces, {}, and one mesh holds one of them: name it, as in `kofl mesh FILE.flow.toml OUT --space {first}` (`space` of mesh.build), or write keep = [\"{first}\"] in the file",
-            names.len(),
-            names.join(", ")
-        )));
-    }
     let open = domain.undecided(&part);
     if !open.is_empty() {
         let list: Vec<String> = (open.iter().take(5))
@@ -538,6 +536,10 @@ pub struct Joined {
     /// The solids that are not swept although their row asks for it,
     /// each with the reason.
     held: Vec<(String, String)>,
+    /// The regions in groups that hang together: two regions of one
+    /// group are joined by a chain of contacts, two of different groups
+    /// touch nowhere. One group is the rule.
+    pub groups: Vec<Vec<usize>>,
 }
 
 impl Joined {
@@ -652,6 +654,38 @@ impl Joined {
     }
 }
 
+/// How many points [`points_inside`] gives of a region.
+const POINTS_INSIDE: usize = 3;
+
+/// For every region of `triangles` (boundary triangles wound outward,
+/// each with its region): points just inside the region, behind its
+/// [`POINTS_INSIDE`] largest triangles, a hundredth of the triangle's
+/// shortest edge below its centre.
+fn points_inside(
+    p: &[mesh_core::geometry::Vec3],
+    mut triangles: Vec<(usize, [usize; 3])>,
+) -> Vec<(mesh_core::geometry::Vec3, usize)> {
+    let area = |t: &[usize; 3]| (p[t[1]] - p[t[0]]).cross(p[t[2]] - p[t[0]]).length();
+    triangles.sort_by(|a, b| (a.0.cmp(&b.0)).then(area(&b.1).total_cmp(&area(&a.1))));
+    let mut out = Vec::new();
+    for of_region in triangles.chunk_by(|a, b| a.0 == b.0) {
+        for &(region, t) in of_region.iter().take(POINTS_INSIDE) {
+            let [a, b, c] = t.map(|v| p[v]);
+            let normal = (b - a).cross(c - a);
+            let twice = normal.length();
+            if twice.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                continue;
+            }
+            let shortest = ((b - a).length())
+                .min((c - b).length())
+                .min((a - c).length());
+            let centre = (a + b + c) * (1.0 / 3.0);
+            out.push((centre - normal * (0.01 * shortest / twice), region));
+        }
+    }
+    out
+}
+
 /// The surface mesh of an assembly for the volume mesh (see
 /// [`StepInput::joined_wall`]).
 pub struct JoinedWall {
@@ -660,6 +694,11 @@ pub struct JoinedWall {
     /// triangle.
     pub hull: Vec<[usize; 3]>,
     pub tags: Vec<usize>,
+    /// For every region that touches no other region (a group for
+    /// itself, [`Joined::groups`]): points just inside it with its
+    /// number, behind its largest boundary triangles. No inner surface
+    /// names such a region, so the volume mesh finds it by these.
+    pub alone: Vec<(mesh_core::geometry::Vec3, usize)>,
     /// The triangles inside, each with the number of its pair of regions
     /// ([`Joined::pairs`]); its normal points into the pair's second
     /// region.
@@ -774,8 +813,9 @@ impl StepInput {
         if brep.faces.is_empty() {
             return Err(invalid("the STEP file has no faces"));
         }
-        // a flow space file with solids that are meshed: an assembly
-        if let Some(flow) = (flow.as_ref()).filter(|f| f.file.solids.iter().any(|s| s.meshed)) {
+        // a flow space file with solids that are meshed, or with several
+        // spaces: an assembly
+        if let Some(flow) = flow.as_ref().filter(|f| f.in_regions()) {
             let (joined, names) = flow_assembly(flow)?;
             return Self::join(&joined, resolution, Some(&names));
         }
@@ -972,7 +1012,6 @@ impl StepInput {
         let mut patch_names: Vec<String> = Vec::new();
         let mut cap_patch: std::collections::BTreeMap<usize, String> = Default::default();
         let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-        let mut touched = vec![false; regions.len()];
         for (f, face) in brep.faces.iter().enumerate() {
             let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
             let cap = brep.bodies.get(face.body).is_some_and(|b| !b.solid);
@@ -997,8 +1036,6 @@ impl StepInput {
                 }
                 (Some(a), Some(b)) => {
                     pairs.insert((a.min(b), a.max(b)));
-                    touched[a] = true;
-                    touched[b] = true;
                 }
                 (inside, outside) => {
                     hull.push(f);
@@ -1030,43 +1067,22 @@ impl StepInput {
                 }
             }
         }
-        if let Some(r) = touched.iter().position(|t| !t).filter(|_| flow.is_none()) {
-            return Err(invalid(format!(
-                "the body {} touches no other body and no closed space: mesh it on its own, or see what is in the way ({LIST})",
-                regions[r].name
-            )));
-        }
-        // one mesh holds regions that hang together; with a flow space
-        // file the parts between two of them may be left out
+        // regions that touch hang together; a mesh holds every such
+        // group, also where nothing is meshed between two of them (the
+        // parts between are left out, or the file has bodies apart)
         let mut group: Vec<usize> = (0..regions.len()).collect();
         for &(a, b) in &pairs {
             let (x, y) = (root_of(&mut group, a), root_of(&mut group, b));
             group[x.max(y)] = x.min(y);
         }
-        let first = root_of(&mut group, 0);
-        if let Some(apart) = (1..regions.len()).find(|&r| root_of(&mut group, r) != first) {
-            let other = root_of(&mut group, apart);
-            let names = |g: usize, group: &mut Vec<usize>| -> String {
-                let list: Vec<&str> = (0..regions.len())
-                    .filter(|&r| root_of(group, r) == g)
-                    .map(|r| regions[r].name.as_str())
-                    .collect();
-                list.join(", ")
-            };
-            let (one, two) = (names(first, &mut group), names(other, &mut group));
-            return Err(invalid(format!(
-                "the regions do not hang together: ({one}) and ({two}) touch nowhere{}. One mesh holds regions that touch: {}",
-                if flow.is_some() {
-                    ", the parts between them are left out"
-                } else {
-                    ""
-                },
-                if flow.is_some() {
-                    "mesh a space with the parts round it alone (--space NAME, or keep = [\"NAME\"] in the file), or switch on a part that joins them (meshed = true in its [[solid]] row)"
-                } else {
-                    "see what is in the way (kofl call domain.bodies lists the bodies and how they touch)"
-                }
-            )));
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut at: std::collections::BTreeMap<usize, usize> = Default::default();
+        for r in 0..regions.len() {
+            let g = *at.entry(root_of(&mut group, r)).or_insert(groups.len());
+            if g == groups.len() {
+                groups.push(Vec::new());
+            }
+            groups[g].push(r);
         }
         if pairs.len() > crate::domains::MAX_REGIONS {
             return Err(invalid(format!(
@@ -1097,6 +1113,7 @@ impl StepInput {
                 patch,
                 roles: flow.map(|f| f.roles.clone()),
                 held,
+                groups,
             }),
         })
     }
@@ -1167,25 +1184,35 @@ impl StepInput {
             vertices: wall.vertices,
             hull: Vec::new(),
             tags: Vec::new(),
+            alone: Vec::new(),
             inner: Vec::new(),
             stats: wall.stats,
             exact: wall.exact,
             swept: outcomes,
             start_edges,
         };
+        // the boundary triangles of the regions that touch no other
+        let lone = |r: usize| j.groups.iter().any(|g| g == &[r]);
+        let mut of_lone: Vec<(usize, [usize; 3])> = Vec::new();
         for (t, &c) in wall.triangles.iter().zip(&wall.class) {
             let Some(class) = wall.classes.get(c) else {
                 return Err(failed("a triangle of the surface mesh has no class".into()));
             };
             let over = [t[0], t[2], t[1]];
             match (j.region_of(class.behind), j.region_of(class.front)) {
-                (Some(_), None) => {
+                (Some(r), None) => {
                     out.hull.push(*t);
                     out.tags.push(class.part);
+                    if lone(r) {
+                        of_lone.push((r, *t));
+                    }
                 }
-                (None, Some(_)) => {
+                (None, Some(r)) => {
                     out.hull.push(over);
                     out.tags.push(class.part);
+                    if lone(r) {
+                        of_lone.push((r, over));
+                    }
                 }
                 (Some(a), Some(b)) if a == b => {}
                 (Some(a), Some(b)) => {
@@ -1203,6 +1230,7 @@ impl StepInput {
                 }
             }
         }
+        out.alone = points_inside(&out.vertices, of_lone);
         Ok(Some(out))
     }
 
@@ -1264,13 +1292,16 @@ impl StepInput {
                 .and_then(|p| p.as_deref())
                 .unwrap_or("wall")
         };
-        mesh_geometry::domain_from_facets(
-            w.triangles
-                .iter()
-                .zip(&w.face_of)
-                .map(|(t, &f)| (t.map(|i| w.vertices[i]), name(f))),
-            facet_limit,
-        )
+        let facets = (w.triangles.iter())
+            .zip(&w.face_of)
+            .map(|(t, &f)| (t.map(|i| w.vertices[i]), name(f)));
+        // groups of regions that touch nowhere: a closed shell round each
+        let apart = self.joined.as_ref().is_some_and(|j| j.groups.len() > 1);
+        if apart {
+            mesh_geometry::domains_from_facets(facets, facet_limit)
+        } else {
+            mesh_geometry::domain_from_facets(facets, facet_limit)
+        }
         .map_err(|e| {
             invalid(format!(
                 "the start mesh of the STEP file is not a closed shell: {e}"
@@ -1381,15 +1412,19 @@ fn joins(brep: &StepBrep) -> bool {
 
 /// Whether `data` is an assembly, whose bodies are the regions of the
 /// mesh: a STEP file with two or more solids or with one solid and caps
-/// ([`joins`]), or a flow space file with a solid that is meshed. The
-/// flow space alone is not.
+/// ([`joins`]), or a flow space file with a solid that is meshed or with
+/// more than one space. One flow space alone is not.
 pub fn is_assembly(data: &[u8]) -> Result<bool, EngineError> {
     if !is_step(data) {
         return Ok(false);
     }
     if let Some(p) = flow_parts(data) {
         let file = FlowFile::read(p.text).map_err(invalid)?;
-        return Ok(file.solids.iter().any(|s| s.meshed));
+        if file.solids.iter().any(|s| s.meshed) {
+            return Ok(true);
+        }
+        // how many spaces the openings lead to is known from the model
+        return Ok(model(data)?.1.is_some_and(|flow| flow.in_regions()));
     }
     Ok(joins(&read_step(data).map_err(invalid)?))
 }

@@ -310,6 +310,10 @@ pub struct Labels {
     /// never does, and between two fluids the wall layers of both run
     /// into the contact as into a wall without layers.
     pub layered: Vec<(bool, bool)>,
+    /// Points known to lie just inside a region that touches no other
+    /// region, behind its wall, each with the region's number
+    /// (`Scaffold::region_points`).
+    pub alone: Vec<(Vec3, usize)>,
 }
 
 impl Labels {
@@ -477,6 +481,21 @@ fn label_with(
             }
         }
     }
+    // a region that touches no other region is named by no surface:
+    // its part is the one that holds a point known to lie in it
+    if known.is_some() {
+        for &(x, region) in &scaffold.region_points {
+            if part_region.values().any(|&r| r == region) {
+                continue;
+            }
+            let Some(ti) = tets.iter().position(|t| in_tet(t.map(|v| p[v]), x)) else {
+                continue;
+            };
+            if !part_region.contains_key(&root[ti]) {
+                part_region.insert(root[ti], region);
+            }
+        }
+    }
     if let Some((&part, &n)) = part_cells
         .iter()
         .find(|(r, _)| !part_region.contains_key(r))
@@ -605,6 +624,7 @@ fn label_with(
         .collect();
     let tet_region = (0..tets.len()).map(region_of).collect();
     Ok(Labels {
+        alone: scaffold.region_points.clone(),
         sides: out_sides,
         names,
         tetrahedra,
@@ -653,6 +673,25 @@ pub fn split(
             }
         }
     }
+    // a region that touches no other region has no contact side: its
+    // part is the one that owns the boundary face nearest to a point
+    // known to lie just behind the region's wall
+    for &(x, region) in &labels.alone {
+        if part_region.values().any(|&r| r == region) {
+            continue;
+        }
+        let near = |f: &duct::BoundaryFace| {
+            (f.nodes.iter())
+                .map(|&n| (mesh.points[n] - x).length())
+                .fold(f64::INFINITY, f64::min)
+        };
+        let nearest = (mesh.boundary.iter())
+            .filter(|f| !part_region.contains_key(&root[f.owner]))
+            .min_by(|a, b| near(a).total_cmp(&near(b)));
+        if let Some(f) = nearest {
+            part_region.insert(root[f.owner], region);
+        }
+    }
     let mut cell_zone = Vec::with_capacity(n);
     for (c, r) in root.iter().enumerate() {
         let Some(&z) = part_region.get(r) else {
@@ -698,8 +737,33 @@ pub fn split(
         welded_points = merged;
         crate::zones::apply_weld(mesh, &map, sides)?;
     }
+    // the regions in groups that hang together through contacts; two
+    // groups touch nowhere
+    let mut first: Vec<usize> = (0..cfg.regions.len()).collect();
+    for &(a, b) in &labels.sides {
+        let (x, y) = (first[a], first[b]);
+        if x != y {
+            for g in &mut first {
+                if *g == x.max(y) {
+                    *g = x.min(y);
+                }
+            }
+        }
+    }
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    for (r, &g) in first.iter().enumerate() {
+        if g == r {
+            groups.push(
+                (0..cfg.regions.len())
+                    .filter(|&i| first[i] == g)
+                    .map(|i| cfg.regions[i].name.as_str())
+                    .collect(),
+            );
+        }
+    }
     let report = json!({
         // the volumes are in the evidence (as the solver measures the cells)
+        "groups": groups,
         "regions": cfg.regions.iter().enumerate().map(|(i, r)| json!({
             "name": r.name,
             "kind": r.kind,

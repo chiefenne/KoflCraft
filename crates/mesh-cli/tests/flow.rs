@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 struct Work(PathBuf);
 
@@ -207,11 +207,11 @@ fn a_part_with_a_short_side_port_needs_a_duct() {
 /// Keep rule (FS-15, FS-16; card 9). Invariant: a tank with a pipe in two
 /// halves through it and a block that floats in it, all with play of
 /// 0.1 mm, is proposed as two spaces; no mesh is made before every gap is
-/// decided or while nobody has said which of the two is meant; then each is
-/// meshed by its name, with a wall patch per part and the CAD kernel's
-/// volume, the floating block taken off the one it is in. Breaks when a gap
-/// is closed in silence, both fluids end in one mesh, or the inside of the
-/// block is meshed as fluid. The crates' tests see the spaces and never mesh
+/// decided; then each is meshed by its name, with a wall patch per part
+/// and the CAD kernel's volume, the floating block taken off the one it
+/// is in, and with no space named both are zones of one mesh with the
+/// two volumes together. Breaks when a gap is closed in silence, the two
+/// fluids end in one zone, or the inside of the block is meshed as fluid. The crates' tests see the spaces and never mesh
 /// one with a body in it. The proposed file holds the table of regions
 /// (MD-26): the tank's wall of 5 mm and the pipes of 1 mm are thin, the
 /// float is compact, both spaces are fluids with layers, and a file with
@@ -282,8 +282,6 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
             ("fluid_2", "polyhedral_layers")
         ]
     );
-    let refused = work.refused(&["mesh", "part.flow.toml", "mesh"]);
-    assert!(refused.contains("--space fluid_1"), "{refused}");
     let refused = work.refused(&["mesh", "part.step", "mesh", "--space", "fluid_1"]);
     assert!(refused.contains("flow space file"), "{refused}");
     // the CAD kernel's volumes (mm3, `make.py`)
@@ -305,6 +303,22 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
         ),
     ];
     std::thread::scope(|s| {
+        // with no space named, both are zones of one mesh (MD-08): they
+        // touch nowhere, the pipe between them is left out
+        let all = &work;
+        s.spawn(move || {
+            let out = all.run(&["mesh", "part.flow.toml", "all", "--level", "coarse"]);
+            let report = &out["report"];
+            let mut names: Vec<&str> = (report["domains"]["regions"].as_array().unwrap().iter())
+                .map(|r| r["name"].as_str().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["fluid_1", "fluid_2"]);
+            assert_eq!(report["domains"]["groups"].as_array().unwrap().len(), 2);
+            let mesh = report["volume"].as_f64().unwrap() * 1e9;
+            let volume = 57604.867681 + 4021.238597;
+            assert!((mesh / volume - 1.0).abs() < 2e-3, "{mesh} vs {volume}");
+        });
         for (space, volume, walls) in both {
             let work = &work;
             s.spawn(move || {
@@ -334,6 +348,114 @@ fn tank_and_pipe_of_an_assembly_are_meshed_one_by_one() {
         .collect();
     assert_eq!(names.len(), 4, "{names:?}");
     assert!(names.contains(&"fluid_2_inlet"), "{names:?}");
+}
+
+/// Keep rule (MD-06, MD-08, FS-16). Invariant: the spaces of a flow space
+/// file that touch nowhere are meshed in one mesh. Two tubes with their
+/// own fluids through one block: with every part left out the mesh is
+/// the two fluids, each a zone with its volume, its inlet and its outlet,
+/// and the walls named after the parts; `--space` still gives one of them
+/// alone. The report lists the groups and the answer names them. Breaks
+/// when several spaces are refused again ("one mesh holds one of them"),
+/// or when a fluid that touches no other region gets no cells or the
+/// cells of the other. No other test meshes regions that no contact
+/// names.
+#[test]
+fn fluids_that_touch_nowhere_are_meshed_in_one_mesh() {
+    use std::f64::consts::PI;
+    let work = Work::of("step-assemblies", "two_tubes_in_block");
+    work.run(&["flow", "propose", "part.step", "part.flow.toml"]);
+    let regions = |out: &Value| -> Vec<(String, String)> {
+        (out["report"]["domains"]["regions"].as_array())
+            .map(|list| {
+                (list.iter())
+                    .map(|r| {
+                        assert!(r["cells"].as_u64().unwrap() > 0, "{r}");
+                        let text = |k: &str| r[k].as_str().unwrap().to_string();
+                        (text("name"), text("kind"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let named = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        (list.iter())
+            .map(|(n, k)| (n.to_string(), k.to_string()))
+            .collect()
+    };
+    let with = |out: &Value, role: &str| {
+        (out["report"]["patches"].as_array().unwrap().iter())
+            .filter(|p| p["role"] == role)
+            .count()
+    };
+    // millimetres: a bore of 6 mm radius, 40 mm long
+    let bore = 1440.0 * PI * 1e-9;
+    let volume = |out: &Value| out["report"]["volume"].as_f64().unwrap();
+    // every part left out: the two fluids
+    let two = work.run(&["mesh", "part.flow.toml", "two"]);
+    assert_eq!(regions(&two), named(&[("hot", "fluid"), ("cold", "fluid")]));
+    assert_eq!(
+        two["report"]["domains"]["groups"],
+        json!([["hot"], ["cold"]])
+    );
+    assert_eq!((with(&two, "inlet"), with(&two, "outlet")), (2, 2));
+    assert!(
+        (volume(&two) / (2.0 * bore) - 1.0).abs() < 2e-3,
+        "{}",
+        volume(&two)
+    );
+    let next = two["next"].as_str().unwrap();
+    assert!(
+        next.starts_with("The mesh holds 2 groups of regions that touch nowhere: (hot), (cold)."),
+        "{next}"
+    );
+    // one of them alone, as before
+    let hot = work.run(&["mesh", "part.flow.toml", "hot", "--space", "hot"]);
+    assert!(regions(&hot).is_empty(), "{:?}", regions(&hot));
+    assert!((volume(&hot) / bore - 1.0).abs() < 2e-3, "{}", volume(&hot));
+    assert!(hot["next"].as_str().unwrap().starts_with("Open "), "{hot}");
+}
+
+/// Keep rule (MD-06, MD-08, FS-16). Invariant: regions in groups that
+/// touch nowhere because the part between them is left out are meshed in
+/// one mesh: the two tube walls of two tubes through one block switched
+/// on, the block left out, give four zones in two groups of a wall and
+/// its fluid, with one contact in each. Breaks when such regions are
+/// refused again ("the regions do not hang together"), or when the
+/// boundary of the mesh must be one closed shell. The test above has
+/// groups of one region only, which no contact names.
+#[test]
+fn groups_with_a_part_left_out_between_them_are_meshed_in_one_mesh() {
+    let work = Work::named("step-assemblies", "two_tubes_in_block", "two-tubes-groups");
+    work.run(&["flow", "propose", "part.step", "part.flow.toml"]);
+    for tube in ["tube_hot", "tube_cold"] {
+        work.edit(
+            &format!("name = \"{tube}\"\nkind = \"solid\"\nmaterial = \"\"\nmeshed = false"),
+            &format!("name = \"{tube}\"\nkind = \"solid\"\nmaterial = \"\"\nmeshed = true"),
+        );
+    }
+    let four = work.run(&["mesh", "part.flow.toml", "four"]);
+    let domains = &four["report"]["domains"];
+    let names: Vec<(&str, &str)> = (domains["regions"].as_array().unwrap().iter())
+        .map(|r| {
+            assert!(r["cells"].as_u64().unwrap() > 0, "{r}");
+            (r["name"].as_str().unwrap(), r["kind"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("tube_hot", "solid"),
+            ("tube_cold", "solid"),
+            ("hot", "fluid"),
+            ("cold", "fluid")
+        ]
+    );
+    assert_eq!(
+        domains["groups"],
+        json!([["tube_hot", "hot"], ["tube_cold", "cold"]])
+    );
+    assert_eq!(domains["contacts"].as_array().unwrap().len(), 2);
 }
 
 /// Keep rule (MD-06, MD-26, FS-16). Invariant: the table of regions in the

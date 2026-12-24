@@ -8,8 +8,8 @@ pub use mesh_step::{assembly, cad, measure, resolution, step, sweep, tessellate,
 
 pub use patches::FacetGeometry;
 pub use stl::{
-    StlFacets, StlOptions, closed_surface_from_facets, domain_from_facets, import_closed_stl,
-    import_stl_facets,
+    StlFacets, StlOptions, closed_surface_from_facets, domain_from_facets, domains_from_facets,
+    import_closed_stl, import_stl_facets,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,8 +75,9 @@ impl ClosedSurface {
 
     /// [`ClosedSurface::new`] for a domain boundary of several closed
     /// pieces: a meshed domain around a zero-thickness shell that touches
-    /// no wall (its two sides form a closed piece of zero volume). Every
-    /// other check stays.
+    /// no wall (its two sides form a closed piece of zero volume), or
+    /// domains that touch nowhere, a closed piece round each. Every other
+    /// check stays.
     pub fn with_pieces(
         vertices: Vec<Vec3>,
         triangles: Vec<SurfaceTriangle>,
