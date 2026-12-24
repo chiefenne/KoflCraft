@@ -204,14 +204,37 @@ impl Honeycomb {
     /// walls, the exact distance to the nearest channel wall.
     pub fn solid(&self, p: [f64; 3]) -> f64 {
         let (local, down) = self.fold([p[0], p[1]]);
-        let mut edges = self.core_edges();
-        if down {
-            for e in &mut edges {
-                e.0 = [-e.0[0], -e.0[1]];
-            }
+        self.channel(local, down, [1.0, 0.0, 1.0], self.wall).0
+    }
+
+    /// The solid field at `w` from the centre of its cell, in a cell that
+    /// is stretched and sheared, with a wall of its own; and half the
+    /// channel's width there. `w` is in the lattice's own lengths and
+    /// `m = [a, b, c]` says how they lie in space: `w = [[a, 0], [b, c]] s`
+    /// for the true offset `s`. Where the wall fills the cell all is solid;
+    /// where the fillet does not fit, the largest that does is taken (the
+    /// report names the place).
+    pub(crate) fn channel(&self, w: [f64; 2], down: bool, m: [f64; 3], wall: f64) -> (f64, f64) {
+        let turn = if down { -1.0 } else { 1.0 };
+        let mut edges = self.cell_edges();
+        let mut half = f64::INFINITY;
+        for (n, d) in &mut edges {
+            let to = [m[0] * n[0] + m[1] * n[1], m[2] * n[1]];
+            let l = to[0].hypot(to[1]);
+            *n = to.map(|x| turn * x / l);
+            *d = *d / l - 0.5 * wall;
+            half = half.min(*d);
         }
-        let d = polygon_distance(local, &edges) - self.fillet;
-        -d
+        if half <= 0.0 {
+            return (-0.5 * wall, half);
+        }
+        let fillet = self.fillet.min(0.999 * half);
+        for e in &mut edges {
+            e.1 -= fillet;
+        }
+        let x = w[0] / m[0];
+        let s = [x, (w[1] - m[1] * x) / m[2]];
+        (fillet - polygon_distance(s, &edges), half)
     }
 
     /// The centre of the cell a point lies in (x and y of the lattice
@@ -238,7 +261,7 @@ impl Honeycomb {
 
     /// The point relative to the centre of its own cell, and whether that
     /// cell is a triangle pointing down.
-    fn fold(&self, q: [f64; 2]) -> ([f64; 2], bool) {
+    pub(crate) fn fold(&self, q: [f64; 2]) -> ([f64; 2], bool) {
         let p = self.pitch;
         match self.shape {
             CellShape::Square | CellShape::Rectangle => (

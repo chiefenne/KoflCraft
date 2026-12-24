@@ -46,6 +46,10 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
             [--resolution N] [--length X] [--report REPORT.toml]
   kofl porous house STRUCTURE.toml HOUSING.stl|HOUSING.step OUTPUT.toml
             [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
+  kofl porous grade STRUCTURE.toml OUTPUT.toml [--zone NAME] [--around N]
+            [--wall AXIS=A..B:F..G[:smooth]]... [--wall-formula TEXT]
+            [--cell AXIS=A..B:F..G[:smooth]]... [--cell-formula TEXT]
+            [--blend TYPE:AXIS=A..B]
   kofl porous body STRUCTURE.toml OUTPUT.stl [--zone NAME] [--resolution N]
             [--report REPORT.toml]
 
@@ -93,6 +97,10 @@ the hand-over between two meshes of the same domain (overlap volume
 and centroid of every pair of cells, `motion.transfer`); `--back` adds
 the way back, `--thickness` extrudes 2D SU2 meshes, `--closure` sets the
 limit of the closure measures.
+`kofl porous grade` makes walls and cells change across the part:
+`--wall z=0..30:2..1` lets the wall go from twice to once its thickness
+between z = 0 and z = 30 (axes x, y, z and r), `--cell` the same for the
+cells along that axis; `porous.grade` takes every other curve.
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
@@ -306,6 +314,10 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
             // tool refuses.
             C("porous.body", porous_cell_input(structure, output, flags)?)
         }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "grade" => C(
+            "porous.grade",
+            porous_grade_input(structure, output, flags)?,
+        ),
         ("porous", [verb, structure, housing, output, flags @ ..]) if verb == "house" => C(
             "porous.house",
             porous_house_input(structure, housing, output, flags)?,
@@ -445,6 +457,84 @@ fn porous_cell_input(
         return Err(usage());
     }
     Ok(input)
+}
+
+/// The input of `porous.grade` from `kofl porous grade STRUCTURE OUTPUT
+/// [--zone NAME] [--around N] [--wall CURVE]... [--wall-formula TEXT]
+/// [--cell CURVE]... [--cell-formula TEXT] [--blend TYPE:AXIS=A..B]`.
+fn porous_grade_input(
+    structure: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--zone" => input["zone"] = json!(value),
+            "--around" => {
+                input["around"] = json!(value.parse::<u64>().map_err(|_| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!("{value} is not a whole number"),
+                    )
+                })?);
+            }
+            flag @ ("--wall" | "--cell") => {
+                let (axis, curve) = curve(value)?;
+                let of = if flag == "--wall" {
+                    "thickness"
+                } else {
+                    "cell"
+                };
+                input[of][axis] = curve;
+            }
+            "--wall-formula" => input["thickness"]["formula"] = json!(value),
+            "--cell-formula" => input["cell"]["formula"] = json!(value),
+            "--blend" => {
+                let (kind, over) = value.split_once(':').ok_or_else(usage)?;
+                let typed = format!("{over}:0..1:smooth");
+                let (axis, curve) = curve(&typed)?;
+                input["blend"] = json!({ "type": kind, "weight": {} });
+                input["blend"]["weight"][axis] = curve;
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// A profile typed as `z=0..30:2..1` or `z=0..30:2..1:smooth`: the axis,
+/// and the curve from 2 at z = 0 to 1 at z = 30.
+fn curve(typed: &str) -> Result<(&str, Value), Diagnostic> {
+    let wrong = || {
+        Diagnostic::new(
+            "invalid_arguments",
+            format!("{typed} is not a curve such as z=0..30:2..1 or r=0..20:1..0.5:smooth"),
+        )
+    };
+    let (axis, rest) = typed.split_once('=').ok_or_else(wrong)?;
+    let mut parts = rest.split(':');
+    let mut pair = || {
+        let (a, b) = parts.next()?.split_once("..")?;
+        Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+    };
+    let over = pair().ok_or_else(wrong)?;
+    let to = pair().ok_or_else(wrong)?;
+    let kind = parts.next().unwrap_or("linear");
+    if !matches!(axis, "x" | "y" | "z" | "r")
+        || !matches!(kind, "linear" | "smooth")
+        || parts.next().is_some()
+    {
+        return Err(wrong());
+    }
+    let curve = json!({ "kind": kind, "over": [over.0, over.1], "from": to.0, "to": to.1 });
+    Ok((axis, curve))
 }
 
 /// The input of `porous.house` from `kofl porous house STRUCTURE HOUSING

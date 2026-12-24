@@ -1995,6 +1995,17 @@ fn build_dual_once(
     limit: Option<&[f64]>,
     may_retry: bool,
 ) -> Result<Attempt, String> {
+    // the sides on which every part of a split cell keeps its faces as
+    // one disk: those welded to a twin side, and those shared with the
+    // cells of a block added later (the prisms of a swept solid), where
+    // the hand-off joins the faces of two cells into one polygon
+    let disks: Vec<usize> = {
+        let mut tags = scaffold.weld_sides.clone();
+        let mut joined: Vec<usize> = scaffold.joined.iter().copied().collect();
+        joined.sort_unstable();
+        tags.extend(joined);
+        tags
+    };
     let mut stage = std::time::Instant::now();
     let mut lap = |name: &str| {
         if crate::trace_enabled() {
@@ -2200,19 +2211,11 @@ fn build_dual_once(
             Some((b - a).cross(c - a) * -1.)
         });
         let first = match shell_normal {
-            Some(n) => split_shell_edge(p, site, cell, n, &scaffold.weld_sides),
-            None => split_reentrant(p, site, cell, &wall, &scaffold.weld_sides),
+            Some(n) => split_shell_edge(p, site, cell, n, &disks),
+            None => split_reentrant(p, site, cell, &wall, &disks),
         };
         for part in first {
-            let split = split_invalid(
-                p,
-                cell,
-                part,
-                &parts,
-                &split_quads,
-                None,
-                &scaffold.weld_sides,
-            );
+            let split = split_invalid(p, cell, part, &parts, &split_quads, None, &disks);
             parts.extend(split);
         }
         if parts.len() > 1 {
@@ -2380,15 +2383,7 @@ fn build_dual_once(
                 })
                 .collect();
             let half = group.iter().map(|&k| cell.corners[k].volume).sum::<f64>() / 2.;
-            let pieces = split_invalid(
-                p,
-                cell,
-                group,
-                &earlier,
-                &split_quads,
-                Some(half),
-                &scaffold.weld_sides,
-            );
+            let pieces = split_invalid(p, cell, group, &earlier, &split_quads, Some(half), &disks);
             for (k, piece) in pieces.into_iter().enumerate() {
                 let id = if k == 0 { c } else { front.cells.len() };
                 for &corner in &piece {

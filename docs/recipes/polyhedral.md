@@ -241,9 +241,11 @@ region are set as in recipe 254. Reference in
 Small assemblies with round parts to try it on (a shaft in a sleeve, pipes
 with caps, a tube in a block, a tube through a plate) are in
 [test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
-with what each one gives today. A small round port may need a looser
-`advanced.max_relative_geometry_error` (0.01) than the default, and a file
-with a single solid and caps is not yet taken as an assembly.
+with what each one gives today. The areas and volumes of an assembly are
+checked against its exact CAD faces: where a round wall or a small round
+cap misses `advanced.max_relative_geometry_error` (0.2 %), the wall is
+meshed again at a finer tolerance, up to two times, so small ports need
+no looser limit.
 
 
 <a id="flow-space"></a>

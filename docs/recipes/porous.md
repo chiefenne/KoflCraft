@@ -9,6 +9,7 @@ not exist yet (IO003: delete or rename the old one).
 |---|---|
 | 237 | [Make a TPMS or honeycomb unit cell and read its numbers](#porous-cell) |
 | 243 | [Join a structure into a housing](#porous-housing) |
+| 271 | [Let walls and cells change across the part](#porous-grading) |
 
 ---
 
@@ -53,3 +54,24 @@ two fluids (`passage = "a"` and `"b"` with a `seal`). `solid.stl` is the
 housing and the structure as one closed solid, ready for a slicer; read
 `ok` and `problems` in the report first. If `cubes_per_wall` is below 1.5,
 make a smaller part or a thicker wall.
+
+<a id="porous-grading"></a>
+## 271. Let walls and cells change across the part
+
+```
+kofl porous grade housed.toml graded.toml --wall z=0..30:2..1 --cell x=0..60:1..0.6:smooth
+kofl porous inspect graded.toml                     # `graded`: thinnest and thickest wall, smallest and largest cell, with places
+kofl porous body graded.toml graded.stl --report graded-report.toml
+
+kofl porous grade core.toml near-wall.toml --wall-formula "mix(2, 1, smoothstep(0, 4, d_housing))"
+kofl porous grade core.toml round.toml --around 24                       # 24 cells round the lattice z axis
+kofl porous grade core.toml blend.toml --blend schwarz_p:x=10..20        # a gyroid that turns into Schwarz P
+```
+
+`z=0..30:2..1` reads: along z, from 0 to 30 mm, the wall goes from 2 times
+to 1 times its thickness, and stays there beyond. `--cell x=...` changes
+the cell along x only; `--cell-formula` changes the cells in every
+direction. Every other curve (tables, powers, sums, several datums) is
+written in the file or given to `porous.grade` through `kofl call`; see
+[Grading](../porous.md#grading). `problems` in the report names each place
+where a wall vanishes or fills its cell.

@@ -351,11 +351,23 @@ impl Surface {
 
     /// The area of the wall triangles (the wetted surface).
     pub fn wall_area(&self) -> f64 {
+        self.over_walls(&|_| 1.0)
+    }
+
+    /// The mean of `f` over the walls.
+    pub fn wall_mean(&self, f: &dyn Fn([f64; 3]) -> f64) -> f64 {
+        self.over_walls(f) / self.wall_area()
+    }
+
+    /// The integral of `f`, taken at the triangles' middles.
+    fn over_walls(&self, f: &dyn Fn([f64; 3]) -> f64) -> f64 {
         self.triangles[..self.wall_triangles]
             .iter()
             .map(|t| {
                 let [a, b, c] = self.tri(t);
-                0.5 * dot(cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(c, a))).sqrt()
+                let n = cross(sub(b, a), sub(c, a));
+                let middle = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+                0.5 * dot(n, n).sqrt() * f(middle)
             })
             .sum()
     }

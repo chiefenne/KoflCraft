@@ -1543,6 +1543,7 @@ tests = [
   "crates/mesh-cli/tests/assembly.rs::two_solids_that_touch_are_two_zones_with_a_shared_contact",
   "crates/mesh-cli/tests/assembly.rs::solids_that_touch_on_a_cylinder_are_zones_with_a_shared_contact",
   "crates/mesh-cli/tests/assembly.rs::a_round_bore_between_caps_is_a_fluid_inside_its_tube",
+  "crates/mesh-cli/tests/assembly.rs::small_round_caps_meet_the_default_area_limit",
   "crates/mesh-cli/tests/assembly.rs::two_tubes_in_a_block_carry_two_fluids_that_never_meet",
   "crates/mesh-cli/tests/assembly.rs::the_room_between_six_plates_is_a_fluid_with_wall_layers",
   "crates/mesh-cli/tests/assembly.rs::a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet",
@@ -1608,6 +1609,7 @@ how = "A solid of a STEP assembly with `mesher: thin_prisms` in `domains.regions
 tests = [
   "crates/mesh-cli/tests/assembly.rs::thin_plates_are_swept_prisms_three_cells_across",
   "crates/mesh-cli/tests/assembly.rs::a_thin_tube_wall_is_swept_prisms_in_a_small_assembly",
+  "crates/mesh-cli/tests/assembly.rs::round_solids_are_swept_with_the_default_settings",
   "crates/mesh-cli/tests/assembly.rs::the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with",
   "crates/mesh-cli/tests/assembly.rs::the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates",
   "crates/mesh-cli/tests/domains.rs::swept_prisms_for_a_region_of_an_stl_are_refused",
@@ -1928,7 +1930,7 @@ tests = [
   "crates/mesh-porous/src/file.rs::written_files_read_back_the_same",
 ]
 commands = ["cargo test --release -p mesh-porous"]
-gaps = "No grading or meshing yet (stages 3 and 5); Cartesian frames only (cylindrical in stage 3); the area check is two measurements that agree, not literature values; the unit cell is in the lattice frame, not placed in a housing (see porous-housing)"
+gaps = "No meshing yet (stage 5); the area check is two measurements that agree, not literature values; the unit cell is in the lattice frame, not placed in a housing (see porous-housing)"
 
 [[feature]]
 id = "porous-housing"
@@ -1953,4 +1955,34 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-porous --test housing"]
 gaps = "One zone at a time becomes a solid with the housing; fill and keep-out are boxes and cylinders, not a second closed body; ports are not taken from patch names; sharp edges of the housing are rounded by about half a grid cube; thin walls in large housings (a 400/4 monolith beyond about 10 mm) are finer than the grid's limit allows, which the report says; no 3MF; thinnest wall, narrowest passage and overhang are not reported; `kofl mesh` does not mesh the fluid and the solid of it yet (stage 5)"
+
+[[feature]]
+id = "porous-grading"
+title = "Porous structures, stage 3: walls and cell sizes that change across the part by profiles along x, y, z and r and by formulas with distances to the housing, a port or a datum, whole cells round an axis, and a blend from one TPMS type to another (`porous.grade`; `koflcraft.porous` 1.2)"
+requirements = ["PS-07", "PS-10", "PS-23", "PS-24", "PS-27", "PS-39", "PS-54", "PS-56"]
+grade = "partial"
+how = "Webs of a square honeycomb with cells 2 (1 + x / 20) stand at 20 (exp((i + 1/2) / 10) - 1), the closed-form integral, and are as thick as the profile, half from each side, with flat faces; the measured mean wall of gyroid sheets (solid volume over middle surface) keeps to the wall asked for through a graded cell, a solved size field, a cylindrical frame, a blend and a graded wall; the least-squares phase solver returns the gradient of a harmonic field and, for a size it cannot meet, the closed-form mean, and its report names the axis, the size asked, the size got and the place; a gyroid's field is the same on both sides of the seam round an axis and a square honeycomb has N even webs round it; a blend equals the first type where its weight is 0 and the second where it is 1; distances to ports, datums and the housing are true lengths in a turned zone; a wall that vanishes leaves a hole and one that fills its cell closes the passages, both reported with their place, a cell size of zero is refused with its place; a graded file is read, checked, written and read back the same and needs version 1.2; the graded box cold plate (thicker walls at the hot plate, smaller cells to the outlet) is one closed solid with both passages from port to port, and the preview's grid gives its field within 1e-3; the generated WGSL of graded, solved, cylindrical and blended zones validates with naga; `kofl porous grade` writes the file elsewhere with its housing still found and refuses a backward curve before writing"
+tests = [
+  "crates/mesh-porous/tests/grading.rs::a_honeycombs_webs_follow_the_profile_and_stay_flat",
+  "crates/mesh-porous/tests/grading.rs::a_honeycombs_cells_follow_their_size",
+  "crates/mesh-porous/tests/grading.rs::walls_keep_their_thickness_through_every_grading",
+  "crates/mesh-porous/tests/grading.rs::a_solved_size_field_says_what_it_reached",
+  "crates/mesh-porous/tests/grading.rs::phases_are_kept_only_while_the_cells_are",
+  "crates/mesh-porous/tests/grading.rs::cells_round_an_axis_close_without_a_seam",
+  "crates/mesh-porous/tests/grading.rs::a_blend_is_one_type_before_and_the_other_after",
+  "crates/mesh-porous/tests/grading.rs::distances_are_true_in_a_turned_frame",
+  "crates/mesh-porous/tests/grading.rs::what_cannot_be_made_is_said_and_not_changed",
+  "crates/mesh-porous/tests/grading.rs::gradings_are_read_checked_and_written",
+  "crates/mesh-porous/tests/grading.rs::a_graded_piece_is_closed_and_reported",
+  "crates/mesh-porous/tests/grading.rs::a_graded_cold_plate_is_one_solid",
+  "crates/mesh-porous/src/phase.rs::a_size_along_its_axis_has_the_exact_phase",
+  "crates/mesh-porous/src/phase.rs::the_solve_finds_the_phase_that_exists",
+  "crates/mesh-porous/src/phase.rs::a_size_across_the_cells_is_met_as_well_as_can_be",
+  "crates/mesh-porous/src/phase.rs::no_size_is_refused_with_its_place",
+  "crates/mesh-porous/src/expr.rs::gradings_have_their_own_names",
+  "crates/mesh-porous/src/wgsl.rs::the_generated_wgsl_validates",
+  "crates/mesh-cli/tests/workflow.rs::a_structure_goes_into_its_housing",
+]
+commands = ["cargo test --release -p mesh-porous --test grading"]
+gaps = "The wall counts to first order (field over gradient), so a sheet thick against its cell comes out a few percent thinner, as without a grading; smallest printable walls and passages are not checked (stage 6); no grading towards a target solid fraction (PS-25) or from a result or a scan (PS-26); a cylindrical frame's cells narrow to nothing at its axis; `kofl mesh` does not mesh it yet (stage 5)"
 

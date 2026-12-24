@@ -317,9 +317,11 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
 - **A part that floats** in a space (a ball in a cage) is a region inside
   the fluid when it is switched on, and a hole in the fluid when it is
   not.
-- **Sizes.** The mesh of an assembly is checked against the start mesh of
-  its outer faces, whose circles are polygons: small round parts need
-  `"advanced": {"max_relative_geometry_error": 0.005}` or more, as in
+- **Sizes.** The mesh of an assembly is checked against the exact CAD
+  faces of its outer boundary. Where a round wall misses
+  `advanced.max_relative_geometry_error`, the wall is meshed again at a
+  finer tolerance, twice at most; where that is not enough, raise the
+  limit (`"advanced": {"max_relative_geometry_error": 0.005}`), as in
   [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
 
 Files written before version 1.3 have no `meshed` line: they mesh the
@@ -821,9 +823,13 @@ the mesher of a solid:
   is built: `region`, `cells`, `volume`,
   `maximum_inner_non_orthogonality` (degrees, at the faces between its
   own cells), `inner_faces_above_70` (how many of those faces are above
-  70 degrees) and `corners_left_flat` (corners of its faces that stay on
+  70 degrees), `corners_left_flat` (corners of its faces that stay on
   the flat triangle because the neighbour's cells could not follow the
-  exact CAD face there). `scaffold.build.mirrored_splits`,
+  exact CAD face there), and `columns_cut` with `cells_from_cuts`: a
+  column of prisms is cut from its point into sectors, each a column of
+  its own, where its cells would break a solver rule as one (a tube wall
+  point whose triangles leave a corner turned in) or where a cell of a
+  neighbour would meet one of them in two places. `scaffold.build.mirrored_splits`,
   `mirrored_flips` and `turned_ties` count what the tetrahedra needed to
   keep the two ends of the swept solids alike: edges split together
   with their image, pairs of edges turned together, and strip diagonals

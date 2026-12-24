@@ -28,9 +28,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::{Body, Point, Tree, along, cross, dot, length, sub, unit};
 use crate::file::{
-    FrameSpec, Generator, HOUSING_VERSION, Issue, PorousFile, Structure, Units, Zone, check, issue,
-    positive,
+    FrameSpec, Generator, Issue, PorousFile, Structure, Units, Zone, check, issue, positive,
 };
+use crate::grade::CylindricalSpec;
+use crate::lattice::Lattice;
 use crate::tpms::Form;
 
 /// The most ports of a housing (the preview's uniform holds them all).
@@ -653,13 +654,20 @@ pub fn seen_from(file: &Path, target: &Path) -> String {
 }
 
 /// Where a structure starts in a housing: in the middle of the first
-/// port, a honeycomb's channels along the way in.
-pub fn frame_for(g: &Generator, ports: &[PortSpec]) -> Option<FrameSpec> {
+/// port, a honeycomb's channels and the axis of cells round one along the
+/// way in.
+pub fn frame_for(
+    g: &Generator,
+    ports: &[PortSpec],
+    cylindrical: Option<CylindricalSpec>,
+) -> Option<FrameSpec> {
     let q = ports.first()?;
+    let along = matches!(g, Generator::Honeycomb(_)) || cylindrical.is_some();
     Some(FrameSpec {
         origin: Some(q.at),
         rotate: None,
-        align_z: matches!(g, Generator::Honeycomb(_)).then(|| q.out.map(|x| 0.0 - x)),
+        align_z: along.then(|| q.out.map(|x| 0.0 - x)),
+        cylindrical,
     })
 }
 
@@ -674,7 +682,6 @@ pub fn house(
     options: &HouseOptions,
 ) -> Result<Placed, Vec<Issue>> {
     let mut out = file.clone();
-    out.format_version = HOUSING_VERSION.to_string();
     let mut spec = HousingSpec {
         file: name.to_string(),
         units: options.units.clone(),
@@ -683,6 +690,7 @@ pub fn house(
         ports: Vec::new(),
     };
     out.housing = Some(spec.clone());
+    out.format_version = out.version().to_string();
     let checked = check(&out)?;
     let scale = checked
         .housing
@@ -711,8 +719,15 @@ pub fn house(
             z.join = Some(default_join(g));
         }
         // A place given by the housing before goes with it.
-        if z.frame.is_none() || old.is_some_and(|p| z.frame == frame_for(g, p)) {
-            z.frame = frame_for(g, &spec.ports);
+        let round = z.frame.as_ref().and_then(|f| f.cylindrical);
+        let unplaced = FrameSpec {
+            cylindrical: round,
+            ..FrameSpec::default()
+        };
+        if z.frame.as_ref().is_none_or(|f| *f == unplaced)
+            || old.is_some_and(|p| z.frame == frame_for(g, p, round))
+        {
+            z.frame = frame_for(g, &spec.ports, round).or(z.frame.take());
         }
     }
     out.housing = Some(spec);
@@ -1237,7 +1252,11 @@ pub(crate) fn in_parallel<T: Send, F: Fn(usize, &mut T) + Sync>(values: &mut [T]
 }
 
 /// Call `f` with every row of `width` slots, on all cores.
-fn in_rows<T: Send, F: Fn(usize, &mut [T]) + Sync>(values: &mut [T], width: usize, f: F) {
+pub(crate) fn in_rows<T: Send, F: Fn(usize, &mut [T]) + Sync>(
+    values: &mut [T],
+    width: usize,
+    f: F,
+) {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -1264,6 +1283,7 @@ fn in_rows<T: Send, F: Fn(usize, &mut [T]) + Sync>(values: &mut [T], width: usiz
 #[derive(Clone, Copy, Debug)]
 pub struct Housed<'a> {
     pub zone: &'a Zone,
+    pub lattice: &'a Lattice,
     pub shell: &'a Shell,
 }
 
@@ -1274,8 +1294,13 @@ fn round_union(a: f64, b: f64, r: f64) -> f64 {
 }
 
 impl<'a> Housed<'a> {
-    pub fn new(structure: &'a Structure, zone: &'a Zone, shell: &'a Shell) -> Option<Self> {
-        (structure.housing.as_ref() == Some(&shell.housing)).then_some(Self { zone, shell })
+    /// `lattice` is the zone's for this housing ([`Lattice::in_housing`]).
+    pub fn new(structure: &'a Structure, lattice: &'a Lattice, shell: &'a Shell) -> Option<Self> {
+        (structure.housing.as_ref() == Some(&shell.housing)).then_some(Self {
+            zone: &lattice.zone,
+            lattice,
+            shell,
+        })
     }
 
     /// The solid field at a point: the housing and the structure as one,
@@ -1302,7 +1327,7 @@ impl<'a> Housed<'a> {
     /// Where the structure may be, below zero: the housing's inside
     /// without the space its ports keep free, in the zone's own volume,
     /// without what is kept out.
-    fn room(&self, p: Point, s: &Sample) -> f64 {
+    pub(crate) fn room(&self, p: Point, s: &Sample) -> f64 {
         let mut room = s.room.max(s.front);
         for q in &self.shell.housing.ports {
             let mut free = -(q.beyond(p) + q.clear);
@@ -1336,16 +1361,7 @@ impl<'a> Housed<'a> {
     /// Which passage a point lies in: above zero in a, below in b.
     pub fn side(&self, p: Point) -> f64 {
         let q = self.zone.frame.to_local(p);
-        match &self.zone.generator {
-            Generator::Tpms(t) => t.solid_and_side(q).1,
-            Generator::Honeycomb(h) => {
-                if h.cell_of([q[0], q[1]]).1 {
-                    -h.channel_apothem()
-                } else {
-                    h.wall
-                }
-            }
-        }
+        self.lattice.walls(q, Some(&self.shell.baked)).side
     }
 
     pub(crate) fn solid_from(&self, p: Point, s: &Sample) -> f64 {
@@ -1357,25 +1373,23 @@ impl<'a> Housed<'a> {
         let j = &self.zone.join;
         let wall = s.wall - j.skin;
         let q = self.zone.frame.to_local(p);
-        let (mut walls, side) = match &self.zone.generator {
-            Generator::Tpms(t) => t.solid_and_side(q),
-            Generator::Honeycomb(h) => {
-                let (c, b) = h.cell_of([q[0], q[1]]);
-                let apothem = h.channel_apothem();
-                let mut walls = h.solid(q);
-                if j.fill_below > 0.0 {
-                    let centre = self.zone.frame.to_world([c[0], c[1], q[2]]);
-                    let open = self.shell.baked.sample(centre).wall - j.skin;
-                    if open < (2.0 * j.fill_below - 1.0) * apothem {
-                        walls = walls.min(-0.5 * h.wall);
-                    }
-                }
-                (walls, if b { -apothem } else { h.wall })
+        let here = self.lattice.walls(q, Some(&self.shell.baked));
+        let (mut walls, side) = (here.solid, here.side);
+        if let (true, Some((centre, half, own))) = (j.fill_below > 0.0, here.channel) {
+            let centre = self.zone.frame.to_world(centre);
+            let open = self.shell.baked.sample(centre).wall - j.skin;
+            if open < (2.0 * j.fill_below - 1.0) * half {
+                walls = walls.min(-0.5 * own);
             }
-        };
+        }
         if j.ramp_band > 0.0 {
+            // The ramp ends at a thickness; a network's struts grow by it.
+            let extra = match self.lattice.wall() {
+                Some(_) => (j.ramp_extra - here.grown).max(0.0),
+                None => j.ramp_extra,
+            };
             let t = (wall / j.ramp_band).clamp(0.0, 1.0);
-            walls -= 0.5 * j.ramp_extra * (1.0 - t * t * (3.0 - 2.0 * t));
+            walls -= 0.5 * extra * (1.0 - t * t * (3.0 - 2.0 * t));
         }
         let mut solid = if j.fillet > 0.0 {
             round_union(wall, walls, j.fillet)

@@ -132,6 +132,34 @@ pub struct Tpms {
 }
 
 impl Tpms {
+    /// The function at the phases `at`, with its gradient by them.
+    pub(crate) fn function(&self, at: [f64; 3]) -> Dual {
+        let phase = [
+            Dual::var(at[0], 0),
+            Dual::var(at[1], 1),
+            Dual::var(at[2], 2),
+        ];
+        match (&self.formula, self.kind) {
+            (Some(formula), TpmsType::Formula) => formula.eval(phase),
+            _ => nodal(self.kind, phase),
+        }
+    }
+
+    /// How steep the function is on average (the root mean square of its
+    /// gradient by the phases), which makes two types comparable where
+    /// they blend (PS-10).
+    pub(crate) fn steepness(&self) -> f64 {
+        const N: usize = 16;
+        let at = |i: usize| (i as f64 + 0.5) * std::f64::consts::TAU / N as f64;
+        let sum: f64 = (0..N * N * N)
+            .map(|n| {
+                let f = self.function([at(n % N), at(n / N % N), at(n / N / N)]);
+                f.grad_norm().powi(2)
+            })
+            .sum();
+        (sum / (N * N * N) as f64).sqrt()
+    }
+
     /// The raw function `f` at a point of the lattice frame, with its
     /// gradient by the lattice coordinates.
     pub fn raw(&self, p: [f64; 3]) -> Dual {
@@ -140,15 +168,7 @@ impl Tpms {
             std::f64::consts::TAU / self.cell[1],
             std::f64::consts::TAU / self.cell[2],
         ];
-        let phase = [
-            Dual::var(p[0] * k[0], 0),
-            Dual::var(p[1] * k[1], 1),
-            Dual::var(p[2] * k[2], 2),
-        ];
-        let f = match (&self.formula, self.kind) {
-            (Some(formula), TpmsType::Formula) => formula.eval(phase),
-            _ => nodal(self.kind, phase),
-        };
+        let f = self.function([p[0] * k[0], p[1] * k[1], p[2] * k[2]]);
         Dual {
             v: f.v,
             d: [f.d[0] * k[0], f.d[1] * k[1], f.d[2] * k[2]],
@@ -157,7 +177,7 @@ impl Tpms {
 
     /// The smallest gradient length used to normalise, so a point where
     /// the gradient vanishes gives a large (not an infinite) value.
-    fn floor(&self) -> f64 {
+    pub(crate) fn floor(&self) -> f64 {
         let longest = self.cell[0].max(self.cell[1]).max(self.cell[2]);
         1e-6 * std::f64::consts::TAU / longest
     }
