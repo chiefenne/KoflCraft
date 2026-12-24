@@ -60,6 +60,13 @@ pub struct Scaffold {
     /// in each part, its faces on such a side as one disk, so the weld
     /// gives one face between two cells.
     pub weld_sides: Vec<usize>,
+    /// Boundary tags of the two sides of a contact between two regions
+    /// without wall layers (two solids, MD-06): a dual cell that lies
+    /// round an edge of such a contact (the contact turns by more than
+    /// 30 degrees there) is split into one part per plane, so that it
+    /// shares one flat face per plane with the cell across, not one bent
+    /// face that cuts the edge off.
+    pub crease_sides: Vec<usize>,
     /// Boundary tags of contact sides that lie on a region without wall
     /// layers beside one that grows them (a solid beside a fluid, MD-13):
     /// the closed piece of the boundary with such a side never moves, and
@@ -816,6 +823,72 @@ fn wall_inversions(
             })
         })
         .count()
+}
+
+/// A median-dual cell of a solid round an edge of its contact with another
+/// solid (`sides`, see [`Scaffold::crease_sides`]) shares its faces on both
+/// planes of the contact with one cell across, and the hand-off joins them
+/// into one bent polygon, which a solver takes as a fan that cuts the edge
+/// off: the contact and the convex solid come out too small. Split the
+/// cell on the reentrant side like [`split_reentrant`], one part per plane
+/// of the contact. Kept only where every part is a connected, manifold
+/// shell.
+fn split_crease(
+    p: &[Vec3],
+    site: usize,
+    cell: &Dual,
+    sides: &[usize],
+    weld: &[usize],
+) -> Vec<Vec<usize>> {
+    let all: Vec<usize> = (0..cell.corners.len()).collect();
+    let mut planes: Vec<Vec3> = Vec::new();
+    for (nodes, tag, _) in &cell.boundary {
+        if !sides.contains(tag) {
+            continue;
+        }
+        let [a, b, c] = nodes.map(|n| p[n]);
+        let normal = (b - a).cross(c - a);
+        let inward = normal * (-1. / normal.length());
+        if !planes.iter().any(|n| n.dot(inward) > SPLIT_FEATURE_COS) {
+            planes.push(inward);
+        }
+    }
+    if planes.len() < 2 {
+        return vec![all];
+    }
+    // the reentrant side: a piece of the cell lies behind one of the planes
+    let reach = (cell.corners.iter())
+        .map(|c| (c.centre - p[site]).length())
+        .fold(0.0, f64::max);
+    let behind = (cell.corners.iter()).any(|c| {
+        planes
+            .iter()
+            .any(|n| (c.centre - p[site]).dot(*n) < -1e-9 * reach)
+    });
+    if !behind {
+        return vec![all];
+    }
+    let mut groups = vec![Vec::new(); planes.len()];
+    for (c, corner) in cell.corners.iter().enumerate() {
+        let r = corner.centre - p[site];
+        let mut best = 0;
+        for (k, n) in planes.iter().enumerate() {
+            if r.dot(*n) > r.dot(planes[best]) {
+                best = k;
+            }
+        }
+        groups[best].push(c);
+    }
+    let mut parts = connected_parts(cell, groups);
+    parts.sort();
+    if parts.len() < 2
+        || !parts
+            .iter()
+            .all(|part| manifold(cell, part) && welded_disks(cell, part, weld))
+    {
+        return vec![all];
+    }
+    parts
 }
 
 /// Feature angle that separates the wall planes of a split dual cell.
@@ -2212,7 +2285,14 @@ fn build_dual_once(
         });
         let first = match shell_normal {
             Some(n) => split_shell_edge(p, site, cell, n, &disks),
-            None => split_reentrant(p, site, cell, &wall, &disks),
+            None => {
+                let parts = split_reentrant(p, site, cell, &wall, &disks);
+                if parts.len() == 1 && !scaffold.crease_sides.is_empty() {
+                    split_crease(p, site, cell, &scaffold.crease_sides, &disks)
+                } else {
+                    parts
+                }
+            }
         };
         for part in first {
             let split = split_invalid(p, cell, part, &parts, &split_quads, None, &disks);
