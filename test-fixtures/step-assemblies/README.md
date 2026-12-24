@@ -45,7 +45,9 @@ The caps are named `<fluid>_inlet` and `<fluid>_outlet`. Tests:
 
 Found by running `kofl mesh FILE out` on every file, with the default
 settings, with swept prisms (`mesher: thin_prisms`) and with the
-`settings` that `kofl call domain.propose` suggests for the file.
+`settings` that `kofl call domain.propose` suggests for the file. All
+seven files that have more than one mesher to choose from are meshed
+with the suggested settings.
 
 | Run | Result |
 |---|---|
@@ -55,12 +57,12 @@ settings, with swept prisms (`mesher: thin_prisms`) and with the
 | `l_bracket` | meshed, exact: contact 800 mm², block 8,000 mm³. The cell of the bracket round the edge where the two planes of the contact meet is split, one part per plane |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
-| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | refused: "mesh volume ... differs from STL volume" |
+| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 17,507 cells |
 | `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 13,380 cells |
 | `collar_on_shaft`, collar swept (suggested) | meshed, 8,732 cells |
 | `tube_in_block`, tube swept (suggested) | meshed, 33,434 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
 | `two_tubes_in_block`, tubes swept | meshed, 68,388 cells |
-| `two_tubes_in_block`, block and tubes swept (suggested) | not run again; was refused after 4.5 minutes: "mesh volume ... differs from STL volume" |
+| `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,187 cells, 107 s |
 
 ## Provenance (LIC-10)
 
