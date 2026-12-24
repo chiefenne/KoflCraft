@@ -109,7 +109,7 @@ Limits, said in the table's reason and in `docs/features.toml`:
 - STL input has no CAD faces. Candidate 1 is not a substitute, as the
   table shows; planes and cylinders would have to be fitted first.
 
-## Part 2: the mesher (plan, not built)
+## Part 2: the mesher (plan; the surface of step 2 is built)
 
 How the polyhedral mesh of an assembly is made today, in the words this
 plan needs: one triangulation carries the faces of all regions
@@ -166,9 +166,10 @@ shell-side fluid, the bore only the tube-side fluid).
 
 1. The check (this note, part 1): done.
 2. Surface: image triangulation of the far face and structured side
-   strips in `assembly_wall`, with the imposed lines on neighbours. Its
-   benchmark is the triangle count and the smallest angle on the heat
-   exchanger against today's free triangulation of every face.
+   strips, with the imposed lines on neighbours. Its benchmark is the
+   triangle count and the smallest angle on the heat exchanger against
+   today's free triangulation of every face. Done, see "The surface as
+   built" below.
 3. Cells: the columns, their side faces from the neighbours' pieces, the
    weld with the scaffold regions (`verify::check_welded`). To be checked
    first: the wall layers of a fluid are already poly-prisms per wall
@@ -179,6 +180,100 @@ shell-side fluid, the bore only the tube-side fluid).
 4. End to end on the heat exchanger: three cells across every tube wall
    and plate, cell count and time against today's polyhedral fill, and
    FoehnCraft reads the mesh.
+
+### The surface as built (step 2)
+
+`mesh_algorithms::assembly_sweep::sweep_walls` works on the finished
+surface mesh of the assembly (`AssemblyWall`), not inside the remesher:
+the free triangulation is made as before, with one class per CAD face of
+every solid to be swept, and then changed solid by solid. This differs
+from rule 4 of the plan in one point: lines are not imposed on a
+neighbour before it is triangulated; its free triangles are zipped to
+the new points afterwards. The remesher stays untouched, and a solid
+that fails costs nothing.
+
+For one solid:
+
+1. **Start end.** The end that already holds faces built by an earlier
+   solid (a plate's hole walls on a tube's outside) is the start; with
+   such faces on both ends the solid is refused. A solid with free ends
+   starts from the end that is cut into more faces: the rims of its
+   contacts are lines of that end, and only the image takes them to the
+   other side. (The first version always took the first end; the floor
+   of the duct fixture then lost the lines of the walls standing on it.
+   The test found it.)
+2. **Far face.** Every triangle of the start end is copied through the
+   motion (along the normal by the thickness; along the radius from one
+   cylinder to the other). The class of an image triangle is the class
+   of the old far triangle closest to its centre, found per start face
+   by a vote weighted with area; a start face whose image falls on
+   several far faces with less than 90 % for one is refused.
+3. **Side faces.** Every rim edge of the start end gets `n` quads up its
+   column of points, each split by a diagonal into two triangles; the
+   class is that of the closest old side triangle and has to be the same
+   over all layers.
+4. **Zip.** The triangles of faces that are not replaced but touched the
+   old points of a changed line hang in the air. Each old point on such
+   a line moves to the closest new point of the line, and where new
+   points are left between two old neighbours, the triangle on that edge
+   is fanned along the line. A move that folds a triangle (normal turned
+   by more than 87 degrees) or changes a face built earlier refuses the
+   solid. Lawson flips inside one face and one plane (10 degrees) then
+   repair the long triangles of the fans.
+5. **Proof per solid.** The change is made on a copy and kept only if
+   the surface is as sound as before: no new open edge, no doubled
+   triangle, every body and space still closed, every volume within
+   5 %, every replaced face within 2 % of its area. Otherwise the solid
+   stays as the free mesher made it and the answer says why.
+
+The order over the solids: those whose ends are side faces of fewer
+other swept solids first, so the plates of the heat exchanger come
+before its tubes.
+
+Benchmark, heat exchanger with caps, sizes 1.5 to 5.5 mm, three layers,
+tolerance 0.27 mm (2026-12-24, Linux x86_64, cloud; the candidates are
+the free surface and the swept one):
+
+| | Free | Swept (7 tubes, 5 plates) |
+|---|---|---|
+| Points | 44,464 | 49,395 |
+| Triangles | 91,778 | 101,664 |
+| Smallest angle | 5.1° | 5.1° |
+| Triangles under 10° | 9 | 9 |
+| Triangles under 20° | 755 | 1,243 |
+| Triangles under 30° | 4,561 | 8,818 |
+| Open edges, bodies or spaces not closed | 0 | 0 |
+| Largest change of a body's volume | | 0.6 % (a tube) |
+| Time, remesh and sweep | about 27 s | about 27 s |
+
+All twelve thin solids that pass the check of part 1 are swept. The
+worst triangles are where they were (free-form faces of the housing);
+the new ones under 30 degrees are strip triangles, 1 to 2 mm high and
+up to 5.5 mm long, which is what three layers through 3 and 6 mm ask
+for. The tubes'
+volume changes because the bore now carries the points of the outside,
+turned inwards: 0.5 % less on a 32-sided section. On the block fixtures
+(`step-assemblies/duct.step`, `block_on_block.step`, `room.step`) every
+plate is swept and every volume is exact.
+
+Outcome: kept as the surface of step 3. Limits: the sweep runs after
+the remesh, so the size field does not know the layers (a strip quad is
+as long as the rim edge the free mesher chose); a far face keeps the
+start face's resolution, also where its own neighbour wanted a finer
+one; fan triangles on a neighbour are repaired by flips only, not by
+moving points.
+
+**Found on the way, for step 3.** With the cells still polyhedral, a
+full mesh of the heat exchanger on this surface failed the solver rules
+on 3 of 570,102 cells, each flat at a tube end. A strip quad is planar
+and its four corners lie on one circle (a rectangle on a plate's rim, an
+isosceles trapezoid on a tube's end), so the scaffold makes a flat
+tetrahedron between its two diagonals. The scaffold removes such
+tetrahedra on the outer hull by switching the wall's diagonal
+(`drop_flat_wall_tetrahedra`), not on inner faces. Step 3 takes the
+swept solids out of the tetrahedral scaffold; a flat tetrahedron on a
+strip then has to end on the swept side, where it is dropped. For that
+reason `kofl mesh` does not call the sweep yet.
 
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
