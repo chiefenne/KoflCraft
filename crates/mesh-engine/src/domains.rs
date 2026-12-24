@@ -491,9 +491,7 @@ fn label_with(
             let Some(ti) = tets.iter().position(|t| in_tet(t.map(|v| p[v]), x)) else {
                 continue;
             };
-            if !part_region.contains_key(&root[ti]) {
-                part_region.insert(root[ti], region);
-            }
+            part_region.entry(root[ti]).or_insert(region);
         }
     }
     if let Some((&part, &n)) = part_cells
