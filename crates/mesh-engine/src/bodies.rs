@@ -49,7 +49,7 @@ pub fn space_names(brep: &StepBrep, sides: &Sides) -> Vec<String> {
 /// only a third of its side, so it tells a thin solid from a bulky one
 /// badly and [`Thickness`] is what the proposal of a mesher goes by.
 pub fn thickness(volume: f64, area: f64) -> Option<f64> {
-    (volume > 0.0 && area > 0.0).then(|| 2.0 * volume / area)
+    (volume > 0.0 && area > 0.0).then_some(2.0 * volume / area)
 }
 
 /// Opposite walls only stop the medial ball of [`Thickness`]: walls whose

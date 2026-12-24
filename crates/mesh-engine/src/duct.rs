@@ -1590,6 +1590,15 @@ fn generate_run(
                     })
                 })
             };
+            // a contact between two solids keeps its edges: see
+            // `Scaffold::crease_sides`
+            if let (Some(d), Some(l)) = (domains, &domain_labels) {
+                let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
+                input.crease_sides = (sides.iter().zip(&l.sides).enumerate())
+                    .filter(|&(k, (_, &(ra, rb)))| both(k) && solid(ra) && solid(rb))
+                    .flat_map(|(_, (&(a, b), _))| [a, b])
+                    .collect();
+            }
             input.weld_sides = (sides.iter().enumerate())
                 .filter(|&(k, _)| both(k))
                 .flat_map(|(_, &(a, b))| [a, b])
@@ -2594,7 +2603,7 @@ fn scaffold_shell_report(
                     "shell_edge_median": st.edge_lengths[1],
                     "shell_edge_max": st.edge_lengths[2],
                     "free_edge_piece_mean": (st.free_edge_pieces > 0)
-                        .then(|| st.free_edge_length / st.free_edge_pieces as f64),
+                        .then_some(st.free_edge_length / st.free_edge_pieces as f64),
                     "wall_line_splits": st.wall_line_splits,
                     "free_edge_splits": st.free_edge_splits,
                 },
@@ -3598,6 +3607,7 @@ fn load_scaffold(
                     surface: &mesh_algorithms::exact_source::MovedSurface(m),
                     lines: &mesh_algorithms::exact_source::MovedLines(m),
                     relaxed,
+                    stretch: None,
                 }),
             ),
             Some((w, followed, relaxed, None)) => remesh::remesh_exact(
@@ -3614,6 +3624,7 @@ fn load_scaffold(
                     surface: &w.faces,
                     lines: &w.curves,
                     relaxed,
+                    stretch: None,
                 }),
             ),
             None => remesh::remesh_features(
@@ -4005,6 +4016,7 @@ fn load_joined(
     let allowed = 0.9 * spec.max_relative_geometry_error;
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
+    let mut before = None;
     let wall = loop {
         let Some(wall) = x.joined_wall(&by_face, options(tolerance), field, swept)? else {
             return Err(invalid("the STEP file is no assembly"));
@@ -4017,10 +4029,21 @@ fn load_joined(
                 100.0 * allowed
             );
         }
+        // a miss that a finer tolerance does not shrink is no chord error
+        // of the wall (the rim of a round cap keeps its points where its
+        // chords are within the tolerance already): the first wall stands
+        if let (Some(&last), Some((first, at))) = (misses.last(), before.take())
+            && miss > 0.95 * last
+        {
+            misses.clear();
+            tolerance = at;
+            break first;
+        }
         if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }
         misses.push(miss);
+        before = Some((wall, tolerance));
         let v = tolerance / std::f64::consts::SQRT_2;
         let digits = 10f64.powi(3 - v.log10().ceil() as i32);
         tolerance = (v * digits).round() / digits;
@@ -4185,17 +4208,23 @@ fn load_joined(
         let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
             .enumerate()
             .map(|(i, (ask, built))| match built {
-                Ok(s) => json!({
-                    "body": name(ask.body),
-                    "swept": true,
-                    "layers": s.layers,
-                    "from": if s.master == 0 { "start" } else { "far" },
-                    "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
-                    "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
-                    "neighbour_points_moved": s.moved,
-                    "neighbour_triangles_fanned": s.fanned,
-                    "neighbour_edges_flipped": s.flipped,
-                }),
+                Ok(s) => {
+                    let mut row = json!({
+                        "body": name(ask.body),
+                        "swept": true,
+                        "layers": s.layers,
+                        "from": if s.master == 0 { "start" } else { "far" },
+                        "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
+                        "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
+                        "neighbour_points_moved": s.moved,
+                        "neighbour_triangles_fanned": s.fanned,
+                        "neighbour_edges_flipped": s.flipped,
+                    });
+                    if let Some(Some([along, round])) = wall.start_edges.get(i) {
+                        row["start_edges"] = json!({"along_axis": along, "round_axis": round});
+                    }
+                    row
+                }
                 Err(why) => json!({"body": name(ask.body), "swept": false, "why": why}),
             })
             .collect();
@@ -4209,7 +4238,7 @@ fn load_joined(
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "the outer boundary at tolerance {} missed the start mesh of the STEP file by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
+                "the outer boundary at tolerance {} missed the exact faces of the STEP file by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
                 b.tolerance,
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,

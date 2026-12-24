@@ -1283,6 +1283,7 @@ pub fn build_with_mirrors(
             fixed_rims: false,
             weld_sides: Vec::new(),
             passive_sides: Vec::new(),
+            crease_sides: Vec::new(),
             layer_limit: Vec::new(),
             merge_above: None,
             lift: Default::default(),

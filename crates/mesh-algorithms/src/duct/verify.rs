@@ -456,9 +456,13 @@ impl Users {
 
 /// Cores used by the checks of the whole mesh.
 fn threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 64)
+    // asked once: the answer is read from the system's files each time
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 64)
+    })
 }
 
 /// Runs `f` on the chunks of `0..count` on all cores (a shared queue, so
@@ -472,6 +476,13 @@ fn chunked<T: Send>(
     let chunks = count.div_ceil(chunk);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = threads().min(chunks).max(1);
+    if workers == 1 {
+        // no thread for one chunk: the check of a single prism column
+        // runs thousands of times per swept solid
+        return Ok((0..chunks)
+            .map(|k| f(k * chunk..((k + 1) * chunk).min(count)))
+            .collect());
+    }
     let (f, next) = (&f, &next);
     let results = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
@@ -534,7 +545,10 @@ pub(super) struct FaceTable {
     /// Boundary faces a cell shares with one cell of a block that is added
     /// later (the prisms of a swept solid), with their patch: the hand-off
     /// joins those of one cell and one patch into one polygon, like the
-    /// faces to one neighbour.
+    /// faces to one neighbour. A number from [`ONE_CELL`] on names one
+    /// cell of the later block (not a patch, behind which several of
+    /// them can lie): pieces with such a number that are not one polygon
+    /// are two faces between two cells, which no hand-off takes.
     joined: KeyMap<usize>,
 }
 
@@ -548,8 +562,9 @@ impl FaceTable {
     }
 
     pub(super) fn new_mapped(cells: &[Cell], canon: Option<Vec<usize>>) -> Result<Self, String> {
-        let count = threads();
         let rings: usize = cells.iter().map(|c| face_count(&c.element)).sum();
+        // one shard for a few cells, see `chunked`
+        let count = if rings < CHECK_CHUNK { 1 } else { threads() };
         let shards = chunked(count, 1, |shard| {
             let mut map = KeyMap::with_capacity_and_hasher(
                 rings / 2 / count + 16,
@@ -576,8 +591,19 @@ impl FaceTable {
         })
     }
 
+    /// See [`FaceTable::joined`]: boundary face `ring` is shared with
+    /// cell `name` of a later block, any number below [`ONE_CELL`] that
+    /// tells those cells apart.
+    pub(super) fn join_cell(&mut self, ring: &[usize], name: usize) -> Result<(), String> {
+        if name >= ONE_CELL {
+            return Err("a cell across a boundary face has no number".into());
+        }
+        self.join(ring, ONE_CELL + name);
+        Ok(())
+    }
+
     /// See [`FaceTable::joined`]: boundary face `ring` of `patch` is one.
-    fn join(&mut self, ring: &[usize], patch: usize) {
+    pub(super) fn join(&mut self, ring: &[usize], patch: usize) {
         let key = match &self.canon {
             Some(c) => FaceKey::new(&ring.iter().map(|&v| c[v]).collect::<Vec<_>>()),
             None => FaceKey::new(ring),
@@ -626,7 +652,7 @@ impl FaceTable {
 
     /// Adds (`add`) or removes the uses of every face of a cell; returns the
     /// other cells that use those faces.
-    fn update(&mut self, id: usize, element: &Element, add: bool) -> Vec<usize> {
+    pub(super) fn update(&mut self, id: usize, element: &Element, add: bool) -> Vec<usize> {
         let mut buffer = Rings::default();
         buffer.load_mapped(element, self.canon.as_deref());
         let count = self.shards.len();
@@ -654,6 +680,8 @@ impl FaceTable {
 /// The cells of a later block count down from here in [`Exported`]: one
 /// per patch of [`FaceTable::joined`].
 const LATER: usize = usize::MAX;
+/// The first number of [`FaceTable::joined`] that names one cell.
+const ONE_CELL: usize = LATER / 4;
 
 /// One cell as the solver sees it after the hand-off: the faces it shares
 /// with one neighbour merged into one polygon. Buffers are reused from cell
@@ -728,6 +756,7 @@ impl Exported {
         let mut unmergeable = false;
         for group in self.tagged.chunk_by(|a, b| a.0 == b.0) {
             let later = group[0].0 > LATER / 2;
+            let one_cell = later && LATER - group[0].0 >= ONE_CELL;
             let other = (!later).then_some(group[0].0);
             if let [(_, i)] = group {
                 self.merged.push(self.rings.get(*i));
@@ -742,8 +771,9 @@ impl Exported {
                 }
                 None => {
                     // the pieces to a later block that are not one polygon
-                    // belong to two of its cells: they stay as they are
-                    unmergeable |= !later;
+                    // belong to two of its cells: they stay as they are,
+                    // unless they are known to belong to one
+                    unmergeable |= !later || one_cell;
                     for ring in pieces {
                         self.merged.push(ring);
                         self.across.push(other);
@@ -806,6 +836,41 @@ pub(super) fn failing_cells(p: &[Vec3], cells: &[Cell]) -> Result<Vec<usize>, St
         .into_iter()
         .map(|(c, _)| c)
         .collect())
+}
+
+/// The cells of a block that fail the solver rules as the hand-off will
+/// write them: `groups[i]` names the cell across boundary face `i` (a
+/// cell of a neighbour that is not among `cells`), and the faces of one
+/// cell with one such name are judged as the one polygon they become. A
+/// cell whose faces to one cell across are not one polygon fails too.
+pub(super) fn failing_cells_joined(
+    p: &[Vec3],
+    cells: &[Cell],
+    boundary: &[BoundaryFace],
+    groups: &[Option<usize>],
+) -> Result<Vec<usize>, String> {
+    let table = joined_table(cells, boundary, groups)?;
+    Ok(solver_rules_on(p, cells, &table)?
+        .2
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect())
+}
+
+/// The face table of a block whose boundary faces are joined per cell
+/// across, see [`failing_cells_joined`].
+fn joined_table(
+    cells: &[Cell],
+    boundary: &[BoundaryFace],
+    groups: &[Option<usize>],
+) -> Result<FaceTable, String> {
+    let mut table = FaceTable::new(cells)?;
+    for (face, group) in boundary.iter().zip(groups) {
+        if let Some(g) = group {
+            table.join_cell(&face.nodes, *g)?;
+        }
+    }
+    Ok(table)
 }
 
 /// The solver rules and each cell's volume as the solver takes it (the sum
@@ -1505,6 +1570,17 @@ pub(super) fn check_welded(
     change: Option<&SurfaceChange>,
 ) -> Result<Measurements, String> {
     let started = std::time::Instant::now();
+    // The faces a cell shares with a block that is added later are joined
+    // into one polygon for the rules, and a joined face on a curved side
+    // gives the cell a little less volume, which the cell of the block
+    // across gains. The volume that is compared with the surface is that
+    // of the cells with those faces as they are.
+    let unjoined: Option<f64> = if joined.is_empty() {
+        None
+    } else {
+        let table = FaceTable::new_mapped(cells, canon.clone())?;
+        Some(solver_rules_on(p, cells, &table)?.1.iter().sum())
+    };
     let (solver_rules, solver_volumes, _) = if canon.is_some() || !joined.is_empty() {
         let mut table = FaceTable::new_mapped(cells, canon)?;
         for face in boundary.iter().filter(|f| joined.contains(&f.patch)) {
@@ -1701,7 +1777,8 @@ pub(super) fn check_welded(
         );
     }
     let enclosed = surface.volume() + change.map_or(0.0, |c| c.volume);
-    if !volume.is_finite() || (volume / enclosed - 1.).abs() >= slip_tolerance {
+    let filled = unjoined.unwrap_or(volume);
+    if !volume.is_finite() || (filled / enclosed - 1.).abs() >= slip_tolerance {
         return Err(format!(
             "mesh volume {volume} differs from STL volume {enclosed}"
         ));
@@ -1771,7 +1848,20 @@ pub(super) fn check_edited(
     boundary: &[BoundaryFace],
     patch_count: usize,
 ) -> Result<EditCheck, String> {
-    let (solver_rules, volumes, _) = solver_rules_and_volumes(p, cells)?;
+    check_edited_joined(p, cells, boundary, &[], patch_count)
+}
+
+/// [`check_edited`] with the boundary faces joined per cell across as the
+/// hand-off will write them, see [`failing_cells_joined`].
+pub(super) fn check_edited_joined(
+    p: &[Vec3],
+    cells: &[Cell],
+    boundary: &[BoundaryFace],
+    groups: &[Option<usize>],
+    patch_count: usize,
+) -> Result<EditCheck, String> {
+    let table = joined_table(cells, boundary, groups)?;
+    let (solver_rules, volumes, _) = solver_rules_on(p, cells, &table)?;
     if solver_rules.failing_cells > 0 {
         return Err(format!(
             "{} of {} cells fail the solver rules after the edit (open {}, volume {}, pyramids {}, turned away {}, tangled {})",

@@ -481,6 +481,149 @@ quality above; no fast end to end test has a tube (the fixture writer
 knows boxes and sheets, so the heat exchanger's full run is the test);
 three cells across in rows of equal thickness.
 
+### The start end of a tube wall (step 3c: fewer steep cells in the bore)
+
+Where the cost in the water comes from was measured on the heat
+exchanger (1.5 to 5.5 mm, read back by FoehnCraft), with four builds:
+no solid swept, all twelve, the tubes alone, the plates alone (the last
+stops at the hand-off for a reason of its own and is left out).
+
+| Water cells with a face above 70° | None swept | Tubes swept | All swept |
+|---|---|---|---|
+| All | 1,122 | 2,960 | 3,627 |
+| In the bores | 473 | 2,202 | 2,821 |
+
+The three readings of step 3b were told apart:
+
+- Not the rows of the plates: of the bore cells within 1 mm of a plate
+  2.3 % are steep, of the others 4.7 %; with the plates left polyhedral
+  the bores still have 2,202.
+- Not the number of points: the bore of one tube has 1,890 points swept
+  and 1,840 meshed for itself.
+- The squeeze. The bore is the outside pressed together round the axis
+  by 7.5 / 10.5: its edges are 0.70 times as long round the axis as
+  along it (0.98 on the outside). The median dual is not kept by such a
+  map: the face between the cells of two points stands square to their
+  line only while the two triangles at the edge are alike on both
+  sides, and a squeeze by s turns two lines that were square at 45° to
+  the axis by 2 atan(1/s) - 90°, 18.9° here. Measured per face (angle
+  between the face normal and the line of the two cell centres), by the
+  direction of that line: median 19 to 20° at 15 to 45° from the axis
+  and 4° across it, for the cells of the wall layers and for the cells
+  above them alike; 4° in every direction with a bore meshed for
+  itself. The steep faces are the tail of that: 330 between a layer
+  cell and the cell above it, 480 between two cells above the layers,
+  579 in the core (20, 21 and 189 with a free bore).
+
+Candidates for sharing the squeeze between the two ends (ALG-16). The
+start end is meshed in a measure of length in which it is even for a
+radius between the two, `share` of the way from the start radius to the
+far one (0: as before; 1: the far end is even and the start end carries
+it all). This is the constant metric tensor of anisotropic remeshing
+(for the general method see Lévy and Bonneel, *Variational anisotropic
+surface meshing with Voronoi parallel linear enumeration*, 2012; here
+only the lengths of the incremental remesher of Botsch and Kobbelt 2004
+are measured in it).
+
+| Candidate | What it is | Finding |
+|---|---|---|
+| Longer round the axis | Edges round the axis count less, so they come out longer | Fights the chord error, which limits just these edges: poorer triangles on the outside, steep air cells 713 to 1,205 at `share` 0.5 (water 2,960 to 1,941) |
+| Shorter along the axis | Edges along the axis count more, edges round it as they are | Kept. More points (the mesh grows), no fight with the chord error |
+
+Tubes swept, shorter along the axis:
+
+| `share` | Bore: round over along | Outside | Steep water cells | Steep air cells | All steep cells | Cells |
+|---|---|---|---|---|---|---|
+| 0 | 0.70 | 0.98 | 2,960 | 713 | 3,977 | 395,068 |
+| 0.35 | 0.76 | 1.06 | 2,132 | 701 | 3,180 | 417,664 |
+| 0.5 | 0.78 | 1.09 | 1,952 | 921 | 3,176 | 431,651 |
+| 0.7 | 0.83 | 1.16 | 1,625 | 992 | 2,930 | 450,394 |
+| none swept | 0.97 | 0.98 | 1,122 | 649 | 2,044 | 362,677 |
+
+The remesher answers the stretch only in part: at `share` 0.5 the two
+sides should read 0.83 and 1.17 and read 0.78 and 1.09. Its edges may be
+4/5 to 4/3 of their target, so a mesh inside that band is left alone,
+and its pass for the chord error splits the longest edge of a facet by
+plain length, which on a round face decides the final size. A round bar
+with lengths along the axis counted twice gets edges a fifth shorter
+along the axis, not half. A remesher that follows the measure fully
+would need that pass and the target size brought in line; not done.
+
+All twelve solids swept: `share` 0.35 gives 2,173 steep water cells
+(3,627 before), 3,269 steep cells in all (4,603), 429,127 cells
+(407,729), and the tube walls themselves 4 steep cells (42). `share`
+0.5 and 0.7 stop at the hand-off ("cells share 6 faces that do not merge
+into one polygon"), a fault of the cells beside a swept solid that the
+new surface only meets; 0.85 with the tubes alone stops in the check of
+one tube's block. Both are being mended for themselves.
+
+Measured again on the main that cuts the columns of a block which
+fail its check into sectors (64 to 73 columns of a tube, all at its
+rims): `share` 0.35 gives 2,146 steep water cells of 99,901 (3,630 of
+98,791 before), 3,256 steep cells in all (4,611), 433,382 cells
+(411,863), 818 steep air cells (665), and 3 min 22 s (3 min 45 s). The
+tubes alone swept stop at the hand-off on that main with and without
+the new surface (one cell with a folded face between a swept cell and
+its neighbour), so the table above cannot be measured again yet.
+
+Outcome: `START_SHARE` 0.35, the largest setting that builds the heat
+exchanger today; the table says a larger one is better for the water
+and should be tried again when the hand-off fault is mended. Sharing
+the squeeze does not bring the water back to the 1,122 of a bore meshed
+for itself: a tube wall with a bore of 0.71 of its outside keeps a
+squeeze of that size between its two ends however it is shared. What is
+left would need cells above the wall layers that cope with squeezed
+triangles (not looked into), or polyhedral cells in such a thick wall.
+
+### Faces joined per pair of cells (after step 3c)
+
+The hand-off writes one face between two cells (`merge_shared`), and a
+solver takes that face as the fan of triangles from the mean of its
+corners. A prism lists its surface as small triangles, so what it
+shares with one cell across is a set of pieces that becomes one polygon
+in the file. On a curved wall with an uneven surface mesh the fan of
+such a polygon can fold over and pass through itself: the cell is sound
+piece by piece and tangled in the file. Two runs of the heat exchanger
+ended so at the hand-off, each for one cell in more than 400,000: a
+first-layer prism of a tube wall beside a baffle cell that the dual had
+split in three (wall at 0.135 mm tolerance, tubes swept), and a prism
+of a tube wall beside the rim prisms of a swept baffle (a strip
+quadrilateral 0.33 mm wide beside one of 2.57 mm).
+
+Three ways to keep such cells out were weighed:
+
+| Candidate | What it is | Finding |
+|---|---|---|
+| A. Rules on the surface | Mark the points where a neighbour is parted (a split cell, a rim that bends, an end on another swept solid) and cut the columns there in any case | Was built first (the `parted` flags). Cuts 64 to 80 columns per tube of the heat exchanger and still misses the two cells above: the rules name places, not the faces that fold |
+| B. Judge the block as written | Name the cell across every small triangle; judge every prism with its pieces joined per cell across, and every cell across with its pieces joined per prism; cut a column only where a cell fails so | Built, chosen. One column cut in the seven tubes of the first run, seven in the twelve solids of the second, no tangled cell |
+| C. Keep the pieces as faces | Write several faces between two cells | Not built: FoehnCraft and most finite-volume solvers take one face per pair of cells |
+
+As built: the cell across a small triangle (surface triangle, corner,
+edge middle) is the owner of the neighbour's boundary face with the
+same three corners, found by coordinates within the weld's reach; on a
+contact with a swept solid that is built later it is the cell that
+solid will have there before any cut (column of the point; layer 0 on
+its start end, the last on its far end, the layer of the strip on its
+rim). `verify::check_edited_joined` joins the pieces of one prism and
+one cell across with the hand-off's own merge and applies the solver
+rules; pieces that do not make one polygon fail, as the hand-off would
+refuse them. `swept::Beside` holds the face table of the mesh and judges
+the cells across the block the same way, since a folded face can tangle
+the cell across and not the prism; only a cell that passed with its
+faces joined per side, as the dual judged it, counts. A failing column
+is cut from its point into the fewest sectors, then into one sector per
+corner of a start triangle, then into one per small triangle, whose
+faces on the two ends are flat; the block is built and judged again
+after each step. A column that is not cut is built as before.
+
+Limits: a solid built before another is judged against the cells that
+one is planned to have, not those it gets when its own columns are cut
+(the later solid is judged against the real cells of the earlier one).
+A cell of the dual beside a swept rim is still judged by the dual with
+its faces joined per side; where that differs from the file, the swept
+column is cut afterwards, the dual's cell is not split. The hand-off's
+own check stays the last word.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra
