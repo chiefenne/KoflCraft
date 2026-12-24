@@ -1,6 +1,6 @@
 //! The lattice frame of a zone (PS-06, PS-07): an origin and a rotation that
 //! carry world points into the lattice coordinates the generators use.
-//! Stage 1 has Cartesian frames; the cylindrical frame comes in stage 3.
+//! Cells round the lattice z axis are the phases' matter ([`crate::phase`]).
 
 /// A rigid frame: `local = R (world - origin)`, the rows of `R` are the
 /// lattice axes in world coordinates.

@@ -4,7 +4,9 @@
 use std::f64::consts::{PI, TAU};
 
 use mesh_porous::housing::{Baked, propose};
-use mesh_porous::{Body, BodyRequest, FusedBody, Housed, Kind, Shell, Structure, fused_body, read};
+use mesh_porous::{
+    Body, BodyRequest, FusedBody, Housed, Kind, Lattice, Shell, Structure, fused_body, read,
+};
 
 type P = [f64; 3];
 
@@ -81,7 +83,8 @@ fn shell(s: &Structure, soup: &[[P; 3]]) -> Shell {
 }
 
 fn fuse(s: &Structure, shell: &Shell, resolution: usize) -> FusedBody {
-    let housed = Housed::new(s, &s.zones[0], shell).expect("the shell is the file's");
+    let lattice = Lattice::in_housing(&s.zones[0], shell).unwrap_or_else(|e| panic!("{e}"));
+    let housed = Housed::new(s, &lattice, shell).expect("the shell is the file's");
     let request = BodyRequest {
         resolution: Some(resolution),
     };
@@ -423,7 +426,8 @@ fn the_preview_grid_gives_the_exact_field() {
     );
     let shell = shell(&s, &tube(10.0, 12.0, 24.0));
     let grid: &Baked = &shell.baked;
-    let housed = Housed::new(&s, &s.zones[0], &shell).unwrap();
+    let lattice = Lattice::in_housing(&s.zones[0], &shell).unwrap();
+    let housed = Housed::new(&s, &lattice, &shell).unwrap();
     let mut worst = 0.0f64;
     for i in 0..20_000 {
         let t = i as f64;

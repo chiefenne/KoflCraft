@@ -218,7 +218,8 @@ no space, and `notes` says that the openings need caps. Reference in
 ## 252. Mesh a STEP assembly of solids and fluids
 
 A STEP file with two or more solids needs no settings for its regions:
-the bodies are the regions. The test duct has four plates round a channel
+the bodies are the regions. One solid with caps (a pipe with a surface
+over each end) is read the same way: the pipe and its fluid. The test duct has four plates round a channel
 and a cap over each end (`water_inlet`, `water_outlet`).
 
 ```

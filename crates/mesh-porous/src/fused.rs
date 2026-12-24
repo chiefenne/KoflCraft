@@ -17,6 +17,7 @@ use crate::body::{Point, cross, dot, length, sub};
 use crate::cell::{Grid, Surface};
 use crate::file::{Generator, Units};
 use crate::housing::{Housed, Kind, Passage, in_parallel};
+use crate::lattice::GradeReport;
 use crate::tpms::Form;
 use crate::unit::{CellError, MAX_NODES};
 
@@ -106,6 +107,9 @@ pub struct BodyReport {
     /// Fluid that reaches no port: trapped powder or slurry.
     #[serde(rename = "pocket", skip_serializing_if = "Vec::is_empty")]
     pub pockets: Vec<Loose>,
+    /// What the zone's grading gives in the housing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<GradeReport>,
 }
 
 /// The fused solid and its report.
@@ -115,26 +119,10 @@ pub struct FusedBody {
     pub report: BodyReport,
 }
 
-/// The thinnest wall of a generator; `None` for a network.
-fn wall_of(g: &Generator) -> Option<f64> {
-    match g {
-        Generator::Tpms(t) => match t.form {
-            Form::Sheet { wall } => Some(wall),
-            _ => None,
-        },
-        Generator::Honeycomb(h) => Some(h.wall),
-    }
-}
-
 /// The grid of a request, without sampling anything.
 pub fn plan_body(housed: &Housed, request: &BodyRequest) -> Result<Grid, CellError> {
     let shell = housed.shell;
-    let g = &housed.zone.generator;
-    let shortest = g
-        .period()
-        .iter()
-        .flatten()
-        .fold(f64::INFINITY, |a, &b| a.min(b));
+    let (shortest, wall) = housed.lattice.finest();
     let (lo, hi) = shell.body.bounds();
     let grid = |h: f64| {
         // Two free cubes round everything solid; the grid does not start
@@ -154,7 +142,7 @@ pub fn plan_body(housed: &Housed, request: &BodyRequest) -> Result<Grid, CellErr
         }
         Some(r) => shortest / r as f64,
         None => {
-            let mut h = wall_of(g).map_or(shortest / 32.0, |w| {
+            let mut h = wall.filter(|w| *w > 0.0).map_or(shortest / 32.0, |w| {
                 (w / CUBES_PER_WALL).min(shortest / 16.0)
             });
             // The count alone, before a grid is made of it.
@@ -693,7 +681,7 @@ pub fn fused_body(
             }
         }
     }
-    let cubes_per_wall = wall_of(&housed.zone.generator).map_or(0.0, |w| w / step);
+    let cubes_per_wall = housed.lattice.finest().1.map_or(0.0, |w| w / step);
 
     if open_edges > 0 {
         problems.push(format!("the surface has {open_edges} open edges"));
@@ -755,6 +743,9 @@ pub fn fused_body(
             }
         }
     }
+    if let Some(g) = &housed.lattice.report {
+        problems.extend(g.problems.iter().cloned());
+    }
     let share = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
     let report = BodyReport {
         format: REPORT_FORMAT,
@@ -788,6 +779,7 @@ pub fn fused_body(
         passages,
         loose: solids.iter().skip(1).take(LISTED).map(loose).collect(),
         pockets,
+        grade: housed.lattice.report.clone(),
     };
     Ok(FusedBody { surface, report })
 }

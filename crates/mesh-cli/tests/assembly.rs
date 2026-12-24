@@ -3,7 +3,7 @@
 //! solids is a cell zone, and the bodies share the faces of their
 //! contacts. The models are the small assemblies of
 //! `test-fixtures/step-assemblies` (boxes and flat caps, written by
-//! `mesh_step::solids::step_file`).
+//! `mesh_step::solids::step_file`; `pipe.step` is from a CAD kernel).
 
 use std::process::Command;
 
@@ -222,6 +222,36 @@ fn a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet() {
     }
     assert_eq!(s["patches"].as_array().unwrap().len(), 6, "{s}");
     assert_eq!(s["contacts"].as_array().unwrap().len(), 8, "{s}");
+}
+
+/// Invariant (MD-06): one solid with caps is an assembly too. A pipe with
+/// a surface body on each end (`pipe.step`, from a CAD kernel, mm) is two
+/// zones, the pipe and the water its caps close, with the volumes of the
+/// kernel within the polygons of the start mesh, an inlet and an outlet
+/// under the names of the caps, and the pipe's outside as its wall. Breaks
+/// when a file counts as an assembly only from two solids on: the caps
+/// then go into the mesh of the one body, whose start mesh is open at
+/// their rims. Every other assembly here has two solids or more.
+#[test]
+fn one_solid_with_caps_is_a_solid_and_its_fluid() {
+    let (s, _) = summary("pipe");
+    let found = zones(&s);
+    let names: Vec<(&str, &str)> = (found.iter())
+        .map(|(n, k, _)| (n.as_str(), k.as_str()))
+        .collect();
+    assert_eq!(names, [("pipe", "solid"), ("water", "fluid")]);
+    // the CAD kernel's volumes (m3; `make.py` gives them in mm3)
+    for ((name, _, volume), exact) in found.iter().zip([6785.840132e-9, 12063.715790e-9]) {
+        assert!((volume / exact - 1.0).abs() < 2e-3, "{name}: {volume}");
+    }
+    for (name, role) in [("water_inlet", "inlet"), ("water_outlet", "outlet")] {
+        assert_eq!(patch(&s, name)["role"], role);
+    }
+    assert_eq!(patch(&s, "pipe_wall")["role"], "wall");
+    // the bore: a cylinder of 8 mm radius, 60 mm long
+    let bore = contact(&s, "pipe", "water").unwrap();
+    let exact = 2.0 * std::f64::consts::PI * 0.008 * 0.06;
+    assert!((bore / exact - 1.0).abs() < 2e-3, "{bore}");
 }
 
 /// Invariant (MD-26): what the table of regions answers under `settings`

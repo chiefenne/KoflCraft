@@ -1,14 +1,16 @@
 //! The `koflcraft.porous` file (PS-01): TOML, one or more zones, each
 //! with a lattice frame and a generator. Version 1.1 adds the housing
 //! with its ports, and what of it a zone fills and how it is joined to
-//! the wall ([`crate::housing`]); a file without them stays 1.0. Reading
-//! checks every field and reports all problems at once, each with its
+//! the wall ([`crate::housing`]); version 1.2 adds grading, cells round
+//! an axis and datums ([`crate::grade`]). A file has the lowest version
+//! that holds what is in it ([`PorousFile::version`]). Reading checks every field and reports all problems at once, each with its
 //! place in the file (`zone[0].generator.wall`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::expr::Formula;
 use crate::frame::Frame;
+use crate::grade::{self, Around, CylindricalSpec, DatumSpec, Grade, GradeSpec, MAX_AROUND};
 use crate::honeycomb::{CellShape, Honeycomb, MM_PER_MIL, MM2_PER_IN2};
 use crate::housing::{self, Housing, HousingSpec, Join, JoinSpec, Volume, VolumeSpec};
 use crate::tpms::{Form, Tpms, TpmsType};
@@ -18,6 +20,8 @@ pub const FORMAT: &str = "koflcraft.porous";
 pub const FORMAT_VERSION: &str = "1.0";
 /// The version a file with a housing has.
 pub const HOUSING_VERSION: &str = "1.1";
+/// The version a file with a grading, cells round an axis or a datum has.
+pub const GRADE_VERSION: &str = "1.2";
 /// The largest file accepted, in bytes.
 pub const MAX_FILE_BYTES: usize = 1 << 20;
 /// The most zones in one file.
@@ -72,8 +76,27 @@ pub struct PorousFile {
     pub units: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub housing: Option<HousingSpec>,
+    /// Places the gradings' formulas measure from.
+    #[serde(default, rename = "datum", skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<DatumSpec>,
     #[serde(default, rename = "zone")]
     pub zones: Vec<ZoneSpec>,
+}
+
+impl PorousFile {
+    /// The lowest format version that holds what is in the file.
+    pub fn version(&self) -> &'static str {
+        let graded = |z: &ZoneSpec| {
+            z.grade.is_some() || z.frame.as_ref().is_some_and(|f| f.cylindrical.is_some())
+        };
+        if !self.datums.is_empty() || self.zones.iter().any(graded) {
+            GRADE_VERSION
+        } else if self.housing.is_some() {
+            HOUSING_VERSION
+        } else {
+            FORMAT_VERSION
+        }
+    }
 }
 
 fn default_units() -> String {
@@ -87,6 +110,9 @@ pub struct ZoneSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameSpec>,
     pub generator: GeneratorSpec,
+    /// How walls and cells change across the part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<GradeSpec>,
     /// How the structure meets the housing's wall; plainly cut and fused
     /// without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +135,10 @@ pub struct FrameSpec {
     pub rotate: Option<RotateSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align_z: Option<[f64; 3]>,
+    /// Cells round the lattice z axis: x becomes the distance from it, y
+    /// the way round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cylindrical: Option<CylindricalSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,7 +263,10 @@ impl Generator {
 pub struct Zone {
     pub name: String,
     pub frame: Frame,
+    /// Whole cells round the lattice z axis; `None` in a Cartesian frame.
+    pub around: Option<u32>,
     pub generator: Generator,
+    pub grade: Option<Grade>,
     pub join: Join,
     pub fill: Option<Volume>,
     pub keep_out: Vec<Volume>,
@@ -245,16 +278,19 @@ impl Zone {
         Self {
             name: name.into(),
             frame,
+            around: None,
             generator,
+            grade: None,
             join: Join::default(),
             fill: None,
             keep_out: Vec::new(),
         }
     }
 
-    /// The solid field at a world point.
-    pub fn solid_at(&self, p: [f64; 3]) -> f64 {
-        self.generator.solid(self.frame.to_local(p))
+    /// Whether the generator alone gives the structure: cells of one size
+    /// along straight axes and walls of one thickness.
+    pub fn is_plain(&self) -> bool {
+        self.around.is_none() && self.grade.is_none()
     }
 }
 
@@ -319,19 +355,30 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
             format!("is \"{}\", expected \"{FORMAT}\"", file.format),
         ));
     }
-    if ![FORMAT_VERSION, HOUSING_VERSION].contains(&file.format_version.as_str()) {
-        issues.push(issue(
+    let known = [FORMAT_VERSION, HOUSING_VERSION, GRADE_VERSION];
+    match known.iter().position(|v| *v == file.format_version) {
+        None => issues.push(issue(
             "format_version",
             format!(
-                "is \"{}\"; this program reads versions {FORMAT_VERSION} and {HOUSING_VERSION}",
-                file.format_version
+                "is \"{}\"; this program reads versions {}",
+                file.format_version,
+                known.join(", ")
             ),
-        ));
-    } else if file.format_version == FORMAT_VERSION && file.housing.is_some() {
-        issues.push(issue(
-            "format_version",
-            format!("a file with a housing has format_version = \"{HOUSING_VERSION}\""),
-        ));
+        )),
+        Some(given) => {
+            let needed = file.version();
+            if known.iter().position(|v| *v == needed) > Some(given) {
+                let what = if needed == GRADE_VERSION {
+                    "a grading, a cylindrical frame or a datum"
+                } else {
+                    "a housing"
+                };
+                issues.push(issue(
+                    "format_version",
+                    format!("a file with {what} has format_version = \"{needed}\""),
+                ));
+            }
+        }
     }
     let units = match file.units.as_str() {
         "mm" => Units::Mm,
@@ -354,6 +401,8 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
         .housing
         .as_ref()
         .and_then(|h| housing::check_housing(h, &mut issues));
+    let distances = grade::check_datums(&file.datums, housing.as_ref(), &mut issues);
+    let names = grade::variables(housing.as_ref(), &file.datums);
     let mut zones = Vec::new();
     for (i, z) in file.zones.iter().enumerate().take(MAX_ZONES) {
         let at = format!("zone[{i}]");
@@ -403,10 +452,26 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
                 housing::check_generator(&generator, &file.housing, &at, &mut issues);
             }
             let join = housing::check_join(z.join.as_ref(), &generator, &at, &mut issues);
+            let around = check_around(z, &generator, file.housing.as_ref(), &at, &mut issues);
+            let context = Around {
+                generator: &generator,
+                frame: &frame,
+                around,
+                housed: file.housing.is_some(),
+                names: &names,
+                distances: &distances,
+            };
+            let grade = z
+                .grade
+                .as_ref()
+                .and_then(|g| grade::check_grade(g, &at, &context, &mut issues))
+                .filter(|g| g.thickness.is_some() || g.cell.is_some() || g.blend.is_some());
             zones.push(Zone {
                 name: z.name.clone(),
                 frame,
+                around,
                 generator,
+                grade,
                 join,
                 fill,
                 keep_out,
@@ -422,6 +487,38 @@ pub fn check(file: &PorousFile) -> Result<Structure, Vec<Issue>> {
     } else {
         Err(issues)
     }
+}
+
+/// The cells round the axis of a cylindrical frame.
+fn check_around(
+    z: &ZoneSpec,
+    g: &Generator,
+    housing: Option<&HousingSpec>,
+    at: &str,
+    issues: &mut Vec<Issue>,
+) -> Option<u32> {
+    let n = z.frame.as_ref()?.cylindrical?.around;
+    let at = format!("{at}.frame.cylindrical.around");
+    if !(3..=MAX_AROUND).contains(&n) {
+        issues.push(issue(at, format!("must be 3 to {MAX_AROUND} cells")));
+        return None;
+    }
+    let plugged =
+        housing.is_some_and(|h| h.ports.iter().any(|p| p.passage != housing::Passage::Both));
+    if let (Generator::Honeycomb(h), true) = (g, plugged) {
+        let (turn, what) = match h.shape {
+            CellShape::Hexagon => (3, "a multiple of 3"),
+            CellShape::Triangle => (1, ""),
+            _ => (2, "even"),
+        };
+        if n % turn != 0 {
+            issues.push(issue(
+                at,
+                format!("must be {what}, so that channels plugged by turns meet all the way round"),
+            ));
+        }
+    }
+    Some(n)
 }
 
 fn check_frame(spec: Option<&FrameSpec>, at: &str, issues: &mut Vec<Issue>) -> Option<Frame> {
@@ -768,6 +865,13 @@ form = "sheet"               # sheet (wall between two fluids), network, surface
 cell = 5.0                   # cell size, or [x, y, z]
 wall = 0.4                   # sheet only: wall thickness
 # level = 0.0                # network only: shifts the solid fraction
+
+# Optional: walls and cells that change across the part (docs/porous.md,
+# "Grading"; the file is then format_version = "1.2").
+# [zone.grade.thickness]     # factors on the wall along x, y, z, r
+# z = { kind = "linear", over = [0.0, 40.0], from = 1.0, to = 2.0 }
+# [zone.grade.cell]          # factors on the cell sizes
+# x = { kind = "smooth", over = [0.0, 40.0], from = 1.0, to = 1.5 }
 "#;
 
 const STARTER_HONEYCOMB: &str = r#"# A porous structure for KoflCraft and MurmelCraft (docs/porous.md).
@@ -790,6 +894,11 @@ cpsi = 400.0                 # cells per square inch, or pitch = 1.27 (rectangle
 # aspect = 2.0               # rectangle given by cpsi: x side over y side
 wall_mil = 4.0               # wall in mil (0.0254 mm), or wall = 0.1016
 fillet = 0.0                 # corner radius in the channels
+
+# Optional: walls and cells that change across the part (docs/porous.md,
+# "Grading"; the file is then format_version = "1.2").
+# [zone.grade.thickness]     # factors on the wall along x, y, z, r
+# r = { kind = "linear", over = [0.0, 50.0], from = 1.0, to = 1.5 }
 "#;
 
 #[cfg(test)]
@@ -862,6 +971,7 @@ mod tests {
                 origin: Some([1.0, 0.0, 0.0]),
                 rotate: None,
                 align_z: Some([0.0, 1.0, 0.0]),
+                cylindrical: None,
             });
             let text = write(&f).expect("writes");
             assert_eq!(parse(&text).expect("reads back"), f, "{text}");
