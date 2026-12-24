@@ -228,11 +228,14 @@ kofl mesh exchanger.flow.toml air --space fluid_2
   too (`space`); `keep = ["water"]` writes the choice into the file.
 - **The walls** of each part are a patch of their own, `<part>_wall`
   (`wall_per_part = false` makes one `wall` of them).
-- **The parts** keep their name, kind and material in `[[solid]]`. They are
-  kept for heat transfer in the metal and are not meshed yet; the material
-  is the one the CAD file names, where it names one.
+- **The parts** keep their name, kind and material in `[[solid]]`; the
+  material is the one the CAD file names, where it names one. Every row
+  says whether the part is meshed with the fluid: `meshed = false` leaves
+  it out, and its faces are walls of the fluid; `meshed = true` makes it
+  a region of the same mesh, for the heat transfer in the metal (see
+  [the metal in the same mesh](#the-metal-in-the-same-mesh) below).
 - **The table of regions** is the `[[solid]]` and `[[fluid]]` rows
-  together (file version 1.2). `flow propose` gives every solid a
+  together (file version 1.3). `flow propose` gives every solid a
   `mesher` (`polyhedral`, or `thin_prisms` for a thin one that can be
   swept), its `thickness_mm` (measured; of a swept one the exact distance
   of its two faces) and a `note` with the reason, by the rules of
@@ -245,7 +248,8 @@ kofl mesh exchanger.flow.toml air --space fluid_2
   row is found by the name of its space: rename it with the space.
   `flow check` lists the rows (`solids`, `fluids`) and names fluid rows
   without a space. MurmelCraft reads and writes the same file. Files of
-  version 1.0 and 1.1 are read; their solids have no mesher.
+  version 1.0 to 1.2 are read; their solids have no `meshed` line and are
+  left out, those of 1.0 and 1.1 have no mesher either.
 - A part that touches nothing (a ball in a cage) floats in the space and is
   taken out of it.
 - Refused, with the parts and the place: parts that run into each other (a
@@ -253,6 +257,66 @@ kofl mesh exchanger.flow.toml air --space fluid_2
   opening. Leave the part out or mend the CAD file. Parts that touch on a
   torus or a free-form surface are not joined there; a full sphere in a
   full seat neither.
+
+### The metal in the same mesh
+
+The table of regions decides what `kofl mesh` builds from a flow space
+file (MD-06, MD-26). A proposal leaves every solid out, so the first mesh
+is the fluid alone. Switch a row on and the part is meshed with the fluid:
+
+```toml
+[[solid]]
+name = "tube_center"
+kind = "solid"
+material = "copper"
+meshed = true            # false: left out, its faces are walls of the fluid
+mesher = "thin_prisms"   # the suggestion; polyhedral always works
+```
+
+```sh
+kofl flow propose exchanger.step exchanger.flow.toml --solids   # all rows on
+kofl mesh exchanger.flow.toml out                               # fluids and metal, one mesh
+```
+
+- **One mesh, one zone per row.** Every space the openings lead into and
+  every part that is switched on is a cell zone with the name, the kind and
+  the material of its row. Where two of them touch they share their faces
+  (a conformal interface, as in a
+  [STEP assembly](#a-step-assembly-the-table-of-regions)). No `--space` is
+  needed: with a solid switched on all spaces of the file are meshed;
+  `--space NAME` or `keep` still takes one of them, with the parts that
+  are switched on.
+- **The mesher of a row is built.** `thin_prisms` gives a plate or a tube
+  wall three cells through its thickness, `polyhedral` cells like the
+  fluid's without wall layers. A row that asks swept prisms for a part that
+  cannot be swept is refused with the face in the way; a swept solid the
+  mesher has to give back is listed in the report
+  (`scaffold.build.swept_surfaces`) and gets polyhedral cells.
+- **A part that is left out** bounds the fluid as before: its faces the
+  fluid touches are the wall patch the file names (`<part>_wall`, or a
+  `[[patch]]` of yours). A meshed part that lies on it is cut where the
+  two touch, and its face there is a wall of that part (`<part>_wall` of
+  the meshed one).
+- **Names and roles** of the openings are those of the file: `water_inlet`
+  with `role = "inlet"` is the inlet patch of the zone `water`.
+- **Regions must hang together.** One mesh holds regions that touch. Two
+  fluids with every part between them left out are refused with their
+  names: mesh each alone (`--space`), or switch on a part that joins them.
+- **A closed gap** keeps the fluid in, and its two parts stay apart: with
+  one of them meshed, the end of the gap is a narrow wall of the fluid and
+  the part has a wall towards the gap. With both parts meshed it is
+  refused for now (their faces would lie the width of the gap apart in one
+  mesh): leave one of the two out, or close the gap in the CAD program.
+- **A part that floats** in a space (a ball in a cage) is a region inside
+  the fluid when it is switched on, and a hole in the fluid when it is
+  not.
+- **Sizes.** The mesh of an assembly is checked against the start mesh of
+  its outer faces, whose circles are polygons: small round parts need
+  `"advanced": {"max_relative_geometry_error": 0.005}` or more, as in
+  [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
+
+Files written before version 1.3 have no `meshed` line: they mesh the
+fluid alone, as they always did.
 
 ## Settings
 

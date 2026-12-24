@@ -98,7 +98,8 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept with the stretch's layout on the cut and welded to it: one grid, no patch at the cuts |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part drawn as metal (a housing, a valve body), flow inside it | `kofl flow propose part.step part.flow.toml`, correct names and roles, `kofl flow check`, `kofl mesh part.flow.toml out` | the fluid is found from the openings; caps, straight ducts in front of openings (`extend_mm`), holes closed with the role `wall`; the walls are the exact CAD faces |
-| CAD assembly drawn as metal (a heat exchanger, a valve), the flow between its parts | the same, then decide each `[[gap]]` (`close` or `keep`), and one `kofl mesh part.flow.toml out --space NAME` for each fluid | parts that touch are cut along their contact; one wall patch per part; the metal itself is not meshed |
+| CAD assembly drawn as metal (a heat exchanger, a valve), the flow between its parts | the same, then decide each `[[gap]]` (`close` or `keep`), and one `kofl mesh part.flow.toml out --space NAME` for each fluid | parts that touch are cut along their contact; one wall patch per part; the metal is left out |
+| the same assembly with its metal, for heat transfer (fluids and solids in one mesh) | `kofl flow propose part.step part.flow.toml --solids` (or `meshed = true` in the `[[solid]]` rows you want), set `material`, then `kofl mesh part.flow.toml out` | every space and every part switched on is a cell zone; shared faces where they touch; thin plates and tube walls as swept prisms where the row says `thin_prisms`; parts left out stay walls |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
 | stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
@@ -222,11 +223,16 @@ wall), joined face by face to the cells around; the list under
 `settings` carries the mesher. A thin solid that
 cannot (a housing with nozzles, a tank) keeps polyhedra, and the reason
 names the CAD face in the way. The `settings` of the answer is the settings
-file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.2)
+file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.3)
 holds the same table as its `[[solid]]` and `[[fluid]]` rows, with the
 mesher, the measured thickness and the reason; that is the file
-MurmelCraft shows and edits. The solids of a flow space file are not
-meshed yet.
+MurmelCraft shows and edits. `kofl mesh part.flow.toml out` builds from
+it: every solid row with `meshed = true` is a region of the same mesh as
+the fluids, with the kind, the material and the mesher of its row; a row
+with `meshed = false` (every row of a new proposal, unless it is made with
+`--solids`) leaves the part out, and its faces are walls of the fluid.
+Use this file when the CAD model has no caps over its openings; with caps
+drawn in the CAD program the STEP file alone will do.
 
 `kofl mesh part.step out` then meshes the assembly without `domains`
 settings: a STEP file with two or more solids is read as its joined
@@ -741,6 +747,7 @@ kofl mesh PLAN/blocks.json OUT --confirm           # confirm and grid (or: kofl 
 kofl flow find PART.step [--part NAME]... [--edge N | --face N] [--near X,Y,Z]
 kofl flow propose PART.step PART.flow.toml [--part NAME]... [--resolution coarse|normal|fine]
                   [--gaps ask|close|keep] [--gap-limit X]     # between parts, X in metres
+                  [--solids]                                  # all solids meshed with the fluid
 kofl flow check PART.flow.toml             kofl mesh PART.flow.toml OUT [--space NAME]
 
 # porous structures

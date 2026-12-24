@@ -1106,10 +1106,71 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// The side of a triangle that the room `room` sees from its far end: the
+/// room is the one round a closed group of faces, and a ray from the point
+/// of the group that lies farthest along it meets nothing of the group
+/// again, so the first triangle it meets shows the room the group lies in.
+/// `None` when it meets nothing: the room is the outside of all.
+fn seen_from(mesh: &Tessellation, parent: &mut [usize], room: usize) -> Option<usize> {
+    // a little off the axis, so that it does not run along the edges of
+    // a part that is drawn along the axes
+    let way = Vec3::new(1.0, 0.013_17, 0.017_31);
+    let mut start: Option<(f64, usize)> = None;
+    for (t, tri) in mesh.triangles.iter().enumerate() {
+        if root(parent, 2 * t) != room && root(parent, 2 * t + 1) != room {
+            continue;
+        }
+        for &v in tri {
+            let far = mesh.points[v].dot(way);
+            if start.is_none_or(|s| far > s.0) {
+                start = Some((far, v));
+            }
+        }
+    }
+    let (_, v) = start?;
+    let from = mesh.points[v];
+    let mut first: Option<(f64, usize)> = None;
+    for (t, tri) in mesh.triangles.iter().enumerate() {
+        if tri.contains(&v) {
+            continue;
+        }
+        let [a, b, c] = tri.map(|i| mesh.points[i]);
+        let (e1, e2) = (b - a, c - a);
+        let normal = e1.cross(e2);
+        let down = way.dot(normal);
+        let size = e1.length() * e2.length();
+        if down.abs() <= 1e-12 * size {
+            continue;
+        }
+        let along = (a - from).dot(normal) / down;
+        let hit = from + way * along;
+        // inside the triangle, its rim with it
+        let w = hit - a;
+        let (d11, d12, d22) = (e1.dot(e1), e1.dot(e2), e2.dot(e2));
+        let (w1, w2) = (w.dot(e1), w.dot(e2));
+        let det = d11 * d22 - d12 * d12;
+        if det <= 0.0 {
+            continue;
+        }
+        let (p, q) = ((d22 * w1 - d12 * w2) / det, (d11 * w2 - d12 * w1) / det);
+        let slack = 1e-9;
+        if along <= 0.0 || p < -slack || q < -slack || p + q > 1.0 + slack {
+            continue;
+        }
+        if first.is_none_or(|f| along < f.0) {
+            // its front looks against its normal's way of the ray
+            first = Some((along, 2 * t + usize::from(down > 0.0)));
+        }
+    }
+    first.map(|(_, side)| side)
+}
+
 impl Assembly {
     /// What lies on either side of every face, from the triangles `mesh`
     /// of [`Assembly::brep`]: round every edge the triangles are sorted by
-    /// angle, and two that follow each other look at the same room.
+    /// angle, and two that follow each other look at the same room. A
+    /// body that touches nothing, a block that floats in a tank, is in the
+    /// room it lies in: the faces of the block look at the tank's space.
     pub fn sides(&self, mesh: &Tessellation) -> Sides {
         let brep = &self.brep;
         let mut problems = Vec::new();
@@ -1178,6 +1239,26 @@ impl Assembly {
             let [a, b, c] = mesh.triangles[t].map(|i| mesh.points[i] - origin);
             a.dot(b.cross(c)) / 6.0
         };
+        // a body, or a group of them, that touches nothing else has a room
+        // of its own round it: it is one with the room the group lies in
+        let mut round: BTreeMap<usize, (f64, bool)> = BTreeMap::new();
+        for t in 0..n {
+            for behind in [false, true] {
+                let r = root(&mut parent, 2 * t + usize::from(behind));
+                let room = round.entry(r).or_insert((0.0, true));
+                room.0 += if behind { signed(t) } else { -signed(t) };
+                room.1 &= body_at(t, behind).is_none();
+            }
+        }
+        for (r, (volume, void)) in round {
+            if !void || volume >= 0.0 {
+                continue;
+            }
+            if let Some(side) = seen_from(mesh, &mut parent, r) {
+                let (x, y) = (root(&mut parent, r), root(&mut parent, side));
+                parent[x.max(y)] = x.min(y);
+            }
+        }
         let area = |t: usize| {
             let [a, b, c] = mesh.triangles[t].map(|i| mesh.points[i]);
             0.5 * (b - a).cross(c - a).length()

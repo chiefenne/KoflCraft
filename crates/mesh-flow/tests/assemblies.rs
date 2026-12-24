@@ -358,7 +358,11 @@ fn parts_that_run_into_each_other_are_refused() {
 // a mesher that does not go with the kind is refused, a fluid row for a
 // space that is not taken is kept, and a file of version 1.1, whose
 // solids have no mesher, is read. Breaks when a key of the table is not written,
-// or when MurmelCraft's files of 1.1 stop being read.
+// or when MurmelCraft's files of 1.1 stop being read. Whether a solid is
+// meshed with the fluid (version 1.3, KoflCraft MD-06) survives the file
+// row by row, and a file of 1.1 or 1.2, which has no such line, leaves
+// every solid out. Breaks when a file written before starts to mesh its
+// solids, or when one row's answer goes to all.
 #[test]
 fn the_file_keeps_parts_gaps_spaces_and_solids() {
     use GapState::{Close, Keep};
@@ -380,6 +384,7 @@ fn the_file_keeps_parts_gaps_spaces_and_solids() {
     file.solids[1].note = "A thin solid: \"2 mm\".".into();
     file.solids[3].kind = Kind::Porous;
     file.solids[3].mesher = Some(Mesher::Polyhedral);
+    file.solids[1].meshed = true;
     file.fluids = vec![Fluid {
         name: "tube".into(),
         material: "water".into(),
@@ -387,9 +392,13 @@ fn the_file_keeps_parts_gaps_spaces_and_solids() {
         note: String::new(),
     }];
     let text = file.write();
-    assert!(text.contains("format_version = \"1.2\""), "{text}");
+    assert!(text.contains("format_version = \"1.3\""), "{text}");
     assert!(text.contains("thickness_mm = 2.0\n"), "{text}");
+    assert_eq!(text.matches("meshed = true\n").count(), 1, "{text}");
+    assert_eq!(text.matches("meshed = false\n").count(), 3, "{text}");
     let again = FlowFile::read(&text).unwrap();
+    let meshed: Vec<bool> = again.solids.iter().map(|s| s.meshed).collect();
+    assert_eq!(meshed, [false, true, false, false]);
     assert_eq!(again.write(), text);
     assert_eq!((&again.solids, &again.source), (&file.solids, &file.source));
     assert_eq!(again.fluids, file.fluids);
@@ -456,6 +465,14 @@ fn the_file_keeps_parts_gaps_spaces_and_solids() {
         (before.solids[0].mesher, before.solids[0].thickness),
         (None, None)
     );
+    assert!(!before.solids[0].meshed);
     assert!(before.fluids.is_empty());
+    let table = "format = \"koflcraft.flow-space\"\nformat_version = \"1.2\"\ninside = []\n\
+                 [source]\nfile = \"a.step\"\nparts = [\"tank\"]\nblake3 = \"\"\n\
+                 [[solid]]\nname = \"tank\"\nkind = \"solid\"\nmaterial = \"steel\"\n\
+                 mesher = \"thin_prisms\"\nthickness_mm = 2.0\n";
+    let table = FlowFile::read(table).unwrap();
+    assert_eq!(table.solids[0].mesher, Some(Mesher::ThinPrisms));
+    assert!(!table.solids[0].meshed);
     assert_eq!(SUFFIX, ".flow.toml");
 }

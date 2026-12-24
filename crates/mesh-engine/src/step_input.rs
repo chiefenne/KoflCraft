@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use mesh_algorithms::assembly_sweep::{SweepAsk, Swept, sweep_walls};
-use mesh_algorithms::assembly_wall::assembly_wall_in_parts;
+use mesh_algorithms::assembly_wall::assembly_wall_of;
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
 use mesh_algorithms::sizing::SizeField;
@@ -118,8 +118,28 @@ pub fn patch_role(role: Role) -> PatchRole {
     }
 }
 
-/// The STEP model in `data`, or the flow space its choices make.
-fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
+/// A flow space file with its STEP model and the flow space its choices
+/// make.
+struct Flow {
+    file: FlowFile,
+    step: StepBrep,
+    domain: Domain,
+    /// The solids that fill the gaps the file closes.
+    fills: Vec<Fill>,
+}
+
+/// The filling of a gap between two parts that is closed.
+struct Fill {
+    /// The number of the gap among the gaps of the part.
+    gap: usize,
+    parts: [String; 2],
+    /// Where the gap is and how wide ([`crate::flow::Gap::words`]).
+    words: String,
+    solid: StepBrep,
+}
+
+/// The STEP model in `data`, or the flow space file with it.
+fn model(data: &[u8]) -> Result<(StepBrep, Option<Flow>), EngineError> {
     let Some(p) = flow_parts(data) else {
         return Ok((read_step(data).map_err(invalid)?, None));
     };
@@ -135,7 +155,9 @@ fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
     let names: Vec<&str> = (domain.space.brep.bodies.iter())
         .map(|b| b.name.as_str())
         .collect();
-    if let [first, _, ..] = names[..] {
+    // with a solid that is meshed, every space is a region of one mesh
+    let solids = file.solids.iter().any(|s| s.meshed);
+    if let ([first, _, ..], false) = (&names[..], solids) {
         return Err(invalid(format!(
             "the openings lead to {} separate flow spaces, {}, and one mesh holds one of them: name it, as in `kofl mesh FILE.flow.toml OUT --space {first}` (`space` of mesh.build), or write keep = [\"{first}\"] in the file",
             names.len(),
@@ -159,7 +181,258 @@ fn model(data: &[u8]) -> Result<(StepBrep, Option<Domain>), EngineError> {
             if open.len() > 5 { "; and more" } else { "" }
         )));
     }
-    Ok((domain.space.brep.clone(), Some(domain)))
+    let space = domain.space.brep.clone();
+    let fills = (part.gaps().iter().enumerate())
+        .filter_map(|(gap, g)| {
+            Some(Fill {
+                gap,
+                parts: g.parts.clone(),
+                words: g.words(),
+                solid: g.filling()?.clone(),
+            })
+        })
+        .collect();
+    Ok((
+        space,
+        Some(Flow {
+            file,
+            step: brep,
+            domain,
+            fills,
+        }),
+    ))
+}
+
+/// The first of the group `i` is in (union-find with path halving).
+fn root_of(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// What a flow space file says about the assembly made of its solids and
+/// its spaces ([`flow_assembly`]).
+#[derive(Default)]
+struct FlowNames {
+    /// The space behind every surface body, by the body's name.
+    space_of: std::collections::BTreeMap<String, String>,
+    /// The role of every patch a surface body makes.
+    roles: std::collections::BTreeMap<String, PatchRole>,
+    /// Kind, material and mesher of the regions the file has rows for.
+    rows: Vec<crate::domains::Region>,
+    /// The solid parts that are left out of the mesh, by name.
+    left: BTreeSet<String>,
+    /// The patch of the faces of those parts that the fluid touches, by
+    /// the face's number in the assembly's model.
+    wall_of: std::collections::BTreeMap<usize, String>,
+}
+
+/// The solids of a flow space file and its spaces as one assembly
+/// (MD-06, FS-16): the solid parts of the file as they are in the STEP
+/// model, and every face that closes a space without being a face of one
+/// of them (the cap of an opening, the wall of a duct in front of it, the
+/// end of a closed gap) as a surface body named after its patch. The
+/// spaces are then the closed spaces between the solids and those
+/// surfaces, as in a STEP file that has its caps drawn. A part whose row
+/// does not call it meshed is in the assembly all the same, so that the
+/// parts beside it are cut where they touch it; [`FlowNames::left`] says
+/// that it gets no cells.
+fn flow_assembly(flow: &Flow) -> Result<(StepBrep, FlowNames), EngineError> {
+    use crate::flow::{Kind, Source};
+    use mesh_geometry::step::{StepBody, StepEdge};
+    use std::collections::BTreeMap;
+    let (model, file, d) = (&flow.step, &flow.file, &flow.domain);
+    let mut out = StepBrep {
+        bodies: Vec::new(),
+        faces: Vec::new(),
+        edges: Vec::new(),
+        ..model.clone()
+    };
+    // a face of `from` with its edges, into `out` as a face of `body`
+    fn copy(
+        out: &mut StepBrep,
+        from: &StepBrep,
+        edges: &mut BTreeMap<usize, usize>,
+        f: usize,
+        body: usize,
+    ) -> usize {
+        let mut face = from.faces[f].clone();
+        let mut at = |e: usize| {
+            *edges.entry(e).or_insert_with(|| {
+                out.edges.push(StepEdge {
+                    faces: Vec::new(),
+                    ..from.edges[e].clone()
+                });
+                out.edges.len() - 1
+            })
+        };
+        face.edges = face.edges.iter().map(|&e| at(e)).collect();
+        for l in &mut face.loops {
+            for r in l.iter_mut() {
+                r.0 = at(r.0);
+            }
+        }
+        face.body = body;
+        let new = out.faces.len();
+        for &e in &face.edges {
+            out.edges[e].faces.push(new);
+        }
+        out.faces.push(face);
+        new
+    }
+    let mut names = FlowNames::default();
+    // the solid parts, as the STEP file has them
+    let mut edges = BTreeMap::new();
+    let meshed = |name: &str| file.solids.iter().any(|s| s.meshed && s.name == name);
+    // where every face of the STEP model is in the assembly's model
+    let mut moved_to: BTreeMap<usize, usize> = BTreeMap::new();
+    for body in &model.bodies {
+        if !body.solid || !file.source.parts.contains(&body.name) {
+            continue;
+        }
+        if !meshed(&body.name) {
+            names.left.insert(body.name.clone());
+        }
+        let b = out.bodies.len();
+        let mut at = BTreeMap::new();
+        for &f in &body.faces {
+            at.insert(f, copy(&mut out, model, &mut edges, f, b));
+        }
+        moved_to.extend(at.iter().map(|(&f, &new)| (f, new)));
+        let moved = |l: &Vec<usize>| l.iter().filter_map(|f| at.get(f).copied()).collect();
+        out.bodies.push(StepBody {
+            faces: moved(&body.faces),
+            shells: body.shells.iter().map(moved).collect(),
+            ..body.clone()
+        });
+    }
+    // the fillings of the gaps that are closed: they keep the fluid in
+    // and are never meshed
+    let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for fill in &flow.fills {
+        let [a, b] = &fill.parts;
+        if meshed(a) && meshed(b) {
+            return Err(invalid(format!(
+                "the gap {} is closed, and both {a} and {b} are meshed with the fluid: their faces would lie that far apart in one mesh, and a closed gap between two meshed parts is not built yet. Leave one of the two out (meshed = false in its [[solid]] row), or close the gap in the CAD program, so that the parts touch",
+                fill.words
+            )));
+        }
+        let mut edges = BTreeMap::new();
+        for body in &fill.solid.bodies {
+            let b = out.bodies.len();
+            let name = format!(
+                "gap {} between {} and {}",
+                fill.gap + 1,
+                fill.parts[0],
+                fill.parts[1]
+            );
+            let at: Vec<usize> = (body.faces.iter())
+                .map(|&f| copy(&mut out, &fill.solid, &mut edges, f, b))
+                .collect();
+            filled.entry(fill.gap).or_default().extend(&at);
+            names.left.insert(name.clone());
+            out.bodies.push(StepBody {
+                name: name.clone(),
+                part: name,
+                shells: vec![at.clone()],
+                faces: at,
+                ..body.clone()
+            });
+        }
+    }
+    // the faces that close the spaces and are no face of a solid
+    let space = &d.space.brep;
+    let mut edges = BTreeMap::new();
+    let mut sheet: BTreeMap<usize, usize> = BTreeMap::new();
+    for (f, source) in d.space.source.iter().enumerate() {
+        let (Some(&p), Some(face)) = (d.patch_of.get(f), space.faces.get(f)) else {
+            continue;
+        };
+        let Some(patch) = d.patches.get(p) else {
+            continue;
+        };
+        // a face of a part is there already; of a part that is left out
+        // it is a wall of the fluid, with the patch its file gives it
+        if let Source::Cad(c) = source {
+            if let Some(&new) = moved_to.get(c) {
+                names.wall_of.insert(new, patch.name.clone());
+                names
+                    .roles
+                    .insert(patch.name.clone(), patch_role(patch.role));
+            }
+            continue;
+        }
+        // the end of a closed gap is a face of its filling
+        if let Source::Gap(g) = source {
+            for &new in filled.get(g).into_iter().flatten() {
+                names.wall_of.insert(new, patch.name.clone());
+            }
+            names
+                .roles
+                .insert(patch.name.clone(), patch_role(patch.role));
+            continue;
+        }
+        let b = *sheet.entry(p).or_insert_with(|| {
+            out.bodies.push(StepBody {
+                name: patch.name.clone(),
+                part: patch.name.clone(),
+                solid: false,
+                faces: Vec::new(),
+                shells: vec![Vec::new()],
+                color: None,
+                material: None,
+                hidden: false,
+            });
+            out.bodies.len() - 1
+        });
+        if out.bodies[..b].iter().any(|o| o.name == patch.name) {
+            return Err(invalid(format!(
+                "the flow space file names a patch {:?}, which is the name of a part as well: give one of them another name",
+                patch.name
+            )));
+        }
+        let new = copy(&mut out, space, &mut edges, f, b);
+        out.bodies[b].faces.push(new);
+        if let Some(shell) = out.bodies[b].shells.first_mut() {
+            shell.push(new);
+        }
+        names
+            .roles
+            .insert(patch.name.clone(), patch_role(patch.role));
+        if let Some(of) = space.bodies.get(face.body) {
+            names
+                .space_of
+                .entry(patch.name.clone())
+                .or_insert_with(|| of.name.clone());
+        }
+    }
+    // the rows of the table of regions
+    let tag = |m: &str| (!m.is_empty()).then(|| handoff_name(m));
+    for s in file.solids.iter().filter(|s| s.meshed) {
+        names.rows.push(crate::domains::Region {
+            name: handoff_name(&s.name),
+            kind: Some(match s.kind {
+                Kind::Solid => ZoneKind::Solid,
+                Kind::Porous => ZoneKind::Porous,
+                Kind::Fluid => ZoneKind::Fluid,
+            }),
+            material: tag(&s.material),
+            point: None,
+            mesher: s.mesher,
+        });
+    }
+    for s in &file.fluids {
+        names.rows.push(crate::domains::Region {
+            name: handoff_name(&s.name),
+            kind: Some(ZoneKind::Fluid),
+            material: tag(&s.material),
+            point: None,
+            mesher: s.mesher,
+        });
+    }
+    Ok((out, names))
 }
 
 /// Whether `data` is a STEP file (ISO 10303-21) or the flow space of a part
@@ -202,6 +475,8 @@ pub struct JoinedRegion {
     pub kind: ZoneKind,
     /// The material the file names for the body.
     pub material: Option<String>,
+    /// The mesher a flow space file names for it.
+    pub mesher: Option<crate::flow::Mesher>,
 }
 
 /// The joined bodies of a STEP file with two or more solids.
@@ -219,6 +494,9 @@ pub struct Joined {
     /// For every face on the outer boundary, its patch name: the name of
     /// its cap, or `<body>_wall`.
     patch: Vec<Option<String>>,
+    /// Of the assembly of a flow space file: the role of the patches its
+    /// file names (the others are walls).
+    roles: Option<std::collections::BTreeMap<String, PatchRole>>,
 }
 
 impl Joined {
@@ -242,7 +520,7 @@ impl Joined {
                 kind: Some(r.kind),
                 material: r.material.clone(),
                 point: None,
-                mesher: None,
+                mesher: r.mesher,
             })
             .collect();
         let Some(list) = list else {
@@ -441,13 +719,19 @@ impl StepInput {
     /// `resolution`: the same file at the same resolution gives the same
     /// facet numbers in every tool (FS-06).
     pub fn read(data: &[u8], resolution: Resolution) -> Result<Self, EngineError> {
-        let (brep, domain) = model(data)?;
+        let (brep, flow) = model(data)?;
         if brep.faces.is_empty() {
             return Err(invalid("the STEP file has no faces"));
         }
+        // a flow space file with solids that are meshed: an assembly
+        if let Some(flow) = (flow.as_ref()).filter(|f| f.file.solids.iter().any(|s| s.meshed)) {
+            let (joined, names) = flow_assembly(flow)?;
+            return Self::join(&joined, resolution, Some(&names));
+        }
+        let domain = flow.map(|f| f.domain);
         // the flow space of one part is one body, never an assembly
         if domain.is_none() && brep.bodies.iter().filter(|b| b.solid).count() >= 2 {
-            return Self::join(&brep, resolution);
+            return Self::join(&brep, resolution, None);
         }
         let options = resolution.options(model_size(&brep)).map_err(|e| {
             EngineError::new(ErrorCode::InvalidArguments, format!("resolution: {e}"))
@@ -465,6 +749,29 @@ impl StepInput {
 
     /// The patches a flow space file names and the patch of every facet.
     pub fn named_patches(&self) -> Option<(Vec<PatchDef>, Vec<usize>)> {
+        if let Some((j, roles)) = (self.joined.as_ref()).and_then(|j| Some((j, j.roles.as_ref()?)))
+        {
+            // the patches of the start mesh in the order it has them, each
+            // with the role its file gives it
+            let mut patches: Vec<PatchDef> = Vec::new();
+            let mut of = Vec::with_capacity(self.wall.face_of.len());
+            for &f in &self.wall.face_of {
+                let name = (j.patch.get(f))
+                    .and_then(|p| p.as_deref())
+                    .unwrap_or("wall");
+                let at = patches.iter().position(|p| p.name == name);
+                of.push(at.unwrap_or(patches.len()));
+                if at.is_none() {
+                    patches.push(PatchDef {
+                        name: name.to_string(),
+                        role: roles.get(name).copied().unwrap_or(PatchRole::Wall),
+                        source_name: None,
+                        periodic: None,
+                    });
+                }
+            }
+            return Some((patches, of));
+        }
         let d = self.domain.as_ref()?;
         let patches = d
             .patches
@@ -482,7 +789,11 @@ impl StepInput {
 
     /// An assembly: join the bodies of `model`, name the regions and cut
     /// the outer boundary into the start mesh.
-    fn join(model: &StepBrep, resolution: Resolution) -> Result<Self, EngineError> {
+    fn join(
+        model: &StepBrep,
+        resolution: Resolution,
+        flow: Option<&FlowNames>,
+    ) -> Result<Self, EngineError> {
         const LIST: &str =
             "kofl call domain.bodies lists the bodies, how they touch and every problem";
         let assembly = assemble(model);
@@ -508,7 +819,7 @@ impl StepInput {
             )));
         }
         // the regions: every solid, then every closed space
-        let regions: Vec<JoinedRegion> = region_names(brep, &sides)
+        let mut regions: Vec<JoinedRegion> = region_names(brep, &sides)
             .into_iter()
             .map(|(side, name)| match side {
                 Side::Body(b) => JoinedRegion {
@@ -516,15 +827,53 @@ impl StepInput {
                     side,
                     kind: ZoneKind::Solid,
                     material: brep.bodies[b].material.as_deref().map(handoff_name),
+                    mesher: None,
                 },
                 _ => JoinedRegion {
                     name,
                     side,
                     kind: ZoneKind::Fluid,
                     material: None,
+                    mesher: None,
                 },
             })
             .collect();
+        if let Some(flow) = flow {
+            // a part that is left out is no region
+            regions.retain(
+                |r| !matches!(r.side, Side::Body(b) if flow.left.contains(&brep.bodies[b].name)),
+            );
+            // a space has the name its file gives it, not the one its
+            // caps would
+            for (f, face) in brep.faces.iter().enumerate() {
+                let Some(space) = (brep.bodies.get(face.body))
+                    .filter(|b| !b.solid)
+                    .and_then(|b| flow.space_of.get(&b.name))
+                else {
+                    continue;
+                };
+                let around = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+                for side in around {
+                    if !matches!(side, Side::Space(_)) {
+                        continue;
+                    }
+                    let taken: Vec<String> = (regions.iter())
+                        .filter(|r| r.side != side)
+                        .map(|r| r.name.clone())
+                        .collect();
+                    if let Some(r) = regions.iter_mut().find(|r| r.side == side) {
+                        r.name = free_name(space, &taken);
+                    }
+                }
+            }
+            for r in &mut regions {
+                if let Some(row) = flow.rows.iter().find(|row| row.name == r.name) {
+                    r.kind = row.kind.unwrap_or(r.kind);
+                    r.material = row.material.clone();
+                    r.mesher = row.mesher;
+                }
+            }
+        }
         if regions.len() > crate::domains::MAX_REGIONS {
             return Err(invalid(format!(
                 "the STEP file has {} solids and spaces; one mesh takes at most {}",
@@ -550,6 +899,9 @@ impl StepInput {
             let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
             let cap = brep.bodies.get(face.body).is_some_and(|b| !b.solid);
             match (region_of(behind), region_of(front)) {
+                // a face of a part that is left out, away from all that
+                // is meshed
+                (None, None) if !cap => {}
                 (None, None) => {
                     return Err(invalid(format!(
                         "the surface body {} closes no space: a cap lies over an opening of a space that the solids close but for their openings ({LIST})",
@@ -582,16 +934,58 @@ impl StepInput {
                             })
                             .clone()
                     } else {
-                        format!("{}_wall", regions[region].name)
+                        // against a part that is left out, a space has the
+                        // wall its file names there
+                        let named = flow
+                            .filter(|_| regions[region].kind == ZoneKind::Fluid)
+                            .and_then(|flow| {
+                                (assembly.source.get(f)?.iter()).find_map(|s| flow.wall_of.get(s))
+                            });
+                        match named {
+                            Some(name) => name.clone(),
+                            None => format!("{}_wall", regions[region].name),
+                        }
                     };
                     patch[f] = Some(name);
                 }
             }
         }
-        if let Some(r) = touched.iter().position(|t| !t) {
+        if let Some(r) = touched.iter().position(|t| !t).filter(|_| flow.is_none()) {
             return Err(invalid(format!(
                 "the body {} touches no other body and no closed space: mesh it on its own, or see what is in the way ({LIST})",
                 regions[r].name
+            )));
+        }
+        // one mesh holds regions that hang together; with a flow space
+        // file the parts between two of them may be left out
+        let mut group: Vec<usize> = (0..regions.len()).collect();
+        for &(a, b) in &pairs {
+            let (x, y) = (root_of(&mut group, a), root_of(&mut group, b));
+            group[x.max(y)] = x.min(y);
+        }
+        let first = root_of(&mut group, 0);
+        if let Some(apart) = (1..regions.len()).find(|&r| root_of(&mut group, r) != first) {
+            let other = root_of(&mut group, apart);
+            let names = |g: usize, group: &mut Vec<usize>| -> String {
+                let list: Vec<&str> = (0..regions.len())
+                    .filter(|&r| root_of(group, r) == g)
+                    .map(|r| regions[r].name.as_str())
+                    .collect();
+                list.join(", ")
+            };
+            let (one, two) = (names(first, &mut group), names(other, &mut group));
+            return Err(invalid(format!(
+                "the regions do not hang together: ({one}) and ({two}) touch nowhere{}. One mesh holds regions that touch: {}",
+                if flow.is_some() {
+                    ", the parts between them are left out"
+                } else {
+                    ""
+                },
+                if flow.is_some() {
+                    "mesh a space with the parts round it alone (--space NAME, or keep = [\"NAME\"] in the file), or switch on a part that joins them (meshed = true in its [[solid]] row)"
+                } else {
+                    "see what is in the way (kofl call domain.bodies lists the bodies and how they touch)"
+                }
             )));
         }
         if pairs.len() > crate::domains::MAX_REGIONS {
@@ -621,6 +1015,7 @@ impl StepInput {
                 regions,
                 pairs: pairs.into_iter().collect(),
                 patch,
+                roles: flow.map(|f| f.roles.clone()),
             }),
         })
     }
@@ -663,12 +1058,13 @@ impl StepInput {
                 })
             })
             .collect();
-        let mut wall = assembly_wall_in_parts(
+        let mut wall = assembly_wall_of(
             &j.assembly,
             &options,
             opts,
             &|f| parts.get(f).copied().unwrap_or(0),
             field,
+            &|side| j.region_of(side).is_some(),
         )
         .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
         let outcomes = sweep_walls(&mut wall, swept);
