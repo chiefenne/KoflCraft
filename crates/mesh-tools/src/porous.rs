@@ -1,15 +1,17 @@
 //! The porous structure tools (`porous.*`, PS-01, PS-28 to PS-34, PS-41 to
 //! PS-43, PS-49, PS-54): write a starter file, read and check a file, make
 //! a zone's periodic unit cell as a closed STL with its report, put a
-//! structure into a housing and make the two one closed solid. The structures themselves live in
-//! the shared crate `mesh-porous` (through `mesh_engine::porous`), which
-//! MurmelCraft uses too.
+//! structure into a housing, change how its walls and cells grow across
+//! the part (PS-07, PS-10, PS-23, PS-24, PS-27), and make it and its
+//! housing one closed solid. The structures themselves live in the shared
+//! crate `mesh-porous` (through `mesh_engine::porous`), which MurmelCraft
+//! uses too.
 
 use std::path::Path;
 
 use mesh_engine::porous::{
-    self, Body, BodyRequest, CellRequest, Generator, HouseOptions, Housed, Kind, PorousFile, Shell,
-    Structure,
+    self, Body, BodyRequest, CellRequest, Generator, GradeChange, HouseOptions, Housed, Kind,
+    Lattice, PorousFile, Shell, Structure,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -214,6 +216,9 @@ fn zone_listing(z: &porous::Zone, units: porous::Units) -> Value {
             v["closed_form"] = json!(h.numbers(units.mm()));
         }
     }
+    if let Some(n) = z.around {
+        v["around"] = json!(n);
+    }
     let j = &z.join;
     v["join"] = json!({ "fillet": j.fillet, "ramp_band": j.ramp_band, "ramp_extra": j.ramp_extra,
         "skin": j.skin, "fill_below": j.fill_below });
@@ -233,9 +238,21 @@ const INSPECT_NODES: f64 = 2.0e5;
 /// (PS-01, PS-28).
 pub(crate) fn inspect(input: Value, ctx: &Context) -> Run {
     let i: InspectInput = decode(input)?;
-    let s = read_structure(ctx, &i.structure)?;
-    let zones: Vec<Value> = s.zones.iter().map(|z| zone_listing(z, s.units)).collect();
-    let housing = read_shell(ctx, &i.structure, &s, Some(INSPECT_NODES))?.map(|(shell, digest)| {
+    let file = read_file(ctx, &i.structure)?;
+    let s = porous::check(&file).map_err(|e| refused(&e, &i.structure))?;
+    let mut zones: Vec<Value> = s.zones.iter().map(|z| zone_listing(z, s.units)).collect();
+    let read = read_shell(ctx, &i.structure, &s, Some(INSPECT_NODES))?;
+    for ((listing, z), spec) in zones.iter_mut().zip(&s.zones).zip(&file.zones) {
+        if z.is_plain() {
+            continue;
+        }
+        listing["grade"] = json!(spec.grade);
+        if let Some((shell, _)) = &read {
+            let l = Lattice::in_housing(z, shell).map_err(|e| refused(&[e], &i.structure))?;
+            listing["graded"] = json!(l.report);
+        }
+    }
+    let housing = read.map(|(shell, digest)| {
         let h = &shell.housing;
         let ports: Vec<Value> = h
             .ports
@@ -436,6 +453,44 @@ pub(crate) fn house(input: Value, ctx: &Context) -> Run {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct GradeInput {
+    pub structure: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    pub output: String,
+    /// `thickness`, `cell`, `blend`, `around` and `datums`, as in the file.
+    #[serde(flatten)]
+    pub change: GradeChange,
+}
+
+/// Change how the walls and cells of a zone grow across the part and
+/// write the file anew (PS-07, PS-10, PS-23, PS-24).
+pub(crate) fn grade(input: Value, ctx: &Context) -> Run {
+    let i: GradeInput = decode(input)?;
+    ends_with(&i.output, ".toml", "structure file")?;
+    let mut file = read_file(ctx, &i.structure)?;
+    let s = porous::check(&file).map_err(|e| refused(&e, &i.structure))?;
+    let name = pick_zone(&s, i.zone.as_deref())?.name.clone();
+    let at = file.zones.iter().position(|z| z.name == name).unwrap_or(0);
+    file.regrade(at, &i.change);
+    let s = porous::check(&file).map_err(|e| refused(&e, &i.structure))?;
+    // The housing is named as seen from the structure file.
+    if let Some(h) = &mut file.housing {
+        let path = housing_path(&i.structure, &h.file);
+        h.file = porous::seen_from(&ctx.resolve(&i.output), &ctx.resolve(&path));
+    }
+    let text = porous::write(&file).map_err(|e| refused(&[e], &i.structure))?;
+    let written = write_new(ctx, &i.output, text.as_bytes())?;
+    Ok(result(
+        "grade",
+        json!({"structure": i.structure, "zone": name, "output": i.output, "files": [written],
+               "format_version": file.format_version, "grade": file.zones[at].grade,
+               "around": s.zones[at].around, "datums": file.datums,
+               "next": "porous.inspect says what walls and cells the grading gives in the housing, porous.cell and porous.body make them"}),
+    ))
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyInput {
     pub structure: String,
@@ -467,7 +522,8 @@ pub(crate) fn body(input: Value, ctx: &Context) -> Run {
         .with_path(&i.structure)
     };
     let (shell, digest) = read_shell(ctx, &i.structure, &s, None)?.ok_or_else(no_housing)?;
-    let housed = Housed::new(&s, zone, &shell).ok_or_else(no_housing)?;
+    let lattice = Lattice::in_housing(zone, &shell).map_err(|e| refused(&[e], &i.structure))?;
+    let housed = Housed::new(&s, &lattice, &shell).ok_or_else(no_housing)?;
     let request = BodyRequest {
         resolution: i.resolution,
     };

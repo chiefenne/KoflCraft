@@ -2605,8 +2605,10 @@ fn porous_structures_go_from_starter_to_unit_cell() {
 /// openings ports and names the housing as seen from the new file,
 /// `porous body` writes the closed solid with one part and both passages
 /// from port to port, and a housing with a missing port fails with POR003.
-/// The crate's own tests never read a housing's file, a relative path or
-/// a unit.
+/// `porous grade` writes a graded file elsewhere that still finds its
+/// housing, and refuses a curve that runs backwards before writing. The
+/// crate's own tests never read a housing's file, a relative path or a
+/// unit.
 #[test]
 fn a_structure_goes_into_its_housing() {
     let work = WorkDirectory::new();
@@ -2676,6 +2678,46 @@ fn a_structure_goes_into_its_housing() {
         stl.len(),
         84 + 50 * report["triangles"].as_u64().unwrap() as usize
     );
+    // Walls twice as thick at the inlet, cells that shrink towards the
+    // outlet: written beside the same housing, and what it gives is told.
+    let graded = work.run(&[
+        "porous",
+        "grade",
+        "housed.toml",
+        "cad/graded.toml",
+        "--wall",
+        "z=0..16:2..1",
+        "--cell",
+        "z=0..16:1..0.8:smooth",
+    ]);
+    assert_eq!(graded["format_version"], "1.2");
+    let moved = fs::read_to_string(work.path().join("cad/graded.toml")).unwrap();
+    assert!(moved.contains("file = \"can.stl\""), "{moved}");
+    let inspected = work.run(&["porous", "inspect", "cad/graded.toml"]);
+    let made = &inspected["zones"][0]["graded"];
+    let at = |v: &serde_json::Value| v["at"][2].as_f64().unwrap();
+    assert_eq!(made["problems"], serde_json::json!([]), "{made}");
+    assert!(at(&made["thickness"]["max"]) < at(&made["thickness"]["min"]));
+    assert!(at(&made["cell_z"]["min"]) > at(&made["cell_z"]["max"]));
+    // `null` takes a grading away, what is left out stays.
+    fs::write(
+        work.path().join("change.json"),
+        r#"{"structure": "cad/graded.toml", "output": "plainer.toml", "cell": null}"#,
+    )
+    .unwrap();
+    let plainer = work.run(&["call", "porous.grade", "--input", "change.json"]);
+    let left = &plainer["result"]["grade"];
+    assert!(left["cell"].is_null() && left["thickness"]["z"]["from"] == 2.0);
+    let bad = work.fail(&[
+        "porous",
+        "grade",
+        "housed.toml",
+        "bad.toml",
+        "--wall",
+        "z=16..0:2..1",
+    ]);
+    assert_eq!(bad["diagnostic"], "POR001", "{bad}");
+    assert!(!work.path().join("bad.toml").exists());
     // Without its outlet the can leaks.
     let cut = text.replace("name = \"outlet\"", "name = \"gone\"");
     let start = cut.find("[[housing.port]]\nname = \"gone\"").unwrap();

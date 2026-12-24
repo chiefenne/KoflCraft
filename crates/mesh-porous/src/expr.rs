@@ -1,11 +1,15 @@
-//! Your own TPMS formula (PS-09): an expression in the phase angles
-//! `X`, `Y`, `Z` (X = 2π x / Lx, ...), parsed once and evaluated with
-//! dual numbers, so its gradient is exact.
+//! Typed formulas: your own TPMS (PS-09), an expression in the phase
+//! angles `X`, `Y`, `Z` (X = 2π x / Lx, ...), parsed once and evaluated
+//! with dual numbers, so its gradient is exact; and gradings (PS-23,
+//! PS-24), the same grammar with places and distances as its variables
+//! ([`Formula::parse_with`]).
 //!
-//! Grammar: numbers, `X Y Z`, `pi`, `+ - * / ^` (power binds tightest and
-//! to the right, a leading minus applies after it: `-X^2` is `-(X^2)`),
-//! parentheses, and the functions `sin cos tan exp log sqrt abs` and
-//! `min max` with two arguments.
+//! Grammar: numbers, the variables, `pi`, `+ - * / ^` (power binds
+//! tightest and to the right, a leading minus applies after it: `-X^2` is
+//! `-(X^2)`), parentheses, and the functions `sin cos tan exp log sqrt
+//! abs`, `min max` with two arguments, `clamp(v, low, high)`,
+//! `mix(a, b, t)` and `smoothstep(start, end, v)`. A part without a
+//! variable must be a finite number.
 
 use crate::dual::Dual;
 
@@ -43,7 +47,13 @@ enum Fun {
     Abs,
     Min,
     Max,
+    Clamp,
+    Mix,
+    Smoothstep,
 }
+
+/// The functions, for messages.
+const FUNCTIONS: &str = "sin cos tan exp log sqrt abs min max clamp mix smoothstep";
 
 impl Fun {
     fn of(name: &str) -> Option<(Self, usize)> {
@@ -57,6 +67,9 @@ impl Fun {
             "abs" => (Self::Abs, 1),
             "min" => (Self::Min, 2),
             "max" => (Self::Max, 2),
+            "clamp" => (Self::Clamp, 3),
+            "mix" => (Self::Mix, 3),
+            "smoothstep" => (Self::Smoothstep, 3),
             _ => return None,
         })
     }
@@ -86,10 +99,23 @@ struct Parser<'a> {
     s: &'a [u8],
     i: usize,
     depth: usize,
+    /// The variables; `None`: the phase angles.
+    names: Option<&'a [String]>,
 }
 
 impl Formula {
+    /// A formula in the phase angles `X`, `Y` and `Z`.
     pub fn parse(text: &str) -> Result<Self, FormulaError> {
+        Self::parse_in(text, None)
+    }
+
+    /// A formula in the variables `names`, which [`Formula::value`] takes
+    /// in this order.
+    pub fn parse_with(text: &str, names: &[String]) -> Result<Self, FormulaError> {
+        Self::parse_in(text, Some(names))
+    }
+
+    fn parse_in(text: &str, names: Option<&[String]>) -> Result<Self, FormulaError> {
         if text.len() > MAX_LEN {
             return Err(FormulaError {
                 position: MAX_LEN,
@@ -100,6 +126,7 @@ impl Formula {
             s: text.as_bytes(),
             i: 0,
             depth: 0,
+            names,
         };
         let root = p.expr()?;
         p.skip();
@@ -121,6 +148,17 @@ impl Formula {
         eval(&self.root, &x)
     }
 
+    /// The value for the variables `x`, in the order of the names the
+    /// formula was parsed with.
+    pub fn value(&self, x: &[Dual]) -> f64 {
+        eval(&self.root, x).v
+    }
+
+    /// Whether the variable number `i` is in the formula.
+    pub fn uses(&self, i: usize) -> bool {
+        uses(&self.root, i)
+    }
+
     /// The formula as a WGSL expression in the `f32` variables `X`, `Y`
     /// and `Z`, for MurmelCraft's preview (PS-39). Every operation is
     /// bracketed, so WGSL's precedence never matters. A power with a whole
@@ -128,7 +166,33 @@ impl Formula {
     /// undefined for a negative base, Rust's `powf` is not); any other
     /// power is `pow`.
     pub fn to_wgsl(&self) -> String {
-        wgsl(&self.root)
+        self.to_wgsl_with(&["X", "Y", "Z"].map(String::from))
+    }
+
+    /// The same with these WGSL expressions for the variables.
+    pub fn to_wgsl_with(&self, names: &[String]) -> String {
+        wgsl(&self.root, names)
+    }
+}
+
+fn uses(n: &Node, i: usize) -> bool {
+    match n {
+        Node::Num(_) => false,
+        Node::Var(k) => *k == i,
+        Node::Neg(a) => uses(a, i),
+        Node::Bin(_, a, b) => uses(a, i) || uses(b, i),
+        Node::Call(_, args) => args.iter().any(|a| uses(a, i)),
+    }
+}
+
+/// Whether a formula's part holds no variable.
+fn constant(n: &Node) -> bool {
+    match n {
+        Node::Num(_) => true,
+        Node::Var(_) => false,
+        Node::Neg(a) => constant(a),
+        Node::Bin(_, a, b) => constant(a) && constant(b),
+        Node::Call(_, args) => args.iter().all(constant),
     }
 }
 
@@ -142,13 +206,13 @@ fn wgsl_number(v: f64) -> String {
     }
 }
 
-fn wgsl(n: &Node) -> String {
+fn wgsl(n: &Node, names: &[String]) -> String {
     match n {
         Node::Num(v) => wgsl_number(*v),
-        Node::Var(i) => ["X", "Y", "Z"][(*i).min(2)].to_string(),
-        Node::Neg(a) => format!("(-{})", wgsl(a)),
+        Node::Var(i) => names.get(*i).cloned().unwrap_or_else(|| "0.0".into()),
+        Node::Neg(a) => format!("(-{})", wgsl(a, names)),
         Node::Bin(Op::Pow, a, b) => {
-            let base = wgsl(a);
+            let base = wgsl(a, names);
             let constant = match &**b {
                 Node::Num(e) => Some(*e),
                 Node::Neg(n) => match **n {
@@ -171,7 +235,7 @@ fn wgsl(n: &Node) -> String {
                         format!("({product})")
                     }
                 }
-                _ => format!("pow({base}, {})", wgsl(b)),
+                _ => format!("pow({base}, {})", wgsl(b, names)),
             }
         }
         Node::Bin(op, a, b) => {
@@ -181,9 +245,10 @@ fn wgsl(n: &Node) -> String {
                 Op::Mul => "*",
                 _ => "/",
             };
-            format!("({} {sign} {})", wgsl(a), wgsl(b))
+            format!("({} {sign} {})", wgsl(a, names), wgsl(b, names))
         }
         Node::Call(f, args) => {
+            let args: Vec<String> = args.iter().map(|a| wgsl(a, names)).collect();
             let name = match f {
                 Fun::Sin => "sin",
                 Fun::Cos => "cos",
@@ -194,17 +259,21 @@ fn wgsl(n: &Node) -> String {
                 Fun::Abs => "abs",
                 Fun::Min => "min",
                 Fun::Max => "max",
+                // WGSL refuses constants in the wrong order in its own
+                // `clamp` and `smoothstep`; these are the library's.
+                Fun::Clamp => "porous_clamp",
+                Fun::Mix => "mix",
+                Fun::Smoothstep => "porous_smoothstep",
             };
-            let args: Vec<String> = args.iter().map(wgsl).collect();
             format!("{name}({})", args.join(", "))
         }
     }
 }
 
-fn eval(n: &Node, x: &[Dual; 3]) -> Dual {
+fn eval(n: &Node, x: &[Dual]) -> Dual {
     match n {
         Node::Num(v) => Dual::constant(*v),
-        Node::Var(i) => x[*i],
+        Node::Var(i) => x.get(*i).copied().unwrap_or(Dual::constant(0.0)),
         Node::Neg(a) => -eval(a, x),
         Node::Bin(op, a, b) => {
             let (a, b) = (eval(a, x), eval(b, x));
@@ -217,10 +286,8 @@ fn eval(n: &Node, x: &[Dual; 3]) -> Dual {
             }
         }
         Node::Call(f, args) => {
-            let a = args
-                .first()
-                .map(|a| eval(a, x))
-                .unwrap_or(Dual::constant(0.0));
+            let arg = |i: usize| args.get(i).map_or(Dual::constant(0.0), |a| eval(a, x));
+            let a = arg(0);
             match f {
                 Fun::Sin => a.sin(),
                 Fun::Cos => a.cos(),
@@ -229,9 +296,14 @@ fn eval(n: &Node, x: &[Dual; 3]) -> Dual {
                 Fun::Log => a.ln(),
                 Fun::Sqrt => a.sqrt(),
                 Fun::Abs => a.abs(),
-                Fun::Min | Fun::Max => {
-                    let b = args.get(1).map(|b| eval(b, x)).unwrap_or(a);
-                    if *f == Fun::Min { a.min(b) } else { a.max(b) }
+                Fun::Min => a.min(arg(1)),
+                Fun::Max => a.max(arg(1)),
+                Fun::Clamp => a.min(arg(2)).max(arg(1)),
+                Fun::Mix => a + (arg(1) - a) * arg(2),
+                Fun::Smoothstep => {
+                    let t = (arg(2) - a) / (arg(1) - a);
+                    let t = t.max(Dual::constant(0.0)).min(Dual::constant(1.0));
+                    t * t * (Dual::constant(3.0) - 2.0 * t)
                 }
             }
         }
@@ -278,13 +350,27 @@ impl Parser<'_> {
         Ok(left)
     }
 
+    /// The node, unless it holds no variable and is no number: the
+    /// preview's compiler refuses such constants.
+    fn finite(&self, node: Node, start: usize) -> Result<Node, FormulaError> {
+        if constant(&node) && !eval(&node, &[]).v.is_finite() {
+            return Err(FormulaError {
+                position: start,
+                message: "this part is not a finite number".into(),
+            });
+        }
+        Ok(node)
+    }
+
     fn term(&mut self) -> Result<Node, FormulaError> {
+        self.skip();
+        let start = self.i;
         let mut left = self.unary()?;
         while let Some(c @ (b'*' | b'/')) = self.peek() {
             self.i += 1;
             let right = self.unary()?;
             let op = if c == b'*' { Op::Mul } else { Op::Div };
-            left = Node::Bin(op, Box::new(left), Box::new(right));
+            left = self.finite(Node::Bin(op, Box::new(left), Box::new(right)), start)?;
         }
         Ok(left)
     }
@@ -307,11 +393,14 @@ impl Parser<'_> {
     }
 
     fn power(&mut self) -> Result<Node, FormulaError> {
+        self.skip();
+        let start = self.i;
         let base = self.atom()?;
         if self.peek() == Some(b'^') {
             self.i += 1;
             let exponent = self.unary()?;
-            return Ok(Node::Bin(Op::Pow, Box::new(base), Box::new(exponent)));
+            let power = Node::Bin(Op::Pow, Box::new(base), Box::new(exponent));
+            return self.finite(power, start);
         }
         Ok(base)
     }
@@ -366,7 +455,9 @@ impl Parser<'_> {
 
     fn name(&mut self) -> Result<Node, FormulaError> {
         let start = self.i;
-        while self.i < self.s.len() && self.s[self.i].is_ascii_alphanumeric() {
+        while self.i < self.s.len()
+            && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
+        {
             self.i += 1;
         }
         let name = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("");
@@ -374,12 +465,16 @@ impl Parser<'_> {
             position: start,
             message,
         };
+        let phases = self.names.is_none();
+        if let Some(i) = self.names.and_then(|n| n.iter().position(|n| n == name)) {
+            return Ok(Node::Var(i));
+        }
         match name {
-            "X" => return Ok(Node::Var(0)),
-            "Y" => return Ok(Node::Var(1)),
-            "Z" => return Ok(Node::Var(2)),
+            "X" if phases => return Ok(Node::Var(0)),
+            "Y" if phases => return Ok(Node::Var(1)),
+            "Z" if phases => return Ok(Node::Var(2)),
             "pi" => return Ok(Node::Num(std::f64::consts::PI)),
-            "x" | "y" | "z" => {
+            "x" | "y" | "z" if phases => {
                 return Err(at(format!(
                     "use {} (the phase angle 2π{name}/L{name}), not {name}",
                     name.to_ascii_uppercase()
@@ -388,8 +483,11 @@ impl Parser<'_> {
             _ => {}
         }
         let Some((fun, arity)) = Fun::of(name) else {
+            let names = self
+                .names
+                .map_or_else(|| "X, Y, Z".to_string(), |n| n.join(", "));
             return Err(at(format!(
-                "unknown name {name}: use X, Y, Z, pi and sin cos tan exp log sqrt abs min max"
+                "unknown name {name}: use {names}, pi and {FUNCTIONS}"
             )));
         };
         if self.peek() != Some(b'(') {
@@ -414,7 +512,7 @@ impl Parser<'_> {
                 args.len()
             )));
         }
-        Ok(Node::Call(fun, args))
+        self.finite(Node::Call(fun, args), start)
     }
 }
 
@@ -478,5 +576,36 @@ mod tests {
                 .contains("deeply")
         );
         assert!(Formula::parse(&"X+".repeat(3000)).is_err());
+    }
+
+    /// Invariant: a grading's formula knows its own variables, not the
+    /// phase angles, and the functions of three arguments take them in
+    /// the documented order; a constant part that is no number is refused
+    /// where it stands, since the preview's compiler would refuse it.
+    #[test]
+    fn gradings_have_their_own_names() {
+        let names = ["x", "d_inlet_1"].map(String::from);
+        let v = |t: &str| {
+            Formula::parse_with(t, &names)
+                .map(|f| f.value(&[Dual::constant(2.0), Dual::constant(7.5)]))
+        };
+        let cases = [
+            ("x + d_inlet_1", 9.5),
+            ("clamp(d_inlet_1, 0, 5)", 5.0),
+            ("clamp(x, 3, 5)", 3.0),
+            ("mix(1, 3, 0.25)", 1.5),
+            ("smoothstep(5, 10, d_inlet_1)", 0.5),
+            ("smoothstep(10, 5, x)", 1.0),
+        ];
+        for (t, want) in cases {
+            assert!((v(t).unwrap() - want).abs() < 1e-12, "{t}");
+        }
+        let e = v("X + 1").unwrap_err();
+        assert!(e.message.contains("d_inlet_1"), "{e}");
+        let e = v("x + min(1/0, 3)").unwrap_err();
+        assert_eq!((e.position, e.message.contains("finite")), (8, true));
+        assert!(Formula::parse("log(-1) * X").is_err());
+        let f = Formula::parse_with("x*2", &names).unwrap();
+        assert!(f.uses(0) && !f.uses(1));
     }
 }

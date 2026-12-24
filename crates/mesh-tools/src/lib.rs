@@ -445,7 +445,7 @@ pub static TOOLS: &[Tool] = &[
         id: "porous.inspect",
         version: 1,
         action: Action::Read,
-        summary: "Read and check a porous structure file and list its zones: family, TPMS type and form or honeycomb shape, cell sizes, pitch, wall, fillet, period, frame, and for honeycombs the closed-form open frontal area, hydraulic diameter, geometric surface area and cpsi. Every problem comes back at once with its place in the file (PS-01, PS-09, PS-11).",
+        summary: "Read and check a porous structure file and list its zones: family, TPMS type and form or honeycomb shape, cell sizes, pitch, wall, fillet, period, frame, and for honeycombs the closed-form open frontal area, hydraulic diameter, geometric surface area and cpsi; a graded zone's curves and formulas and, in its housing, what they give (`graded`: the thinnest and thickest wall, the smallest and largest cell along each axis, each with its place, where a cell is farthest from the size asked for, and `problems`). Every problem comes back at once with its place in the file (PS-01, PS-09, PS-11, PS-23, PS-24, PS-27).",
         legacy_name: None,
         outputs: &[],
         input_schema: || schemas::input(json!({"structure": schemas::path()}), &[]),
@@ -456,7 +456,7 @@ pub static TOOLS: &[Tool] = &[
         id: "porous.cell",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Make the periodic unit cell of a zone of a porous structure file: the solid of `cells` periods (default 1) in the zone's lattice frame as a closed binary STL (`output`), and its report (solid fraction, porosity, wetted area, area density, hydraulic diameter; a sheet's measured mean wall against the wall set; a honeycomb's measured open frontal area and hydraulic diameter against the closed forms), also as TOML to `report`. `resolution` is the grid cubes along the shortest period (default 32); `length` the channel length of a honeycomb piece (PS-42, PS-43, PS-49).",
+        summary: "Make the periodic unit cell of a zone of a porous structure file: the solid of `cells` periods (default 1) in the zone's lattice frame as a closed binary STL (`output`), and its report (solid fraction, porosity, wetted area, area density, hydraulic diameter; a sheet's measured mean wall against the wall set; a honeycomb's measured open frontal area and hydraulic diameter against the closed forms), also as TOML to `report`. `resolution` is the grid cubes along the shortest period (default 32); `length` the channel length of a honeycomb piece. A graded zone does not repeat: it gives a piece of that many cells from the lattice's origin (round an axis: to every side of it) with what the grading gives there (PS-42, PS-43, PS-49).",
         legacy_name: None,
         outputs: &["output", "report"],
         input_schema: || {
@@ -494,10 +494,32 @@ pub static TOOLS: &[Tool] = &[
         run: porous::house,
     },
     Tool {
+        id: "porous.grade",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make the walls and cells of a zone change across the part, or change how they do, and write the structure file (`koflcraft.porous` 1.2) to `output` (.toml). `thickness` and `cell` hold profiles along `x`, `y`, `z` and `r` (the distance from the lattice z axis), each {kind: constant, value} or {kind: linear or smooth, over: [start, end], from, to} or {kind: power, ..., exponent} or {kind: table, points: [[place, value], ...]}, a `formula` of x, y, z, r, d_housing, d_<port> and d_<datum> (for the cells also one per axis), and `combine`: product (factors on the generator's wall or cell, the default) or sum (lengths added; the way for a network's struts). A profile of `cell` changes the size along its own axis only, a formula anywhere. `blend` turns the zone's TPMS type into a second one: {type, weight: {profiles, formula}} with 0 the first and 1 the second. `around` gives whole cells round the lattice z axis (a cylindrical frame), `datums` the points, axes and planes formulas measure from. What is left out stays, null takes it away (PS-07, PS-10, PS-23, PS-24).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "output": schemas::path(),
+                       "zone": {"type": "string"},
+                       "thickness": {"type": ["object", "null"]},
+                       "cell": {"type": ["object", "null"]},
+                       "blend": {"type": ["object", "null"]},
+                       "around": {"type": ["integer", "null"], "minimum": 3, "maximum": 100000},
+                       "datums": {"type": "array", "maxItems": 8, "items": {"type": "object"}}}),
+                &["zone", "thickness", "cell", "blend", "around", "datums"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::grade,
+    },
+    Tool {
         id: "porous.body",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Make a zone of a structure file and its housing one closed solid: the structure cut to the housing's inside, joined to its wall by the zone's fillet, ramp or skin, with the ports' free spaces, seals and plugs, as a binary STL (`output`), and its report (also as TOML to `report`): closed, separate solid parts, trapped pockets, which ports each passage of the fluid reaches and whether two fluids meet, volumes, porosity, wetted area, hydraulic diameter. `resolution` is the grid cubes along the shortest period; without it about 2.5 cubes span a wall where the grid's limit allows (PS-31, PS-32, PS-34, PS-41, PS-42).",
+        summary: "Make a zone of a structure file and its housing one closed solid: the structure cut to the housing's inside, joined to its wall by the zone's fillet, ramp or skin, with the ports' free spaces, seals and plugs, as a binary STL (`output`), and its report (also as TOML to `report`): closed, separate solid parts, trapped pockets, which ports each passage of the fluid reaches and whether two fluids meet, volumes, porosity, wetted area, hydraulic diameter, and of a graded zone the walls and cells it got. `resolution` is the grid cubes along the shortest period; without it about 2.5 cubes span a wall where the grid's limit allows (PS-27, PS-31, PS-32, PS-34, PS-41, PS-42).",
         legacy_name: None,
         outputs: &["output", "report"],
         input_schema: || {

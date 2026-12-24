@@ -62,7 +62,7 @@ route yet. **helper**: prepares input or checks.
 | STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
-| Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/body` | experimental |
+| Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids; walls and cells that change across the part, cells round an axis, one type turning into another (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/grade/body` | experimental |
 | Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
 | Moving meshes | motion bundle: one mesh per epoch, node weights, exact hand-overs | mesh files, or STL + settings | `kofl motion build/check/transfer` | experimental |
 | Checks | estimate before a build, replay of recorded calls | any build input | `kofl --check …`, `journal.replay` | helper |
@@ -605,8 +605,12 @@ its openings ports and adds the usual join (fillet and ramp, or a skin for
 honeycombs). `porous.body` writes housing and structure as one closed
 solid with a report: separate parts, trapped pockets, which ports each
 passage reaches, whether two fluids meet. The solid is an STL to print or
-to look at; `kofl mesh` does not mesh both sides of it yet, and grading
-follows in the next stage.
+to look at; `kofl mesh` does not mesh both sides of it yet.
+`porous.grade` makes the walls and cells change across the part: profiles
+along x, y, z and the distance from an axis, formulas with distances to
+the housing, a port or a datum, whole cells round an axis, and a blend
+from one TPMS type to another; `porous.inspect` then says what the
+thinnest wall and the smallest cell are, and where.
 
 ### Moving meshes ([reference](motion-bundle.md))
 
@@ -680,6 +684,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
 | mesh a STEP assembly of solids and fluids | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap → `domain.propose` → read the rows (kind, material, mesher, reason) and `notes` → call it again with `regions` for the rows to change → save `settings` of the answer → `kofl mesh part.step out --settings regions.json` → read `domains` in report.json (zones, contacts) |
 | porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
+| walls thicker at the hot side, cells smaller to the outlet | `porous.grade` → `porous.inspect` (walls and cells with their places) → `porous.body` |
 | porous core inside a housing, as one part to print | `porous.new` → `porous.house` → check kind and ports → `porous.body` (STL + report) |
 | fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |
 | moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
@@ -704,7 +709,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | elliptic grid with T-junctions or revolutions | refused | TFI or variational |
 | marks by hand with `advanced.feature_lines` on a plain STL; `kofl mesh` writing the prepared file itself | not built | `edge.propose` writes the file, `kofl mesh` reads it |
 | STEP faces the tessellator refuses; open STEP shells; keep/relax lists for STEP edges in `kofl mesh` | refused with the face number / not built | heal the CAD; the sharp-edge rules choose by themselves |
-| porous structure graded, or meshed with its fluids | the solid in its housing is built (`porous.body`), grading and the mesh are not | `porous.cell` for a periodic cell; mesh it as a closed STL |
+| porous structure meshed with its fluids | the solid in its housing is built (`porous.body`), the mesh is not | `porous.cell` for a periodic cell; mesh it as a closed STL |
 | curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
 | a flow space with an opening that is not flat (a port in a round wall) | refused with the reason; opening layers on it often fail | a duct in front of it: `extend_mm`, about as long as it is wide |
 | the flow space of an STL, or together with the metal round it in one mesh | not built | STEP; one fluid a mesh |
@@ -747,6 +752,7 @@ kofl flow check PART.flow.toml             kofl mesh PART.flow.toml OUT [--space
 kofl porous new tpms|honeycomb FILE.toml   kofl porous inspect FILE.toml
 kofl porous cell FILE.toml CELL.stl [--zone N] [--cells 2|2,2,1] [--resolution 32] [--length X] [--report R.toml]
 kofl porous house FILE.toml HOUSING.stl|.step HOUSED.toml [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
+kofl porous grade FILE.toml GRADED.toml [--wall z=0..30:2..1] [--cell x=0..60:1..0.6:smooth] [--around N] [--blend TYPE:x=10..20]
 kofl porous body HOUSED.toml SOLID.stl [--zone N] [--resolution N] [--report R.toml]
 
 # motion

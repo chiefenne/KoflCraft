@@ -1,4 +1,4 @@
-# Porous structures: methods and sources (stages 1 and 4)
+# Porous structures: methods and sources (stages 1, 3 and 4)
 
 Design: [docs/porous.md](../docs/porous.md); requirements PS-01 to PS-56.
 Everything is built from the papers below; no source code was read.
@@ -69,6 +69,48 @@ built; the tetrahedral method's closedness is a hard requirement here
 (volumes and the later mesh), and the adaptive dual contouring of the
 meshing stage (PS-44) replaces this extraction for surfaces that go to the
 mesher. The unit cell's role is the report and a quick look.
+
+## Grading
+
+- Cells of a changing size: the structure is a function of three phases
+  φ_a, and a cell of size L along the unit direction e_a needs
+  ∇φ_a = (2π / L) e_a. When L changes along e_a only, that is a gradient
+  field and φ_a the integral of 2π / L (kept as a table of 129 values and
+  slopes, read by cubic Hermite pieces). Otherwise it is not, and φ_a is
+  the minimum of ∫ |∇φ_a − (2π / L_a) e_a|², that is Δφ_a = ∇·((2π / L_a)
+  e_a) with ∂φ_a/∂n = (2π / L_a) e_a · n on the boundary (S. Kawabe, N.
+  Ohtani, M. Yang, M. Al Ali, K. Yaji, "Distortion-minimized
+  de-homogenization for optimization of cell-size distribution in TPMS
+  structures", arXiv 2605.06011, equations 7 and 8; opened during the
+  work). The same least-squares phase per grating is used for spatially
+  variant photonic lattices (R. C. Rumpf, J. Pazos, "Synthesis of
+  spatially variant lattices", Optics Express 20 (2012) 15263; found by
+  search, not opened).
+- Its solution, as in the paper, by the discrete cosine transform: on a
+  grid of cell-centred nodes the five-point (here seven-point) Laplacian
+  with the natural boundary is diagonal with eigenvalues
+  (2 − 2 cos(π q / N)) / h² per axis. The grid has at most 96 nodes an
+  axis, so the transforms are plain matrix products. Between the nodes the
+  phase is a quadratic B-spline, so its gradient, which the wall thickness
+  divides by, has no jumps.
+- What is solved is the difference from the even phase of the mean size,
+  so an even size is met exactly. In a cylindrical frame the radial phase
+  uses the wave number at the axis as its mean: with another one the
+  difference would be a cone with its tip on the axis, which no smooth
+  function follows.
+- Wall thickness: the field over the length of its gradient in *space*,
+  the chain rule through the phases included (Taubin, as above). A
+  honeycomb's channel is an exact rounded polygon in the metric JJᵀ of the
+  phases' Jacobian at the point, so its webs keep their thickness where
+  cells are sheared or stretched; the wall is taken once per cell, at its
+  middle.
+- Blend of two types: f = (1 − w) f₁ / c₁ + w f₂ / c₂ with c the root mean
+  square of |∇f| over a cell, and the gradient of f with ∇w in it.
+- Distances: to a point, a line and a plane in closed form, to the
+  housing by the same exact distance as the join.
+
+Checked against closed forms, not against published pictures; see the
+tests named in `docs/features.toml` (porous-grading).
 
 ## Structures in a housing
 

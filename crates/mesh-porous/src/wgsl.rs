@@ -22,12 +22,22 @@
 //! `PorousHousing` ([`housing_params`]). The host binds three globals of
 //! these names: `porous_grid: texture_3d<f32>`, `porous_sampler: sampler`
 //! (linear, clamped to the edge) and `ph: PorousHousing`.
+//!
+//! A graded zone ([`crate::lattice`]) also reads the uniform
+//! `pg: PorousGrade` ([`grade_params`]) and, where its phases were solved,
+//! the texture `porous_phases: texture_3d<f32>` (the values of
+//! [`phase_grid`] as `Rgba32Float`, read node by node, so it need not be
+//! filterable). The code names them only when it needs them. Which curves
+//! and formulas there are is code; every number of theirs is not.
 
 use crate::expr::Formula;
-use crate::file::{Generator, Zone};
+use crate::file::Generator;
+use crate::grade::{Combine, Curves, From, MAX_DISTANCES, MAX_POINTS, Shape, profile_of};
 use crate::honeycomb::CellShape;
 use crate::housing::{Across, Baked, Housed, Kind, MAX_KEEP_OUT, MAX_PORTS, Passage, Volume};
-use crate::tpms::{Form, TpmsType};
+use crate::lattice::Lattice;
+use crate::phase::{How, PhaseGrid, TABLE};
+use crate::tpms::{Form, Tpms, TpmsType};
 
 /// The built-in types as formulas in the grammar of [`Formula`]: the same
 /// nodal forms as [`crate::tpms::nodal`] (a test checks they agree), from
@@ -83,9 +93,10 @@ pub const PARAMS: usize = 28;
 /// `cell` (xyz cell sizes or the honeycomb's period, w family: 0 TPMS,
 /// 1 honeycomb), `form` (TPMS: x form 0 sheet, 1 network, 2 surface,
 /// y wall, z level; honeycomb: x shape 0 square or rectangle, 2 hexagon,
-/// 3 triangle, y wall, z fillet), `pitch` (honeycomb pitch in xy), then
-/// the frame's three axes and its origin.
-pub fn params(zone: &Zone) -> [f32; PARAMS] {
+/// 3 triangle, y wall, z fillet), `pitch` (honeycomb pitch in xy, z the
+/// shortest cell anywhere), then the frame's three axes and its origin.
+pub fn params(lattice: &Lattice) -> [f32; PARAMS] {
+    let zone = &lattice.zone;
     let mut p = [0.0f32; PARAMS];
     match &zone.generator {
         Generator::Tpms(t) => {
@@ -116,6 +127,7 @@ pub fn params(zone: &Zone) -> [f32; PARAMS] {
             p[9] = h.pitch[1] as f32;
         }
     }
+    p[10] = lattice.finest().0 as f32;
     for (row, axis) in zone.frame.axes.iter().enumerate() {
         let at = 12 + 4 * row;
         p[at..at + 3].copy_from_slice(&axis.map(|v| v as f32));
@@ -210,42 +222,276 @@ fn half(x: f32) -> u16 {
     sign | ((bits >> 13) - (112 << 10)) as u16
 }
 
+/// Rows of `PorousGrade` before the profiles.
+const HEAD: usize = 4;
+/// Rows of a profile: two and its points, two to a row.
+const PROFILE: usize = 2 + MAX_POINTS / 2;
+/// Profiles: x, y, z and r of the thickness, then of the blend's weight.
+const PROFILES: usize = 8;
+const DISTANCES: usize = HEAD + PROFILES * PROFILE;
+const TABLES: usize = DISTANCES + 2 * MAX_DISTANCES;
+/// Rows of a phase table: one and its nodes, two to a row.
+const TABLE_ROWS: usize = 1 + TABLE.div_ceil(2);
+const GRADE_ROWS: usize = TABLES + 3 * TABLE_ROWS;
+
+/// Floats in the uniform `PorousGrade`.
+pub const GRADE_PARAMS: usize = 4 * GRADE_ROWS;
+
+/// The uniform `PorousGrade` of a graded zone, in rows of four: the wave
+/// numbers and the cells round the axis; the phase grid's first node,
+/// spacing and nodes with the step of the blend's weight; the steepness
+/// of the two types and the second one's level; then the profiles, the
+/// distances and the phase tables. `None` for a plain zone, whose code
+/// does not read it.
+pub fn grade_params(lattice: &Lattice) -> Option<Vec<f32>> {
+    let zone = &lattice.zone;
+    if zone.is_plain() {
+        return None;
+    }
+    let mut rows = vec![[0.0f64; 4]; GRADE_ROWS];
+    let w = lattice.phases.wave;
+    rows[0] = [w[0], w[1], w[2], f64::from(zone.around.unwrap_or(0))];
+    if let How::Solved(g) = &lattice.phases.how {
+        let n = g.nodes.map(|n| n as f64);
+        rows[1] = [g.lo[0], g.lo[1], g.lo[2], g.step];
+        rows[2] = [n[0], n[1], n[2], 0.0];
+    }
+    rows[2][3] = lattice.step;
+    let blend = zone.grade.as_ref().and_then(|g| g.blend.as_ref());
+    let level = blend.map_or(0.0, |b| level(&b.tpms));
+    rows[3] = [lattice.steep[0], lattice.steep[1], level, 0.0];
+    if let Some(g) = &zone.grade {
+        let sets = [g.thickness.as_ref(), blend.map(|b| &b.weight)];
+        for (i, c) in sets.iter().enumerate() {
+            let Some(c) = c else { continue };
+            for (k, p) in c.profiles.iter().enumerate() {
+                let Some(p) = p else { continue };
+                let at = HEAD + PROFILE * (4 * i + k);
+                let shape = match p.shape {
+                    Shape::Linear => 0.0,
+                    Shape::Power => 1.0,
+                    Shape::Smooth => 2.0,
+                    Shape::Table => 3.0,
+                };
+                rows[at] = [shape, p.over[0], p.over[1], p.from];
+                rows[at + 1] = [p.to, p.exponent, p.points.len() as f64, 0.0];
+                for (j, q) in p.points.iter().enumerate().take(MAX_POINTS) {
+                    rows[at + 2 + j / 2][2 * (j % 2)..][..2].copy_from_slice(q);
+                }
+            }
+        }
+        for (i, d) in g.distances.iter().enumerate().take(MAX_DISTANCES) {
+            let (kind, radius) = match d.from {
+                From::Point => (0.0, 0.0),
+                From::Line => (1.0, 0.0),
+                From::Plane => (2.0, 0.0),
+                From::Disc(r) => (3.0, r),
+            };
+            rows[DISTANCES + 2 * i] = [d.at[0], d.at[1], d.at[2], kind];
+            rows[DISTANCES + 2 * i + 1] = [d.dir[0], d.dir[1], d.dir[2], radius];
+        }
+    }
+    if let How::Tables(t) = &lattice.phases.how {
+        for (a, t) in t.iter().enumerate() {
+            let Some(t) = t else { continue };
+            let at = TABLES + a * TABLE_ROWS;
+            rows[at] = [t.lo, t.step, 0.0, 0.0];
+            for (j, n) in t.nodes.iter().enumerate() {
+                rows[at + 1 + j / 2][2 * (j % 2)..][..2].copy_from_slice(n);
+            }
+        }
+    }
+    Some(rows.iter().flatten().map(|x| *x as f32).collect())
+}
+
+/// The grid of a zone's solved phases, for the texture `porous_phases`.
+pub fn phase_grid(lattice: &Lattice) -> Option<&PhaseGrid> {
+    match &lattice.phases.how {
+        How::Solved(g) => Some(g),
+        _ => None,
+    }
+}
+
+fn level(t: &Tpms) -> f64 {
+    match t.form {
+        Form::Network { level } => level,
+        _ => 0.0,
+    }
+}
+
 /// The WGSL of a zone in a housing: [`shader`] with the joined field of
 /// [`HOUSED`] in place of the lattice alone.
-pub fn housed_shader(zone: &Zone) -> String {
+pub fn housed_shader(lattice: &Lattice) -> String {
     format!(
         "const PorousPorts: u32 = {MAX_PORTS}u;\nconst PorousVolumes: u32 = {VOLUMES}u;\n{}{HOUSED}",
-        lattice(zone)
+        code(lattice)
     )
 }
 
 /// The WGSL of a zone alone.
-pub fn shader(zone: &Zone) -> String {
-    format!("{}{ALONE}", lattice(zone))
+pub fn shader(lattice: &Lattice) -> String {
+    format!("{}{ALONE}", code(lattice))
 }
 
-/// The WGSL of a zone's lattice: `porous_raw` for its type and
-/// [`LIBRARY`]. Honeycombs get a `porous_raw` that is never called.
-fn lattice(zone: &Zone) -> String {
-    let expr = match &zone.generator {
-        Generator::Tpms(t) => match (&t.formula, t.kind) {
-            (Some(f), TpmsType::Formula) => f.to_wgsl(),
-            (_, kind) => built_in_formula(kind)
-                .and_then(|text| Formula::parse(text).ok())
-                .map(|f| f.to_wgsl())
-                .unwrap_or_else(|| "0.0".to_string()),
-        },
-        Generator::Honeycomb(_) => "0.0".to_string(),
-    };
+/// A type's function in the phase angles as WGSL.
+fn formula(t: &Tpms) -> String {
+    match (&t.formula, t.kind) {
+        (Some(f), TpmsType::Formula) => f.to_wgsl(),
+        (_, kind) => built_in_formula(kind)
+            .and_then(|text| Formula::parse(text).ok())
+            .map_or_else(|| "0.0".to_string(), |f| f.to_wgsl()),
+    }
+}
+
+/// A type's function and its value less its level with its gradient in
+/// the lattice frame, under names ending in `name`.
+fn type_code(t: &Tpms, name: &str) -> String {
+    let raw = format!("porous_raw{name}");
     format!(
-        "// Generated by mesh-porous for zone `{}`.\nfn porous_raw(X: f32, Y: f32, Z: f32) -> f32 {{\n    return {expr};\n}}\n\n{LIBRARY}",
-        zone.name.replace(['\n', '\r'], " ")
+        "fn {raw}(X: f32, Y: f32, Z: f32) -> f32 {{\n    return {};\n}}\n\n{}",
+        formula(t),
+        TYPE.replace("porous_raw", &raw)
+            .replace("porous_type", &format!("porous_type{name}"))
     )
 }
 
+/// The WGSL of a zone's lattice: what its type, its phases and its
+/// grading make different, and [`LIBRARY`]. Honeycombs get a type that is
+/// never called.
+fn code(lattice: &Lattice) -> String {
+    let zone = &lattice.zone;
+    let grade = zone.grade.as_ref();
+    let mut out = format!(
+        "// Generated by mesh-porous for zone `{}`.\n",
+        zone.name.replace(['\n', '\r'], " ")
+    );
+    let blend = grade.and_then(|g| g.blend.as_ref());
+    match &zone.generator {
+        Generator::Tpms(t) => {
+            out += &type_code(t, "");
+            if let Some(b) = blend {
+                out += &type_code(&b.tpms, "_b");
+            }
+        }
+        Generator::Honeycomb(_) => {
+            out += "fn porous_raw(X: f32, Y: f32, Z: f32) -> f32 {\n    return 0.0;\n}\n\n";
+            out += TYPE;
+        }
+    }
+    out += LIBRARY;
+    if zone.is_plain() {
+        return out + PLAIN;
+    }
+    out += &format!(
+        "const PorousGradeRows: u32 = {GRADE_ROWS}u;\nconst PorousProfileRows: u32 = {PROFILE}u;\nconst PorousDistances: u32 = {DISTANCES}u;\nconst PorousTables: u32 = {TABLES}u;\nconst PorousTableRows: u32 = {TABLE_ROWS}u;\nconst PorousTable: u32 = {TABLE}u;\n{GRADED}"
+    );
+    // The phases.
+    let round = zone.around.is_some();
+    out += "\nfn porous_phase(q: vec3<f32>, pz: Porous) -> PorousPhase {\n";
+    out += if round {
+        "    var ph = porous_round(q);\n"
+    } else {
+        "    var ph = porous_even(q, pg.rows[0].xyz);\n"
+    };
+    match &lattice.phases.how {
+        How::Even => {}
+        How::Tables(t) => {
+            for (a, t) in t.iter().enumerate() {
+                if t.is_none() {
+                    continue;
+                }
+                let (axis, along) = (["x", "y", "z"][a], place(profile_of(a, round)));
+                out += &format!(
+                    "    let t{axis} = porous_table({a}u, {along});\n    ph.at.{axis} = t{axis}.x;\n    ph.g{axis} = ph.g{axis} * (t{axis}.y / pg.rows[0].{axis});\n"
+                );
+            }
+        }
+        How::Solved(_) => out += "    ph = porous_solved(q, ph);\n",
+    }
+    out += "    return ph;\n}\n";
+    if matches!(lattice.phases.how, How::Solved(_)) {
+        out += SOLVED;
+    }
+    // The wall and the blend.
+    let own = if lattice.wall().is_some() {
+        "pz.form.y"
+    } else {
+        "0.0"
+    };
+    out += "\nfn porous_grown(q: vec3<f32>, pz: Porous) -> f32 {\n";
+    match grade.and_then(|g| g.thickness.as_ref()) {
+        Some(c) => out += &format!("{}    return v - {own};\n}}\n", curves(c, own, 0)),
+        None => out += "    return 0.0;\n}\n",
+    }
+    if let Some(b) = blend {
+        let start = match b.weight.combine {
+            Combine::Product => "1.0",
+            Combine::Sum => "0.0",
+        };
+        out += &format!(
+            "\nfn porous_weight(q: vec3<f32>, pz: Porous) -> f32 {{\n{}    return clamp(v, 0.0, 1.0);\n}}\n{BLENDED}",
+            curves(&b.weight, start, 4)
+        );
+    } else {
+        out += UNBLENDED;
+    }
+    if grade.is_some_and(|g| g.needs_housing()) {
+        out += WALL;
+    }
+    out
+}
+
+/// The place along axis `i` of x, y, z and r.
+fn place(i: Option<usize>) -> &'static str {
+    ["q.x", "q.y", "q.z", "length(q.xy)"][i.unwrap_or(1).min(3)]
+}
+
+/// Lines that make `v` from `start` with the curves; `first` is the number
+/// of their first profile.
+fn curves(c: &Curves, start: &str, first: usize) -> String {
+    let sign = match c.combine {
+        Combine::Product => "*",
+        Combine::Sum => "+",
+    };
+    let mut out = format!("    var v = {start};\n");
+    for (i, p) in c.profiles.iter().enumerate() {
+        if p.is_some() {
+            let n = first + i;
+            out += &format!(
+                "    v = v {sign} porous_profile({n}u, {});\n",
+                place(Some(i))
+            );
+        }
+    }
+    if let Some(f) = &c.formulas[0] {
+        let names: Vec<String> = (0..4)
+            .map(|i| place(Some(i)).to_string())
+            .chain(std::iter::once("porous_wall(q, pz)".to_string()))
+            .chain((0..MAX_DISTANCES).map(|i| format!("porous_distance({i}u, q)")))
+            .collect();
+        out += &format!("    v = v {sign} {};\n", f.to_wgsl_with(&names));
+    }
+    out
+}
+
+/// A TPMS type at the phases of a point: its value less its level (x) and
+/// its gradient in the lattice frame.
+const TYPE: &str = r#"fn porous_type(ph: PorousPhase) -> vec4<f32> {
+    let h = 1e-3;
+    let a = ph.at;
+    let d = vec3<f32>(
+        porous_raw(a.x + h, a.y, a.z) - porous_raw(a.x - h, a.y, a.z),
+        porous_raw(a.x, a.y + h, a.z) - porous_raw(a.x, a.y - h, a.z),
+        porous_raw(a.x, a.y, a.z + h) - porous_raw(a.x, a.y, a.z - h),
+    ) / (2.0 * h);
+    return vec4<f32>(porous_raw(a.x, a.y, a.z), d.x * ph.gx + d.y * ph.gy + d.z * ph.gz);
+}
+
+"#;
+
 /// The fixed part of the WGSL: the uniform, the TPMS forms, the
 /// honeycomb's folded rounded polygon and the frame, as in the CPU code
-/// (`tpms.rs`, `honeycomb.rs`, `frame.rs`).
+/// (`tpms.rs`, `honeycomb.rs`, `lattice.rs`, `frame.rs`).
 pub const LIBRARY: &str = r#"struct Porous {
     cell: vec4<f32>,
     form: vec4<f32>,
@@ -259,29 +505,47 @@ pub const LIBRARY: &str = r#"struct Porous {
 const PorousTau: f32 = 6.283185307179586;
 const PorousSqrt3: f32 = 1.7320508075688772;
 
-// The TPMS solid field at a point of the lattice frame, and which side
-// of the middle surface it lies on.
-fn porous_tpms(q: vec3<f32>, pz: Porous) -> vec2<f32> {
-    let k = PorousTau / pz.cell.xyz;
-    let ph = q * k;
-    let f = porous_raw(ph.x, ph.y, ph.z);
-    let h = 1e-3;
-    let g = vec3<f32>(
-        porous_raw(ph.x + h, ph.y, ph.z) - porous_raw(ph.x - h, ph.y, ph.z),
-        porous_raw(ph.x, ph.y + h, ph.z) - porous_raw(ph.x, ph.y - h, ph.z),
-        porous_raw(ph.x, ph.y, ph.z + h) - porous_raw(ph.x, ph.y, ph.z - h),
-    ) * k / (2.0 * h);
+// The phases at a point of the lattice frame and their gradients there.
+struct PorousPhase {
+    at: vec3<f32>,
+    gx: vec3<f32>,
+    gy: vec3<f32>,
+    gz: vec3<f32>,
+};
+
+fn porous_even(q: vec3<f32>, k: vec3<f32>) -> PorousPhase {
+    return PorousPhase(
+        q * k,
+        vec3<f32>(k.x, 0.0, 0.0),
+        vec3<f32>(0.0, k.y, 0.0),
+        vec3<f32>(0.0, 0.0, k.z),
+    );
+}
+
+fn porous_clamp(v: f32, low: f32, high: f32) -> f32 {
+    return max(min(v, high), low);
+}
+
+fn porous_smoothstep(start: f32, end: f32, v: f32) -> f32 {
+    let t = min(max((v - start) / (end - start), 0.0), 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The TPMS solid field at a point of the lattice frame, which side of the
+// middle surface it lies on, and by how much the wall is thicker there.
+fn porous_tpms(q: vec3<f32>, pz: Porous) -> vec3<f32> {
+    let f = porous_mixed(q, porous_phase(q, pz), pz);
     let longest = max(max(pz.cell.x, pz.cell.y), pz.cell.z);
-    let gn = max(length(g), 1e-6 * PorousTau / longest);
+    let side = f.x / max(length(f.yzw), 1e-6 * PorousTau / longest);
+    let grown = porous_grown(q, pz);
     let form = u32(pz.form.x + 0.5);
-    let side = f / gn;
     if (form == 0u) {
-        return vec2<f32>(abs(side) - 0.5 * pz.form.y, side);
+        return vec3<f32>(abs(side) - 0.5 * (pz.form.y + grown), side, grown);
     }
     if (form == 1u) {
-        return vec2<f32>((f - pz.form.z) / gn, side);
+        return vec3<f32>(side - 0.5 * grown, side, grown);
     }
-    return vec2<f32>(side, side);
+    return vec3<f32>(side, side, 0.0);
 }
 
 // One edge of the honeycomb's upright cell: xy the outward normal, z the
@@ -353,32 +617,80 @@ fn porous_fold(q: vec2<f32>, shape: u32, pz: Porous) -> vec3<f32> {
     return vec3<f32>(q - p * round(q / p), 0.0);
 }
 
+// The place in the plane of a honeycomb's cells, in the lengths of its
+// even lattice, and the gradients of its two coordinates.
+struct PorousAcross {
+    u: vec2<f32>,
+    x: vec3<f32>,
+    y: vec3<f32>,
+};
+
+// A honeycomb at a point: the solid field, the side, half the width of
+// the nearest channel, its wall, by how much that is thicker, and the
+// middle of its cell in the lattice frame.
+struct PorousChannel {
+    solid: f32,
+    side: f32,
+    half: f32,
+    wall: f32,
+    grown: f32,
+    centre: vec3<f32>,
+};
+
 // The honeycomb solid field: minus the distance to the nearest channel.
-fn porous_honeycomb(q3: vec3<f32>, pz: Porous) -> f32 {
+fn porous_honeycomb(q3: vec3<f32>, pz: Porous) -> PorousChannel {
     let shape = u32(pz.form.x + 0.5);
-    let folded = porous_fold(q3.xy, shape, pz);
-    let q = folded.xy;
+    let j = porous_across(q3, pz);
+    let folded = porous_fold(j.u, shape, pz);
+    let c = j.u - folded.xy;
+    var out: PorousChannel;
+    out.centre = porous_centre(q3, c, j, pz);
+    out.grown = porous_grown(out.centre, pz);
+    out.wall = pz.form.y + out.grown;
+    // How the cell lies in space: its true offsets are those of the even
+    // lattice through the triangle [[a, 0], [b, d]].
+    let a = length(j.x);
+    let b = dot(j.x, j.y) / a;
+    let d = sqrt(max(dot(j.y, j.y) - b * b, 1e-30));
     let flip = select(1.0, -1.0, folded.z > 0.5);
-    let shrink = 0.5 * pz.form.y + pz.form.z;
     let n = porous_edges(shape);
-    var inside = -1e30;
+    var edges: array<vec3<f32>, 6>;
+    var half = 1e30;
     for (var i = 0u; i < n; i = i + 1u) {
         let e = porous_edge(shape, i, pz);
-        inside = max(inside, dot(flip * e.xy, q) - (e.z - shrink));
+        let to = vec2<f32>(a * e.x + b * e.y, d * e.y);
+        let l = length(to);
+        edges[i] = vec3<f32>(flip * to / l, e.z / l - 0.5 * out.wall);
+        half = min(half, edges[i].z);
     }
-    var d = inside;
+    out.half = half;
+    out.side = select(out.wall, -half, porous_cell_b(c, folded.z, pz));
+    if (half <= 0.0) {
+        out.solid = -0.5 * out.wall;
+        return out;
+    }
+    let fillet = min(pz.form.z, 0.999 * half);
+    let across = folded.x / a;
+    let q = vec2<f32>(across, (folded.y - b * across) / d);
+    var inside = -1e30;
+    for (var i = 0u; i < n; i = i + 1u) {
+        edges[i].z = edges[i].z - fillet;
+        inside = max(inside, dot(edges[i].xy, q) - edges[i].z);
+    }
+    var away = inside;
     if (inside > 0.0) {
-        d = 1e30;
+        away = 1e30;
         for (var i = 0u; i < n; i = i + 1u) {
-            let e0 = porous_edge(shape, i, pz);
-            let e1 = porous_edge(shape, (i + 1u) % n, pz);
-            let e2 = porous_edge(shape, (i + 2u) % n, pz);
-            let a = porous_corner(flip * e0.xy, e0.z - shrink, flip * e1.xy, e1.z - shrink);
-            let b = porous_corner(flip * e1.xy, e1.z - shrink, flip * e2.xy, e2.z - shrink);
-            d = min(d, porous_segment(q, a, b));
+            let e0 = edges[i];
+            let e1 = edges[(i + 1u) % n];
+            let e2 = edges[(i + 2u) % n];
+            let v0 = porous_corner(e0.xy, e0.z, e1.xy, e1.z);
+            let v1 = porous_corner(e1.xy, e1.z, e2.xy, e2.z);
+            away = min(away, porous_segment(q, v0, v1));
         }
     }
-    return -(d - pz.form.z);
+    out.solid = fillet - away;
+    return out;
 }
 
 // Whether the honeycomb's cell round `c` belongs to passage b.
@@ -411,6 +723,221 @@ fn porous_in_frame(p: vec3<f32>, pz: Porous) -> vec3<f32> {
 }
 "#;
 
+/// The phases and curves of a zone without a grading.
+const PLAIN: &str = r#"
+fn porous_phase(q: vec3<f32>, pz: Porous) -> PorousPhase {
+    return porous_even(q, PorousTau / max(pz.cell.xyz, vec3<f32>(1e-30)));
+}
+
+fn porous_grown(q: vec3<f32>, pz: Porous) -> f32 {
+    return 0.0;
+}
+
+fn porous_mixed(q: vec3<f32>, ph: PorousPhase, pz: Porous) -> vec4<f32> {
+    return porous_type(ph) - vec4<f32>(pz.form.z, 0.0, 0.0, 0.0);
+}
+
+fn porous_across(q: vec3<f32>, pz: Porous) -> PorousAcross {
+    return PorousAcross(q.xy, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+}
+
+fn porous_centre(q: vec3<f32>, c: vec2<f32>, first: PorousAcross, pz: Porous) -> vec3<f32> {
+    return vec3<f32>(c, q.z);
+}
+"#;
+
+/// What every graded zone shares: the uniform with its numbers, profiles,
+/// distances, phase tables, cells round an axis and the middle of a
+/// honeycomb's cell ([`crate::grade`], [`crate::phase`],
+/// [`crate::lattice`]).
+const GRADED: &str = r#"
+struct PorousGrade {
+    rows: array<vec4<f32>, PorousGradeRows>,
+};
+
+// Entry `i` of pairs from row `row` on.
+fn porous_pair(row: u32, i: u32) -> vec2<f32> {
+    let v = pg.rows[row + i / 2u];
+    return select(v.xy, v.zw, i % 2u == 1u);
+}
+
+fn porous_profile(i: u32, v: f32) -> f32 {
+    let row = 4u + PorousProfileRows * i;
+    let a = pg.rows[row];
+    let b = pg.rows[row + 1u];
+    if (a.x > 2.5) {
+        var last = porous_pair(row + 2u, 0u);
+        if (v <= last.x) {
+            return last.y;
+        }
+        let n = u32(b.z + 0.5);
+        for (var k = 1u; k < n; k = k + 1u) {
+            let to = porous_pair(row + 2u, k);
+            if (v < to.x) {
+                return last.y + (to.y - last.y) * (v - last.x) / (to.x - last.x);
+            }
+            last = to;
+        }
+        return last.y;
+    }
+    var t = clamp((v - a.y) / (a.z - a.y), 0.0, 1.0);
+    if (a.x > 1.5) {
+        t = t * t * (3.0 - 2.0 * t);
+    } else if (a.x > 0.5) {
+        t = pow(t, b.y);
+    }
+    return a.w + (b.x - a.w) * t;
+}
+
+fn porous_distance(i: u32, q: vec3<f32>) -> f32 {
+    let a = pg.rows[PorousDistances + 2u * i];
+    let b = pg.rows[PorousDistances + 2u * i + 1u];
+    let d = q - a.xyz;
+    if (a.w < 0.5) {
+        return length(d);
+    }
+    if (a.w < 1.5) {
+        return length(cross(d, b.xyz));
+    }
+    if (a.w < 2.5) {
+        return abs(dot(d, b.xyz));
+    }
+    return length(vec2<f32>(max(length(cross(d, b.xyz)) - b.w, 0.0), dot(d, b.xyz)));
+}
+
+// The phase of axis `axis` at `v` on it, and its slope.
+fn porous_table(axis: u32, v: f32) -> vec2<f32> {
+    let row = PorousTables + PorousTableRows * axis;
+    let lo = pg.rows[row].x;
+    let step = pg.rows[row].y;
+    let last = PorousTable - 1u;
+    let at = (v - lo) / step;
+    if (at <= 0.0 || at >= f32(last)) {
+        let i = select(0u, last, at > 0.0);
+        let n = porous_pair(row + 1u, i);
+        return vec2<f32>(n.x + n.y * (v - lo - f32(i) * step), n.y);
+    }
+    let i = min(u32(at), last - 1u);
+    let t = at - f32(i);
+    let n0 = porous_pair(row + 1u, i);
+    let n1 = porous_pair(row + 1u, i + 1u);
+    let d0 = n0.y * step;
+    let d1 = n1.y * step;
+    let rise = n1.x - n0.x;
+    let c = 3.0 * rise - 2.0 * d0 - d1;
+    let d = d0 + d1 - 2.0 * rise;
+    return vec2<f32>(
+        n0.x + t * (d0 + t * (c + t * d)),
+        (d0 + t * (2.0 * c + 3.0 * t * d)) / step,
+    );
+}
+
+// Phases of cells round the z axis.
+fn porous_round(q: vec3<f32>) -> PorousPhase {
+    let k = pg.rows[0];
+    let r = max(length(q.xy), 1e-6 / k.x);
+    let e = q.xy / r;
+    return PorousPhase(
+        vec3<f32>(k.x * r, k.w * atan2(q.y, q.x), k.z * q.z),
+        vec3<f32>(k.x * e, 0.0),
+        vec3<f32>(-e.y, e.x, 0.0) * (k.w / r),
+        vec3<f32>(0.0, 0.0, k.z),
+    );
+}
+
+fn porous_across(q: vec3<f32>, pz: Porous) -> PorousAcross {
+    let ph = porous_phase(q, pz);
+    let s = pz.cell.xy / PorousTau;
+    return PorousAcross(ph.at.xy * s, ph.gx * s.x, ph.gy * s.y);
+}
+
+// The middle of the cell round `c` in the plane of the cells through `q`:
+// a few of Newton's steps from there.
+fn porous_centre(q: vec3<f32>, c: vec2<f32>, first: PorousAcross, pz: Porous) -> vec3<f32> {
+    var at = q;
+    var j = first;
+    for (var step = 0u; step < 3u; step = step + 1u) {
+        if (step > 0u) {
+            j = porous_across(at, pz);
+        }
+        var off = j.u - c;
+        let around = pg.rows[0].w * pz.cell.y;
+        if (around > 0.0) {
+            off.y = off.y - around * round(off.y / around);
+        }
+        let xx = dot(j.x, j.x);
+        let xy = dot(j.x, j.y);
+        let yy = dot(j.y, j.y);
+        let det = xx * yy - xy * xy;
+        let l = vec2<f32>(yy * off.x - xy * off.y, xx * off.y - xy * off.x) / det;
+        at = at - l.x * j.x - l.y * j.y;
+    }
+    return at;
+}
+"#;
+
+/// Solved phases: what they differ from even ones by, a quadratic
+/// B-spline through the texture `porous_phases` ([`PhaseGrid`]).
+const SOLVED: &str = r#"
+fn porous_solved(q: vec3<f32>, even: PorousPhase) -> PorousPhase {
+    let step = pg.rows[1].w;
+    let nodes = pg.rows[2].xyz;
+    let t = clamp((q - pg.rows[1].xyz) / step, vec3<f32>(0.5), nodes - 1.5);
+    let i = min(floor(t + 0.5), nodes - 2.0);
+    let f = t - i;
+    let base = vec3<i32>(i) - 1;
+    let w = array<vec3<f32>, 3>(
+        0.5 * (0.5 - f) * (0.5 - f),
+        0.75 - f * f,
+        0.5 * (0.5 + f) * (0.5 + f),
+    );
+    let s = array<vec3<f32>, 3>((f - 0.5) / step, -2.0 * f / step, (f + 0.5) / step);
+    var ph = even;
+    for (var n = 0; n < 27; n = n + 1) {
+        let o = vec3<i32>(n % 3, (n / 3) % 3, n / 9);
+        let v = textureLoad(porous_phases, base + o, 0).xyz;
+        let a = vec3<f32>(w[o.x].x, w[o.y].y, w[o.z].z);
+        let g = vec3<f32>(s[o.x].x * a.y * a.z, a.x * s[o.y].y * a.z, a.x * a.y * s[o.z].z);
+        ph.at = ph.at + a.x * a.y * a.z * v;
+        ph.gx = ph.gx + v.x * g;
+        ph.gy = ph.gy + v.y * g;
+        ph.gz = ph.gz + v.z * g;
+    }
+    return ph;
+}
+"#;
+
+const UNBLENDED: &str = r#"
+fn porous_mixed(q: vec3<f32>, ph: PorousPhase, pz: Porous) -> vec4<f32> {
+    return porous_type(ph) - vec4<f32>(pz.form.z, 0.0, 0.0, 0.0);
+}
+"#;
+
+/// Two types, each over its steepness, by the weight of the second.
+const BLENDED: &str = r#"
+fn porous_mixed(q: vec3<f32>, ph: PorousPhase, pz: Porous) -> vec4<f32> {
+    let more = pg.rows[3];
+    let a = (porous_type(ph) - vec4<f32>(pz.form.z, 0.0, 0.0, 0.0)) / more.x;
+    let b = (porous_type_b(ph) - vec4<f32>(more.z, 0.0, 0.0, 0.0)) / more.y;
+    let w = porous_weight(q, pz);
+    let h = pg.rows[2].w;
+    let change = vec3<f32>(
+        porous_weight(q + vec3<f32>(h, 0.0, 0.0), pz) - porous_weight(q - vec3<f32>(h, 0.0, 0.0), pz),
+        porous_weight(q + vec3<f32>(0.0, h, 0.0), pz) - porous_weight(q - vec3<f32>(0.0, h, 0.0), pz),
+        porous_weight(q + vec3<f32>(0.0, 0.0, h), pz) - porous_weight(q - vec3<f32>(0.0, 0.0, h), pz),
+    ) / (2.0 * h);
+    return mix(a, b, w) + vec4<f32>(0.0, (b.x - a.x) * change);
+}
+"#;
+
+/// The distance to the housing's wall at a point of the lattice frame.
+const WALL: &str = r#"
+fn porous_wall(q: vec3<f32>, pz: Porous) -> f32 {
+    let p = pz.origin.xyz + pz.ax.xyz * q.x + pz.ay.xyz * q.y + pz.az.xyz * q.z;
+    return max(porous_housing(p).x, 0.0);
+}
+"#;
+
 /// `porous_solid` of a zone without a housing.
 const ALONE: &str = r#"
 // How far one may go without meeting a wall: here nothing is known.
@@ -422,7 +949,7 @@ fn porous_free(p: vec3<f32>) -> f32 {
 fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
     let q = porous_in_frame(p, pz);
     if (pz.cell.w > 0.5) {
-        return porous_honeycomb(q, pz);
+        return porous_honeycomb(q, pz).solid;
     }
     return porous_tpms(q, pz).x;
 }
@@ -546,28 +1073,32 @@ fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
     let q = porous_in_frame(p, pz);
     var walls = 0.0;
     var side = 0.0;
+    // The ramp ends at a thickness; a network's struts grow by it.
+    var extra = ph.join.z;
     if (pz.cell.w > 0.5) {
-        walls = porous_honeycomb(q, pz);
-        let folded = porous_fold(q.xy, u32(pz.form.x + 0.5), pz);
-        let c = q.xy - folded.xy;
-        let apothem = porous_edge(u32(pz.form.x + 0.5), 0u, pz).z;
-        let low = min(apothem, porous_edge(u32(pz.form.x + 0.5), 1u, pz).z) - 0.5 * pz.form.y;
+        let c = porous_honeycomb(q, pz);
+        walls = c.solid;
+        side = c.side;
+        extra = max(extra - c.grown, 0.0);
         if (ph.more.x > 0.0) {
-            let at = pz.origin.xyz + pz.ax.xyz * c.x + pz.ay.xyz * c.y + pz.az.xyz * q.z;
+            let m = c.centre;
+            let at = pz.origin.xyz + pz.ax.xyz * m.x + pz.ay.xyz * m.y + pz.az.xyz * m.z;
             let open = porous_housing(at).x - ph.join.w;
-            if (open < (2.0 * ph.more.x - 1.0) * low) {
-                walls = min(walls, -0.5 * pz.form.y);
+            if (open < (2.0 * ph.more.x - 1.0) * c.half) {
+                walls = min(walls, -0.5 * c.wall);
             }
         }
-        side = select(pz.form.y, -low, porous_cell_b(c, folded.z, pz));
     } else {
         let t = porous_tpms(q, pz);
         walls = t.x;
         side = t.y;
+        if (pz.form.x < 0.5) {
+            extra = max(extra - t.z, 0.0);
+        }
     }
     if (ph.join.y > 0.0) {
         let t = clamp(wall / ph.join.y, 0.0, 1.0);
-        walls = walls - 0.5 * ph.join.z * (1.0 - t * t * (3.0 - 2.0 * t));
+        walls = walls - 0.5 * extra * (1.0 - t * t * (3.0 - 2.0 * t));
     }
     var solid = min(wall, walls);
     if (ph.join.x > 0.0) {
@@ -594,6 +1125,7 @@ fn porous_solid(p: vec3<f32>, pz: Porous) -> f32 {
 mod tests {
     use super::*;
     use crate::dual::Dual;
+    use crate::file::Zone;
     use crate::tpms::nodal;
 
     /// Invariant: the formula each built-in type's WGSL is generated from
@@ -650,14 +1182,17 @@ mod tests {
     fn the_uniform_and_shader_follow_the_zone() {
         let text = crate::file::starter("honeycomb").expect("honeycomb");
         let s = crate::file::read(text).expect("reads");
-        let p = params(&s.zones[0]);
+        let alone = |z: &Zone| Lattice::piece(z, [1; 3], None).expect("a lattice");
+        let p = params(&alone(&s.zones[0]));
         assert_eq!(p[3], 1.0);
+        assert!((p[10] - 1.27).abs() < 1e-6);
         assert!((p[8] - 1.27).abs() < 1e-6 && (p[5] - 0.1016).abs() < 1e-6);
         assert_eq!(&p[12..15], &[1.0, 0.0, 0.0]);
         let tpms = crate::file::read(crate::file::starter("tpms").expect("tpms")).expect("reads");
-        let p = params(&tpms.zones[0]);
+        let p = params(&alone(&tpms.zones[0]));
         assert_eq!((p[0], p[3], p[4], p[5]), (5.0, 0.0, 0.0, 0.4));
-        let code = shader(&tpms.zones[0]);
+        let code = shader(&alone(&tpms.zones[0]));
+        assert!(!code.contains("pg.") && !code.contains("porous_phases"));
         assert!(code.contains("fn porous_raw(X: f32, Y: f32, Z: f32) -> f32"));
         assert!(code.contains("((sin(X) * cos(Y))"), "{code}");
         assert!(code.contains("fn porous_solid(p: vec3<f32>, pz: Porous) -> f32"));
@@ -683,8 +1218,8 @@ mod tests {
     }
 
     /// Invariant: the generated WGSL parses and validates for every
-    /// built-in type, a typed formula and a honeycomb, alone and in a
-    /// housing, so MurmelCraft never
+    /// built-in type, a typed formula, a honeycomb and every way of
+    /// grading them, alone and in a housing, so MurmelCraft never
     /// gets a shader the GPU refuses. A WGSL slip in the library (a missing
     /// `;`, an `i32` where an `f32` is wanted) breaks every preview, and
     /// the crate's other tests never compile WGSL.
@@ -704,6 +1239,43 @@ mod tests {
                 .expect("honeycomb")
                 .to_string(),
         );
+        // Gradings: every kind of phase, wall and blend.
+        let grade = |family: &str, more: &str| {
+            let text = crate::file::starter(family).expect("starter");
+            texts.push(format!(
+                "{}{more}",
+                text.replace("\"1.0\"", "\"1.2\"").replace(
+                    "[[zone]]",
+                    "[[datum]]\nname = \"Hot spot\"\npoint = [1, 2, 3]\n[[zone]]"
+                )
+            ));
+        };
+        let mut grade = grade;
+        let curve = "{ kind = \"power\", over = [0, 5], from = 1, to = 2, exponent = 1.5 }";
+        grade(
+            "tpms",
+            &format!(
+                "[zone.grade.thickness]\nx = {curve}\nformula = \"clamp(d_hot_spot, 0, 1) + smoothstep(0, 1, r)^2\"\n[zone.grade.cell]\nz = {curve}\n[zone.grade.blend]\ntype = \"schwarz_p\"\nweight = {{ z = {curve} }}\n"
+            ),
+        );
+        grade(
+            "tpms",
+            "[zone.grade.cell]\nformula = \"1 + 0.1*r*mix(1, 2, 0.5)\"\n[zone.frame]\ncylindrical = { around = 12 }\n",
+        );
+        grade(
+            "honeycomb",
+            &format!(
+                "[zone.grade.thickness]\nr = {curve}\n[zone.grade.cell]\nr = {curve}\n[zone.frame]\ncylindrical = {{ around = 12 }}\n"
+            ),
+        );
+        grade(
+            "honeycomb",
+            "[zone.grade.cell]\nformula = { x = \"1 + 0.1*z\" }\n",
+        );
+        const GRADE_HOST: [&str; 2] = [
+            "@group(0) @binding(4) var<uniform> pg: PorousGrade;\n",
+            "@group(0) @binding(5) var porous_phases: texture_3d<f32>;\n",
+        ];
         const HOST: &str = "@group(0) @binding(1) var porous_grid: texture_3d<f32>;\n@group(0) @binding(2) var porous_sampler: sampler;\n@group(0) @binding(3) var<uniform> ph: PorousHousing;\n";
         let zones: Vec<Zone> = texts
             .iter()
@@ -713,10 +1285,26 @@ mod tests {
                     .zones
             })
             .collect();
-        let codes = zones
+        let lattices: Vec<Lattice> = zones
             .iter()
-            .flat_map(|z| [shader(z), format!("{}{HOST}", housed_shader(z))]);
-        for code in codes {
+            .map(|z| Lattice::piece(z, [2; 3], None).unwrap_or_else(|e| panic!("{e}")))
+            .collect();
+        assert_eq!(
+            lattices.iter().filter(|l| phase_grid(l).is_some()).count(),
+            2
+        );
+        let codes = lattices
+            .iter()
+            .flat_map(|l| [shader(l), format!("{}{HOST}", housed_shader(l))]);
+        for mut code in codes {
+            for (what, host) in ["struct PorousGrade", "porous_phases"]
+                .iter()
+                .zip(GRADE_HOST)
+            {
+                if code.contains(what) {
+                    code += host;
+                }
+            }
             let code = format!(
                 "{}\n@group(0) @binding(0) var<uniform> pz: Porous;\n@fragment fn main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{ return vec4<f32>(porous_solid(p.xyz, pz) + porous_free(p.xyz)); }}\n",
                 code
