@@ -6,7 +6,7 @@ with at least three cells across, as poly-prisms whose ends are the dual
 polygons of the interface triangulation, and that a part that cannot be
 swept falls back with the reason said. This note has two parts: the check
 of whether a solid can be swept, which is built
-(`mesh_engine::thin::sweep`), and the plan for the mesher itself, which
+(`mesh_step::sweep::sweep`), and the plan for the mesher itself, which
 is not.
 
 ## Part 1: can this solid be swept?
@@ -86,7 +86,7 @@ needs anyway.
 
 ### Outcome
 
-Candidate 2 is built as `mesh_engine::thin::sweep(model, body, tol)`. It
+Candidate 2 is built as `mesh_step::sweep::sweep(model, body, tol)`. It
 reads the faces of the body as the file has them (the joined faces of an
 assembly are cut along the contacts and belong to one of their two
 bodies). Of several ways the thinnest is taken: a block has three. A
