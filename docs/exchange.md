@@ -69,10 +69,11 @@ space file, through `mesh-flow`.
   `flow.propose` fills mesher, thickness and note (the thickness measure
   lives in `mesh-algorithms`, which MurmelCraft does not link). A file
   MurmelCraft writes itself has rows without them, which is valid.
-- **Not yet.** The solids of a flow space file are not meshed, and
-  `thin_prisms` is a suggestion: the thin mesher is not built. For a STEP
-  assembly with caps in the CAD file, `domain.propose` gives the same
-  table with the list `kofl mesh` builds from.
+- **Not yet.** The solids of a flow space file are not meshed. For a
+  STEP assembly with caps in the CAD file, `domain.propose` gives the
+  same table with the list `kofl mesh` builds from; there `thin_prisms`
+  is built for plates (KC #266), while a tube wall keeps polyhedral
+  cells until its sweep is built.
 
 ### What changes for MurmelCraft when it pins the `main` commit
 
@@ -116,6 +117,11 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
   body, tol)` in the shared crate `mesh-step` (a new module, nothing
   else changes there): MurmelCraft can ask it per body once it pins a
   commit with it.
+- 2026-12-24 03:30 KC #264 to #266: `kofl mesh` builds `thin_prisms` for
+  the plates of a STEP assembly (three cells across); the mesh settings
+  and `domain.propose` take `mesher` per region. No change to
+  `mesh-flow`; the mesher of a flow file row does not reach the mesher
+  yet, since the solids of a flow file are not meshed.
 
 ---
 

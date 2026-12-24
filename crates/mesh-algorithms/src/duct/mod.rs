@@ -9,6 +9,7 @@ mod merge;
 pub mod opening_slab;
 mod polyhedral;
 pub(crate) mod shell;
+pub mod swept;
 mod symbolic;
 mod verify;
 mod volume_dual;

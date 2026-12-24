@@ -228,8 +228,8 @@ fn a_duct_with_caps_is_a_named_fluid_with_inlet_and_outlet() {
 /// is a settings file of `kofl mesh`: the mesh has the kinds and
 /// materials of the table's rows, for every region, the fluid too.
 /// Breaks when the table writes a name the mesher does not know (a body
-/// name that is not the zone name), a key the settings refuse, or a
-/// material the hand-off does not take. The table's own tests do not
+/// name that is not the zone name), a key the settings refuse (the
+/// `mesher` of a thin plate), or a material the hand-off does not take. The table's own tests do not
 /// build a mesh, and the test below writes its list by hand.
 #[test]
 fn the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with() {
@@ -256,7 +256,9 @@ fn the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with() {
     let table: Value = serde_json::from_slice(&out.stdout).unwrap();
     let settings = table["result"]["settings"].clone();
     assert_eq!(settings["domains"]["regions"].as_array().unwrap().len(), 5);
-    let (s, _, _) = summary_with("duct", Some(settings));
+    let (s, report, _) = summary_with("duct", Some(settings));
+    // the four plates are thin: the table's list asks swept prisms
+    assert_eq!(report["swept_cells"].as_array().unwrap().len(), 4);
     let found: Vec<(&str, &str, &str)> = s["zones"]
         .as_array()
         .unwrap()
@@ -279,6 +281,90 @@ fn the_list_of_the_table_of_regions_is_what_the_mesh_is_built_with() {
             ("water", "fluid", "glycol"),
         ]
     );
+}
+
+/// Invariant (MD-24): a plate with `mesher: thin_prisms` is built as a
+/// sweep: three cells through its thickness over every point of its
+/// start face (a face of a plate without holes has
+/// `1 + (triangles + rim edges) / 2` points), with its exact volume. Its
+/// neighbours are built as before and join it face by face: the contacts
+/// keep their areas, no interface patch is left, and no face is inverted.
+/// The same when only one plate is swept (its neighbours are polyhedral
+/// solids and the fluid with its layers) and when all four are (a
+/// contact between two swept plates has no cells of the scaffold on
+/// either side). The report lists every swept solid, and the settings
+/// written out keep the mesher. Breaks when the corners of the prisms are
+/// not the points of the neighbour's faces (the weld then leaves both
+/// sides as boundary and a contact is missing), when the tetrahedra of a
+/// swept solid are not taken out (its zone holds its volume twice), when
+/// two swept plates take different corners on their contact, or when the
+/// `mesher` of the settings is ignored (no row in `swept_cells`). The
+/// tests of the block in mesh-algorithms build one block alone; no other
+/// test joins swept cells to a mesh.
+#[test]
+fn thin_plates_are_swept_prisms_three_cells_across() {
+    let plates = ["floor", "roof", "south", "north"];
+    for swept in [&plates[..1], &plates[..]] {
+        let list: Vec<Value> = swept
+            .iter()
+            .map(|name| json!({"name": name, "mesher": "thin_prisms"}))
+            .collect();
+        let settings = json!({"domains": {"regions": list}});
+        let (s, report, written) = summary_with("duct", Some(settings));
+        check_zones(
+            &s,
+            &[
+                ("floor", "solid", 0.56),
+                ("roof", "solid", 0.56),
+                ("south", "solid", 0.4),
+                ("north", "solid", 0.4),
+                ("water", "fluid", 2.0),
+            ],
+        );
+        assert_eq!(s["patches"].as_array().unwrap().len(), 6, "{s}");
+        assert_eq!(s["contacts"].as_array().unwrap().len(), 8, "{s}");
+        for (a, b, area) in [
+            ("floor", "water", 2.0),
+            ("floor", "south", 0.4),
+            ("roof", "north", 0.4),
+            ("south", "water", 2.0),
+        ] {
+            let found = contact(&s, a, b).unwrap();
+            assert!((found - area).abs() < 1e-9, "{a}, {b}: {found}");
+        }
+        let rows = report["swept_cells"].as_array().unwrap();
+        let surfaces = report["scaffold"]["build"]["swept_surfaces"]
+            .as_array()
+            .unwrap();
+        assert_eq!((rows.len(), surfaces.len()), (swept.len(), swept.len()));
+        for ((row, surface), name) in rows.iter().zip(surfaces).zip(swept) {
+            assert_eq!(
+                (&row["region"], &surface["body"]),
+                (&json!(name), &json!(name))
+            );
+            assert_eq!(
+                (&surface["swept"], &surface["layers"]),
+                (&json!(true), &json!(3))
+            );
+            let count = |v: &Value| v.as_u64().unwrap();
+            let points =
+                1 + (count(&surface["start_triangles"]) + count(&surface["rim_edges"])) / 2;
+            assert_eq!(count(&row["cells"]), 3 * points, "{row} {surface}");
+            let zone = (s["zones"].as_array().unwrap().iter())
+                .find(|z| z["name"] == *name)
+                .unwrap();
+            assert_eq!(zone["cells"], row["cells"], "{zone}");
+            let volume = row["volume"].as_f64().unwrap();
+            assert!((volume - zone["volume"].as_f64().unwrap()).abs() < 1e-9);
+            assert_eq!(row["corners_left_flat"], 0, "{row}");
+            let angle = row["maximum_inner_non_orthogonality"].as_f64().unwrap();
+            assert!(angle < 80.0, "{row}");
+            let kept = (written["domains"]["regions"].as_array().unwrap().iter())
+                .find(|r| r["name"] == *name)
+                .unwrap();
+            assert_eq!(kept["mesher"], "thin_prisms", "{kept}");
+        }
+    }
 }
 
 /// Invariant (MD-06, MD-13, MD-26): `domains.regions` in the settings
@@ -431,7 +517,70 @@ fn a_patch_map_names_the_outer_boundary_of_an_assembly() {
 #[test]
 #[ignore = "full run: the heat exchanger assembly (about 3 minutes, 4 GB)"]
 fn the_heat_exchanger_is_one_mesh_of_fifteen_zones() {
-    let settings = json!({
+    heat_exchanger(None);
+}
+
+/// Invariant (MD-24): the same heat exchanger with swept prisms asked for
+/// its tubes, tube sheets and baffles is the same mesh of 15 zones and 63
+/// contacts with the same volumes, and its report says for each of the
+/// twelve solids what became of it: a plate is swept (three cells across
+/// over every point of its start face, which has a hole for every tube)
+/// or given back to the polyhedral cells with the reason, a tube wall is
+/// held back with the reason. Breaks when a swept plate does not join the
+/// tubes that pass through it or the fluids on its two faces (a contact is
+/// missing), when a plate that cannot be kept stops the build instead of
+/// being given back, or when a solid is left out of the report. The duct
+/// of the small assemblies has plates without holes and none that is
+/// given back.
+#[test]
+#[ignore = "full run: the heat exchanger with swept plates (about 3 minutes, 4 GB)"]
+fn the_heat_exchanger_takes_swept_prisms_in_its_plates() {
+    let report = heat_exchanger(Some("thin_prisms"));
+    let surfaces = report["scaffold"]["build"]["swept_surfaces"]
+        .as_array()
+        .unwrap();
+    assert_eq!(surfaces.len(), 12, "{surfaces:?}");
+    let cells = report["swept_cells"].as_array().unwrap();
+    let name = |v: &Value| v["body"].as_str().unwrap().to_string();
+    let swept: Vec<&Value> = surfaces.iter().filter(|x| x["swept"] == true).collect();
+    assert!(
+        !swept.is_empty() && swept.len() == cells.len(),
+        "{surfaces:?}"
+    );
+    for (surface, row) in swept.iter().zip(cells) {
+        assert_eq!(surface["body"], row["region"]);
+        assert!(!name(surface).starts_with("tube_") || name(surface).starts_with("tube_sheet_"));
+        let count = |v: &Value| v.as_u64().unwrap();
+        // a face with holes has `1 - holes + (triangles + rim edges) / 2`
+        // points: a tube sheet holds all seven tubes, a baffle some
+        let disc = 1 + (count(&surface["start_triangles"]) + count(&surface["rim_edges"])) / 2;
+        let cells = count(&row["cells"]);
+        assert_eq!(cells % 3, 0, "{row}");
+        let holes = disc - cells / 3;
+        if name(surface).starts_with("tube_sheet_") {
+            assert_eq!(holes, 7, "{row} {surface}");
+        } else {
+            assert!((1..=7).contains(&holes), "{row} {surface}");
+        }
+    }
+    let left: Vec<&Value> = surfaces.iter().filter(|x| x["swept"] == false).collect();
+    assert!(
+        left.iter().all(|x| x["why"]
+            .as_str()
+            .is_some_and(|w| w.contains("polyhedral cells"))),
+        "{left:?}"
+    );
+    let tubes = (left.iter())
+        .filter(|x| name(x).starts_with("tube_") && !name(x).starts_with("tube_sheet_"))
+        .count();
+    assert_eq!(tubes, 7, "{left:?}");
+}
+
+/// The heat exchanger meshed coarse, with `mesher` for its tubes, tube
+/// sheets and baffles when given, after the checks both runs must pass;
+/// answers the report.
+fn heat_exchanger(mesher: Option<&str>) -> Value {
+    let mut settings = json!({
         "size": {"min": 0.0015, "max": 0.0055},
         "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
             "max_relative_geometry_error": 0.005},
@@ -444,7 +593,14 @@ fn the_heat_exchanger_is_one_mesh_of_fifteen_zones() {
             {"name": "air", "material": "air"},
         ]},
     });
-    let (s, _, _) = summary_with(
+    if let Some(m) = mesher {
+        // the tubes, the tube sheets and the baffles
+        let rows = settings["domains"]["regions"].as_array_mut().unwrap();
+        for row in rows.iter_mut().take(3) {
+            row["mesher"] = json!(m);
+        }
+    }
+    let (s, report, _) = summary_with(
         "heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step",
         Some(settings),
     );
@@ -497,13 +653,15 @@ fn the_heat_exchanger_is_one_mesh_of_fifteen_zones() {
         assert_eq!(patch(&s, name)["role"], role, "{name}");
     }
     assert_eq!(s["patches"].as_array().unwrap().len(), 5, "{s}");
+    report
 }
 
 /// Invariant (UX-01): settings that do not go with the bodies of a STEP
 /// file are refused with what to do, before anything is meshed: a name in
 /// `domains.regions` that no body has (the answer lists the names there
 /// are), a point or contacts (the bodies and their shared faces are known
-/// from the file), and the sweep fill. Breaks when a build quietly ignores
+/// from the file), the sweep fill, and a mesher that does not fit the kind
+/// of its region. Breaks when a build quietly ignores
 /// a misspelt name and meshes the body with the file's kind, or meshes
 /// all bodies as one region with `auto`; no other test gives such
 /// settings with an assembly.
@@ -534,5 +692,9 @@ fn settings_that_do_not_fit_an_assembly_are_refused() {
     refused(
         json!({"mesher": {"default": "auto"}}),
         "mesher.default auto with a STEP file of several bodies",
+    );
+    refused(
+        json!({"domains": {"regions": [{"name": "left", "kind": "fluid", "mesher": "thin_prisms"}]}}),
+        "domains.regions, left: the mesher does not fit the kind",
     );
 }

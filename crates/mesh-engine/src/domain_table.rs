@@ -242,6 +242,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
     let mut table = Vec::new();
     let mut list = Vec::new();
     let mut thin = 0usize;
+    let mut swept = 0usize;
     let mut unnamed: Vec<String> = Vec::new();
     let mut file_materials: Vec<String> = Vec::new();
     let pairs = |v: &Value, key: &str, with: &str| -> Vec<Value> {
@@ -294,10 +295,46 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
         };
         let extent = side(0).max(side(1)).max(side(2));
         let sweep = crate::thin::verdict(&v["sweep"]);
-        let (mesher, across, reason) = mesher(kind, thickness, extent, max, sweep.as_ref());
-        let built = mesher != Mesher::ThinPrisms;
-        if !built {
-            thin += 1;
+        let (mut mesher, across, mut reason) = mesher(kind, thickness, extent, max, sweep.as_ref());
+        // the engineer's own pick in the list wins
+        let picked = entry.and_then(|e| e.mesher).filter(|m| *m != mesher);
+        if let Some(m) = picked {
+            let fits = match kind {
+                ZoneKind::Fluid => m == Mesher::PolyhedralLayers,
+                _ => m != Mesher::PolyhedralLayers,
+            };
+            if !fits {
+                return Err(invalid(format!(
+                    "regions, {name}: the mesher does not fit the kind; a fluid takes polyhedral_layers, a solid or a porous region polyhedral or thin_prisms"
+                )));
+            }
+            if m == Mesher::ThinPrisms {
+                match &sweep {
+                    Some(Ok(_)) => {}
+                    Some(Err(why)) => {
+                        return Err(invalid(format!(
+                            "regions, {name}: thin_prisms needs a body that can be swept. {why}"
+                        )));
+                    }
+                    None => {
+                        return Err(invalid(format!(
+                            "regions, {name}: thin_prisms is for a solid body"
+                        )));
+                    }
+                }
+            }
+            reason = format!("Set in the regions list. The table's own pick: {reason}");
+            mesher = m;
+        }
+        // swept prisms are built for plates; a tube wall keeps polyhedral
+        // cells until its sweep is built
+        let built = mesher != Mesher::ThinPrisms || matches!(sweep, Some(Ok(Shape::Plate)));
+        if mesher == Mesher::ThinPrisms {
+            if built {
+                swept += 1;
+            } else {
+                thin += 1;
+            }
         }
         let interfaces: Vec<Value> = if is_solid {
             let mut i = pairs(v, "touches", "body");
@@ -336,12 +373,21 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
         if let Some(m) = &material {
             line["material"] = json!(m);
         }
+        if picked.is_some() || mesher == Mesher::ThinPrisms {
+            line["mesher"] = json!(mesher);
+        }
         list.push(line);
     }
     let mut notes: Vec<String> = Vec::new();
+    if swept > 0 {
+        notes.push(format!(
+            "{swept} thin plate{} swept prisms: {THIN_CELLS} cells across, as columns of prisms over the points of one flat face (`mesher: thin_prisms` in `settings`). Set `mesher: polyhedral` for a row in `regions` to fill it with polyhedral cells instead.",
+            if swept == 1 { " gets" } else { "s get" }
+        ));
+    }
     if thin > 0 {
         notes.push(format!(
-            "{thin} thin solid{} would get swept prisms. The thin mesher is not built yet: kofl mesh fills them with polyhedral cells (`meshed_as`), which resolves a wall with as many cells as `cells_across.at_smallest_size` says at best.",
+            "{thin} thin tube wall{} would get swept prisms. They are built for plates so far: kofl mesh fills a tube wall with polyhedral cells (`meshed_as`), which resolves it with as many cells as `cells_across.at_smallest_size` says at best, and says so in its report.",
             if thin == 1 { "" } else { "s" }
         ));
     }
@@ -377,7 +423,8 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             "regions": table.len(),
             "fluids": table.iter().filter(|r| r["kind"] == "fluid").count(),
             "solids": table.iter().filter(|r| r["kind"] == "solid").count(),
-            "thin": thin,
+            "thin": thin + swept,
+            "swept": swept,
         },
         "regions": table,
         "settings": {"domains": {"regions": list}},

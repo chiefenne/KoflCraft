@@ -109,7 +109,7 @@ Limits, said in the table's reason and in `docs/features.toml`:
 - STL input has no CAD faces. Candidate 1 is not a substitute, as the
   table shows; planes and cylinders would have to be fitted first.
 
-## Part 2: the mesher (plan; the surface of step 2 is built)
+## Part 2: the mesher (the surface, step 2, and the cells of plates, step 3a, are built)
 
 How the polyhedral mesh of an assembly is made today, in the words this
 plan needs: one triangulation carries the faces of all regions
@@ -171,12 +171,8 @@ shell-side fluid, the bore only the tube-side fluid).
    today's free triangulation of every face. Done, see "The surface as
    built" below.
 3. Cells: the columns, their side faces from the neighbours' pieces, the
-   weld with the scaffold regions (`verify::check_welded`). To be checked
-   first: the wall layers of a fluid are already poly-prisms per wall
-   vertex and layer (`duct/volume_dual.rs`), so a swept solid may be
-   built as a region that is all layers and no core, its last row of
-   points being the far face; new would then be only the side faces of
-   rule 3.
+   weld with the scaffold regions. Done for plates (step 3a), see "The
+   cells as built" below; tube walls are step 3b.
 4. End to end on the heat exchanger: three cells across every tube wall
    and plate, cell count and time against today's polyhedral fill, and
    FoehnCraft reads the mesh.
@@ -273,7 +269,129 @@ tetrahedra on the outer hull by switching the wall's diagonal
 (`drop_flat_wall_tetrahedra`), not on inner faces. Step 3 takes the
 swept solids out of the tetrahedral scaffold; a flat tetrahedron on a
 strip then has to end on the swept side, where it is dropped. For that
-reason `kofl mesh` does not call the sweep yet.
+reason `kofl mesh` did not call the sweep in step 2. (Step 3a keeps the
+swept solids in the scaffold instead, and the scaffold now removes such
+tetrahedra on inner surfaces too: see "The cells as built" below.)
+
+### The cells as built (step 3a: plates)
+
+Three ways to give a swept solid its cells were weighed (ALG-16). What
+decided is a measurement of the scaffold, not a quality figure, so the
+table has findings where a benchmark would have numbers.
+
+| Candidate | What it is | Finding |
+|---|---|---|
+| A. The solid leaves the scaffold | Its faces are outer boundary of the tetrahedral scaffold; the neighbours are built against a hole (the plan above) | Every contact with a swept solid becomes a boundary patch that has to be welded back, and the outer boundary is treated differently from an inner surface (slip patches, the flat-wall rule). Not built |
+| B. A region that is all layers | The layer code of the fluids (`duct/volume_dual.rs`) with the far face as the last row | The layers grow from a wall into a core of tetrahedra and end in the dual of that core; a swept solid has no core, and its side faces need the split faces of rule 3, which the layer code does not make. Not built |
+| C. The solid stays in the scaffold as a region; its tetrahedra are taken out and its prisms are built as a block of their own | The scaffold only has to keep the faces of the solid; the block is welded to the neighbours like any two regions | Built. Works where the scaffold keeps the faces as drawn |
+
+The measurement (heat exchanger, 1.5 to 5.5 mm, all twelve swept
+surfaces given to the scaffold, 2026-12-24): the scaffold is a
+conforming Delaunay tetrahedralisation, so a surface edge that is not
+in the Delaunay tetrahedralisation of all points is split by a recovery
+point, and a tie between two diagonals is flipped. It changed 9,255 of
+102,442 surface triangles and added 734 surface points. On the plates
+it kept every triangle of the two flat faces but two (on one baffle,
+with two strip quads). On the tube walls it replaced 10 % of the
+triangles of the start cylinder and 14 % of the far one: the wall is
+3 mm thick under triangles of 5 mm, and the far triangles are the start
+ones shrunk by the ratio of the radii. So plates can be built on the
+scaffold as it is, and tube walls need a recovery that keeps the image
+(step 3b, below).
+
+As built, for a plate with `mesher: thin_prisms`:
+
+1. **The plan** (`mesh_engine::swept_cells::plan`). After the scaffold
+   is built, the faces of the solid are looked up in it by coordinates.
+   A face against a neighbour with cells of the scaffold must be there
+   as the surface mesh drew it; a strip quad may have either diagonal,
+   and the one the scaffold has is the one the cells take. A face on
+   the outer boundary, or against another swept solid, has no cells of
+   the scaffold behind it and is taken from the surface mesh. A solid
+   with a changed face is given back: the surface mesh and the scaffold
+   are built again without its sweep, and the report says why.
+2. **Flat faces between the columns** (`straighten_strips`). The
+   neighbour puts the centre of each strip triangle where it likes
+   within the triangle; the table of wall-corner moves
+   (`duct::WallLift.faces`) puts the two centres of a strip quad on the
+   line between the middles of its lower and upper edge. The face
+   between the two columns at a rim edge runs along that line: edge
+   middle, centre, middle of the diagonal, centre, edge middle.
+3. **Out of the scaffold** (`prune`). After the surfaces between the
+   regions are cracked, the tetrahedra of the swept solids are removed;
+   a contact with a swept solid is then a boundary side of the
+   neighbour, like a contact that is welded later.
+4. **The block** (`mesh_algorithms::duct::swept::build`). At every
+   point of the start face and every layer: the prism over the dual
+   polygon of that point, which is the ring of small triangles (corner,
+   edge middle, centre) that the neighbour's cell at that point lists
+   too. The rows between the two ends are straight interpolations of
+   the ends, point by point. The corners on a contact are taken from
+   the neighbour's boundary points, so the two sides agree to the last
+   bit and the weld by coordinates joins them; on the outer boundary
+   and between two swept solids they come from the table of moves. The
+   block passes the solver rules alone (`verify::check_edited`) before
+   it is added to the mesh.
+
+Two faults of the general mesher showed on the way and were fixed in
+pull requests of their own: flat tetrahedra on inner surfaces
+([flat-wall-recovery.md](flat-wall-recovery.md), #264) and boundary
+faces of a cell that were merged only when all lay in one plane (#265).
+
+Benchmark, duct fixture (`step-assemblies/duct.step`: four plates 0.2
+thick round a fluid of 1 x 1 x 2, default sizes; the candidates are the
+polyhedral fill of today and the sweep; FoehnCraft's `foehn mesh` reads
+each mesh; 2026-12-24, Linux x86_64, cloud):
+
+| | Polyhedral fill | Floor swept | All four swept |
+|---|---|---|---|
+| Cells | 1,563 | 1,636 | 2,059 |
+| Cells in floor, roof, south, north | 142, 149, 108, 110 | 213, 149, 108, 110 | 333, 348, 162, 171 |
+| Cells through a plate | 1 to 2 | 3 (floor) | 3 |
+| Volume (exact 3.92) | 3.92 | 3.92 | 3.92 |
+| Faces above 70° non-orthogonality | 1 | 1 | 0 |
+| Largest non-orthogonality | 83.2° | 78.4° | 66.0° |
+| Cells with negative volume | 0 | 0 | 0 |
+| Time | about 1 s | about 1 s | about 1 s |
+
+Benchmark, heat exchanger with caps, sizes 1.5 to 5.5 mm, tolerance
+0.27 mm, swept prisms asked for the seven tubes and the five plates:
+
+| | Polyhedral fill | Plates swept |
+|---|---|---|
+| Cells | 362,677 | 366,799 |
+| Cells in tube_sheet_inlet, tube_sheet_outlet, baffle_1, baffle_3 | 1,005, 996, 779, 777 | 1,251, 1,263, 984, 990 |
+| Cells through a plate (6 mm) | 1 to 2 | 3 |
+| Faces above 70° non-orthogonality | 1,746 | 1,957 |
+| Largest non-orthogonality | 87.2° | 88.6° |
+| Cells with negative volume | 0 | 0 |
+| Time, mesh and read-back | 139 s | 164 s |
+
+Both tube sheets and two baffles are swept. The middle baffle is given
+back (the scaffold changed a triangle of one of its contacts), which
+costs the second surface and scaffold build that the time shows. The
+seven tubes are held back before anything is built.
+
+The sweep costs 211 faces above 70° (0.014 % of 1.5 million). 18 of
+them are between two cells of a swept plate (12 in `tube_sheet_outlet`,
+largest 79.5°, and 6 in `baffle_3`: the report counts them per block as
+`inner_faces_above_70`), where a row of 2 mm stands on a rim edge of up
+to 5.5 mm. The others are at the contacts of the plates or in the cells
+beside them: the tubes, the housing and the fluids there now carry the
+strips of the plates' rims and holes (rows of 2 mm) and the fans of the
+zip. They were not separated further. A size field that knows the
+layers (shorter rim edges where a strip stands) would address both.
+
+Outcome: kept for plates. Limits: tube walls (step 3b); a plate that
+is given back costs a second build; three cells across in rows of equal
+height; the sweep runs after the remesh, so the size field does not
+know the layers.
+
+Step 3b, tube walls (plan). The recovery of the scaffold has to treat a
+column as one thing: when it splits an edge of the start face it splits
+the image edge at the image point and the strip edges between; a tie is
+flipped only when all its images agree; a strip quad is restored by one
+flip. A group that cannot be kept is given back, as a plate is today.
 
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:

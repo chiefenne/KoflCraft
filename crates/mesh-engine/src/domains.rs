@@ -56,6 +56,12 @@ pub struct Region {
     /// needed for an STL, not taken for a STEP assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<[f64; 3]>,
+    /// The mesher of the region (MD-23): `polyhedral_layers` for a fluid,
+    /// `polyhedral` or `thin_prisms` for a solid. Left out: the first of
+    /// these. `thin_prisms` needs a body of a STEP assembly that can be
+    /// swept (`domain.propose` says which can).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesher: Option<crate::flow::Mesher>,
 }
 
 /// A surface between regions.
@@ -292,6 +298,8 @@ pub struct Labels {
     pub names: Vec<(String, String)>,
     /// Scaffold tetrahedra per region.
     pub tetrahedra: Vec<usize>,
+    /// The region of every scaffold tetrahedron.
+    pub tet_region: Vec<usize>,
     /// Wall triangles of solid regions, which grow no layers.
     pub solid_walls: usize,
     /// The wall patches (1-based ids) that lie on solids only, so that no
@@ -595,10 +603,12 @@ fn label_with(
         .iter()
         .map(|&(a, b)| (!solid[a] && solid[b], !solid[b] && solid[a]))
         .collect();
+    let tet_region = (0..tets.len()).map(region_of).collect();
     Ok(Labels {
         sides: out_sides,
         names,
         tetrahedra,
+        tet_region,
         solid_walls,
         solid_only,
         layered,

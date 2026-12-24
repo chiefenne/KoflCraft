@@ -1,0 +1,766 @@
+//! The cells of a thin solid that is swept (MD-24): one column of prisms
+//! over every point of its start end, through the thickness in `layers`
+//! cells.
+//!
+//! The surface of such a solid is made by
+//! [`crate::assembly_sweep::sweep_walls`]: its far end carries the image
+//! of the triangles of its start end, and its side faces are strips of
+//! quadrilaterals, one per rim edge and layer, each cut by a diagonal. A
+//! neighbour meshed from the tetrahedral scaffold cuts every triangle of
+//! that surface into six small triangles (corner, edge middle, centre:
+//! `Subdivision::split`), and lists each as a face of the cell at the
+//! corner. The cells here list the same small triangles, so the two join
+//! face by face:
+//!
+//! - the cell at a start point and layer `k` is the prism over the dual
+//!   polygon of that point (the small triangles round it) between row `k`
+//!   and row `k + 1`; the rows between the two ends are straight
+//!   interpolations of the ends, point by point;
+//! - on a strip, the cell of the left rim point takes the small triangles
+//!   at its two corners of the quadrilateral, the cell of the right rim
+//!   point the others; the face between the two cells follows the line
+//!   that parts them: edge middle, centre of the lower triangle, middle of
+//!   the diagonal, centre of the upper triangle, edge middle. With the two
+//!   centres on the straight line between the edge middles (the caller
+//!   moves them there, see [`Corners`]) that face is flat.
+use super::*;
+use std::collections::{BTreeMap, HashMap};
+
+/// One quadrilateral of a side strip, as the surface mesh has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripQuad {
+    /// The rim edge of the start end it stands on.
+    pub edge: [usize; 2],
+    /// Its layer, from 0 at the start end.
+    pub layer: usize,
+    /// Its two triangles, wound out of the solid.
+    pub triangles: [[usize; 3]; 2],
+    /// The patch of its faces.
+    pub patch: usize,
+}
+
+/// The surface of one swept solid. Vertices are indices into the points
+/// given with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SweptSolid {
+    /// The triangles of the start end, wound out of the solid, each with
+    /// the patch of its faces.
+    pub start: Vec<([usize; 3], usize)>,
+    /// The patch of the far triangle over each start triangle.
+    pub far_patch: Vec<usize>,
+    /// For every vertex of the start end its points through the
+    /// thickness: on the rim one per row (`layers + 1`, the vertices of
+    /// the strips), inside the two ends only.
+    pub columns: BTreeMap<usize, Vec<usize>>,
+    pub layers: usize,
+    /// The strips: for every rim edge and layer one quadrilateral.
+    pub strips: Vec<StripQuad>,
+}
+
+/// Where the corners of the cell faces lie on the surface: the middle of
+/// a surface edge and the centre of a surface triangle, by their sorted
+/// vertices, where they are not the plain middle and centroid (the moves
+/// onto the exact wall of [`WallLift`], and the centres of strip
+/// triangles moved onto the middle line of their quadrilateral).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Corners {
+    pub edges: HashMap<[usize; 2], Vec3>,
+    pub faces: HashMap<[usize; 3], Vec3>,
+}
+
+/// The cells of one swept solid, with points of their own.
+pub struct Block {
+    pub points: Vec<Vec3>,
+    pub cells: Vec<Cell>,
+    /// Every face on the solid's surface, owned by a cell of the block.
+    pub boundary: Vec<BoundaryFace>,
+    pub volume: f64,
+}
+
+/// The angle between a face and the line between the centres of its two
+/// cells above which solvers count the face as steep, degrees.
+pub const STEEP: f64 = 70.0;
+
+/// What [`Block::check`] measured.
+pub struct BlockCheck {
+    /// The rules on the block alone. Its largest angles are measured on
+    /// the pieces of the surface faces before the hand-off joins them,
+    /// which overstates them for a flat cell: see `inner_non_orthogonality`.
+    pub solver_rules: verify::SolverRules,
+    /// The largest angle between a face two cells of the block share and
+    /// the line between their centres, degrees.
+    pub inner_non_orthogonality: f64,
+    /// How many of those faces are above [`STEEP`] degrees.
+    pub inner_faces_above_70: usize,
+    pub minimum_volume: f64,
+    /// Boundary area of every patch id, indexed by id - 1.
+    pub areas: Vec<f64>,
+}
+
+impl Block {
+    /// The checks of a block on its own, its surface as boundary: every
+    /// cell passes the solver rules, every inner face is used by two
+    /// cells in opposite order, every surface face by its owner, every
+    /// volume is positive. `patches` is the number of patch ids.
+    pub fn check(&self, patches: usize) -> Result<BlockCheck, String> {
+        let c = verify::check_edited(&self.points, &self.cells, &self.boundary, patches)?;
+        let (inner_non_orthogonality, inner_faces_above_70) = self.inner_non_orthogonality();
+        Ok(BlockCheck {
+            solver_rules: c.solver_rules,
+            inner_non_orthogonality,
+            inner_faces_above_70,
+            minimum_volume: c.minimum_volume,
+            areas: c.areas,
+        })
+    }
+
+    /// The largest angle at a face two cells of the block share, and
+    /// how many such faces are above [`STEEP`] degrees.
+    fn inner_non_orthogonality(&self) -> (f64, usize) {
+        let p = &self.points;
+        let area = |ring: &[usize]| {
+            let o = p[ring[0]];
+            (1..ring.len() - 1).fold(Vec3::ZERO, |s, k| {
+                s + (p[ring[k]] - o).cross(p[ring[k + 1]] - o) * 0.5
+            })
+        };
+        // the centre of every cell, from the pyramids over its faces
+        let centres: Vec<Vec3> = (self.cells.iter())
+            .map(|cell| {
+                let Element::Polyhedron(poly) = &cell.element else {
+                    return Vec3::ZERO;
+                };
+                let n = poly.nodes.len().max(1) as f64;
+                let o = poly.nodes.iter().fold(Vec3::ZERO, |s, &v| s + p[v]) / n;
+                let (mut volume, mut moment) = (0.0, Vec3::ZERO);
+                for ring in &poly.faces {
+                    for k in 1..ring.len().saturating_sub(1) {
+                        let [a, b, c] = [ring[0], ring[k], ring[k + 1]].map(|v| p[v]);
+                        let v = (a - o).dot((b - o).cross(c - o));
+                        volume += v;
+                        moment = moment + (o + a + b + c) * (0.25 * v);
+                    }
+                }
+                if volume > 0.0 { moment / volume } else { o }
+            })
+            .collect();
+        let mut first: HashMap<Vec<usize>, usize> = HashMap::new();
+        let (mut worst, mut steep) = (0.0f64, 0usize);
+        for (id, cell) in self.cells.iter().enumerate() {
+            let Element::Polyhedron(poly) = &cell.element else {
+                continue;
+            };
+            for ring in &poly.faces {
+                let mut key = ring.clone();
+                key.sort_unstable();
+                let Some(other) = first.insert(key, id) else {
+                    continue;
+                };
+                // wound out of this cell: the other lies behind it
+                let (n, d) = (area(ring), centres[other] - centres[id]);
+                let (ln, ld) = (n.length(), d.length());
+                if ln > 0.0 && ld > 0.0 {
+                    let cosine = (n.dot(d) / (ln * ld)).clamp(-1.0, 1.0);
+                    let angle = cosine.acos().to_degrees();
+                    worst = worst.max(angle);
+                    steep += usize::from(angle > STEEP);
+                }
+            }
+        }
+        (worst, steep)
+    }
+
+    /// Add the block's points, cells and surface faces to `mesh`, and
+    /// what `check` measured to its measurements. The points are new
+    /// ones: a weld joins them to the neighbours'.
+    pub fn append_to(self, mesh: &mut DuctMesh, check: &BlockCheck) {
+        let (points, cells) = (mesh.points.len(), mesh.cells.len());
+        mesh.points.extend(self.points);
+        for mut cell in self.cells {
+            if let Element::Polyhedron(p) = &mut cell.element {
+                p.nodes.iter_mut().for_each(|v| *v += points);
+                p.faces.iter_mut().flatten().for_each(|v| *v += points);
+            }
+            mesh.cells.push(cell);
+        }
+        for mut face in self.boundary {
+            face.nodes.iter_mut().for_each(|v| *v += points);
+            face.owner += cells;
+            mesh.boundary.push(face);
+        }
+        let m = &mut mesh.measurements;
+        m.volume += self.volume;
+        m.minimum_volume = m.minimum_volume.min(check.minimum_volume);
+        if m.areas.len() < check.areas.len() {
+            m.areas.resize(check.areas.len(), 0.0);
+        }
+        for (sum, a) in m.areas.iter_mut().zip(&check.areas) {
+            *sum += a;
+        }
+        let (r, s) = (&mut m.solver_rules, &check.solver_rules);
+        r.cells += s.cells;
+        r.failing_cells += s.failing_cells;
+        r.open_cells += s.open_cells;
+        r.nonpositive_volume += s.nonpositive_volume;
+        r.negative_pyramids += s.negative_pyramids;
+        r.faces_turned_away += s.faces_turned_away;
+        r.tangled_cells += s.tangled_cells;
+        r.maximum_non_orthogonality =
+            (r.maximum_non_orthogonality).max(check.inner_non_orthogonality);
+    }
+}
+
+fn sorted2(a: usize, b: usize) -> [usize; 2] {
+    [a.min(b), a.max(b)]
+}
+
+fn sorted3(mut t: [usize; 3]) -> [usize; 3] {
+    t.sort_unstable();
+    t
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    /// A vertex of the surface.
+    Vertex(usize),
+    /// The middle of a surface edge.
+    Edge([usize; 2]),
+    /// The centre of a surface triangle.
+    Face([usize; 3]),
+    /// A point of an inner column between the ends: start vertex, row.
+    Column(usize, usize),
+    /// The middle of a start edge at a row between the ends.
+    Middle([usize; 2], usize),
+    /// The centre of a start triangle at a row between the ends.
+    Centre(usize, usize),
+}
+
+struct Builder<'a> {
+    surface: &'a [Vec3],
+    solid: &'a SweptSolid,
+    corners: &'a Corners,
+    /// Rim edges of the start end.
+    rim: HashMap<[usize; 2], ()>,
+    ids: HashMap<Key, usize>,
+    points: Vec<Vec3>,
+}
+
+impl Builder<'_> {
+    fn node(&mut self, key: Key, at: impl FnOnce(&mut Self) -> Vec3) -> usize {
+        if let Some(&i) = self.ids.get(&key) {
+            return i;
+        }
+        let x = at(self);
+        let i = self.points.len();
+        self.points.push(x);
+        self.ids.insert(key, i);
+        i
+    }
+    fn edge_at(&self, e: [usize; 2]) -> Vec3 {
+        (self.corners.edges.get(&e).copied())
+            .unwrap_or((self.surface[e[0]] + self.surface[e[1]]) * 0.5)
+    }
+    fn face_at(&self, t: [usize; 3]) -> Vec3 {
+        (self.corners.faces.get(&t).copied())
+            .unwrap_or((self.surface[t[0]] + self.surface[t[1]] + self.surface[t[2]]) / 3.0)
+    }
+    /// The surface vertex of start vertex `v` at `row`, where it has one.
+    fn on_surface(&self, v: usize, row: usize) -> Option<usize> {
+        let column = &self.solid.columns[&v];
+        let n = self.solid.layers;
+        if row == 0 {
+            column.first().copied()
+        } else if row == n {
+            column.last().copied()
+        } else if column.len() == n + 1 {
+            Some(column[row])
+        } else {
+            None
+        }
+    }
+    fn share(&self, row: usize) -> f64 {
+        row as f64 / self.solid.layers as f64
+    }
+    fn vertex(&mut self, v: usize, row: usize) -> usize {
+        match self.on_surface(v, row) {
+            Some(s) => self.node(Key::Vertex(s), |b| b.surface[s]),
+            None => self.node(Key::Column(v, row), |b| {
+                let column = &b.solid.columns[&v];
+                let (from, to) = (b.surface[column[0]], b.surface[column[column.len() - 1]]);
+                from + (to - from) * b.share(row)
+            }),
+        }
+    }
+    fn middle(&mut self, a: usize, b: usize, row: usize) -> usize {
+        let n = self.solid.layers;
+        let end = row == 0 || row == n || self.rim.contains_key(&sorted2(a, b));
+        if let (true, Some(x), Some(y)) = (end, self.on_surface(a, row), self.on_surface(b, row)) {
+            let e = sorted2(x, y);
+            return self.node(Key::Edge(e), |s| s.edge_at(e));
+        }
+        self.node(Key::Middle(sorted2(a, b), row), |s| {
+            let (from, to) = (s.middle(a, b, 0), s.middle(a, b, n));
+            s.points[from] + (s.points[to] - s.points[from]) * s.share(row)
+        })
+    }
+    fn centre(&mut self, t: usize, row: usize) -> usize {
+        let n = self.solid.layers;
+        let tri = self.solid.start[t].0;
+        if row == 0 || row == n {
+            let [Some(a), Some(b), Some(c)] = tri.map(|v| self.on_surface(v, row)) else {
+                // every column has its two ends
+                return usize::MAX;
+            };
+            let key = sorted3([a, b, c]);
+            return self.node(Key::Face(key), |s| s.face_at(key));
+        }
+        self.node(Key::Centre(t, row), |s| {
+            let (from, to) = (s.centre(t, 0), s.centre(t, n));
+            s.points[from] + (s.points[to] - s.points[from]) * s.share(row)
+        })
+    }
+    /// The six small triangles of surface triangle `t`, as
+    /// `Subdivision::split` cuts it, each with its corner vertex.
+    fn small(&mut self, t: [usize; 3]) -> [(usize, [usize; 3]); 6] {
+        let key = sorted3(t);
+        let f = self.node(Key::Face(key), |s| s.face_at(key));
+        let v = t.map(|x| self.node(Key::Vertex(x), |s| s.surface[x]));
+        let m: [usize; 3] = std::array::from_fn(|j| {
+            let e = sorted2(t[j], t[(j + 1) % 3]);
+            self.node(Key::Edge(e), |s| s.edge_at(e))
+        });
+        std::array::from_fn(|i| {
+            let j = i / 2;
+            if i % 2 == 0 {
+                (t[j], [v[j], m[j], f])
+            } else {
+                (t[j], [v[j], f, m[(j + 2) % 3]])
+            }
+        })
+    }
+}
+
+/// The volume of the wedge between two small triangles, `low` wound out
+/// of it.
+fn wedge_volume(p: &[Vec3], low: [usize; 3], high: [usize; 3]) -> f64 {
+    let w = [low[0], low[2], low[1], high[0], high[2], high[1]];
+    verify::wedge(w.map(|i| p[i])).1
+}
+
+/// Build the cells of `solid`, whose vertices are indices into `surface`.
+/// Refuses a surface that is not a sweep: a start edge with more than two
+/// triangles, a rim edge without its strip, a column of the wrong length.
+pub fn build(surface: &[Vec3], solid: &SweptSolid, corners: &Corners) -> Result<Block, String> {
+    let n = solid.layers;
+    if n == 0 || solid.start.is_empty() || solid.far_patch.len() != solid.start.len() {
+        return Err(
+            "a swept solid needs layers, start triangles and a patch for each far triangle".into(),
+        );
+    }
+    // the start end: triangles round every vertex, rim edges
+    let mut round: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut uses: HashMap<[usize; 2], usize> = HashMap::new();
+    for (ti, (t, _)) in solid.start.iter().enumerate() {
+        for j in 0..3 {
+            round.entry(t[j]).or_default().push((ti, j));
+            *uses.entry(sorted2(t[j], t[(j + 1) % 3])).or_default() += 1;
+        }
+    }
+    if uses.values().any(|&c| c > 2) {
+        return Err("an edge of the start end has more than two triangles".into());
+    }
+    for &v in round.keys() {
+        let ok = (solid.columns.get(&v)).is_some_and(|c| {
+            (c.len() == 2 || c.len() == n + 1) && c.iter().all(|&x| x < surface.len())
+        });
+        if !ok {
+            return Err(format!(
+                "start vertex {v} has no column of 2 or {} points",
+                n + 1
+            ));
+        }
+    }
+    let rim: HashMap<[usize; 2], ()> = (uses.iter())
+        .filter(|&(_, &c)| c == 1)
+        .map(|(&e, _)| (e, ()))
+        .collect();
+    let mut strip: HashMap<([usize; 2], usize), &StripQuad> = HashMap::new();
+    for q in &solid.strips {
+        strip.insert((sorted2(q.edge[0], q.edge[1]), q.layer), q);
+    }
+    for e in rim.keys() {
+        if e.iter().any(|v| solid.columns[v].len() != n + 1) {
+            return Err(format!("rim vertex of edge {e:?} has no point per row"));
+        }
+        if (0..n).any(|k| !strip.contains_key(&(*e, k))) {
+            return Err(format!("rim edge {e:?} has no strip over all layers"));
+        }
+    }
+    let mut b = Builder {
+        surface,
+        solid,
+        corners,
+        rim,
+        ids: HashMap::new(),
+        points: Vec::new(),
+    };
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut boundary: Vec<BoundaryFace> = Vec::new();
+    let mut total = 0.0;
+    for (&v, corners_of) in &round {
+        let on_rim = corners_of.iter().any(|&(ti, j)| {
+            let t = solid.start[ti].0;
+            b.rim.contains_key(&sorted2(v, t[(j + 1) % 3]))
+                || b.rim.contains_key(&sorted2(v, t[(j + 2) % 3]))
+        });
+        for k in 0..n {
+            let owner = cells.len();
+            let (v0, v1) = (b.vertex(v, k), b.vertex(v, k + 1));
+            let mut faces: Vec<Vec<usize>> = Vec::new();
+            let mut volume = 0.0;
+            let mut inward = Vec3::ZERO;
+            for &(ti, j) in corners_of {
+                let (t, patch) = solid.start[ti];
+                let (x, y) = (t[(j + 1) % 3], t[(j + 2) % 3]);
+                let (c0, c1) = (b.centre(ti, k), b.centre(ti, k + 1));
+                if c0 == usize::MAX || c1 == usize::MAX {
+                    return Err("a start triangle has a vertex without its far point".into());
+                }
+                let (mx0, mx1) = (b.middle(v, x, k), b.middle(v, x, k + 1));
+                let (my0, my1) = (b.middle(v, y, k), b.middle(v, y, k + 1));
+                inward = inward + (b.points[c0] - b.points[v0]) + (b.points[c1] - b.points[v1]);
+                // the two small triangles at this corner, row k and k + 1
+                for (low, high) in [
+                    ([v0, mx0, c0], [v1, mx1, c1]),
+                    ([v0, c0, my0], [v1, c1, my1]),
+                ] {
+                    let vol = wedge_volume(&b.points, low, high);
+                    if vol <= 0.0 {
+                        return Err(format!(
+                            "a prism of the sweep has no volume at start vertex {v}, layer {k}"
+                        ));
+                    }
+                    volume += vol;
+                    // ends: out of the cell
+                    faces.push(low.to_vec());
+                    faces.push(vec![high[0], high[2], high[1]]);
+                    if k == 0 {
+                        boundary.push(BoundaryFace {
+                            nodes: low.to_vec(),
+                            patch,
+                            owner,
+                        });
+                    }
+                    if k + 1 == n {
+                        boundary.push(BoundaryFace {
+                            nodes: vec![high[0], high[2], high[1]],
+                            patch: solid.far_patch[ti],
+                            owner,
+                        });
+                    }
+                }
+                // towards the cells of x and y; on a rim edge along the
+                // line that parts the strip
+                for (other, m0, m1, forward) in [(x, mx0, mx1, true), (y, my0, my1, false)] {
+                    let e = sorted2(v, other);
+                    let mut path: Vec<usize> = Vec::new();
+                    if b.rim.contains_key(&e) {
+                        let q = strip[&(e, k)];
+                        let row = [b.on_surface(e[0], k), b.on_surface(e[1], k)];
+                        let has =
+                            |t: &[usize; 3], v: Option<usize>| v.is_some_and(|v| t.contains(&v));
+                        let low = (q.triangles.iter())
+                            .position(|t| has(t, row[0]) && has(t, row[1]))
+                            .ok_or_else(|| format!("the strip of rim edge {e:?} at layer {k} has no triangle on its lower edge"))?;
+                        let (lower, upper) = (q.triangles[low], q.triangles[1 - low]);
+                        let shared: Vec<usize> = lower
+                            .iter()
+                            .copied()
+                            .filter(|v| upper.contains(v))
+                            .collect();
+                        let [d0, d1] = shared[..] else {
+                            return Err(format!(
+                                "the strip of rim edge {e:?} at layer {k} is no quadrilateral"
+                            ));
+                        };
+                        let (kl, ku, kd) = (sorted3(lower), sorted3(upper), sorted2(d0, d1));
+                        path.push(b.node(Key::Face(kl), |s| s.face_at(kl)));
+                        path.push(b.node(Key::Edge(kd), |s| s.edge_at(kd)));
+                        path.push(b.node(Key::Face(ku), |s| s.face_at(ku)));
+                        // the small triangles of the strip at this cell's
+                        // two corners
+                        let mine = [b.on_surface(v, k), b.on_surface(v, k + 1)];
+                        for t in q.triangles {
+                            for (corner, nodes) in b.small(t) {
+                                if mine.contains(&Some(corner)) {
+                                    faces.push(nodes.to_vec());
+                                    boundary.push(BoundaryFace {
+                                        nodes: nodes.to_vec(),
+                                        patch: q.patch,
+                                        owner,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    // (c, m) at row k, up the edge middles, back down the
+                    // centres; wound as the wedge's side
+                    let mut face = if forward {
+                        let mut f = vec![c0, m0];
+                        f.extend(path.iter().copied());
+                        f.extend([m1, c1]);
+                        f
+                    } else {
+                        let mut f = vec![m0, c0, c1, m1];
+                        f.extend(path.iter().rev().copied());
+                        f
+                    };
+                    face.dedup();
+                    faces.push(face);
+                }
+            }
+            total += volume;
+            let axis = (b.points[v0] + b.points[v1]) * 0.5;
+            if !on_rim {
+                // the dual polygon of an inner point is seen whole from
+                // the point itself
+                cells.push(Cell {
+                    element: Element::Polyhedron(Box::new(Polyhedron::new(
+                        faces, axis, None, volume,
+                    ))),
+                    layer: 0,
+                    region: 0,
+                });
+                continue;
+            }
+            // a strict kernel point: beside the upright edge of the rim
+            // point, towards the inside of both strips at it
+            let reach = (faces.iter().flatten())
+                .map(|&i| (b.points[i] - axis).length())
+                .filter(|&l| l > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let mut inside = inward / (2 * corners_of.len()) as f64;
+            let mut sides: Vec<Vec3> = Vec::new();
+            for &(ti, j) in corners_of {
+                let t = solid.start[ti].0;
+                for other in [t[(j + 1) % 3], t[(j + 2) % 3]] {
+                    if b.rim.contains_key(&sorted2(v, other)) {
+                        let to = b.vertex(other, k);
+                        let d = b.points[to] - b.points[v0];
+                        if d.length() > 0.0 {
+                            sides.push(d / d.length());
+                        }
+                    }
+                }
+            }
+            if let [d, e] = sides[..] {
+                // the bisector of the two rim edges, on the solid's side
+                let up = b.points[v1] - b.points[v0];
+                let mut bisector = d + e;
+                if bisector.length() < 1e-6 {
+                    bisector = up.cross(d);
+                }
+                if bisector.dot(inside) < 0.0 {
+                    bisector = bisector * -1.0;
+                }
+                inside = bisector;
+            }
+            let length = inside.length();
+            if length.is_nan() || length <= 0.0 || !reach.is_finite() {
+                return Err(format!("no inside direction at rim vertex {v}"));
+            }
+            let witness = axis + inside * (0.05 * reach / length);
+            cells.push(Cell {
+                element: Element::Polyhedron(Box::new(Polyhedron::new(
+                    faces, witness, None, volume,
+                ))),
+                layer: 0,
+                region: 0,
+            });
+        }
+    }
+    Ok(Block {
+        points: b.points,
+        cells,
+        boundary,
+        volume: total,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plate 4 x 4 x 0.3 with a square hole: the start end at z = 0 is a
+    /// grid of 15 squares cut into triangles (five of its points lie on
+    /// no rim), the far end its
+    /// copy at z = 0.3, the outer rim and the hole's wall strips of
+    /// `layers` quadrilaterals with the diagonal one way on even layers
+    /// and the other way on odd ones.
+    fn plate(layers: usize) -> (Vec<Vec3>, SweptSolid) {
+        let t = 0.3;
+        let mut points: Vec<Vec3> = Vec::new();
+        let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let at = |i: usize, j: usize| 5 * j + i;
+        for j in 0..5 {
+            for i in 0..5 {
+                points.push(Vec3::new(i as f64, j as f64, 0.0));
+            }
+        }
+        let on_rim = |v: usize| {
+            let (i, j) = (v % 5, v / 5);
+            i == 0 || j == 0 || i == 4 || j == 4 || ((1..=2).contains(&i) && (1..=2).contains(&j))
+        };
+        for v in 0..25 {
+            let mut column = vec![v];
+            let rows: Vec<usize> = if on_rim(v) {
+                (1..=layers).collect()
+            } else {
+                vec![layers]
+            };
+            for k in rows {
+                column.push(points.len());
+                points.push(points[v] + Vec3::new(0.0, 0.0, t * k as f64 / layers as f64));
+            }
+            columns.insert(v, column);
+        }
+        let mut start = Vec::new();
+        for j in 0..4 {
+            for i in 0..4 {
+                if (i, j) == (1, 1) {
+                    continue;
+                }
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                // out of the solid: down
+                start.push(([a, c, b], 3));
+                start.push(([a, d, c], 3));
+            }
+        }
+        let mut uses: HashMap<[usize; 2], usize> = HashMap::new();
+        for (t, _) in &start {
+            for j in 0..3 {
+                *uses.entry(sorted2(t[j], t[(j + 1) % 3])).or_default() += 1;
+            }
+        }
+        let mut strips = Vec::new();
+        for (t, _) in &start {
+            for j in 0..3 {
+                let (a, b) = (t[j], t[(j + 1) % 3]);
+                if uses[&sorted2(a, b)] != 1 {
+                    continue;
+                }
+                for k in 0..layers {
+                    let (a0, b0) = (columns[&a][k], columns[&b][k]);
+                    let (a1, b1) = (columns[&a][k + 1], columns[&b][k + 1]);
+                    // the start triangle runs a -> b, the strip b -> a
+                    let triangles = if k % 2 == 0 {
+                        [[b0, a0, a1], [b0, a1, b1]]
+                    } else {
+                        [[b0, a0, b1], [a0, a1, b1]]
+                    };
+                    strips.push(StripQuad {
+                        edge: [a, b],
+                        layer: k,
+                        triangles,
+                        patch: 5,
+                    });
+                }
+            }
+        }
+        let far_patch = vec![4; start.len()];
+        (
+            points,
+            SweptSolid {
+                start,
+                far_patch,
+                columns,
+                layers,
+                strips,
+            },
+        )
+    }
+
+    /// The centres of the strip triangles, on the middle line of their
+    /// quadrilateral at the height of their centroid.
+    fn on_middle_lines(points: &[Vec3], solid: &SweptSolid) -> Corners {
+        let mut corners = Corners::default();
+        for q in &solid.strips {
+            let (a, b) = (&solid.columns[&q.edge[0]], &solid.columns[&q.edge[1]]);
+            let low = (points[a[q.layer]] + points[b[q.layer]]) * 0.5;
+            let high = (points[a[q.layer + 1]] + points[b[q.layer + 1]]) * 0.5;
+            for t in q.triangles {
+                let c = (points[t[0]] + points[t[1]] + points[t[2]]) / 3.0;
+                let s = (c - low).dot(high - low) / (high - low).dot(high - low);
+                corners.faces.insert(sorted3(t), low + (high - low) * s);
+            }
+        }
+        corners
+    }
+
+    /// Invariant (MD-24): the cells of a swept solid close (every inner
+    /// face is used by two cells in opposite order), fill the solid, pass
+    /// the solver rules, and show on the solid's surface exactly the six
+    /// small triangles a neighbour makes of every surface triangle.
+    /// Breaks when a rim cell forgets the strip's small triangles or the
+    /// line between two rim cells takes the wrong diagonal (unpaired
+    /// faces), when the kernel point of a cell at the reentrant corner of
+    /// the hole lies outside it (solver rules), or when a row between the
+    /// ends is not the interpolation (volume). No other test builds the
+    /// cells without the engine.
+    #[test]
+    fn the_prisms_of_a_plate_with_a_hole_close_and_fill_it() {
+        for layers in [1, 3] {
+            let (points, solid) = plate(layers);
+            let corners = on_middle_lines(&points, &solid);
+            let block = build(&points, &solid, &corners).unwrap();
+            assert_eq!(block.cells.len(), 25 * layers);
+            let check = block.check(5).unwrap();
+            assert_eq!(check.solver_rules.failing_cells, 0);
+            assert!(
+                (block.volume - 15.0 * 0.3).abs() < 1e-12,
+                "{}",
+                block.volume
+            );
+            // start, far, sides (outer rim 16 and hole 4 unit edges)
+            assert!((check.areas[2] - 15.0).abs() < 1e-12, "{:?}", check.areas);
+            assert!((check.areas[3] - 15.0).abs() < 1e-12, "{:?}", check.areas);
+            assert!(
+                (check.areas[4] - 20.0 * 0.3).abs() < 1e-12,
+                "{:?}",
+                check.areas
+            );
+            // six small triangles per surface triangle
+            let surface_triangles = 2 * solid.start.len() + 2 * solid.strips.len();
+            assert_eq!(block.boundary.len(), 6 * surface_triangles);
+            assert!(block.boundary.iter().all(|f| f.nodes.len() == 3));
+        }
+    }
+
+    /// Invariant: the corners of the cell faces on the surface are where
+    /// [`Corners`] puts them, so a neighbour that moved a corner onto the
+    /// exact wall finds the same point. Breaks when the builder takes the
+    /// plain middle of an edge although a move is given.
+    #[test]
+    fn a_moved_corner_is_taken_as_given() {
+        let (points, solid) = plate(2);
+        let mut corners = on_middle_lines(&points, &solid);
+        let (t, _) = solid.start[0];
+        let e = sorted2(t[0], t[1]);
+        let moved = (points[e[0]] + points[e[1]]) * 0.5 + Vec3::new(0.0, 0.0, -0.01);
+        corners.edges.insert(e, moved);
+        let block = build(&points, &solid, &corners).unwrap();
+        assert!(block.points.contains(&moved));
+        let plain = (points[e[0]] + points[e[1]]) * 0.5;
+        assert!(!block.points.contains(&plain));
+    }
+
+    /// Invariant: a surface that is no sweep is refused with the place,
+    /// not built into open cells. Breaks when a missing strip is skipped.
+    #[test]
+    fn a_rim_edge_without_its_strip_is_refused() {
+        let (points, mut solid) = plate(2);
+        solid.strips.pop();
+        let why = build(&points, &solid, &Corners::default()).err().unwrap();
+        assert!(why.contains("no strip over all layers"), "{why}");
+    }
+}
