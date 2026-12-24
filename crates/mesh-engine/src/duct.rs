@@ -1146,6 +1146,30 @@ fn generate_run(
         .map(|j| j.domains(plan.domains.as_ref()))
         .transpose()?;
     let domains = joined_domains.as_ref().or(plan.domains.as_ref());
+    // MD-24: the solids of the assembly that are swept
+    let (swept_solids, swept_held) = match (&step, &joined_domains) {
+        (Some(x), Some(d)) => {
+            let s = x.swept(d)?;
+            let held: Vec<Value> = (s.held.iter())
+                .map(|(body, why)| json!({"body": body, "swept": false, "why": why}))
+                .collect();
+            (s.asks, held)
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    if joined_domains.is_none() {
+        let asked = (plan.domains.iter())
+            .flat_map(|d| &d.regions)
+            .find(|r| r.mesher == Some(crate::flow::Mesher::ThinPrisms));
+        if let Some(r) = asked {
+            return Err(invalid(&format!(
+                "domains.regions, {}: thin_prisms needs the bodies of a STEP assembly (kofl mesh part.step). The regions of an STL are filled with polyhedral cells: leave the mesher out",
+                r.name
+            )));
+        }
+    }
+    let swept_plan = std::cell::RefCell::new(crate::swept_cells::Plan::default());
+    let mut swept_cells: Vec<Value> = Vec::new();
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1348,6 +1372,9 @@ fn generate_run(
         patches: &full_patches,
         moved: &[],
         exact: &full_aim,
+        swept: &swept_solids,
+        held: &swept_held,
+        planned: &swept_plan,
     });
     let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps, whole)?;
     let (surface, patches) = match &mut slab_setup {
@@ -1443,6 +1470,9 @@ fn generate_run(
                 patches: &full_patches,
                 moved: &cut_ids,
                 exact: &full_aim,
+                swept: &swept_solids,
+                held: &swept_held,
+                planned: &swept_plan,
             }),
         )?;
         lap("scaffold");
@@ -1510,6 +1540,13 @@ fn generate_run(
             None => sides,
         };
         let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
+        // MD-24: the swept solids leave the scaffold; their prism columns
+        // come back after the cells of the others are made
+        let swept_regions: std::collections::HashSet<usize> =
+            (swept_plan.borrow().solids.iter().map(|s| s.region)).collect();
+        if let Some(l) = &domain_labels {
+            crate::swept_cells::prune(&mut input, &l.tet_region, &swept_regions);
+        }
         if let (Some(d), Some(l)) = (domains, &domain_labels) {
             // a solid's side of a contact stays where it is: only the two
             // sides of a contact between fluids move as one
@@ -1548,7 +1585,18 @@ fn generate_run(
                 .collect();
         }
         if domains.is_some_and(|d| d.interface == crate::zones::InterfaceMode::Internal) {
-            input.weld_sides = sides.iter().flat_map(|&(a, b)| [a, b]).collect();
+            // a contact with a swept solid has one side in the scaffold
+            let both = |k: usize| {
+                domain_labels.as_ref().is_none_or(|l| {
+                    l.sides.get(k).is_none_or(|&(a, b)| {
+                        !swept_regions.contains(&a) && !swept_regions.contains(&b)
+                    })
+                })
+            };
+            input.weld_sides = (sides.iter().enumerate())
+                .filter(|&(k, _)| both(k))
+                .flat_map(|(_, &(a, b))| [a, b])
+                .collect();
         }
         shell_report = shell_surfaces
             .iter()
@@ -1655,8 +1703,32 @@ fn generate_run(
         lap("core, layers and checks");
         let mut mesh = mesh;
         unmark_slip(&mut mesh, names.len());
-        scaffold_volume = Some(shell.volume());
-        let volume_error = shell.volume() / aim.volume - 1.;
+        // MD-24: the prism columns of the swept solids
+        let mut swept_volume = 0.0;
+        if !swept_plan.borrow().solids.is_empty() {
+            let built = crate::swept_cells::append(
+                &mut mesh,
+                &swept_plan.borrow(),
+                names.len(),
+                &|k, s| stl_patches + 1 + 2 * k + s,
+                &duct::patch_index,
+            )
+            .map_err(validated)?;
+            for b in built {
+                swept_volume += b.volume;
+                swept_cells.push(json!({
+                    "region": domains.and_then(|d| d.regions.get(b.region)).map(|r| r.name.clone()),
+                    "cells": b.cells,
+                    "volume": b.volume,
+                    "maximum_inner_non_orthogonality": b.maximum_non_orthogonality,
+                    "inner_faces_above_70": b.faces_above_70,
+                    "corners_left_flat": b.corners_left,
+                }));
+            }
+            lap("swept prisms");
+        }
+        scaffold_volume = Some(shell.volume() + swept_volume);
+        let volume_error = (shell.volume() + swept_volume) / aim.volume - 1.;
         if volume_error.abs() > limit {
             return Err(invalid(&format!(
                 "remeshed volume differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
@@ -1862,6 +1934,7 @@ fn generate_run(
         "shells": shells,
         "zones": split.as_ref().filter(|_| domains.is_none()).map(|s| &s.report),
         "domains": split.as_ref().filter(|_| domains.is_some()).map(|s| &s.report),
+        "swept_cells": (!swept_cells.is_empty()).then_some(&swept_cells),
         "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
         "config_sha256": digest(&(patch_map, plan))?,
@@ -3187,6 +3260,12 @@ struct ExactWall<'a> {
     moved: &'a [usize],
     /// The volume and the patch areas of the exact faces.
     exact: &'a WallMeasures,
+    /// The solids of an assembly that are swept (MD-24).
+    swept: &'a [mesh_algorithms::assembly_sweep::SweepAsk],
+    /// The solids asked for that are not swept, as rows of the report.
+    held: &'a [Value],
+    /// Out: those solids as the scaffold has them.
+    planned: &'a std::cell::RefCell<crate::swept_cells::Plan>,
 }
 
 /// The volume a wall encloses and the area of each of its patches, by id.
@@ -3297,7 +3376,19 @@ fn load_scaffold(
     let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
     if let Some(x) = step.filter(|x| x.input.joined.is_some()) {
-        return load_joined(x.input, surface, patches, spec, field.as_ref(), start);
+        return load_joined(
+            x.input,
+            surface,
+            patches,
+            spec,
+            field.as_ref(),
+            SweptTry {
+                asks: x.swept,
+                left: x.held.to_vec(),
+                planned: x.planned,
+            },
+            start,
+        );
     }
     let triangles: Vec<[usize; 3]> = surface
         .facets()
@@ -3843,6 +3934,16 @@ fn load_scaffold(
     Ok((scaffold, report, core, shell_stats))
 }
 
+/// The swept solids of one try of [`load_joined`].
+struct SweptTry<'a> {
+    /// The solids to sweep.
+    asks: &'a [mesh_algorithms::assembly_sweep::SweepAsk],
+    /// The solids asked for that are not swept, as rows of the report.
+    left: Vec<Value>,
+    /// Out: the swept solids as the scaffold has them.
+    planned: &'a std::cell::RefCell<crate::swept_cells::Plan>,
+}
+
 /// The scaffold of a STEP assembly (MD-10, MD-21): the one surface mesh of
 /// its joined bodies is the boundary (its outer faces) and the inner
 /// surfaces (the faces between two regions), each meshed once on its exact
@@ -3853,6 +3954,7 @@ fn load_joined(
     patches: &[usize],
     spec: &ScaffoldConfig,
     field: Option<&mesh_algorithms::sizing::SizeField>,
+    sweep: SweptTry,
     start: Instant,
 ) -> Result<
     (
@@ -3863,6 +3965,11 @@ fn load_joined(
     ),
     EngineError,
 > {
+    let SweptTry {
+        asks: swept,
+        left: released,
+        planned: planned_out,
+    } = sweep;
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
     let b = &spec.build;
@@ -3895,7 +4002,7 @@ fn load_joined(
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
     let wall = loop {
-        let Some(wall) = x.joined_wall(&by_face, options(tolerance), field)? else {
+        let Some(wall) = x.joined_wall(&by_face, options(tolerance), field, swept)? else {
             return Err(invalid("the STEP file is no assembly"));
         };
         let miss = aim.miss(&WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags));
@@ -3941,6 +4048,60 @@ fn load_joined(
         None,
     )
     .map_err(validated)?;
+    // MD-24: the swept solids as the scaffold has them. One whose faces
+    // the scaffold changed is built again without its sweep.
+    let mut plan = crate::swept_cells::Plan::default();
+    if let Some(j) = x.joined.as_ref().filter(|_| !swept.is_empty()) {
+        let asked: Vec<(usize, usize, &mesh_algorithms::assembly_sweep::Swept)> = (swept.iter())
+            .zip(&wall.swept)
+            .enumerate()
+            .filter_map(|(i, (ask, built))| {
+                let region = j.region_of(mesh_geometry::assembly::Side::Body(ask.body))?;
+                Some((i, region, built.as_ref().ok()?))
+            })
+            .collect();
+        let solids: Vec<(usize, &mesh_algorithms::assembly_sweep::Swept)> =
+            asked.iter().map(|&(_, region, s)| (region, s)).collect();
+        let drawn = crate::swept_cells::Wall {
+            vertices: &wall.vertices,
+            hull: &wall.hull,
+            tags: &wall.tags,
+            inner: &wall.inner,
+        };
+        let planned = crate::swept_cells::plan(&scaffold, &drawn, &j.pairs, &solids);
+        let changed = (planned.iter().zip(&asked))
+            .find_map(|(p, &(i, _, _))| p.as_ref().err().map(|why| (i, why.clone())));
+        if let Some((i, why)) = changed {
+            let mut fewer = swept.to_vec();
+            let ask = fewer.remove(i);
+            let mut released = released;
+            released.push(json!({
+                "body": x.brep.bodies.get(ask.body).map_or("?", |b| b.name.as_str()),
+                "swept": false,
+                "why": format!("{why}, so it is filled with polyhedral cells"),
+            }));
+            return load_joined(
+                x,
+                surface,
+                patches,
+                spec,
+                field,
+                SweptTry {
+                    asks: &fewer,
+                    left: released,
+                    planned: planned_out,
+                },
+                start,
+            );
+        }
+        plan.solids = planned.into_iter().flatten().collect();
+        let regions: std::collections::HashSet<usize> =
+            plan.solids.iter().map(|s| s.region).collect();
+        plan.between = (j.pairs.iter().enumerate())
+            .filter(|(_, (a, b))| regions.contains(a) && regions.contains(b))
+            .map(|(k, _)| k)
+            .collect();
+    }
     // the wall corners of the cells go onto the exact faces: every
     // triangle of the surface mesh, outside and inside, lies on one
     let wall_corners = (!spec.flat_wall_faces).then(|| {
@@ -3981,6 +4142,34 @@ fn load_joined(
     });
     if let Some(c) = wall_corners {
         report["wall_corners"] = c;
+    }
+    if !plan.solids.is_empty() {
+        crate::swept_cells::straighten_strips(&mut scaffold, &plan.solids);
+        plan.points = scaffold.points.clone();
+        plan.edges = scaffold.lift.edges.clone();
+        plan.faces = scaffold.lift.faces.clone();
+    }
+    *planned_out.borrow_mut() = plan;
+    if !swept.is_empty() || !released.is_empty() {
+        let name = |b: usize| x.brep.bodies.get(b).map_or("?", |b| b.name.as_str());
+        let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
+            .map(|(ask, built)| match built {
+                Ok(s) => json!({
+                    "body": name(ask.body),
+                    "swept": true,
+                    "layers": s.layers,
+                    "from": if s.master == 0 { "start" } else { "far" },
+                    "start_triangles": s.master_triangles.len(),
+                    "rim_edges": s.rim.len(),
+                    "neighbour_points_moved": s.moved,
+                    "neighbour_triangles_fanned": s.fanned,
+                    "neighbour_edges_flipped": s.flipped,
+                }),
+                Err(why) => json!({"body": name(ask.body), "swept": false, "why": why}),
+            })
+            .collect();
+        rows.extend(released);
+        report["swept_surfaces"] = json!(rows);
     }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({

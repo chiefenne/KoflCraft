@@ -21,6 +21,7 @@
 
 use std::collections::BTreeSet;
 
+use mesh_algorithms::assembly_sweep::{SweepAsk, Swept, sweep_walls};
 use mesh_algorithms::assembly_wall::assembly_wall_in_parts;
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
@@ -205,6 +206,8 @@ pub struct JoinedRegion {
 
 /// The joined bodies of a STEP file with two or more solids.
 pub struct Joined {
+    /// The bodies as the file has them, before the join.
+    pub model: StepBrep,
     pub assembly: Assembly,
     /// What lies on the two sides of every face of the joined model.
     pub sides: Sides,
@@ -239,6 +242,7 @@ impl Joined {
                 kind: Some(r.kind),
                 material: r.material.clone(),
                 point: None,
+                mesher: None,
             })
             .collect();
         let Some(list) = list else {
@@ -295,6 +299,19 @@ impl Joined {
                 if e.material.is_some() {
                     region.material = e.material.clone();
                 }
+                region.mesher = e.mesher;
+            }
+            use crate::flow::Mesher;
+            let fits = match (region.kind, region.mesher) {
+                (_, None) => true,
+                (Some(ZoneKind::Fluid), Some(m)) => m == Mesher::PolyhedralLayers,
+                (_, Some(m)) => m != Mesher::PolyhedralLayers,
+            };
+            if !fits {
+                return Err(invalid(format!(
+                    "domains.regions, {}: the mesher does not fit the kind; a fluid takes polyhedral_layers, a solid or a porous region polyhedral or thin_prisms",
+                    region.name
+                )));
             }
         }
         Ok(crate::domains::DomainsConfig {
@@ -326,6 +343,18 @@ pub struct JoinedWall {
     /// The exact faces and the curves of the followed edges behind the
     /// mesh.
     pub exact: std::sync::Arc<mesh_algorithms::exact_source::Exact>,
+    /// What became of the solids that were to be swept, one per ask: the
+    /// surface as built, or why the solid kept its free triangles.
+    pub swept: Vec<Result<Swept, String>>,
+}
+
+/// What [`StepInput::swept`] answers.
+#[derive(Default)]
+pub struct SweptAsks {
+    /// The solids to sweep.
+    pub asks: Vec<SweepAsk>,
+    /// The solids asked for that are not swept: name and reason.
+    pub held: Vec<(String, String)>,
 }
 
 /// A STEP model and its start mesh.
@@ -595,6 +624,7 @@ impl StepInput {
             wall,
             domain: None,
             joined: Some(Joined {
+                model: model.clone(),
                 assembly,
                 sides,
                 regions,
@@ -614,20 +644,46 @@ impl StepInput {
         by_face: &[usize],
         opts: RemeshOptions,
         field: Option<&SizeField>,
+        swept: &[SweepAsk],
     ) -> Result<Option<JoinedWall>, EngineError> {
         let Some(j) = &self.joined else {
             return Ok(None);
         };
         let failed = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
         let options = self.resolution.options(self.size()).map_err(invalid)?;
-        let wall = assembly_wall_in_parts(
+        // a face of a solid that is swept is meshed apart from its
+        // neighbours (a part of its own), so that its triangles can be
+        // told from theirs; `tag_of` leads back to the patch tag
+        let own: std::collections::HashSet<usize> = swept
+            .iter()
+            .flat_map(|a| a.ends.iter().flatten().chain(&a.sides))
+            .copied()
+            .collect();
+        let mut tag_of: Vec<usize> = Vec::new();
+        let mut part_of: std::collections::BTreeMap<(usize, Option<usize>), usize> =
+            Default::default();
+        let parts: Vec<usize> = (0..j.assembly.brep.faces.len())
+            .map(|f| {
+                let tag = by_face.get(f).copied().unwrap_or(0);
+                let key = (tag, own.contains(&f).then_some(f));
+                *part_of.entry(key).or_insert_with(|| {
+                    tag_of.push(tag);
+                    tag_of.len() - 1
+                })
+            })
+            .collect();
+        let mut wall = assembly_wall_in_parts(
             &j.assembly,
             &options,
             opts,
-            &|f| by_face.get(f).copied().unwrap_or(0),
+            &|f| parts.get(f).copied().unwrap_or(0),
             field,
         )
         .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
+        let outcomes = sweep_walls(&mut wall, swept);
+        for class in &mut wall.classes {
+            class.part = tag_of.get(class.part).copied().unwrap_or(0);
+        }
         let mut out = JoinedWall {
             vertices: wall.vertices,
             hull: Vec::new(),
@@ -635,6 +691,7 @@ impl StepInput {
             inner: Vec::new(),
             stats: wall.stats,
             exact: wall.exact,
+            swept: outcomes,
         };
         for (t, &c) in wall.triangles.iter().zip(&wall.class) {
             let Some(class) = wall.classes.get(c) else {
@@ -666,6 +723,57 @@ impl StepInput {
             }
         }
         Ok(Some(out))
+    }
+
+    /// The solids `domains` asks swept prisms for (`mesher: thin_prisms`),
+    /// each with its motion and faces. Refused with the reason when such
+    /// a solid cannot be swept ([`mesh_geometry::sweep::sweep`]). A tube
+    /// wall is held back with the reason: the tetrahedral scaffold does
+    /// not keep its faces yet, so it is filled with polyhedral cells.
+    pub fn swept(&self, domains: &crate::domains::DomainsConfig) -> Result<SweptAsks, EngineError> {
+        let Some(j) = &self.joined else {
+            return Ok(SweptAsks::default());
+        };
+        let tol = j.model.precision.unwrap_or(0.0).max(1e-9);
+        let mut asks = Vec::new();
+        let mut held = Vec::new();
+        for (region, set) in j.regions.iter().zip(&domains.regions) {
+            if set.mesher != Some(crate::flow::Mesher::ThinPrisms) {
+                continue;
+            }
+            let Side::Body(b) = region.side else {
+                return Err(invalid(format!(
+                    "domains.regions, {}: thin_prisms is for a solid body, not for a space",
+                    region.name
+                )));
+            };
+            let found = mesh_geometry::sweep::sweep(&j.model, b, tol).map_err(|why| {
+                invalid(format!(
+                    "domains.regions, {}: thin_prisms needs a body that can be swept. {why} Take polyhedral for it (kofl call domain.propose says which bodies can be swept)",
+                    region.name
+                ))
+            })?;
+            if found.shape == mesh_geometry::sweep::Shape::Tube {
+                held.push((
+                    region.name.clone(),
+                    "swept prisms are built for plates so far; in a tube wall the tetrahedral \
+                     scaffold does not keep the faces of the sweep, so it is filled with \
+                     polyhedral cells"
+                        .to_string(),
+                ));
+                continue;
+            }
+            let ask = SweepAsk::of(
+                &j.model,
+                &j.assembly,
+                b,
+                &found,
+                crate::domain_table::THIN_CELLS,
+            )
+            .map_err(|why| invalid(format!("domains.regions, {}: {why}", region.name)))?;
+            asks.push(ask);
+        }
+        Ok(SweptAsks { asks, held })
     }
 
     /// The start mesh as a closed shell, one facet per start triangle.
@@ -903,6 +1011,50 @@ mod tests {
         normal.check(&fine).unwrap();
         let expect: Vec<usize> = faces(Preset::Normal).iter().map(end).collect();
         assert_eq!(fine.facet_patch, expect);
+    }
+
+    // Keep rule (MD-24). Invariant: of the solids the settings ask swept
+    // prisms for, a plate becomes an ask of the sweep with three cells
+    // across, a tube wall is held back with the reason (the scaffold does
+    // not keep its faces yet) and stays with the polyhedral cells, and a
+    // body that cannot be swept is refused with the face in the way.
+    // Breaks when a tube wall goes to the sweep (each then costs a
+    // surface and a scaffold build before it is given back) or is dropped
+    // without a word in the report. The small assemblies have no tube;
+    // the mesh run that shows it is the heat exchanger's full run.
+    #[test]
+    fn of_the_solids_asked_swept_plates_go_on_and_tube_walls_are_held_back() {
+        const EXCHANGER: &[u8] = include_bytes!(
+            "../../../test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step"
+        );
+        let input = StepInput::read(EXCHANGER, Preset::Coarse.into()).unwrap();
+        let swept = |names: &[&str]| {
+            let regions: Vec<serde_json::Value> = (names.iter())
+                .map(|n| serde_json::json!({"name": n, "mesher": "thin_prisms"}))
+                .collect();
+            let list = serde_json::from_value(serde_json::json!({"regions": regions})).unwrap();
+            let joined = input.joined.as_ref().unwrap();
+            input.swept(&joined.domains(Some(&list)).unwrap())
+        };
+        let found = swept(&["tube_*", "tube_sheet_*", "baffle_*"]).unwrap();
+        assert_eq!((found.asks.len(), found.held.len()), (5, 7));
+        assert!(found.asks.iter().all(|a| a.layers == 3));
+        for (name, why) in &found.held {
+            assert!(
+                name.starts_with("tube_") && !name.starts_with("tube_sheet_"),
+                "{name}"
+            );
+            assert!(
+                why.contains("swept prisms are built for plates so far"),
+                "{why}"
+            );
+        }
+        let e = swept(&["housing"]).err().unwrap();
+        assert!(
+            e.message
+                .contains("domains.regions, housing: thin_prisms needs a body that can be swept"),
+            "{e:?}"
+        );
     }
 
     // Keep rule (FS-05): a resolution for a file of triangles is refused,

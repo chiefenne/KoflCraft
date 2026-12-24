@@ -182,15 +182,21 @@ fn row<'a>(table: &'a Value, name: &str) -> &'a Value {
 /// mesher menu and the reason: the two fluids of the heat exchanger get
 /// polyhedra with layers and the material their caps name, every solid
 /// of it is thin at the sizes of `kofl mesh` (tubes of 3 mm, plates of
-/// 6 mm); the tubes (bore to outside) and the plates (face to face) get
-/// swept prisms, which are not built yet, so `meshed_as` says
+/// 6 mm); the plates (face to face) get swept prisms and the list for
+/// the settings says so, the tubes (bore to outside) would get them, but
+/// they are built for plates so far, so their `meshed_as` says
 /// polyhedral, and the housing with its nozzles cannot be swept and says
-/// which CAD face is in the way; every interface is listed with its area. The note on
-/// the one material of the file goes when the engineer sets materials,
-/// and the answer carries the `domains.regions` list for every region.
+/// which CAD face is in the way; every interface is listed with its
+/// area. A mesher the engineer picks for a row goes before the table's
+/// own, and one that does not fit the row is refused. The note on the
+/// one material of the file goes when the engineer sets materials, and
+/// the answer carries the `domains.regions` list for every region.
 /// Breaks when a fluid is left out, when a row's name is not the zone's,
 /// when thin is judged without the cell size, when a pattern in `regions`
-/// is not applied, or when the list for the settings leaves a region out.
+/// is not applied, when the list for the settings leaves a region out or
+/// loses the mesher of a row (the mesh would then be built with
+/// polyhedral cells where the table says swept prisms), or when the pick
+/// of a row is ignored.
 /// `domain.bodies` has none of this, and the mesh tests take the list
 /// written by hand.
 #[test]
@@ -202,7 +208,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert_eq!(r["format"], "koflcraft.domain-proposal");
     assert_eq!(
         r["summary"],
-        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 12})
+        json!({"regions": 15, "fluids": 2, "solids": 13, "thin": 12, "swept": 5})
     );
     let names: Vec<&str> = r["regions"]
         .as_array()
@@ -247,6 +253,7 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     );
     assert_eq!(row(r, "baffle_1")["sweep"]["shape"], "plate");
     assert_eq!(row(r, "baffle_1")["mesher"], "thin_prisms");
+    assert_eq!(row(r, "baffle_1")["meshed_as"], "thin_prisms");
     let housing = row(r, "housing");
     assert_eq!(housing["mesher"], "polyhedral");
     let why = housing["sweep"]["refused"].as_str().unwrap();
@@ -278,16 +285,68 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert!(with.contains(&"water") && with.contains(&"air") && with.contains(&"baffle_2"));
     let notes = r["notes"].to_string();
     assert!(
-        notes.contains("not built yet") && notes.contains("Kunststoff"),
+        notes.contains("5 thin plates get swept prisms: 3 cells across")
+            && notes.contains("7 thin tube walls would get swept prisms")
+            && notes.contains("Kunststoff"),
         "{notes}"
     );
-    assert_eq!(
-        r["settings"]["domains"]["regions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        15
+    // the list for the settings names the mesher where it is swept prisms
+    let list = r["settings"]["domains"]["regions"].as_array().unwrap();
+    assert_eq!(list.len(), 15);
+    let meshers: Vec<&str> = list
+        .iter()
+        .filter(|x| x["mesher"] == "thin_prisms")
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(meshers.len(), 12, "{meshers:?}");
+    assert!(
+        list.iter()
+            .filter(|x| x["mesher"] != "thin_prisms")
+            .all(|x| x.get("mesher").is_none()),
+        "{list:?}"
     );
+
+    // the engineer picks the mesher of a row; what does not fit is refused
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": file, "regions": [{"name": "baffle_2", "mesher": "polyhedral"}]}),
+    );
+    assert!(ok, "{e}");
+    let r2 = &e["result"];
+    let baffle = row(r2, "baffle_2");
+    assert_eq!(
+        (&baffle["mesher"], &baffle["meshed_as"], &baffle["changed"]),
+        (&json!("polyhedral"), &json!("polyhedral"), &json!(true))
+    );
+    let why = baffle["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("Set in the regions list. The table's own pick: A thin solid"),
+        "{why}"
+    );
+    assert_eq!(r2["summary"]["thin"], 11);
+    assert_eq!(r2["summary"]["swept"], 4);
+    let kept = r2["settings"]["domains"]["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "baffle_2")
+        .unwrap();
+    assert_eq!(kept["mesher"], "polyhedral", "{kept}");
+    for (entry, words) in [
+        (
+            json!({"name": "housing", "mesher": "thin_prisms"}),
+            "regions, housing: thin_prisms needs a body that can be swept",
+        ),
+        (
+            json!({"name": "water", "mesher": "polyhedral"}),
+            "regions, water: the mesher does not fit the kind",
+        ),
+    ] {
+        let (ok, e) = call_tool("domain.propose", &json!({"file": file, "regions": [entry]}));
+        assert!(!ok, "{e}");
+        let message = e["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains(words), "{message}");
+    }
 
     // the engineer sets the materials: a pattern, and one row by its name
     let (ok, e) = call_tool(
@@ -310,7 +369,9 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     assert!(!r["notes"].to_string().contains("Kunststoff"), "{r}");
     let list = r["settings"]["domains"]["regions"].as_array().unwrap();
     assert_eq!(list.len(), 15);
-    assert!(list.contains(&json!({"name": "tube_center", "kind": "solid", "material": "copper"})));
+    assert!(list.contains(&json!(
+        {"name": "tube_center", "kind": "solid", "material": "copper", "mesher": "thin_prisms"}
+    )));
     assert!(list.contains(&json!({"name": "air", "kind": "fluid", "material": "nitrogen"})));
 
     let (ok, e) = call_tool(
@@ -388,7 +449,7 @@ fn a_cube_is_compact_and_a_plate_is_thin_until_the_cells_are_small() {
     let r = &e["result"];
     assert_eq!(
         r["summary"],
-        json!({"regions": 5, "fluids": 2, "solids": 3, "thin": 0})
+        json!({"regions": 5, "fluids": 2, "solids": 3, "thin": 0, "swept": 0})
     );
     let floor = row(r, "floor");
     assert_eq!(floor["mesher"], "polyhedral");

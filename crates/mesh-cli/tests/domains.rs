@@ -490,6 +490,28 @@ fn every_part_needs_a_region() {
     assert!(message.contains("has no region"), "{result:#}");
 }
 
+/// Invariant (MD-24, UX-01): swept prisms need the faces of a CAD body
+/// (two opposite faces to sweep between), which an STL does not have: a
+/// region of an STL that asks `thin_prisms` is refused with what to do,
+/// not meshed with polyhedral cells in silence. Breaks when the check is
+/// dropped: the settings are then accepted and the engineer finds no
+/// swept cells in the mesh. The assembly tests ask it for STEP bodies
+/// only.
+#[test]
+fn swept_prisms_for_a_region_of_an_stl_are_refused() {
+    let (mut domains, model) = two_boxes();
+    domains["regions"][1]["mesher"] = json!("thin_prisms");
+    let (ok, result, dir) = mesh("sweptstl", domains, model);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!ok);
+    let message = result["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("domains.regions, block: thin_prisms needs the bodies of a STEP assembly")
+            && message.contains("leave the mesher out"),
+        "{result:#}"
+    );
+}
+
 /// Invariant: `domains` with rotor `zones` in one build is refused by name
 /// (the two are not combined yet), not meshed with one of them dropped.
 #[test]
