@@ -104,23 +104,24 @@ pub fn assembly_wall_in_parts(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
 ) -> Result<AssemblyWall, String> {
-    assembly_wall_of(assembly, tess, opts, part, field, &|side| {
-        side != Side::Outside
-    })
+    assembly_wall_of(assembly, tess, opts, part, field, &|side| side)
 }
 
-/// [`assembly_wall_in_parts`] for the bodies and spaces `kept` says are
-/// meshed: a face with none of them on either side (a face of a body that
-/// is left out, towards the surroundings or towards another such body) is
-/// not meshed. The sides of the faces are found with all bodies in place,
-/// so a body that is left out still bounds the spaces it touches.
+/// [`assembly_wall_in_parts`] with every side taken for what `taken`
+/// says: a body that is left out for the surroundings
+/// ([`Side::Outside`]), a body that is part of another (the filling of a
+/// gap that is closed onto a part) for that other. A face with the same
+/// on both sides is not meshed, and the classes of the faces are those of
+/// the sides as taken, so that the wall of a part runs on over what is
+/// added to it. The sides of the faces are found with all bodies in
+/// place, so a body that is left out still bounds the spaces it touches.
 pub fn assembly_wall_of(
     assembly: &Assembly,
     tess: &TessOptions,
     opts: RemeshOptions,
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
-    kept: &dyn Fn(Side) -> bool,
+    taken: &dyn Fn(Side) -> Side,
 ) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
@@ -149,8 +150,13 @@ pub fn assembly_wall_of(
     let mut index: BTreeMap<(Side, Side, Option<usize>, usize), usize> = BTreeMap::new();
     let mut classes: Vec<WallClass> = Vec::new();
     let mut class_of = vec![0usize; brep.faces.len()];
+    let around = |f: usize| {
+        (sides.of_face.get(f).copied())
+            .unwrap_or([Side::Outside; 2])
+            .map(taken)
+    };
     for (f, face) in brep.faces.iter().enumerate() {
-        let [behind, front] = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
+        let [behind, front] = around(f);
         let cap = brep
             .bodies
             .get(face.body)
@@ -174,8 +180,8 @@ pub fn assembly_wall_of(
     trace("sides known");
     let chosen: Vec<usize> = (0..brep.faces.len())
         .filter(|&f| {
-            let around = sides.of_face.get(f).copied().unwrap_or([Side::Outside; 2]);
-            around.into_iter().any(kept)
+            let [behind, front] = around(f);
+            behind != front
         })
         .collect();
     // all faces: the empty list, which is the same start mesh as before

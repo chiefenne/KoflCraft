@@ -537,9 +537,20 @@ fn prepare(
         .filter(|e| e.class == EdgeClass::Keep)
         .map(|e| e.id)
         .collect();
+    // of the faces that are meshed: a face that is left out (between a
+    // part and what is added to it) makes no line of its edges
+    let mut meshed = vec![false; brep.faces.len()];
+    for &f in &chosen {
+        if let Some(m) = meshed.get_mut(f) {
+            *m = true;
+        }
+    }
     for (e, edge) in brep.edges.iter().enumerate() {
-        let groups: Vec<usize> = edge.faces.iter().map(|&f| patch(f)).collect();
-        if (groups.windows(2).any(|w| w[0] != w[1]) || (complex && edge.faces.len() > 2))
+        let groups: Vec<usize> = (edge.faces.iter())
+            .filter(|&&f| meshed.get(f).copied().unwrap_or(false))
+            .map(|&f| patch(f))
+            .collect();
+        if (groups.windows(2).any(|w| w[0] != w[1]) || (complex && groups.len() > 2))
             && !followed.contains(&e)
         {
             followed.push(e);

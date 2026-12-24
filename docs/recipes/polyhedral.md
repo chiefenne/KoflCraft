@@ -497,6 +497,13 @@ row. A proposal without `--solids` starts with every part left out, which
 is the mesh of recipe 256. Reference in
 [mesh.md](../mesh.md#the-metal-in-the-same-mesh).
 
+Parts with play between them are meshed the same way: close the gaps
+(`state = "close"`) and the parts touch in the mesh. With
+`test-fixtures/flow-assemblies/loose_pipe.step`, `--solids`, all three
+gaps closed and `"advanced": {"max_relative_geometry_error": 0.012}`,
+tank, both pipes, the float and the two fluids are six zones in 126,250
+cells, in about a minute.
+
 
 <a id="step"></a>
 ## Mesh a STEP part on its exact faces
