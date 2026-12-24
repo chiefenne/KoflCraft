@@ -258,7 +258,7 @@ id = "duct"
 title = "Nonconvex duct, polyhedral (M4/M5 prototype)"
 requirements = ["M4", "M5"]
 grade = "partial"
-how = "Elbow volume and patch areas to 1e-9; every layer reaches both ports; no face with S·d ≤ 0 on the elbow or Manifold; the hand-off's fanned volume equals the mesher's exact volume"
+how = "Elbow volume and patch areas to 1e-9; every layer reaches both ports; no face with S·d ≤ 0 on the elbow or Manifold; the hand-off's fanned volume equals the mesher's exact volume; the boundary faces one cell has on one patch are joined into one polygon per flat side, also for a cell at an edge of the wall (a cube with two wall sides cut in triangles gets two quadrilaterals)"
 tests = [
   "crates/mesh-cli/tests/workflow.rs::nonconvex_elbow_preserves_volume_and_exposes_each_port_layer",
   "crates/mesh-cli/tests/workflow.rs::nonconvex_manifold_preserves_volume_and_exposes_each_port_layer",
@@ -277,6 +277,7 @@ tests = [
   "crates/mesh-algorithms/src/duct/verify.rs::thin_face_far_from_the_origin_is_planar",
   "crates/mesh-algorithms/src/duct/verify.rs::bent_face_is_still_rejected",
   "crates/mesh-io/src/duct.rs::only_flat_boundary_polygons_merge",
+  "crates/mesh-io/src/duct.rs::a_cell_at_a_wall_edge_gets_one_boundary_face_per_flat_side",
   "crates/mesh-algorithms/src/duct/convex.rs::halving_a_cube_keeps_half_the_volume_and_tags_the_cut",
   "crates/mesh-algorithms/src/predicates.rs::side_of_a_voronoi_vertex_is_exact",
   "crates/mesh-algorithms/src/predicates.rs::both_cells_of_a_face_agree",
