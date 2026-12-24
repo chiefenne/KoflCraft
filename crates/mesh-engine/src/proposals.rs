@@ -663,13 +663,10 @@ fn fitted_turn(
         let mut rhs = [0.0; 6];
         for &x in &start {
             let p = apply(&basis, shift, x);
-            let Some((q, n)) = to
+            let (q, n) = to
                 .iter()
                 .map(|&f| (closest_point(p, g.corners(f)), g.normals[f]))
-                .min_by(|a, b| (a.0 - p).length().total_cmp(&(b.0 - p).length()))
-            else {
-                return None;
-            };
+                .min_by(|a, b| (a.0 - p).length().total_cmp(&(b.0 - p).length()))?;
             let arm = (p - c).cross(n);
             let row = [arm.x, arm.y, arm.z, n.x, n.y, n.z];
             let gap = n.dot(p - q);
