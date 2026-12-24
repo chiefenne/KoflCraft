@@ -317,9 +317,11 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
 - **A part that floats** in a space (a ball in a cage) is a region inside
   the fluid when it is switched on, and a hole in the fluid when it is
   not.
-- **Sizes.** The mesh of an assembly is checked against the start mesh of
-  its outer faces, whose circles are polygons: small round parts need
-  `"advanced": {"max_relative_geometry_error": 0.005}` or more, as in
+- **Sizes.** The mesh of an assembly is checked against the exact CAD
+  faces of its outer boundary. Where a round wall misses
+  `advanced.max_relative_geometry_error`, the wall is meshed again at a
+  finer tolerance, twice at most; where that is not enough, raise the
+  limit (`"advanced": {"max_relative_geometry_error": 0.005}`), as in
   [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
 
 Files written before version 1.3 have no `meshed` line: they mesh the
