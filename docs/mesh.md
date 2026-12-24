@@ -807,7 +807,7 @@ the mesher of a solid:
   and `round_axis` 1 on the tubes of the heat exchanger: nine tenths of
   the free length along the axis). The cells of that fluid are still
   more and less regular than with a bore meshed for itself (heat
-  exchanger of the fixtures: 2.2 % of the water cells have a face above
+  exchanger of the fixtures: 2.1 % of the water cells have a face above
   70 degrees, against 1.4 % with polyhedral cells in the tube walls;
   it was 3.7 % before the start side was meshed so). To keep the bore's
   own mesh, give the tubes `"mesher": "polyhedral"`.

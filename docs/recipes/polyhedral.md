@@ -391,19 +391,18 @@ kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step m
 ```
 
 The report of that build lists the swept solids under `swept_cells`
-(the seven tube walls with about 6,600 to 7,100 cells each, the two tube
-sheets about 1,250, the three baffles 950 to 990) and, under
+(the seven tube walls with about 7,100 to 7,500 cells each, the two tube
+sheets about 1,700, the three baffles 1,200 to 1,280) and, under
 `scaffold.build.swept_surfaces`, every solid asked with what became of
-it. The mesh has about 429,000 cells (363,000 with polyhedral cells in
-all solids) and takes about two and a half minutes, some twenty seconds
-more.
+it. The mesh has about 433,000 cells (363,000 with polyhedral cells in
+all solids) and takes about three and a half minutes.
 The swept tube walls cost quality in the water: the bore of a swept
 tube carries the triangles of its outside, narrower around the axis
 than along it. The outside is therefore meshed with edges a little
 shorter along the axis (`start_edges` in the row of a tube: `along_axis`
-0.9), which shares the squeeze between the two sides: 2,173 of 100,232
+0.9), which shares the squeeze between the two sides: 2,146 of 99,901
 water cells have a face above 70 degrees, against 1,122 of 79,297 (and
-3,627 of 99,258 before the outside was meshed so). To keep
+3,630 of 98,791 before the outside was meshed so). To keep
 the plates swept and fill the tube walls with polyhedral cells, add
 `{"name": "tube_*", "mesher": "polyhedral"}` to `regions` (a longer
 pattern wins, so `tube_sheet_*` stays as it is).
@@ -499,8 +498,8 @@ kofl mesh exchanger.flow.toml mesh-all --settings hx.json
 
 with the `hx.json` of recipe 256. No `--space`: with a solid switched on,
 every space of the file is meshed. The mesh has 15 cell zones, the 13
-parts and `fluid_1` and `fluid_2`, and 407,692 cells in about two and a
-half minutes. The seven tube walls and five plates are swept prisms,
+parts and `fluid_1` and `fluid_2`, and 434,309 cells in about four
+minutes. The seven tube walls and five plates are swept prisms,
 three cells across, as their rows say (`mesher = "thin_prisms"`), and the
 housing has polyhedral cells. Inlets and outlets carry the names and
 roles of the file. FoehnCraft reads the mesh back as valid.

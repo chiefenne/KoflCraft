@@ -557,6 +557,15 @@ into one polygon"), a fault of the cells beside a swept solid that the
 new surface only meets; 0.85 with the tubes alone stops in the check of
 one tube's block. Both are being mended for themselves.
 
+Measured again on the main that cuts the columns of a block which
+fail its check into sectors (64 to 73 columns of a tube, all at its
+rims): `share` 0.35 gives 2,146 steep water cells of 99,901 (3,630 of
+98,791 before), 3,256 steep cells in all (4,611), 433,382 cells
+(411,863), 818 steep air cells (665), and 3 min 22 s (3 min 45 s). The
+tubes alone swept stop at the hand-off on that main with and without
+the new surface (one cell with a folded face between a swept cell and
+its neighbour), so the table above cannot be measured again yet.
+
 Outcome: `START_SHARE` 0.35, the largest setting that builds the heat
 exchanger today; the table says a larger one is better for the water
 and should be tried again when the hand-off fault is mended. Sharing
