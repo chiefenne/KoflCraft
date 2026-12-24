@@ -36,9 +36,16 @@ entity.
 | `tube_in_block.step` | block, tube wall and water nested on two cylinders | `block` 64292.036732, `tube` 5654.866776 | water 10053.096491 |
 | `tube_through_plate.step` | a thin tube (1 mm wall) through a thin plate, as a tube in a baffle: both can be swept | `plate` 5595.752281, `tube` 1884.955592 | water 6157.521601 |
 | `two_tubes_in_block.step` | two tubes with their own fluids through one block: two fluids that never meet | `block` 55915.045614, `tube_hot`, `tube_cold` 3518.583772 each | hot, cold 4523.893421 each |
+| `flanges_with_gasket.step` | two flanged pipes with a gasket of 2 mm between the flanges: a thin body between two ring contacts, three bores in one line | `pipe_a`, `pipe_b` 8105.309046 each, `gasket` 2111.150263 | water 12465.839649 |
+| `finned_tube.step` | a tube with three fins of 1.5 mm across an air duct: thin discs on a tube, a tube through two walls, two fluids | `duct` 29033.628421, `tube` 5277.875658, `fin_1` to `fin_3` 758.694626 each | air 78637.191210, water 6785.840132 |
+| `valve.step` | a lifted plug over a conical seat, the outlet through a side bore: cones, a bore that meets a chamber from the side, a stem in its guide | `body` 82485.938030, `plug` 1601.165056 | water 11912.896594 |
+| `valve_closed.step` | the same valve with the plug on its seat: a contact on a band of a cone, the water in two spaces that end in wedges of 45° | `body` 82485.938030, `plug` 1705.884811 | water and water_2 together 11808.176708 |
+| `tee.step` | a main pipe with a branch: two bores that cross, a contact on a saddle-shaped band of a cylinder, one fluid with three caps (`water_inlet`, `water_outlet_a`, `water_outlet_b`) | `main` 6543.991508, `branch` 1883.211141 | water 14621.021885 |
+| `ball_in_socket.step` | a ball half in a round socket: a contact on a whole sphere, which is refused by name | `block` 9727.669708, `ball` 2144.660585 | |
 
 The volumes are the CAD kernel's (`occ.getMass`), printed by `make.py`.
-The caps are named `<fluid>_inlet` and `<fluid>_outlet`. Tests:
+The caps are named `<fluid>_inlet` and `<fluid>_outlet` (the T-piece
+counts its outlets: `water_outlet_a`, `water_outlet_b`). Tests:
 `crates/mesh-step/tests/assembly.rs` (the join) and
 `crates/mesh-cli/tests/assembly.rs` (the meshes).
 
@@ -64,6 +71,19 @@ with the suggested settings.
 | `tube_in_block`, tube swept (suggested) | meshed, 33,434 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
 | `two_tubes_in_block`, tubes swept | meshed, 68,388 cells |
 | `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,187 cells, 107 s |
+| `flanges_with_gasket`, default settings | meshed, 21,802 cells, 19 s; with the gasket swept (suggested) 22,415 cells |
+| `finned_tube`, default settings | meshed, 83,115 cells, 53 s |
+| `finned_tube`, tube and fins swept (suggested) | meshed, 85,942 cells, 61 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |
+| `valve`, default settings | meshed, 47,822 cells, 36 s |
+| `valve_closed`, default settings | meshed, 47,019 cells, 41 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
+| `tee`, default settings | meshed, 50,139 cells, 40 s, the fluid is `water` |
+| `ball_in_socket` | refused: "the bodies ball and block lie on one sphere that their faces cover all round: a contact on a whole sphere is not joined yet". A ball with a bore through it, which leaves a part of the sphere bare, is not joined either (its body is reported as not closed): contacts on a sphere wait for a step of their own |
+
+Every mesh of the six new files was read back by FoehnCraft as valid,
+with every zone within 0.2 % of the CAD kernel's volume. Tried by hand
+as well, not kept as files: the valve with a lift of 0.7 mm (meshed,
+49,308 cells) and the flanges with a gasket of 0.5 mm (meshed, 21,715
+cells).
 
 ## Provenance (LIC-10)
 

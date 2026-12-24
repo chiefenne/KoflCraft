@@ -1098,6 +1098,9 @@ const COLLISION_FACTOR: f64 = 0.7;
 const COLLISION_ROUNDS: usize = 60;
 /// Layers are not squeezed below this share of their height.
 const MIN_SCALE: f64 = 0.02;
+/// A gap below this share of the shortest wall edge at a vertex is no gap
+/// in front of the vertex: the other wall begins at the vertex itself.
+const TIP_GAP: f64 = 0.05;
 
 /// The share of the layer height each wall vertex gets (1: all of it).
 ///
@@ -1110,6 +1113,13 @@ const MIN_SCALE: f64 = 0.02;
 /// embedded. The height changes by at most `HEIGHT_RATE` per unit length
 /// along the wall. Vertices on the port rims keep the full height, so the
 /// caps stay similar to themselves.
+///
+/// At the tip of a sharp wedge of fluid (a plug on its seat, two walls
+/// that meet at 45° or less) the other wall begins at the wall vertex
+/// itself, and the gap in front of it reads zero. Its layers would get no
+/// height and its cells would be flat. Such a vertex marches along the
+/// bisector, into the open wedge, so it takes the smallest share of its
+/// neighbours along the walls instead ([`TIP_GAP`]).
 #[allow(clippy::too_many_arguments)]
 fn squeeze(
     surface: &ClosedSurface,
@@ -1149,20 +1159,6 @@ fn squeeze(
     };
     let wedge = 45f64.to_radians();
     let cap = 1.01 * total / GAP_SHARE;
-    for (f, t) in triangles.iter().enumerate() {
-        if !is_wall(patches[f]) {
-            continue;
-        }
-        let n = geometry.normals[f];
-        for &v in t {
-            if !free(v) {
-                continue;
-            }
-            if let Some(gap) = set.thickness(original[v], n, n * -1.0, wedge, cap) {
-                scale[v] = scale[v].min(GAP_SHARE * gap / total);
-            }
-        }
-    }
     let mut neighbours = vec![Vec::new(); original.len()];
     for (f, t) in triangles.iter().enumerate() {
         if !is_wall(patches[f]) {
@@ -1172,6 +1168,55 @@ fn squeeze(
             neighbours[a].push(b);
             neighbours[b].push(a);
         }
+    }
+    // the smallest gap in front of each wall vertex
+    let mut gap = vec![f64::INFINITY; original.len()];
+    for (f, t) in triangles.iter().enumerate() {
+        if !is_wall(patches[f]) {
+            continue;
+        }
+        let n = geometry.normals[f];
+        for &v in t {
+            if !free(v) {
+                continue;
+            }
+            if let Some(g) = set.thickness(original[v], n, n * -1.0, wedge, cap) {
+                gap[v] = gap[v].min(g);
+            }
+        }
+    }
+    // a vertex at the tip of a wedge: the other wall begins at it
+    let tip: Vec<bool> = (0..original.len())
+        .map(|v| {
+            let shortest = (neighbours[v].iter())
+                .map(|&u| (original[u] - original[v]).length())
+                .fold(f64::INFINITY, f64::min);
+            gap[v] < TIP_GAP * shortest
+        })
+        .collect();
+    for v in 0..original.len() {
+        if gap[v].is_finite() && !tip[v] {
+            scale[v] = scale[v].min(GAP_SHARE * gap[v] / total);
+        }
+    }
+    let beside: Vec<f64> = (0..original.len())
+        .map(|v| {
+            (neighbours[v].iter())
+                .filter(|&&u| !tip[u])
+                .map(|&u| scale[u])
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    for v in 0..original.len() {
+        if !tip[v] {
+            continue;
+        }
+        scale[v] = scale[v].min(if beside[v].is_finite() {
+            beside[v].max(MIN_SCALE)
+        } else {
+            // walls that nearly touch over a whole patch: a gap after all
+            GAP_SHARE * gap[v] / total
+        });
     }
     let limit = |scale: &mut Vec<f64>| {
         let mut queue: std::collections::VecDeque<usize> =

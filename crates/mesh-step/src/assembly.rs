@@ -764,6 +764,23 @@ pub fn assemble(model: &StepBrep) -> Assembly {
             Some((g, Chart::new(&model.faces[g].surface, on, far)?))
         })
         .collect();
+    // a sphere that faces of several bodies cover all round has no map:
+    // its contact cannot be cut, so it is named instead of joined wrongly
+    for (g, faces) in &groups {
+        if charts.contains_key(g) {
+            continue;
+        }
+        let bodies: BTreeSet<&str> = faces
+            .iter()
+            .map(|&f| model.faces[f].body)
+            .map(|b| model.bodies.get(b).map_or("?", |b| b.name.as_str()))
+            .collect();
+        let names: Vec<&str> = bodies.into_iter().collect();
+        problems.push(format!(
+            "the bodies {} lie on one sphere that their faces cover all round: a contact on a whole sphere is not joined yet",
+            names.join(" and ")
+        ));
+    }
     groups.retain(|g, _| charts.contains_key(g));
     // 3. where edges of different bodies cross on such a surface
     let boxes: Vec<(Vec3, Vec3)> = model.edges.iter().map(|e| hull(&e.curve)).collect();

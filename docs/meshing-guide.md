@@ -237,7 +237,8 @@ drawn in the CAD program the STEP file alone will do.
 `kofl mesh part.step out` then meshes the assembly without `domains`
 settings: a STEP file with two or more solids, or with one solid and
 caps, is read as its joined bodies. Every solid is a `solid` zone named after its body, every closed
-space a `fluid` zone (`water`, else `space_1`); every contact is meshed
+space a `fluid` zone (`water` after its caps `water_inlet`, `water_outlet` or `water_outlet_a`; a second
+space of that word `water_2`; else `space_1`); every contact is meshed
 once on its exact CAD face and shared by the cells of both sides; each
 cap is a boundary patch with the role its name says, and the outside of
 every solid a wall patch `<body>_wall`. The wall layers grow on the
@@ -724,6 +725,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | a flow space with an opening that is not flat (a port in a round wall) | refused with the reason; opening layers on it often fail | a duct in front of it: `extend_mm`, about as long as it is wide |
 | the flow space of an STL, or together with the metal round it in one mesh | not built | STEP; one fluid a mesh |
 | parts of an assembly that run into each other, or that poke out through an opening | refused with the parts and the place | leave the part out (`--part` for the others), or mend the CAD file |
+| parts of a STEP assembly that touch on a sphere (a ball in its socket) | refused, the two bodies are named | none yet; contacts on planes, cylinders and cones are joined |
 | parts that touch on a torus or a free-form surface; a gap between other surfaces than parallel planes or cylinders | not cut or closed there; the leak is shown | a small change in the CAD file; an opening with the role `wall` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
 

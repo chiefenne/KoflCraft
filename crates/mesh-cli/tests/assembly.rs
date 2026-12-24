@@ -747,6 +747,162 @@ fn small_round_caps_meet_the_default_area_limit() {
     }
 }
 
+/// Zones by name and kind, each within `within` of its CAD volume (mm³).
+fn check_cad_zones(s: &Value, wanted: &[(&str, &str, f64)], within: f64) {
+    let found = zones(s);
+    assert_eq!(found.len(), wanted.len(), "{found:?}");
+    for ((name, kind, volume), (n, k, v)) in found.iter().zip(wanted) {
+        assert_eq!((name.as_str(), kind.as_str()), (*n, *k), "{found:?}");
+        assert!(
+            (volume / (v * 1e-9) - 1.0).abs() < within,
+            "{name}: {volume}"
+        );
+    }
+}
+
+/// The contact of two zones within `within` of `area` (mm²).
+fn check_cad_contact(s: &Value, a: &str, b: &str, area: f64, within: f64) {
+    let found = contact(s, a, b).unwrap_or_else(|| panic!("no contact {a} | {b}"));
+    assert!(
+        (found / (area * 1e-6) - 1.0).abs() < within,
+        "{a} | {b}: {found}"
+    );
+}
+
+/// Invariant (MD-06, MD-10, MD-14): a soft part clamped between two
+/// others is a zone of its own with both contacts whole: two flanged
+/// pipes with a gasket of 2 mm between the flanges are three solids
+/// round one fluid, the gasket touches each flange over its whole ring
+/// (π (20² − 8²) mm²) and the water over its bore (2π · 8 · 2 mm²), and
+/// the water runs through all three. Breaks when a thin body between two
+/// contacts on parallel planes loses a contact or its bore, or when the
+/// three bores in one line (three cylinders of one radius that meet at
+/// two rings) do not close the water. The other files with a ring
+/// contact (`two_pipes`) have no third body between the two.
+#[test]
+fn flanges_with_a_gasket_are_three_solids_round_one_fluid() {
+    let (s, _) = summary("flanges_with_gasket");
+    let pi = std::f64::consts::PI;
+    check_cad_zones(
+        &s,
+        &[
+            ("pipe_a", "solid", 8105.309046),
+            ("gasket", "solid", 2111.150263),
+            ("pipe_b", "solid", 8105.309046),
+            ("water", "fluid", 12465.839649),
+        ],
+        2e-3,
+    );
+    for flange in ["pipe_a", "pipe_b"] {
+        check_cad_contact(&s, flange, "gasket", pi * (400.0 - 64.0), 2e-3);
+    }
+    check_cad_contact(&s, "gasket", "water", 2.0 * pi * 8.0 * 2.0, 2e-3);
+    assert!(contact(&s, "pipe_a", "pipe_b").is_none());
+    for (name, role) in [("water_inlet", "inlet"), ("water_outlet", "outlet")] {
+        assert_eq!(patch(&s, name)["role"], role);
+    }
+}
+
+/// Invariant (MD-06, MD-10, PRI-02): a valve is meshed with its plug
+/// lifted and with its plug on the seat. Lifted, the water is one zone
+/// round the plug, and plug and body touch only in the stem's guide
+/// (2π · 3 · 15 mm²). Seated, the contact has the band of the seat cone
+/// as well (2π · 8.5 · 3√2 mm² more), and the water is two zones, `water`
+/// at the inlet and `water_2` at the outlet, that end in wedges of 45°
+/// between plug and seat. Breaks when the wall layers get no height at
+/// the tip of such a wedge (the closed valve then ended with "193 of
+/// 48761 cells fail the solver rules ... pyramids 193"), when a contact
+/// on a cone is lost, or when the two sides of a closed valve are one
+/// fluid. The fast test of the sharp edge
+/// (`a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge`) has no
+/// contact that ends in the wedge; no other file has a cone.
+#[test]
+#[ignore = "full run: a valve, open and closed (about 1 minute)"]
+fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
+    let pi = std::f64::consts::PI;
+    let guide = 2.0 * pi * 3.0 * 15.0;
+    // the plug is small and round (a stem of 3 mm): 0.3 % on its volume
+    let (s, _) = summary("valve");
+    check_cad_zones(
+        &s,
+        &[
+            ("body", "solid", 82485.938030),
+            ("plug", "solid", 1601.165056),
+            ("water", "fluid", 11912.896594),
+        ],
+        3e-3,
+    );
+    check_cad_contact(&s, "body", "plug", guide, 3e-3);
+    let (s, _) = summary("valve_closed");
+    let found = zones(&s);
+    let names: Vec<(&str, &str)> = (found.iter())
+        .map(|(n, k, _)| (n.as_str(), k.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("body", "solid"),
+            ("plug", "solid"),
+            ("water", "fluid"),
+            ("water_2", "fluid")
+        ]
+    );
+    for (k, exact) in [(0, 82485.938030), (1, 1705.884811)] {
+        assert!(
+            (found[k].2 / (exact * 1e-9) - 1.0).abs() < 3e-3,
+            "{found:?}"
+        );
+    }
+    // the CAD kernel gives the two waters as one volume
+    let water = found[2].2 + found[3].2;
+    assert!((water / 11808.176708e-9 - 1.0).abs() < 3e-3, "{found:?}");
+    assert!(found[2].2 < found[3].2, "{found:?}");
+    let seat = 2.0 * pi * 8.5 * 3.0 * 2f64.sqrt();
+    check_cad_contact(&s, "body", "plug", guide + seat, 3e-3);
+    assert_eq!(patch(&s, "water_inlet")["role"], "inlet");
+    assert_eq!(patch(&s, "water_outlet")["role"], "outlet");
+}
+
+/// Invariant (MD-06, MD-10, MD-24): a tube with three fins across a duct
+/// is seven zones, two of them fluids that never meet (the air round
+/// tube and fins, the water in the tube), and the thin fins are swept
+/// prisms between polyhedral neighbours. Every fin touches the tube over
+/// its bore (2π · 8 · 1.5 mm²), and the tube passes through both walls of
+/// the duct. Breaks when thin discs on a tube lose their contact or
+/// their volume, when the air between fins 8.5 mm apart is not closed
+/// round them, or when a swept disc with a polyhedral tube inside it and
+/// a fluid on its three other sides takes the build down. The plates of
+/// the heat exchanger are swept too, but only in a run of three minutes.
+#[test]
+#[ignore = "full run: a finned tube across a duct, fins swept (about 1 minute)"]
+fn a_finned_tube_across_a_duct_has_swept_fins_between_two_fluids() {
+    let fins = ["fin_1", "fin_2", "fin_3"];
+    let (s, report, _) = summary_with("finned_tube", Some(with_swept(json!({}), &fins)));
+    check_cad_zones(
+        &s,
+        &[
+            ("duct", "solid", 29033.628421),
+            ("tube", "solid", 5277.875658),
+            ("fin_1", "solid", 758.694626),
+            ("fin_2", "solid", 758.694626),
+            ("fin_3", "solid", 758.694626),
+            ("air", "fluid", 78637.191210),
+            ("water", "fluid", 6785.840132),
+        ],
+        2e-3,
+    );
+    for fin in fins {
+        let bore = 2.0 * std::f64::consts::PI * 8.0 * 1.5;
+        check_cad_contact(&s, "tube", fin, bore, 2e-3);
+        assert!(contact(&s, fin, "air").is_some());
+        assert!(contact(&s, fin, "water").is_none());
+        let (swept, why) = swept_row(&report, fin);
+        assert!(swept, "{fin}: {why}");
+    }
+    assert!(contact(&s, "air", "water").is_none());
+    assert!(contact(&s, "duct", "tube").is_some());
+}
+
 /// Invariant (MD-06, MD-21, MD-24): two tubes with their own fluids
 /// through one block give five zones with the default settings, the two
 /// fluids never meet, and both tube walls can be swept at once.

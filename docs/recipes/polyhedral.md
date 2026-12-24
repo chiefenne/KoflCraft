@@ -239,9 +239,15 @@ region are set as in recipe 254. Reference in
 [mesh.md](../mesh.md#a-step-assembly-mesh-the-bodies).
 
 Small assemblies with round parts to try it on (a shaft in a sleeve, pipes
-with caps, a tube in a block, a tube through a plate) are in
+with caps, a tube in a block, a tube through a plate, flanges with a
+gasket, a finned tube across a duct, a valve open and closed, a T-piece)
+are in
 [test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
-with what each one gives today. The areas and volumes of an assembly are
+with what each one gives today. The closed valve
+(`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 47,019
+cells in half a minute) has its water in two zones, `water` at the inlet
+and `water_2` at the outlet, each ending in a wedge of 45° between plug
+and seat; the wall layers run into the tip of the wedge. The areas and volumes of an assembly are
 checked against its exact CAD faces: where a round wall or a small round
 cap misses `advanced.max_relative_geometry_error` (0.2 %), the wall is
 meshed again at a finer tolerance, up to two times, so small ports need
