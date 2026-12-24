@@ -19,7 +19,7 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-24 00:15 UTC by the KoflCraft thread that builds
+Last updated: 2026-12-24 00:30 UTC by the KoflCraft thread that builds
 the multi-region mesher (M5b).
 
 ### Running threads
@@ -112,6 +112,10 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 00:15 KC #261: a thin solid is suggested `thin_prisms` only
   when it can be swept (plate or tube wall); the note of a row says so.
   No change to `mesh-flow`.
+- 2026-12-24 00:30 KC #262: that check is `mesh_step::sweep::sweep(model,
+  body, tol)` in the shared crate `mesh-step` (a new module, nothing
+  else changes there): MurmelCraft can ask it per body once it pins a
+  commit with it.
 
 ---
 

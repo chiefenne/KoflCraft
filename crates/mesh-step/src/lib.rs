@@ -20,6 +20,7 @@ mod predicates;
 pub mod resolution;
 pub mod solids;
 pub mod step;
+pub mod sweep;
 pub mod tessellate;
 pub mod trimmed;
 mod vec3;

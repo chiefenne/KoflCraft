@@ -4,7 +4,7 @@ pub mod patches;
 pub mod step_exact;
 mod stl;
 
-pub use mesh_step::{assembly, cad, measure, resolution, step, tessellate, trimmed};
+pub use mesh_step::{assembly, cad, measure, resolution, step, sweep, tessellate, trimmed};
 
 pub use patches::FacetGeometry;
 pub use stl::{
