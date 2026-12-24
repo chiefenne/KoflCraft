@@ -3,13 +3,18 @@
 //! and per family the numbers a design is judged by: a sheet's measured
 //! mean wall thickness against the wall set, a honeycomb's measured open
 //! frontal area and hydraulic diameter against the closed forms.
+//!
+//! A graded zone, or one with cells round an axis, does not repeat: it
+//! gives a piece of as many cells from the lattice's origin, with what
+//! the grading gives there.
 
 use serde::Serialize;
 
 use crate::cell::{Grid, Surface, extract, sample};
 use crate::file::{Generator, Units, Zone};
 use crate::honeycomb::HoneycombNumbers;
-use crate::tpms::{Form, Tpms};
+use crate::lattice::{GradeReport, Lattice};
+use crate::tpms::Form;
 
 pub const REPORT_FORMAT: &str = "koflcraft.porous-cell";
 pub const REPORT_VERSION: &str = "1.0";
@@ -44,6 +49,7 @@ impl Default for CellRequest {
 /// A sheet's measured wall.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SheetReport {
+    /// Of a graded wall the mean over the mid surface.
     pub wall_set: f64,
     /// Area of the mid surface (the zero set) in the box.
     pub mid_surface_area: f64,
@@ -104,6 +110,8 @@ pub struct CellReport {
     pub sheet: Option<SheetReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub honeycomb: Option<HoneycombReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<GradeReport>,
 }
 
 /// A unit cell and its report.
@@ -135,9 +143,9 @@ impl std::fmt::Display for CellError {
     }
 }
 
-/// The box and grid of a request, without sampling anything (also the
-/// effect estimate of the tool).
-pub fn plan(generator: &Generator, request: &CellRequest) -> Result<Grid, CellError> {
+/// The lattice of a request and the grid to sample it on, without
+/// sampling anything.
+pub fn plan(zone: &Zone, request: &CellRequest) -> Result<(Lattice, Grid), CellError> {
     if request.cells.iter().any(|&c| c == 0 || c > 64) {
         return Err(CellError::Request(
             "cells must be 1 to 64 along each axis".into(),
@@ -146,64 +154,41 @@ pub fn plan(generator: &Generator, request: &CellRequest) -> Result<Grid, CellEr
     if !(4..=512).contains(&request.resolution) {
         return Err(CellError::Request("resolution must be 4 to 512".into()));
     }
-    let period = generator.period();
-    let shortest = period
-        .iter()
-        .flatten()
-        .fold(f64::INFINITY, |a, &b| a.min(b));
-    let h = shortest / request.resolution as f64;
-    let mut hi = [0.0; 3];
-    let mut cubes = [0usize; 3];
-    for a in 0..3 {
-        match period[a] {
-            Some(p) => {
-                hi[a] = p * request.cells[a] as f64;
-                cubes[a] = ((hi[a] / h).round() as usize).max(2);
-            }
-            None => {
-                let longest = period.iter().flatten().fold(0.0_f64, |a, &b| a.max(b));
-                let len = request.length.unwrap_or(longest);
-                if !(len.is_finite() && len > 0.0) {
-                    return Err(CellError::Request("length must be positive".into()));
-                }
-                hi[a] = len;
-                // The field does not change along the channels, so two
-                // layers of cubes give the exact walls.
-                cubes[a] = 2;
-            }
-        }
+    let period = zone.generator.period();
+    if request.length.is_some_and(|l| !(l.is_finite() && l > 0.0)) {
+        return Err(CellError::Request("length must be positive".into()));
     }
     if request.length.is_some() && period.iter().all(Option::is_some) {
         return Err(CellError::Request(
             "length is only for honeycombs (the channel length of the piece)".into(),
         ));
     }
-    let grid = Grid {
-        lo: [0.0; 3],
-        hi,
-        cubes,
-    };
-    let nodes = (cubes[0] + 1)
-        .saturating_mul(cubes[1] + 1)
-        .saturating_mul(cubes[2] + 1);
+    let lattice = Lattice::piece(zone, request.cells, request.length)
+        .map_err(|e| CellError::Request(e.to_string()))?;
+    let h = lattice.finest().0 / request.resolution as f64;
+    let (lo, hi) = (lattice.region.lo, lattice.region.hi);
+    let cubes = [0, 1, 2].map(|a| {
+        if period[a].is_none() && !lattice.changes_along_z() {
+            // The field does not change along the channels, so two layers
+            // of cubes give the exact walls.
+            2
+        } else {
+            (((hi[a] - lo[a]) / h).round() as usize).max(2)
+        }
+    });
+    let nodes = cubes.iter().fold(1usize, |n, c| n.saturating_mul(c + 1));
     if nodes > MAX_NODES {
         return Err(CellError::TooLarge { nodes });
     }
-    Ok(grid)
+    Ok((lattice, Grid { lo, hi, cubes }))
 }
 
 /// Extract a zone's unit cell in its lattice frame and measure it.
 pub fn unit_cell(zone: &Zone, units: Units, request: &CellRequest) -> Result<UnitCell, CellError> {
     let generator = &zone.generator;
-    let grid = plan(generator, request)?;
-    let surface_only = matches!(
-        generator,
-        Generator::Tpms(Tpms {
-            form: Form::Surface,
-            ..
-        })
-    );
-    let values = sample(&grid, &|p| generator.solid(p));
+    let (lattice, grid) = plan(zone, request)?;
+    let surface_only = matches!(generator, Generator::Tpms(t) if t.form == Form::Surface);
+    let values = sample(&grid, &|p| lattice.solid(p, None));
     let surface = extract(&grid, &values, !surface_only);
     let box_volume = (0..3).map(|a| grid.hi[a] - grid.lo[a]).product::<f64>();
     let wetted = surface.wall_area();
@@ -239,19 +224,22 @@ pub fn unit_cell(zone: &Zone, units: Units, request: &CellRequest) -> Result<Uni
         },
         sheet: None,
         honeycomb: None,
+        grade: lattice.report.clone(),
     };
     match generator {
         Generator::Tpms(t) => {
             report.kind = t.kind.name().to_string();
             report.form = t.form.name();
             if let Form::Sheet { wall } = t.form {
-                let mid = Tpms {
-                    form: Form::Surface,
-                    ..t.clone()
-                };
-                let mid_values = sample(&grid, &|p| mid.solid(p));
-                let area = extract(&grid, &mid_values, false).wall_area();
+                let mid = sample(&grid, &|p| lattice.walls(p, None).side);
+                let mid = extract(&grid, &mid, false);
+                let area = mid.wall_area();
                 let mean = if area > 0.0 { solid / area } else { 0.0 };
+                let wall = if zone.is_plain() || area <= 0.0 {
+                    wall
+                } else {
+                    wall + mid.wall_mean(&|p| lattice.grown(p, None))
+                };
                 report.sheet = Some(SheetReport {
                     wall_set: wall,
                     mid_surface_area: area,
@@ -259,6 +247,9 @@ pub fn unit_cell(zone: &Zone, units: Units, request: &CellRequest) -> Result<Uni
                     thickness_deviation: (mean - wall) / wall,
                 });
             }
+        }
+        Generator::Honeycomb(h) if !zone.is_plain() => {
+            report.kind = h.shape.name().to_string();
         }
         Generator::Honeycomb(h) => {
             report.kind = h.shape.name().to_string();
