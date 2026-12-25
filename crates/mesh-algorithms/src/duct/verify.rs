@@ -160,7 +160,7 @@ impl Rings {
         self.flat.clear();
         self.ends.clear();
     }
-    fn push(&mut self, ring: &[usize]) {
+    pub(super) fn push(&mut self, ring: &[usize]) {
         self.flat.extend_from_slice(ring);
         self.ends.push(self.flat.len());
     }
@@ -171,7 +171,7 @@ impl Rings {
         let start = if i == 0 { 0 } else { self.ends[i - 1] };
         &self.flat[start..self.ends[i]]
     }
-    fn iter(&self) -> impl Iterator<Item = &[usize]> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &[usize]> + '_ {
         (0..self.len()).map(|i| self.get(i))
     }
     /// [`Rings::load`] with every node through `canon` (the welded twin of
@@ -2630,5 +2630,131 @@ mod tests {
         check.insert(3, &cells[3].element);
         check.recheck(&p, &cells).unwrap();
         assert_eq!(local(&check), whole(&p, &cells));
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    /// Invariant: the hash maps of a face table fit its faces. They take a
+    /// tenth more faces than asked for before one grows, they have at most
+    /// 1.35 times the places that this needs, every thread gets the same
+    /// share of the faces, and a map gets the share of them that its places
+    /// are of the whole.
+    ///
+    /// Broken by: one map per thread again (up to 2.3 times the places), a
+    /// map that gets the faces of another (it grows to twice its size while
+    /// the other stays half empty), a thread with twice the faces of
+    /// another (the check then takes as long as that thread).
+    ///
+    /// Not caught elsewhere: a table that is too large or lopsided gives
+    /// the same mesh; only the memory and the time of a large mesh show it.
+    #[test]
+    fn the_maps_of_the_face_table_fit_the_faces() {
+        for threads in [1, 2, 4, 6, 16] {
+            for faces in [100_000, 262_144, 1_000_000, 4_418_075, 17_000_000, 60_000_001] {
+                let shape = Shards::on_threads(faces, threads);
+                assert_eq!(shape.workers, threads);
+                assert!((4..=7).contains(&shape.units), "{shape:?}");
+                let room: usize = (0..shape.maps()).map(|slot| shape.room_of(slot)).sum();
+                assert_eq!(room, shape.units * shape.room);
+                let (need, room) = (faces + faces / 10, room * threads);
+                assert!(room >= need, "{faces} faces on {threads} threads: {shape:?}");
+                assert!(
+                    (room as f64) < 1.35 * need as f64,
+                    "{faces} faces on {threads} threads: room for {room}"
+                );
+                // a map of this room has a power of two of places
+                assert!((shape.room / 7 * 8).is_power_of_two());
+            }
+        }
+        // where the faces go: 5, 6 and 7 units are two, two and three maps
+        for (faces, units) in [(900_000, 5), (1_100_000, 6), (1_300_000, 7), (1_500_000, 4)] {
+            let shape = Shards::on_threads(faces, 4);
+            assert_eq!(shape.units, units, "{faces} faces");
+            let mut held = vec![0usize; shape.workers * shape.maps()];
+            let mut by_worker = vec![0usize; shape.workers];
+            let count = 240_000;
+            for n in 0..count {
+                let key = FaceKey::new(&[n, n + 1, 2 * n + 7]);
+                let (worker, slot) = shape.place(&key);
+                assert!(worker < shape.workers && slot < shape.maps());
+                assert_eq!(shape.of(&key), worker * shape.maps() + slot);
+                assert_eq!(shape.mine(&key, worker), Some(slot));
+                assert_eq!(shape.mine(&key, (worker + 1) % shape.workers), None);
+                held[shape.of(&key)] += 1;
+                by_worker[worker] += 1;
+            }
+            let even = count as f64 / shape.workers as f64;
+            for &n in &by_worker {
+                assert!((n as f64 / even - 1.).abs() < 0.03, "{by_worker:?}");
+            }
+            // every map as full as the others: its faces by its room
+            let all_room = (shape.workers * shape.units * shape.room) as f64;
+            for (map, &n) in held.iter().enumerate() {
+                let share = shape.room_of(map % shape.maps()) as f64 / all_room;
+                let expected = count as f64 * share;
+                assert!(
+                    (n as f64 / expected - 1.).abs() < 0.06,
+                    "{units} units, map {map}: {n} faces, {expected:.0} expected"
+                );
+            }
+        }
+        // a few faces: one map and no thread
+        let single = Shards::single();
+        assert_eq!((single.workers, single.maps()), (1, 1));
+        assert_eq!(single.of(&FaceKey::new(&[3, 1, 2])), 0);
+    }
+
+    /// Invariant: an entry of the face table is 40 bytes (the key of a face
+    /// and the cells that use it), the cells of a face come back ascending
+    /// whatever their number and order, and a face without a cell is known
+    /// as that.
+    ///
+    /// Broken by: the hash kept in the key again (48 bytes), the cells as
+    /// 64 bit numbers in place (56 bytes), a second cell that is put
+    /// before a smaller first one, a cell number above 32 bits cut short.
+    ///
+    /// Not caught elsewhere: the size shows in no result, and no mesh of
+    /// the tests has a face with three cells or four billion cells.
+    #[test]
+    fn an_entry_of_the_face_table_is_small_and_keeps_its_cells_in_order() {
+        assert!(std::mem::size_of::<(FaceKey, Users)>() <= 40);
+        let cells = |u: &Users| u.iter().collect::<Vec<usize>>();
+        let mut users = Users::one(9);
+        assert_eq!(cells(&users), [9]);
+        users.insert(4);
+        assert_eq!(cells(&users), [4, 9]);
+        assert!(matches!(users, Users::Few(..)));
+        // a third cell (a fault the check reports) and a cell twice
+        users.insert(7);
+        users.insert(7);
+        assert_eq!(cells(&users), [4, 7, 7, 9]);
+        assert!(!users.remove(7));
+        assert!(!users.remove(4));
+        assert_eq!(cells(&users), [7, 9]);
+        assert!(matches!(users, Users::Few(..)));
+        assert!(!users.remove(9));
+        assert!(users.remove(7));
+        // a number beyond 32 bits is kept whole
+        let far = 5_000_000_000;
+        let mut users = Users::one(far);
+        users.insert(3);
+        assert_eq!(cells(&users), [3, far]);
+        let mut users = Users::one(3);
+        users.insert(far);
+        users.insert(1);
+        assert_eq!(cells(&users), [1, 3, far]);
+        // the same face from any of its corners and windings is one key,
+        // with or without a fifth corner
+        for ring in [vec![5, 9, 2, 7], vec![5, 9, 2, 7, 11]] {
+            let mut turned = ring.clone();
+            turned.rotate_left(2);
+            turned.reverse();
+            let (a, b) = (FaceKey::new(&ring), FaceKey::new(&turned));
+            assert!(a == b && a.code() == b.code());
+            assert!(a != FaceKey::new(&ring[1..]));
+        }
     }
 }

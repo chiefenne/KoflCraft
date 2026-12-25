@@ -87,6 +87,18 @@ impl Faces {
     }
 }
 
+impl<'a> FromIterator<&'a [usize]> for Faces {
+    fn from_iter<I: IntoIterator<Item = &'a [usize]>>(rings: I) -> Self {
+        let mut faces = Self::default();
+        for ring in rings {
+            faces.push(ring);
+        }
+        faces.ids.shrink_to_fit();
+        faces.ends.shrink_to_fit();
+        faces
+    }
+}
+
 /// One face of [`Faces`]: its ring of vertices.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Face<'a>(&'a [u32]);
@@ -143,17 +155,87 @@ impl Polyhedron {
         cone_apex: Option<usize>,
         expected_volume: f64,
     ) -> Self {
-        let mut nodes: Vec<_> = faces.iter().flatten().copied().collect();
+        Self::with_faces(Faces::new(&faces), interior, cone_apex, expected_volume)
+    }
+
+    /// [`Polyhedron::new`] of faces that are in one block already: a cell
+    /// made from lists of its faces first had some seventy blocks of
+    /// memory to make and to give back.
+    pub(super) fn with_faces(
+        faces: Faces,
+        interior: Vec3,
+        cone_apex: Option<usize>,
+        expected_volume: f64,
+    ) -> Self {
+        let mut nodes: Vec<_> = faces.corners().collect();
         nodes.sort_unstable();
         nodes.dedup();
         nodes.shrink_to_fit();
         Self {
             nodes,
-            faces: Faces::new(&faces),
+            faces,
             interior,
             cone_apex,
             prism: None,
             expected_volume,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Invariant: the faces of a cell kept in one block come back as the
+    /// rings they were given as, in their order and winding, whatever way
+    /// they are read (one by one, by number, all corners, as lists), and a
+    /// renumbering reaches every corner.
+    ///
+    /// Broken by: an end of a ring stored one off, `get` starting a face at
+    /// the end of the wrong face, a renumbering that skips the last ring.
+    ///
+    /// Not caught elsewhere: the mesh tests would fail far from the cause,
+    /// as open cells in the check of a whole mesh.
+    #[test]
+    fn the_faces_of_a_cell_come_back_as_the_rings_they_were_given_as() {
+        let rings: Vec<Vec<usize>> = vec![
+            vec![7, 3, 5],
+            vec![3, 7, 9, 11],
+            vec![2, 4, 6, 8, 10],
+            vec![1_000_000, 0, 4_000_000_000],
+        ];
+        let mut faces = Faces::new(&rings);
+        assert_eq!((faces.len(), faces.is_empty()), (4, false));
+        assert_eq!(faces.to_vecs(), rings);
+        let read: Vec<Vec<usize>> = faces.iter().map(|f| f.to_vec()).collect();
+        assert_eq!(read, rings);
+        for (at, ring) in rings.iter().enumerate() {
+            let face = faces.get(at).expect("a face of the cell");
+            assert_eq!((face.len(), face.is_empty()), (ring.len(), false));
+            assert_eq!(face.at(ring.len() - 1), ring[ring.len() - 1]);
+            assert!(face.iter().rev().eq(ring.iter().rev().copied()));
+            let mut buffer = vec![99; 9];
+            assert_eq!(face.read_into(&mut buffer), &ring[..]);
+        }
+        assert!(faces.get(4).is_none());
+        assert!(
+            faces
+                .corners()
+                .eq(rings.iter().flatten().copied())
+        );
+        // one more face, and every corner renumbered
+        faces.push(&[12, 13, 14]);
+        faces.renumber(|v| v + 1);
+        assert_eq!(faces.len(), 5);
+        assert_eq!(faces.get(0).map(|f| f.to_vec()), Some(vec![8, 4, 6]));
+        assert_eq!(faces.get(4).map(|f| f.to_vec()), Some(vec![13, 14, 15]));
+        assert_eq!(Faces::default().len(), 0);
+        assert!(Faces::new::<Vec<usize>>(&[]).is_empty());
+        // a number no mesh has stays the largest one, it does not wrap to
+        // the number of another point
+        assert_eq!(short(MOST_POINTS + 7), u32::MAX);
+        // a quadrilateral takes its four numbers and one end
+        let quads = Faces::new(&vec![[0usize, 1, 2, 3]; 70]);
+        assert_eq!(quads.ids.len() * 4 + quads.ends.len() * 4, 70 * 20);
     }
 }
