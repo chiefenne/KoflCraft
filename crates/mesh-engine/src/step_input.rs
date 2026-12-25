@@ -691,6 +691,50 @@ pub(crate) const END_ON_CURVE: f64 = 1e-6;
 /// the outer boundary the pieces stay apart where the wall is curved.)
 /// The solver measures a face as a fan from the mean of its corners, so
 /// this does.
+/// The area every patch of an assembly's outer boundary will have in the
+/// mesh, by its id, from the surface mesh alone (`hull`, with the patch
+/// tag of every triangle).
+///
+/// The triangles say too little: the faces of the cells on the boundary
+/// have the triangles' centres and the middles of their edges as corners
+/// beside the vertices, moved onto the exact faces and edge curves by
+/// `lift`. The rim of a round cap so has twice the points of the surface
+/// mesh, all on its circle, and the cap misses a quarter of what its
+/// triangles miss. Every triangle gives three pieces, one at each vertex
+/// (the vertex, the middle of the edge after it, the centre, the middle
+/// of the edge before it).
+fn cell_areas(
+    p: &[mesh_core::geometry::Vec3],
+    hull: &[[usize; 3]],
+    tags: &[usize],
+    lift: &mesh_algorithms::duct::WallLift,
+) -> std::collections::BTreeMap<usize, f64> {
+    use mesh_core::geometry::Vec3;
+    let middle = |a: usize, b: usize| {
+        let moved = lift.edges.get(&[a.min(b), a.max(b)]).copied();
+        (p[a] + p[b]) * 0.5 + moved.unwrap_or(Vec3::ZERO)
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (t, &tag) in hull.iter().zip(tags) {
+        let mut key = *t;
+        key.sort_unstable();
+        let moved = lift.faces.get(&key).copied();
+        let g = (p[t[0]] + p[t[1]] + p[t[2]]) / 3.0 + moved.unwrap_or(Vec3::ZERO);
+        let mut area = 0.0;
+        for k in 0..3 {
+            let (v, next, before) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let ring = [p[v], middle(v, next), g, middle(before, v)];
+            // two triangles at the vertex, as the cells have them where
+            // the wall is curved (on a flat patch any cut gives the same)
+            area += 0.5 * ((ring[1] - ring[0]).cross(ring[2] - ring[0])).length();
+            area += 0.5 * ((ring[2] - ring[0]).cross(ring[3] - ring[0])).length();
+        }
+        *out.entry(mesh_algorithms::duct::patch_index(tag))
+            .or_insert(0.0) += area;
+    }
+    out
+}
+
 fn cell_volumes(
     p: &[mesh_core::geometry::Vec3],
     parting: &[([usize; 3], [Option<usize>; 2])],
@@ -895,6 +939,9 @@ pub struct JoinedWall {
     /// The same where the cells' corners stay on the flat triangles
     /// (`advanced.flat_wall_faces`).
     pub flat_volumes: Vec<f64>,
+    /// The area every patch of the outer boundary will have as the
+    /// cells hold it, by its id ([`cell_areas`]).
+    pub areas: std::collections::BTreeMap<usize, f64>,
     /// The triangles inside, each with the number of its pair of regions
     /// ([`Joined::pairs`]); its normal points into the pair's second
     /// region.
@@ -1389,6 +1436,7 @@ impl StepInput {
             alone: Vec::new(),
             volumes: Vec::new(),
             flat_volumes: Vec::new(),
+            areas: Default::default(),
             inner: Vec::new(),
             stats: wall.stats,
             exact: wall.exact,
@@ -1452,6 +1500,7 @@ impl StepInput {
         out.volumes = cell_volumes(&out.vertices, &parting, &lift, j.regions.len());
         let flat = mesh_algorithms::duct::WallLift::default();
         out.flat_volumes = cell_volumes(&out.vertices, &parting, &flat, j.regions.len());
+        out.areas = cell_areas(&out.vertices, &out.hull, &out.tags, &lift);
         Ok(Some(out))
     }
 
@@ -1758,6 +1807,58 @@ mod tests {
     use crate::patches::PatchSurface;
 
     const ELBOW: &[u8] = include_bytes!("../../../test-fixtures/block-bench/elbow.step");
+
+    // Keep rule (MD-14). Invariant: the area of a patch is forecast as
+    // the cells will hold it: the middles of the surface edges are corners
+    // of the cells' faces, so a round cap of 12 triangles has the area of
+    // the polygon of 24 corners on its circle once its rim middles are
+    // lifted, a quarter of the miss of its triangles; with no lift it is
+    // the area of the triangles, and a second patch is summed apart.
+    // Breaks when the forecast measures the triangles (a small cap then
+    // asks for a finer surface that its cells do not need), or when the
+    // pieces of two patches are mixed. The assembly tests see only
+    // whether a cap asked, not the area that decided it.
+    #[test]
+    fn the_area_of_a_patch_is_forecast_with_the_middles_of_its_edges() {
+        use mesh_algorithms::duct;
+        use mesh_core::geometry::Vec3;
+        let n = 12;
+        let turn = std::f64::consts::TAU / n as f64;
+        let on = |a: f64| Vec3::new(a.cos(), a.sin(), 0.0);
+        let mut p: Vec<Vec3> = (0..n).map(|k| on(k as f64 * turn)).collect();
+        p.push(Vec3::ZERO);
+        let mut hull: Vec<[usize; 3]> = (0..n).map(|k| [n, k, (k + 1) % n]).collect();
+        let mut tags = vec![duct::WALL + 1; n];
+        // a square of another patch, away from the cap
+        let at = p.len();
+        p.extend(
+            [[3.0, 0.0], [4.0, 0.0], [4.0, 1.0], [3.0, 1.0]].map(|[x, y]| Vec3::new(x, y, 0.0)),
+        );
+        hull.extend([[at, at + 1, at + 2], [at, at + 2, at + 3]]);
+        tags.extend([duct::WALL + 2; 2]);
+        let mut lift = duct::WallLift::default();
+        for k in 0..n {
+            let (a, b) = (k, (k + 1) % n);
+            let middle = (p[a] + p[b]) * 0.5;
+            let moved = on((k as f64 + 0.5) * turn) - middle;
+            lift.edges.insert([a.min(b), a.max(b)], moved);
+        }
+        let polygon = |n: usize| 0.5 * n as f64 * (std::f64::consts::TAU / n as f64).sin();
+        let flat = cell_areas(&p, &hull, &tags, &duct::WallLift::default());
+        assert!(
+            (flat[&(duct::WALL + 1)] - polygon(n)).abs() < 1e-12,
+            "{flat:?}"
+        );
+        let cells = cell_areas(&p, &hull, &tags, &lift);
+        let cap = cells[&(duct::WALL + 1)];
+        assert!((cap - polygon(2 * n)).abs() < 1e-12, "{cap}");
+        let pi = std::f64::consts::PI;
+        assert!((pi - cap) < 0.26 * (pi - polygon(n)), "{cap}");
+        for areas in [&flat, &cells] {
+            assert_eq!(areas.len(), 2, "{areas:?}");
+            assert!((areas[&(duct::WALL + 2)] - 1.0).abs() < 1e-12, "{areas:?}");
+        }
+    }
 
     // Keep rule (FS-06). Invariant: a patch map says at which resolution
     // its triangles were cut, unless that is the normal one (so the maps

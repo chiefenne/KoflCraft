@@ -825,12 +825,15 @@ fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
     let guide = 2.0 * pi * 3.0 * 15.0;
     // the plug is small and round (a stem of 3 mm): 0.3 % on its volume
     let (s, report) = summary("valve");
-    // three small patches ask for a finer surface; the body, the largest
-    // part by far, keeps its triangles (64,227 cells when all were finer)
-    let finer = &report["scaffold"]["build"]["wall_tolerance"]["finer"];
-    let asked: Vec<&String> = finer.as_object().unwrap().keys().collect();
-    assert_eq!(asked, ["plug_wall", "water_inlet", "water_outlet"]);
-    assert!(s["cells"].as_u64().unwrap() < 55_000, "{}", s["cells"]);
+    // nothing asks for a finer surface: the end of the stem (a disc of
+    // 3 mm) and the two caps are judged by the faces of their cells
+    // (49,105 cells when their triangles decided, 64,227 when the whole
+    // surface was meshed finer for them)
+    let again = &report["scaffold"]["build"]["wall_tolerance"];
+    assert!(again.is_null(), "{again}");
+    assert!(s["cells"].as_u64().unwrap() < 48_500, "{}", s["cells"]);
+    let stem = 1e6 * patch(&s, "plug_wall")["area"].as_f64().unwrap();
+    assert!((stem / (9.0 * pi) - 1.0).abs() < 2e-3, "{stem}");
     check_cad_zones(
         &s,
         &[
@@ -970,9 +973,33 @@ fn every_zone_of_an_assembly_holds_the_volume_of_its_body() {
     assert!(errors[1] > 1e-3 && errors[2] < -5e-4, "{errors:?}");
     let why = &report["scaffold"]["build"]["wall_tolerance"]["why"];
     assert!(
-        why.as_str().unwrap().starts_with("the patch water_"),
+        why.as_str().unwrap().starts_with("the zone tube at"),
         "{why}"
     );
+}
+
+/// Invariant (MD-14): a patch is judged by the faces its cells will have,
+/// not by the triangles of the surface mesh. The two caps of the tube in
+/// a block (discs of 8 mm) are 0.26 % small as triangles, over the limit
+/// of 0.2 %, and 0.07 % small as the cells hold them, whose faces have
+/// the middles of the rim's edges on the circle too: nothing is meshed
+/// finer, the report names no finer faces, and the caps of the finished
+/// mesh are within the limit. Breaks when the triangles decide again
+/// (22,055 cells for the same areas within the limit), or when the
+/// forecast is off the finished mesh (the build then ends with "remeshed
+/// area of patch ... differs"). The unit test of the forecast holds its
+/// sum on a flat fan; this one holds it against the cells of a build.
+#[test]
+fn a_cap_is_judged_by_the_faces_its_cells_will_have() {
+    let (s, report) = summary("tube_in_block");
+    let again = &report["scaffold"]["build"]["wall_tolerance"];
+    assert!(again.is_null(), "{again}");
+    for cap in ["water_inlet", "water_outlet"] {
+        let area = 1e6 * patch(&s, cap)["area"].as_f64().unwrap();
+        let error = area / (64.0 * PI) - 1.0;
+        assert!(error < -2e-4 && error > -1.2e-3, "{cap}: {error}");
+    }
+    assert!(s["cells"].as_u64().unwrap() < 21_600, "{}", s["cells"]);
 }
 
 /// Invariant (MD-14): only the faces of the zone or patch that misses its
