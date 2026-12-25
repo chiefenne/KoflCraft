@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The rough-blocking test kit: one command that builds kofl and blocks
-seven public test parts from their bare STL files, the way an engineer
+eight public test parts from their bare STL files, the way an engineer
 would, on this machine.
 
     python3 tools/checks/rough_blocking.py
@@ -8,7 +8,7 @@ would, on this machine.
 For each part it runs `patch.propose`, names the openings it leaves open
 (`patch.set_role`), proposes the blocks (`kofl mesh PART PLAN --mesher
 block --plan`) and writes the mesh (`kofl mesh PLAN/blocks.json MESH
---confirm`); for the four wheel passages it also writes the whole wheel
+--confirm`); for the five wheel passages it also writes the whole wheel
 of eight turned copies, and proposes and writes the passage a second
 time with wall layers on the vane, the hub and the shroud
 (`layers.first_height`). It prints one line per step: PASS or FAIL and
@@ -55,6 +55,7 @@ PARTS = [
     ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03),
     ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.04),
     ("swept-vane-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.08),
+    ("swept-nose-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.08),
 ]
 
 results = []
@@ -242,7 +243,7 @@ def proposed(path):
 
 def main():
     args = argparse.ArgumentParser(description="The rough-blocking test kit.")
-    args.add_argument("--part", help="your own STL file instead of the seven test parts")
+    args.add_argument("--part", help="your own STL file instead of the eight test parts")
     args.add_argument("--role", action="append", default=[], help="PATCH=ROLE, a role for a patch patch.propose left open")
     args = args.parse_args()
     if args.part:
@@ -265,7 +266,7 @@ def main():
     WORK.mkdir(parents=True)
     print(f"Rough-blocking test kit. Results and logs: {WORK.relative_to(REPO)}/. About four minutes after the build.\n")
     ok = step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built) and step(
-        "write the seven test parts",
+        "write the eight test parts",
         ["cargo", "run", "--release", "--locked", "-q", "-p", "mesh-engine", "--example", "rough_blocking_parts", "--", str(WORK / "parts")],
         wrote,
     )

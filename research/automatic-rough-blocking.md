@@ -5255,6 +5255,212 @@ at the tail's tip stands up to 28 % over the first height asked. The
 layout is not measured against the ring and ten H blocks on each part
 (the gate would run twice); it is taken where it fits.
 
+### Step 1c, part 15: a layout for a swept nose
+
+Maintainer's card of 2026-12-25 (block layout for a strongly swept
+nose): the nose gets its own block lines, as the tail got, tested on a
+made-up blade; aim: gate good with a round nose swept back by 60° to
+70°, without and with wall layers, and no worse on the kit's parts.
+Modules `mesh_algorithms::block::passage` (the layout, its choice) and
+`mesh_engine::block_propose::passage` (the choice by name, the
+fall-back, the report); fixture `ducts::swept_nose_sector`.
+
+**Where it stood.** With the layout of a swept tail (part 14) the worst
+cells sit at the nose, which kept the lines of the ring and ten H
+blocks: from the ring's corners at the nose to feet at the same m′ on
+both cut lines. Beside a nose swept back by 60° those lines run nearly
+along the vane. On the new test part (below) the gate was good up to
+40° at the nose, flagged at 50° and 55° (0.31 and 0.37), and from 60°
+the first grid had folded corners beside the nose that the smoother had
+not undone after 60 to 100 s: no proposal.
+
+**The test part.** `swept_nose_sector(nose, tail)`: a radial wheel of
+eight vanes, the passage 1 high all the way (hub: radius 1 for an axial
+length of 1, a quarter circle of radius 2, outward to radius 6; shroud:
+radius 2, a quarter circle of radius 1), the lines from hub to shroud
+square on both. The vane is 0.12 thick with a round nose at mid radius
+3 and a tail that thins to a point over 0.5 at radius 5.5; its lean
+against the radius rises from 0 at mid radius 2 to the nose's sweep at
+3, is held to 3.5 and runs on to the tail's sweep. The cut faces follow
+the vane's line and are planes at the inlet. All numbers are round and
+its own. A first version had hub-to-shroud lines inclined by 45°: the
+vane then leaned 45° against the hub, and no layout got past 0.36
+there.
+
+**The geometry.** As behind the tail, two lines that meet the two cut
+lines at the same m′ cannot both stand square on cut lines that lean.
+The nose's line, square on both, has its foot on the second cut line
+further up the passage than its foot on the first. A line across the
+passage that joins twins stands at one m′, and the corner it leaves
+with a cut line is 90° less the cut line's lean there. So a cross line
+at the nose's foot, where the lean is greatest, gives corners of 25° at
+65°; it has to stand where the cut lines lean less, up the passage, and
+the blocks between it and the nose's line are set off by one along the
+cut lines. The offset leaves a triangle: the cross line, the first cut
+line down to the twin of the nose's foot, and the line from there to
+the cross line's end on the second cut line.
+
+**The layout** (`ring_h_swept_nose_tail`, 40 blocks: 8 round the vane,
+4 from the inlet, 7 in the triangle, 8 between the triangle and the
+nose's line, 2 beside the vane's second side, and the 11 of the swept
+tail's layout behind the nose's feet; in the plane (m′, θ) of a
+station, the cut lines rising along the passage):
+
+- The nose's line runs from the ring's two corners at the nose to feet
+  square on both cut lines (the nearest points of the cut lines to the
+  ring's corners).
+- The cross line joins twins up the passage; the four blocks from the
+  inlet end on it, and their lines to the inlet follow the cut line.
+- The triangle between the cross line and the twin, on the first cut
+  line, of the nose's foot on the second is filled by blocks round a
+  centre point of valence 3 (the centroid of the three lines' feet).
+- The three lines from the ring's corners and the leading edge run up
+  the passage to the triangle's third side and on through the triangle
+  to the cross line and the inlet, at shares 0.3, 0.45 and 0.6 of each
+  line they cross. They split the triangle's blocks into seven.
+- The centre point's line ends on the first cut line; the line from its
+  twin crosses the three lines to a foot on the first cut line half way
+  between the triangle's corner and the nose's foot there, and from
+  that foot's twin and from the twin of the nose's foot a line crosses
+  to the ring on the vane's second side (the nearest points of that
+  side).
+
+Two rules place the lines:
+
+- *The cross line* stands at the first place up the passage from the
+  nose's foot where the triangle's third side leaves the second cut
+  line half way between that line and the cross line: the two blocks
+  that meet there get the same angle. Between cut lines that lean
+  evenly the triangle then has two sides alike; where the cut lines
+  lose their lean ahead of the nose the cross line lands where they
+  lean less. It is looked for over the first 80 % of the way to the
+  inlet.
+- *The centre point's line* ends where the first cut line turns between
+  the triangle's corners: the mean of the cut line's points weighed by
+  the fourth power of their distance from the straight line between the
+  corners, each distance raised by 2 % of that line's length, which is
+  the middle where the cut line hardly turns. A block corner on a kink
+  of the cut line takes the kink; a kink inside a block's edge leaves a
+  cell with one side on either part.
+
+**Where it is taken.** By itself where it lays out at every station and
+the cut lines lean by 40° or more at the nose (the straight line
+between the nose's two feet on the first cut line, the mean of the
+stations). It needs a tail that takes the layout of a swept tail, room
+on the vane's second side for the two lines that cross to it (half a
+ring thickness between them and to the ring's corners), and a place for
+the cross line. Otherwise the passage gets the layout of a swept tail
+where that fits, else the ring and ten H blocks. The proposal lists the
+layouts the passage can have (`alternatives`); one chosen by name that
+does not fit is refused with the reason and the layout the passage gets
+by itself, and one chosen by name that does not pass the gate is
+refused with its name and the gate's number (before, the message spoke
+of a junction). A layout taken by itself that does not pass the gate
+is tried again with the next plainer one.
+
+**Compared** (ALG-16), `swept_nose_sector`, default level, `--plan`
+from the bare surface, gate (scaled Jacobian, worst face angle, time);
+the layout of a swept tail, which every one of these parts got before,
+against the layout of a swept nose chosen by name, and the layout the
+passage now gets by itself:
+
+| Nose, tail | swept tail (before) | swept nose | by itself | swept nose, wall layers 0.08 |
+|---|---|---|---|---|
+| 20°, 15° | 0.59, 40.9°, 8 s | 0.56, 43.6°, 16 s | swept tail | |
+| 30°, 20° | 0.61 | 0.56, 43.2°, 14 s | swept tail | |
+| 40°, 30° | 0.53, 48.5°, 8 s | 0.54, 47.7°, 7 s | swept tail | |
+| 50°, 40° | flagged 0.31 | 0.46, 55.1°, 10 s | swept nose | |
+| 55°, 45° | flagged 0.37 | 0.45, 55.9°, 9 s | swept nose | 0.53, 52.9°, 17 s |
+| 60°, 45° | no grid | 0.42, 56.7°, 6 s | swept nose | 0.50, 54.7°, 15 s |
+| 65°, 50° | no grid | 0.46, 56.0°, 5 s | swept nose | 0.45, 58.3°, 18 s |
+| 70°, 50° | no grid | 0.45, 57.0°, 4 s | swept nose | 0.42, 59.7°, 34 s |
+| 65°, 10° | | 0.54, 46.4°, 11 s | swept nose | |
+| 65°, 0° | | 0.53, 46.3°, 18 s | swept nose | |
+
+"No grid": corners still folded when the run was stopped after 60 to
+100 s. At 65° the passage has 5,610 cells (335 smoother steps), with
+layers 36,720, wall cells 0.056 at the median and 0.070 at the tallest
+of 0.08 asked. Below 40° the swept tail's layout does as well or better
+with 21 blocks, so the nose's layout starts at 40°; the chord's lean
+there is the one number that tells the two apart on this part (the
+40° part's chord leans by less than 40°, the 50° part's by more). The
+kit's first swept part (45°, part 12) is refused the layout by name:
+its vane's second side has no room for the two lines, and its inlet
+lies too close to the nose for the cross line. Its numbers
+and those of the six parts before it are unchanged.
+
+**Tried and dropped.**
+
+- The cross line at the nose's foot on the second cut line (one row of
+  blocks less): 0.10 at 65°. Pictures of the station planes showed the
+  25° corners of the geometry paragraph and the three lines' feet
+  bunched on the cross line.
+- The layout of a swept nose ahead of the ring and ten H blocks' tail
+  (a third layout, for a round tail): the tail's blocks folded or
+  failed the gate on every part tried, whose tails are sharp. Taken out
+  again; a round or cut-off tail behind a swept nose needs its own tail
+  layout first.
+- The centre point's line ending half way along the first cut line by
+  arc length, and the cross line's place not yet tied to the triangle's
+  angle: 0.39 at 65° and 70°, the worst cells at the cut line's kink on
+  the shroud. Hence the two rules above.
+- Two cells at least along each quarter of the nose's round: 0.41 for
+  0.35 on the first, inclined test part; on the final part 0.40 at 60°
+  with the rule and 0.42 without, the other sweeps the same to two
+  digits, with 9 % fewer cells at 65°. Removed.
+
+**Tests.** `mesh_algorithms::block::passage`: the layout conforms (40
+blocks; edges across a block share a count, every edge between two
+blocks or on the boundary once); a lens swept by 45°: the nose's line
+square on both cut lines, the twins, the cross line up the passage, the
+triangle's two sides alike; between cut lines with a kink ahead of the
+nose: the cross line ahead of the kink, the third side at 45°, the
+centre point's line at the kink; refused without room on the second
+side; a sharp swept vane stacked (the layout by itself from 40°, 40
+blocks, 8 vane faces, no folded corner, the cut faces match when
+turned; below 40° the tail's layout, the nose's by name; with the inlet
+close to the nose refused by name). `mesh_engine/tests/block_propose.rs`:
+the 65° passage takes the layout by itself and is good (over 0.43 in
+under 2,000 smoother steps); the 20° passage keeps the tail's layout,
+gets the nose's by name, and the ring and ten H blocks chosen by name
+are refused with the gate's number. Test kit: the 65° passage is its
+eighth part (`swept-nose-passage`: plan, mesh, wheel of eight, and the
+same with wall layers 0.08; 56 steps).
+
+**Rules taken out one by one to see a test fail:** 7. Three were caught
+as they stood: the 40° of lean for the choice, the cross line's place
+(half way), the centre point's line at the cut line's turn. One was
+not caught and got its test: room on the vane's second side (on a
+wide passage the two lines land at the trailing edge). Three said nothing
+the later checks do not say, or nothing at all, and were removed: the
+nose's feet in order along the cut lines (the cross line's search and
+the blocks' order say it), the cross line's points in order (the same),
+and the two cells per quarter of the nose's round (above).
+
+One rule has no test part, as in part 14: the fall-back to the next
+plainer layout when the one taken by itself does not pass the gate.
+
+**Literature.** Nothing new opened. The triangle's blocks round a point
+of valence 3 are the tri-center split (research/block-triangle-split.md);
+the pairing of a point of valence 3 with one of valence 5 across a row
+of blocks set off by one is the textbook picture of a quad mesh's
+dislocation.
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none was read back there beyond the test kit's export;
+the full CI run was not started.
+
+Limits: the layout carries that of a swept tail, so a strongly swept
+nose ahead of a round or a cut-off tail has no layout. It needs room
+ahead of the nose (the kit's first swept part has none). A vane that
+runs into hub or shroud through a fillet is not told from them (part
+8), whatever its sweep. The layout is measured on one made-up family of
+vanes, whose cut faces are planes at the inlet; the threshold of 40° is
+taken from it. The hard limit where a cut face meets the inlet or the
+outlet at a constant radius, the sweep's cosine, stays (0.64 at the
+part's 50° tail). The cells are no better than about 0.42 to 0.46 from
+55° on.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

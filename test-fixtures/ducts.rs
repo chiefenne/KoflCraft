@@ -1646,11 +1646,188 @@ pub fn swept_vaned_sector(sweep_deg: f64) -> Duct {
     radial_passage(sweep_deg)
 }
 
+/// One passage of a made-up radial wheel whose vane is swept back
+/// strongly at a round nose (BS-32). The passage is 1 high all the way:
+/// the hub runs along the axis at the radius 1 for a length of 1, turns
+/// outward on a quarter circle of radius 2 and runs outward at z = 3 from
+/// the radius 3 to the rim at 6; the shroud does the same at the radius 2,
+/// on a quarter circle of radius 1 about the same centre, and at z = 2.
+/// The share `u` of the way along is the same place on both (0.2 where
+/// the bend starts, 0.5 where it ends), so a line from hub to shroud at
+/// one `u` stands square on both. Eight vanes, so the cut faces lie 45°
+/// apart. The vane's line leaves the radius by the angle `nose_deg` at
+/// its nose (the radius 3.5) and by `tail_deg` at its tail (the radius
+/// 5.5), the tangent of the angle falling evenly with the radius
+/// between; ahead of the nose the line keeps the nose's angle to the
+/// radius 3 and loses it smoothly to the radius 2 of the meridian half
+/// way between hub and shroud, before which it lies in a plane through
+/// the axis, and behind the tail it keeps the tail's angle. Every point
+/// of the passage at the share `u` is turned about the axis as that line
+/// is at `u` half way between hub and shroud, so the two cut faces are
+/// that line's surface turned by ∓22.5°: planes at the inlet, and where
+/// they meet the rim they leave the radius by `tail_deg`. The vane is
+/// 0.12 thick all along (measured on its station, a surface of
+/// revolution), with a round nose (a half circle of radius 0.06) and a
+/// tail that thins evenly to a point over its last 0.5 of length. The
+/// roles are those of `radial_vaned_sector`.
+pub fn swept_nose_sector(nose_deg: f64, tail_deg: f64) -> Duct {
+    use std::f64::consts::FRAC_PI_8;
+    let (bend_from, bend_to) = (0.2, 0.5);
+    let meridian = move |s: f64, u: f64| -> (f64, f64) {
+        // the bend's radius: 2 at the hub, 1 at the shroud
+        let rho = 2.0 - s;
+        if u <= bend_from {
+            (u / bend_from, 1.0 + s)
+        } else if u <= bend_to {
+            let a = std::f64::consts::FRAC_PI_2 * (u - bend_from) / (bend_to - bend_from);
+            (1.0 + rho * a.sin(), 3.0 - rho * a.cos())
+        } else {
+            (1.0 + rho, 3.0 + 3.0 * (u - bend_to) / (1.0 - bend_to))
+        }
+    };
+    // a station by its samples: the radius and the length m′ (∫ dm / r)
+    let samples = 4000;
+    let station = move |s: f64| -> (Vec<f64>, Vec<f64>) {
+        let mut radius = vec![meridian(s, 0.0).1];
+        let mut m = vec![0.0];
+        for k in 1..=samples {
+            let (a, b) = (
+                meridian(s, (k - 1) as f64 / samples as f64),
+                meridian(s, k as f64 / samples as f64),
+            );
+            let step = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+            m.push(m[k - 1] + step / (0.5 * (a.1 + b.1)));
+            radius.push(b.1);
+        }
+        (radius, m)
+    };
+    // a table read at the share u, and the share at which a rising table
+    // reaches a value
+    let read = move |table: &[f64], u: f64| -> f64 {
+        let x = (u * samples as f64).clamp(0.0, samples as f64);
+        let k = (x.floor() as usize).min(samples - 1);
+        table[k] + (x - k as f64) * (table[k + 1] - table[k])
+    };
+    let reach = move |table: &[f64], value: f64| -> f64 {
+        let k = table.partition_point(|&x| x <= value).clamp(1, samples) - 1;
+        (k as f64 + (value - table[k]) / (table[k + 1] - table[k])) / samples as f64
+    };
+    // the tangent of the line's angle to the meridian at a radius of the
+    // middle station, and the line's turn about the axis along it
+    let (nose, tail) = (nose_deg.to_radians().tan(), tail_deg.to_radians().tan());
+    let (r_plane, r_full, r_nose, r_tail) = (2.0, 3.0, 3.5, 5.5);
+    let lean = move |r: f64| -> f64 {
+        if r <= r_plane {
+            0.0
+        } else if r < r_full {
+            let x = (r - r_plane) / (r_full - r_plane);
+            nose * x * x * (3.0 - 2.0 * x)
+        } else if r <= r_nose {
+            nose
+        } else if r < r_tail {
+            nose + (tail - nose) * (r - r_nose) / (r_tail - r_nose)
+        } else {
+            tail
+        }
+    };
+    let (mid_radius, mid_m) = station(0.5);
+    let mut turn = vec![0.0];
+    for k in 1..=samples {
+        let slope = 0.5 * (lean(mid_radius[k - 1]) + lean(mid_radius[k]));
+        turn.push(turn[k - 1] + slope * (mid_m[k] - mid_m[k - 1]));
+    }
+    let sweep = {
+        let turn = turn.clone();
+        move |u: f64| read(&turn, u)
+    };
+    let (u_nose, u_tail) = (reach(&mid_radius, r_nose), reach(&mid_radius, r_tail));
+    // the vane's section on a station, in its plane (m′, angle): the
+    // line from nose to tail by its length on the station, the half
+    // thickness laid off square to it either side
+    let (half, taper) = (0.06, 0.5);
+    let (round, even, thin) = (8, 40, 12);
+    let section = move |s: f64| -> Vec<(f64, f64)> {
+        let (radius, m) = station(s);
+        let fine = 2000;
+        let line: Vec<(f64, f64, f64)> = (0..=fine)
+            .map(|i| {
+                let u = u_nose + (u_tail - u_nose) * i as f64 / fine as f64;
+                (read(&m, u), FRAC_PI_8 + read(&turn, u), read(&radius, u))
+            })
+            .collect();
+        let mut along = vec![0.0];
+        for w in line.windows(2) {
+            let r = 0.5 * (w[0].2 + w[1].2);
+            let step = r * ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            along.push(along[along.len() - 1] + step);
+        }
+        let length = along[fine];
+        // the places along the line: close together round the nose
+        let mut places: Vec<f64> = (0..round)
+            .map(|i| half * (1.0 - (std::f64::consts::FRAC_PI_2 * i as f64 / round as f64).cos()))
+            .collect();
+        places.extend((0..even).map(|i| half + (length - taper - half) * i as f64 / even as f64));
+        places.extend((0..=thin).map(|i| length - taper + taper * i as f64 / thin as f64));
+        let side = |sign: f64| -> Vec<(f64, f64)> {
+            places
+                .iter()
+                .map(|&d| {
+                    let k = along.partition_point(|&a| a <= d).clamp(1, fine) - 1;
+                    let f = (d - along[k]) / (along[k + 1] - along[k]);
+                    let (a, b) = (line[k], line[k + 1]);
+                    let (x, y, r) = (
+                        a.0 + f * (b.0 - a.0),
+                        a.1 + f * (b.1 - a.1),
+                        a.2 + f * (b.2 - a.2),
+                    );
+                    let (tx, ty) = (b.0 - a.0, b.1 - a.1);
+                    let l = tx.hypot(ty);
+                    let h = if d < half {
+                        (half * half - (half - d).powi(2)).max(0.0).sqrt()
+                    } else if d > length - taper {
+                        half * (length - d) / taper
+                    } else {
+                        half
+                    };
+                    (x - sign * ty / l * h / r, y + sign * tx / l * h / r)
+                })
+                .collect()
+        };
+        // round the vane: the tail's point, one side back to the nose,
+        // the other side to the tail; as (share of the meridian, angle
+        // before the turn), counter-clockwise
+        let (up, down) = (side(1.0), side(-1.0));
+        let last = places.len() - 1;
+        let mut loop_: Vec<(f64, f64)> = vec![up[last]];
+        loop_.extend(up[1..last].iter().rev());
+        loop_.push(up[0]);
+        loop_.extend(&down[1..last]);
+        let mut out: Vec<(f64, f64)> = loop_
+            .into_iter()
+            .map(|(x, y)| {
+                let u = reach(&m, x);
+                (u, y - read(&turn, u))
+            })
+            .collect();
+        let area: f64 = (0..out.len())
+            .map(|i| {
+                let (a, b) = (out[i], out[(i + 1) % out.len()]);
+                a.0 * b.1 - a.1 * b.0
+            })
+            .sum();
+        if area < 0.0 {
+            out.reverse();
+        }
+        out
+    };
+    wheel_passage(&meridian, &sweep, &section, 0.5 * (u_nose + u_tail), 72)
+}
+
 /// `radial_vaned_sector` swept back by `sweep_deg` (`swept_vaned_sector`;
 /// 0 for the passage between two planes).
 fn radial_passage(sweep_deg: f64) -> Duct {
     use std::f64::consts::{FRAC_PI_4, TAU};
-    let (steps_u, steps_t, steps_s, around) = (56, 24, 10, 96);
+    let around = 96;
     let hub = |u: f64| axial_to_radial(1.0, 1.0, 2.0, 1.5, u);
     let shroud = |u: f64| axial_to_radial(2.0, 1.0, 1.5, 1.0, u);
     // (height, radius) at the share s of the span and u of the meridian
@@ -1667,11 +1844,6 @@ fn radial_passage(sweep_deg: f64) -> Duct {
             slope * (meridian(0.5, u).1 / meridian(0.5, 0.0).1).ln()
         }
     };
-    let us: Vec<f64> = (0..=steps_u).map(|k| k as f64 / steps_u as f64).collect();
-    let ts: Vec<f64> = (0..=steps_t)
-        .map(|j| FRAC_PI_4 * j as f64 / steps_t as f64)
-        .collect();
-    let ss: Vec<f64> = (0..=steps_s).map(|m| m as f64 / steps_s as f64).collect();
     // the vane's section at the span share s: (share of the meridian,
     // angle), counter-clockwise
     let (mid, half_chord, half_thick) = (0.55, 0.27, 0.08);
@@ -1684,6 +1856,33 @@ fn radial_passage(sweep_deg: f64) -> Duct {
             })
             .collect()
     };
+    wheel_passage(&meridian, &sweep, &section, mid, 56)
+}
+
+/// One passage of a wheel of eight vanes between the meridians
+/// `meridian(s, u)` ((height, radius) at the share `s` of the span and
+/// `u` of the length), every point turned about the axis by `sweep(u)`:
+/// the inlet at `u` = 0 (role 1), the outlet at 1 (role 2), the cut faces
+/// at the angles 0 and 45° before the turn (role 3), and the vane whose
+/// section at the span share `s` is `section(s)` ((`u`, angle before the
+/// turn), counter-clockwise) round the share `mid` of the length; hub,
+/// shroud and vane are wall (role 0). The grid has `steps_u` steps along
+/// the meridian.
+fn wheel_passage(
+    meridian: &dyn Fn(f64, f64) -> (f64, f64),
+    sweep: &dyn Fn(f64) -> f64,
+    section: &dyn Fn(f64) -> Vec<(f64, f64)>,
+    mid: f64,
+    steps_u: usize,
+) -> Duct {
+    use std::f64::consts::FRAC_PI_4;
+    let (steps_t, steps_s) = (24, 10);
+    let around = section(0.0).len();
+    let us: Vec<f64> = (0..=steps_u).map(|k| k as f64 / steps_u as f64).collect();
+    let ts: Vec<f64> = (0..=steps_t)
+        .map(|j| FRAC_PI_4 * j as f64 / steps_t as f64)
+        .collect();
+    let ss: Vec<f64> = (0..=steps_s).map(|m| m as f64 / steps_s as f64).collect();
     let at = move |s: f64, t: f64, u: f64| -> Vec3 {
         let (z, r) = meridian(s, u);
         let t = t + sweep(u);
