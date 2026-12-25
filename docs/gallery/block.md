@@ -32,6 +32,7 @@ your own block mesh in MurmelCraft: [recipe 76](../recipes/block.md#explode-bloc
 | 143 | [A round T-junction: TFI against the variational grid](#tee-variational) | variational | 29, 61,632 |
 | 154 | [A chamber under a barrel roof, on the faces of a STEP file](#barrel-step) | `step` surface, variational | 2, 6,144 |
 | 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](#finned-pipe) | `finned_pipe` | 118, 165,168 |
+| 293 | [A round T-junction blocked from its STL](#tee-proposed) | `--mesher block --plan` | 27, 22,672 |
 
 Every mesh below passed the block mesher's checks: positive Jacobians at
 every hexahedron corner, conforming faces, the cell volumes summing to the
@@ -283,3 +284,27 @@ is not compared with a measurement.
 The pictures are drawn from FoehnCraft's `fields.vtkhdf` by
 `python3 tools/gallery/finned_pipe_gallery.py result/fields.vtkhdf` (with
 PyVista, not MurmelCraft). The steps in detail: [recipe 242](../recipes/block.md#finned-pipe-cht).
+
+<a id="tee-proposed"></a>
+## 293. A round T-junction blocked from its STL
+
+<img src="../figures/gallery/block_tee_proposed.jpg" alt="Left: the half junction with its 27 proposed blocks drawn on it. Right: the symmetry plane of the finished mesh, hexahedra in rows along both pipes that bend round the rounded edge of the branch" width="800" height="300">
+
+The half T-junction of the [quick start](../quickstart.md): a pipe of 50 mm,
+a branch of 28 mm, a rounded edge between them. Nobody placed a block: the
+command reads both pipes from the openings of the STL, proposes 27 blocks
+and checks them on a trial grid. With the files of FoehnCraft's
+[examples/quickstart](https://github.com/chiefenne/Foehncraft/tree/main/examples/quickstart):
+
+```
+kofl mesh t_junction.stl plan_block --patches patches_ready.json --mesher block --plan --settings mesh_block.json
+kofl mesh plan_block/blocks.json mesh_block --confirm
+```
+
+Check: 22,672 hexahedra, smallest scaled Jacobian 0.43 (at the rounded edge),
+no folded cell; the volume is 0.6 % below the STL's, because 32 straight
+cells go round the pipe. FoehnCraft runs it with its coupled algorithm in 198
+iterations and finds the outlet temperature of the heat balance. A full T
+gives the mirror image too, 54 blocks. Steps:
+[recipe 293](../recipes/block.md#tee-proposed); test:
+`cargo test --release -p mesh-engine --test block_propose round_tee`.

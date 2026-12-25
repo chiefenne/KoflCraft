@@ -19,7 +19,7 @@ number.
 
 | Page | What it covers | Examples |
 |---|---|---|
-| [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), the variational grid against TFI, block grids on the exact faces of a STEP file, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b, 143, 154 |
+| [Block-structured meshes](gallery/block.md) | multi-block hexahedral meshes from templates (channel, pipe O-grid, elbow, airfoil C-grid, three-element airfoil, triangle and tetrahedron), the variational grid against TFI, block grids on the exact faces of a STEP file, the edit tools, the tri-center split of flat corners; blocks coloured and exploded | 37, 37b, 44, 44b, 48, 67, 71, 71b, 143, 154, 293 |
 | [Polyhedral and layered meshes](gallery/polyhedral.md) | Voronoi and median-dual meshes: a box, a box STL with local sizes, an elbow polyhedral and with `--mesher auto`, the Manifold duct (by hand and from a bare STL), FoehnCraft's furnace with one and seven tubes, yielding layers, a hex core, and a pipe with a baffle, a plate and a probe made tool by tool | M1, M2, M3, 26, 30, 57, 57b, 60, 70, 290 |
 | [Meshes that move](gallery/motion.md) | the motion bundle for FoehnCraft: the meshes of one cycle of a cylinder with a piston and of a valve in a pipe, node weights, renewed cell layers and their hand-over files; cuts through the axis coloured by the weight; the hand-over between two meshes that share no cell, with a field carried across | 134, 134b, 136, 136b |
 | [README slideshow](gallery/readme-tour.md) | the Manifold duct (polyhedral core, prism layers) as still images with captions | — |
@@ -55,3 +55,4 @@ number.
 | 154 | [A chamber under a barrel roof, on the faces of a STEP file](gallery/block.md#barrel-step) | [Block-structured meshes](gallery/block.md) |
 | 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](gallery/block.md#finned-pipe) | [Block-structured meshes](gallery/block.md) |
 | 290 | [The T-junction of the quick start, coarse and finer](gallery/polyhedral.md#quickstart-t-junction) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
+| 293 | [A round T-junction blocked from its STL](gallery/block.md#tee-proposed) | [Block-structured meshes](gallery/block.md) |

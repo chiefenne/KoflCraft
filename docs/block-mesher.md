@@ -824,8 +824,8 @@ too, with the same keep rule as the prism splits.
 
 ## Limits
 
-- Proposed blocks (`block.propose`) cover pipe regions only so far;
-  junctions, chambers and bodies in the flow are listed as not blocked.
+- Proposed blocks (`block.propose`) cover pipe regions and round
+  T-junctions so far; other junctions, chambers and bodies in the flow are listed as not blocked.
 - Hexahedral blocks only; one layer of blocks for the 2D-extruded tools
   (`split_triangle`, `optimize_layout`).
 - The block mesher writes `foehncraft.vtu`, not yet the blocked
