@@ -1468,9 +1468,12 @@ pub(crate) mod tests {
         assert!(error.0.contains("no boundary face"), "{error}");
     }
 
+    /// A boundary face: its ring and the index of its patch.
+    type PatchFace = (Vec<usize>, usize);
+
     /// The cells of [`two_hexes`] as outward face rings, and all their
     /// boundary faces on one patch.
-    fn hexes_as_rings() -> (HandoffMesh, Vec<CellFaces>, Vec<(Vec<usize>, usize)>) {
+    fn hexes_as_rings() -> (HandoffMesh, Vec<CellFaces>, Vec<PatchFace>) {
         let m = two_hexes();
         let cells: Vec<CellFaces> = m
             .cell_faces()
