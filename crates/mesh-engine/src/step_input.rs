@@ -654,6 +654,155 @@ impl Joined {
     }
 }
 
+/// Vertices on a CAD edge curve lie within this share of an edge's length
+/// of it (the remesh puts them on the curve to rounding).
+pub(crate) const END_ON_CURVE: f64 = 1e-6;
+
+/// The volume of every region (`regions` of them) as the polyhedral cells
+/// will hold it, from the surface mesh alone. `parting` are the triangles
+/// between two regions or a region and the surroundings, each with the
+/// region behind it and the one its normal points into.
+///
+/// The triangles themselves say too little on a curved contact, and too
+/// much: the cells' corners there are the triangles' centres and the
+/// middles of their edges, moved onto the exact faces by `lift`
+/// ([`mesh_algorithms::exact_source::wall_lift`]), which adds what the
+/// flat triangles cut off; but the pieces between the two cells at one
+/// vertex of a contact are written as one face, a ring round the vertex
+/// that leaves the vertex out, which takes a part of it away again. (On
+/// the outer boundary the pieces stay apart where the wall is curved.)
+/// The solver measures a face as a fan from the mean of its corners, so
+/// this does.
+fn cell_volumes(
+    p: &[mesh_core::geometry::Vec3],
+    parting: &[([usize; 3], [Option<usize>; 2])],
+    lift: &mesh_algorithms::duct::WallLift,
+    regions: usize,
+) -> Vec<f64> {
+    use mesh_core::geometry::Vec3;
+    let middle = |a: usize, b: usize| {
+        let moved = lift.edges.get(&[a.min(b), a.max(b)]).copied();
+        (p[a] + p[b]) * 0.5 + moved.unwrap_or(Vec3::ZERO)
+    };
+    let centre = |t: [usize; 3]| {
+        let mut key = t;
+        key.sort_unstable();
+        let moved = lift.faces.get(&key).copied();
+        (p[t[0]] + p[t[1]] + p[t[2]]) / 3.0 + moved.unwrap_or(Vec3::ZERO)
+    };
+    let mut out = vec![0.0; regions];
+    let mut add = |sides: [Option<usize>; 2], share: f64| {
+        if let Some(r) = sides[0] {
+            out[r] += share;
+        }
+        if let Some(r) = sides[1] {
+            out[r] -= share;
+        }
+    };
+    let fan = |c: Vec3, ring: &[Vec3]| -> f64 {
+        (0..ring.len())
+            .map(|i| c.dot(ring[i].cross(ring[(i + 1) % ring.len()])))
+            .sum::<f64>()
+            / 6.0
+    };
+    // A piece of a contact: its triangle's other two vertices (the one
+    // after the vertex and the one before it), its three corners beside
+    // the vertex in that order, the triangle's normal and its sides.
+    struct Piece {
+        ends: [usize; 2],
+        corners: [Vec3; 3],
+        normal: Vec3,
+        sides: [Option<usize>; 2],
+    }
+    // the pieces at one vertex between one pair of regions
+    let mut at: std::collections::BTreeMap<(usize, usize, usize), Vec<Piece>> = Default::default();
+    for &(t, sides) in parting {
+        let g = centre(t);
+        let n = (p[t[1]] - p[t[0]]).cross(p[t[2]] - p[t[0]]);
+        for k in 0..3 {
+            let (v, next, before) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let corners = [middle(v, next), g, middle(before, v)];
+            let [Some(a), Some(b)] = sides else {
+                // on the outer boundary: a face of its own
+                let ring = [p[v], corners[0], corners[1], corners[2]];
+                add(
+                    sides,
+                    fan((ring[0] + ring[1] + ring[2] + ring[3]) * 0.25, &ring),
+                );
+                continue;
+            };
+            at.entry((v, a.min(b), a.max(b))).or_default().push(Piece {
+                ends: [next, before],
+                corners,
+                // as seen from the lower region
+                normal: n * (if a < b { 1.0 } else { -1.0 } / n.length()),
+                sides,
+            });
+        }
+    }
+    for ((v, _, _), pieces) in &at {
+        // as the wall layers part at a vertex: two pieces are of one face
+        // where their triangles share an edge and turn by less than 30°
+        let mut face: Vec<usize> = (0..pieces.len()).collect();
+        let mut across: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for (i, piece) in pieces.iter().enumerate() {
+            for end in piece.ends {
+                across.entry(end).or_default().push(i);
+            }
+        }
+        for pair in across.values() {
+            if let [i, j] = pair[..]
+                && pieces[i].normal.dot(pieces[j].normal) >= SMOOTH_COS
+            {
+                let (a, b) = (face[i], face[j]);
+                for f in &mut face {
+                    if *f == a.max(b) {
+                        *f = a.min(b);
+                    }
+                }
+            }
+        }
+        for f in 0..pieces.len() {
+            let of: Vec<&Piece> = (0..pieces.len())
+                .filter(|&i| face[i] == f)
+                .map(|i| &pieces[i])
+                .collect();
+            if of.is_empty() {
+                continue;
+            }
+            // the corners of the ring: the middle of every edge once, the
+            // centres, and the vertex where the face ends at it
+            let mut middles: std::collections::BTreeMap<usize, (usize, Vec3)> = Default::default();
+            for piece in &of {
+                middles
+                    .entry(piece.ends[0])
+                    .or_insert((0, piece.corners[0]))
+                    .0 += 1;
+                middles
+                    .entry(piece.ends[1])
+                    .or_insert((0, piece.corners[2]))
+                    .0 += 1;
+            }
+            let open = middles.values().any(|m| m.0 == 1);
+            let mut sum = if open { p[*v] } else { Vec3::ZERO };
+            for x in (middles.values().map(|m| m.1)).chain(of.iter().map(|x| x.corners[1])) {
+                sum = sum + x;
+            }
+            let c = sum * (1.0 / (usize::from(open) + middles.len() + of.len()) as f64);
+            for piece in of {
+                let [after, g, ahead] = piece.corners;
+                add(piece.sides, fan(c, &[p[*v], after, g, ahead]));
+            }
+        }
+    }
+    out
+}
+
+/// Two triangles of a contact at one vertex are of one face of its cells
+/// where they turn by no more than this (cosine of 30°), as the wall
+/// layers part (`mesh_algorithms::duct::prism_sectors`).
+const SMOOTH_COS: f64 = 0.866_025_403_784_438_6;
+
 /// How many points [`points_inside`] gives of a region.
 const POINTS_INSIDE: usize = 3;
 
@@ -699,6 +848,12 @@ pub struct JoinedWall {
     /// number, behind its largest boundary triangles. No inner surface
     /// names such a region, so the volume mesh finds it by these.
     pub alone: Vec<(mesh_core::geometry::Vec3, usize)>,
+    /// The volume of every region ([`Joined::regions`]) as its cells will
+    /// hold it ([`cell_volumes`]).
+    pub volumes: Vec<f64>,
+    /// The same where the cells' corners stay on the flat triangles
+    /// (`advanced.flat_wall_faces`).
+    pub flat_volumes: Vec<f64>,
     /// The triangles inside, each with the number of its pair of regions
     /// ([`Joined::pairs`]); its normal points into the pair's second
     /// region.
@@ -1185,6 +1340,8 @@ impl StepInput {
             hull: Vec::new(),
             tags: Vec::new(),
             alone: Vec::new(),
+            volumes: Vec::new(),
+            flat_volumes: Vec::new(),
             inner: Vec::new(),
             stats: wall.stats,
             exact: wall.exact,
@@ -1194,12 +1351,18 @@ impl StepInput {
         // the boundary triangles of the regions that touch no other
         let lone = |r: usize| j.groups.iter().any(|g| g == &[r]);
         let mut of_lone: Vec<(usize, [usize; 3])> = Vec::new();
+        let mut parting: Vec<([usize; 3], [Option<usize>; 2])> = Vec::new();
         for (t, &c) in wall.triangles.iter().zip(&wall.class) {
             let Some(class) = wall.classes.get(c) else {
                 return Err(failed("a triangle of the surface mesh has no class".into()));
             };
             let over = [t[0], t[2], t[1]];
-            match (j.region_of(class.behind), j.region_of(class.front)) {
+            let sides = (j.region_of(class.behind), j.region_of(class.front));
+            if sides.0 != sides.1 {
+                // the triangle's normal points out of the region behind it
+                parting.push((*t, [sides.0, sides.1]));
+            }
+            match sides {
                 (Some(r), None) => {
                     out.hull.push(*t);
                     out.tags.push(class.part);
@@ -1231,6 +1394,17 @@ impl StepInput {
             }
         }
         out.alone = points_inside(&out.vertices, of_lone);
+        let triangles: Vec<[usize; 3]> = parting.iter().map(|x| x.0).collect();
+        let (lift, _) = mesh_algorithms::exact_source::wall_lift(
+            &out.exact.faces,
+            &out.exact.curves,
+            &out.vertices,
+            &triangles,
+            END_ON_CURVE,
+        );
+        out.volumes = cell_volumes(&out.vertices, &parting, &lift, j.regions.len());
+        let flat = mesh_algorithms::duct::WallLift::default();
+        out.flat_volumes = cell_volumes(&out.vertices, &parting, &flat, j.regions.len());
         Ok(Some(out))
     }
 
@@ -1448,26 +1622,45 @@ impl StepInput {
     /// times what a mesh on the exact faces may miss, which would refine
     /// such a mesh in vain.
     pub fn exact_measures(&self) -> Result<Measures, EngineError> {
+        Ok(self.exact_with_regions()?.0)
+    }
+
+    /// [`StepInput::exact_measures`], and of an assembly the volume of
+    /// every region ([`Joined::regions`]) inside its exact faces as well:
+    /// a small part inside the others is a small share of the whole, so
+    /// the volume inside the outer boundary says little about it.
+    pub fn exact_with_regions(&self) -> Result<(Measures, Vec<f64>), EngineError> {
         let Some(j) = &self.joined else {
-            return measures(&self.brep, &[]).map_err(invalid);
+            return Ok((measures(&self.brep, &[]).map_err(invalid)?, Vec::new()));
         };
-        // of an assembly only the outer boundary counts, wound outward:
+        // the faces between two regions and those of the outer boundary:
         // a face with a region on one side alone, turned where that
         // region lies in front of it (a cap that faces into its space)
-        let region = |s: Side| j.region_of(s).is_some();
-        let outer: Vec<(usize, bool)> = (0..self.brep.faces.len())
+        let parting: Vec<(usize, [Option<usize>; 2])> = (0..self.brep.faces.len())
             .filter_map(|f| {
-                let [behind, front] = j.sides.of_face.get(f).copied()?;
-                (region(behind) != region(front)).then_some((f, region(front)))
+                let sides = j.sides.of_face.get(f)?.map(|s| j.region_of(s));
+                (sides[0] != sides[1]).then_some((f, sides))
             })
             .collect();
-        let chosen: Vec<usize> = outer.iter().map(|o| o.0).collect();
+        let chosen: Vec<usize> = parting.iter().map(|o| o.0).collect();
         let mut m = measures(&self.brep, &chosen).map_err(invalid)?;
-        m.volume = outer
-            .iter()
-            .map(|&(f, turned)| if turned { -m.shares[f] } else { m.shares[f] })
-            .sum();
-        Ok(m)
+        m.volume = 0.0;
+        let mut regions = vec![0.0; j.regions.len()];
+        for &(f, [behind, front]) in &parting {
+            match (behind, front) {
+                (Some(_), None) => m.volume += m.shares[f],
+                (None, Some(_)) => m.volume -= m.shares[f],
+                // a contact is no part of the outer boundary
+                _ => m.areas[f] = 0.0,
+            }
+            if let Some(r) = behind {
+                regions[r] += m.shares[f];
+            }
+            if let Some(r) = front {
+                regions[r] -= m.shares[f];
+            }
+        }
+        Ok((m, regions))
     }
 }
 

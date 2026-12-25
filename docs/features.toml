@@ -1575,6 +1575,21 @@ commands = ["kofl mesh test-fixtures/step-assemblies/duct.step out"]
 gaps = "The heat exchanger is verified at coarse sizes only: at the default sizes (about 310,000 surface triangles) the build needs more than 15 GB. In that mesh 1,871 of 1.5 million faces are above 70 degrees non-orthogonality (largest 87.2, in the water and the air beside the solids), and the outside of the housing has 113,004 boundary faces, because the pieces of a curved wall without layers are not merged. The second try of the surface mesh at a smaller tolerance has no test of its own (the block fixtures are flat). A wedge of fluid of 30 degrees or less is not safe yet: a long duct with a 30 degree edge is meshed, a short one ends at its opening with a collision of the layer fronts. A solid that is small beside the default cells and lies inside others can miss its volume by more than the 0.2 % limit (a pin of 5 mm radius by 0.37 %): the check against the CAD volume looks at the outer boundary. `kofl flow propose` finds no likely opening in a ball valve that is shut. A region cannot be renamed. One solid with caps is meshed as one region, as before. No sheet inside a region (a baffle as a surface body). The thickness of a wall sets no size, and a wall thinner than a cell gets one cell across. Median-dual core only; not with zones, shells, yield_on, opening layers or auto."
 
 [[feature]]
+id = "zone-cad-volumes"
+title = "Every zone of a STEP assembly within its CAD volume (MD-14)"
+requirements = ["MD-14"]
+grade = "partial"
+how = "The exact faces give the volume of every region of an assembly (`StepInput::exact_with_regions`: each face between two regions or on the outer boundary with its share of the volume, by Richardson from two tessellations). Before any cell is built, `step_input::cell_volumes` forecasts the volume each zone will have from the surface mesh alone: the centres of the triangles and the middles of their edges are moved onto the exact faces as the cells' corners will be, the pieces round a vertex of a contact are one ring (parted at edges sharper than 30 degrees, with the vertex as a corner where the contact ends at it), the pieces of the outer boundary stay apart, and every face is a fan from the mean of its corners, as the solver measures it. A surface whose forecast misses a zone by more than `advanced.max_relative_geometry_error` (0.2 %) is meshed again at the tolerance divided by the square root of 2, twice at most (`duct::load_joined`); a miss that a finer surface does not shrink is left out from then on (`finer_wall_gained`). The finished mesh is checked zone by zone (`check_zone_volumes`), and the evidence gives every zone `cad_volume` and `volume_error`."
+tests = [
+  "crates/mesh-cli/tests/assembly.rs::every_zone_of_an_assembly_holds_the_volume_of_its_body",
+  "crates/mesh-cli/tests/assembly.rs::solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact",
+  "crates/mesh-engine/src/duct.rs::a_zone_off_its_cad_volume_is_refused_by_name",
+  "crates/mesh-engine/src/duct.rs::a_miss_that_stands_still_neither_stops_nor_asks_for_a_finer_wall",
+]
+commands = ["kofl mesh test-fixtures/step-assemblies/round_pin_in_hole.step out"]
+gaps = "The whole surface of the assembly is meshed finer, not the faces of the zone that asks for it alone: the pin of the fixtures doubles the cells of its block too. The contact areas are not held to the limit (a round contact comes out up to 0.5 % small at the default sizes, since its faces are flat between their corners). Zones of an STL assembly (contacts given as planes and surfaces of revolution) and of a block topology have no CAD volume to be held to. The forecast was compared with the finished mesh on the twenty fixture assemblies (agreement to 0.001 %, table in research/assembly-contacts.md, section The volume of every zone); no test compares the two."
+
+[[feature]]
 id = "step-assembly-contacts"
 title = "Bodies of a STEP assembly joined on their CAD faces: contacts, closed fluid spaces and caps (`domain.bodies`, M5b step 2a)"
 requirements = ["MD-06", "MD-09", "MD-10", "MD-15", "MD-19", "MD-21"]

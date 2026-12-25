@@ -244,8 +244,12 @@ cap is a boundary patch with the role its name says, and the outside of
 every solid a wall patch `<body>_wall`. The wall layers grow on the
 fluid's side of the walls. A plate or a tube wall with `"mesher": "thin_prisms"` in
 `domains.regions` is built as swept prisms, three cells across whatever
-the cell size ([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)); the
-report lists them under `swept_cells`. The side a tube wall is swept
+the cell size ([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)).
+Every zone holds the volume of its body in the CAD model within 0.2 %
+(`cad_volume` and `volume_error` of each zone in `mesh-evidence.json`);
+where a small round part would miss that, the surface is meshed finer
+([mesh.md](mesh.md#every-zone-against-its-cad-volume)). The
+report lists the swept solids under `swept_cells`. The side a tube wall is swept
 from is meshed with edges a little shorter along the axis, so that the
 other side, which carries the same triangles on another radius, is not
 squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). The corners of the cells on walls and

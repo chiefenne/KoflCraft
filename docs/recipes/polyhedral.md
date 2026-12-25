@@ -232,7 +232,9 @@ are interior faces: four walls between the water and a plate, four
 between two plates. The boundary has the patches `water_inlet` (inlet),
 `water_outlet` (outlet) and `<plate>_wall` for the outside of every
 plate. Wall layers grow in the water only. `domains` in report.json lists
-the zones and contacts, the evidence their volumes and areas. Look at a
+the zones and contacts, the evidence their volumes and areas, each zone
+with the volume of its body in the CAD model (`cad_volume`) and the
+difference from it (`volume_error`, within 0.2 %). Look at a
 new file with recipe 249 first; a body that does not join or a cap that
 closes nothing stops the build with its name. Kind and material of a
 region are set as in recipe 254. Reference in
@@ -251,7 +253,12 @@ and seat; the wall layers run into the tip of the wedge. The areas and volumes o
 checked against its exact CAD faces: where a round wall or a small round
 cap misses `advanced.max_relative_geometry_error` (0.2 %), the wall is
 meshed again at a finer tolerance, up to two times, so small ports need
-no looser limit.
+no looser limit. Every zone is held to the volume of its own body the
+same way: `mesh-evidence.json` gives each zone its `cad_volume` and the
+difference `volume_error`, and a small round part asks for the finer
+surface itself (the pin of `round_pin_in_hole.step`, an eighth of the
+model: 0.37 % small on the first surface, 0.19 % on the one that is
+meshed, 4,565 cells in place of 2,225).
 
 
 <a id="flow-space"></a>

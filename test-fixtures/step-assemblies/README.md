@@ -69,27 +69,31 @@ with the suggested settings.
 | `l_bracket` | meshed, exact: contact 800 mm², block 8,000 mm³. The cell of the bracket round the edge where the two planes of the contact meet is split, one part per plane |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
-| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 17,507 cells |
-| `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 13,380 cells |
-| `collar_on_shaft`, collar swept (suggested) | meshed, 8,732 cells |
-| `tube_in_block`, tube swept (suggested) | meshed, 33,434 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
+| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 17,874 cells |
+| `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 14,062 cells |
+| `collar_on_shaft`, collar swept (suggested) | meshed, 9,844 cells |
+| `tube_in_block`, tube swept (suggested) | meshed, 25,670 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
 | `two_tubes_in_block`, tubes swept | meshed, 68,388 cells |
-| `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,187 cells, 107 s |
+| `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,164 cells, 109 s |
 | `flanges_with_gasket`, default settings | meshed, 21,802 cells, 19 s; with the gasket swept (suggested) 22,415 cells |
 | `finned_tube`, default settings | meshed, 83,115 cells, 53 s |
 | `finned_tube`, tube and fins swept (suggested) | meshed, 85,942 cells, 61 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |
-| `valve`, default settings | meshed, 47,822 cells, 36 s |
-| `valve_closed`, default settings | meshed, 47,019 cells, 41 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
+| `valve`, default settings | meshed, 64,227 cells, 34 s. The surface is meshed a second time, finer: on the first the outlet cap is 0.35 % small and the inlet cap 0.21 % (limit 0.2 %) |
+| `valve_closed`, default settings | meshed, 63,134 cells, 34 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
 | `tee`, default settings | meshed, 50,139 cells, 40 s, the fluid is `water` |
 | `ball_in_socket`, default settings | meshed, 4,027 cells, 5 s, contact 401.8 mm² (exact 402.1) |
 | `ball_between_sockets`, default settings | meshed, 5,634 cells, 6 s, two contacts of 301.4 mm² (exact 301.6) |
-| `round_pin_in_hole`, default settings | meshed, 2,225 cells, 3 s, contact 470.2 mm² (exact 471.2). The pin comes out 0.37 % small: it is small beside the default cells, and the check of a mesh against its CAD volume looks at the outer boundary only |
+| `round_pin_in_hole`, default settings | meshed, 4,565 cells, 7 s, contact 470.7 mm² (exact 471.2). The pin is an eighth of the model and small beside the default cells: on the first surface its cells would hold 0.37 % too little, so the surface is meshed finer twice (report: "the zone pin at tolerance 0.0000441 would miss the volume of its body in the STEP file by 0.369%"), and the pin of the mesh is 0.19 % small |
 | `ball_valve`, default settings | meshed, 50,584 cells, 28 s, zones `body`, `ball`, `water`; also from its flow space file, the water alone (10 s) or with both solids |
 | `ball_valve_closed`, default settings | meshed, 48,961 cells, 24 s, zones `body`, `ball`, `water`, `water_2` and the shut bore of the ball as `space_3`. `kofl flow propose` finds no likely opening in it (two dead ends) |
 
 Every mesh of the ten files from `flanges_with_gasket` on was read back
-by FoehnCraft as valid, with every zone within 0.2 % of the CAD kernel's
-volume but the round pin (0.37 %, see its row). Tried by hand
+by FoehnCraft as valid. Every zone of every file is within 0.2 % of the
+CAD kernel's volume, with the default settings and with the suggested
+ones: `kofl mesh` holds each zone to it and writes the difference into
+the evidence (`volume_error` of the zone; the largest are the shaft of
+`shaft_in_sleeve`, −0.197 %, and the tube of `tube_through_plate` with
+tube and plate swept, +0.191 %). Tried by hand
 as well, not kept as files: the valve with a lift of 0.7 mm (meshed,
 49,308 cells) and the flanges with a gasket of 0.5 mm (meshed, 21,715
 cells).
