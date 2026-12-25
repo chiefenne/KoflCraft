@@ -25,6 +25,7 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 209 | [Block a whole part of revolution: no opening, no cut face](#propose-whole-part) |
 | 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](#propose-revolved-stretch) |
 | 242 | [Mesh a finned pipe with water, metal and air, and solve it](#finned-pipe-cht) |
+| 293 | [Block a round T-junction from its STL](#tee-proposed) |
 
 ---
 
@@ -1018,3 +1019,35 @@ a list to size each fin on its own, `refine` 0.5 or 1.5 for a mesh study
 the patches keep their names, so `case.toml` stays as it is, but for the
 water's `mass_flow` when the bore changes. The solved case with its
 numbers: [gallery 242](../gallery/block.md#finned-pipe).
+
+<a id="tee-proposed"></a>
+## 293. Block a round T-junction from its STL
+
+Give the two or three ends their roles (`patch.propose` and
+`patch.set_role`, or in MurmelCraft); of a half model the cut face has the
+role `symmetry`. Then:
+
+```
+kofl mesh tee.stl plan --mesher block --plan --settings settings.json
+kofl mesh plan/blocks.json tee-mesh --confirm
+```
+
+```json
+{"format": "koflcraft.mesh-settings", "format_version": 1,
+ "mesher": {"sweep": {"cells_around": 32}},
+ "layers": {"first_height": 1.2, "growth": 1.2}}
+```
+
+- **Look at `plan/blocks.svg` first.** The line must read *round T blocked
+  by the junction template* and *good*. If it lists pipes and a junction
+  instead, the part is no round T: a step, a taper, an oblique branch or
+  square pipes. Use `--mesher auto` for it.
+- **Cells.** `cells_around` goes round the main pipe; the branch gets as
+  many. The cells along the pipes are as long as those round the main pipe.
+- **Wall.** `first_height` is the height of the wall cell, `growth` the
+  growth towards the core; the two set the number of cells across.
+- **In FoehnCraft** use `[solver] algorithm = "coupled"`. The junction of
+  [gallery 293](../gallery/block.md#tee-proposed) did not converge in 1,000
+  iterations without it and converged in 198 with it.
+
+[Gallery 293](../gallery/block.md#tee-proposed)

@@ -13,7 +13,8 @@
 //! the smallest scaled Jacobian (0.4 good, 0.2 to 0.4 kept and flagged,
 //! below 0.2 the next layout or route).
 //!
-//! This first step blocks sweeps. Junctions, chambers and bodies in the
+//! This first step blocks sweeps, and a T of two round pipes by its
+//! template ([`tee`]). Other junctions, chambers and bodies in the
 //! flow are listed as not blocked, each with its reason (AG-08); their
 //! routes (templates, split pieces, polyhedra) are the next steps.
 //!
@@ -51,6 +52,7 @@ use crate::regions::{Analysis, RegionOptions, analyse_surface};
 use crate::{EngineError, ErrorCode};
 
 mod passage;
+mod tee;
 
 pub const PROPOSAL_FORMAT: &str = "koflcraft.block-proposal";
 pub const PROPOSAL_FORMAT_VERSION: &str = "1.0";
@@ -1147,7 +1149,7 @@ fn why_not(kind: Kind) -> &'static str {
     match kind {
         Kind::Sweep => "",
         Kind::Junction => {
-            "a junction has no block route yet (junction templates are the next step of the rough blocking)"
+            "a junction has no block route yet, except a T of two round pipes at a right angle, whole or half, without a step or a taper (further junction templates are a later step of the rough blocking)"
         }
         Kind::Obstacle => {
             "a body in the flow has no block route yet (O-grid around the body, H blocks beside it: a later step of the rough blocking)"
@@ -2600,6 +2602,11 @@ pub fn propose(
             Cut::Other => {}
         }
     }
+    // two round pipes that meet at a right angle, whole or half: blocked
+    // whole by the junction template (BS-28)
+    if let Some(p) = tee::propose_tee(&surface, &sha, &roles, map, opts, choice, start)? {
+        return Ok(p);
+    }
     // one passage of a vaned wheel, its cut faces a turned pair: blocked
     // as a stack from hub to shroud (BS-24, BS-26)
     let mut passage_note = Value::Null;
@@ -3238,6 +3245,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
             "revolved_stretch" => "stretch along the axis cut off and blocked round it",
+            tee::KIND => "round T blocked by the junction template",
             passage::KIND => "blade passage stacked from hub to shroud",
             other => other,
         };

@@ -2754,3 +2754,112 @@ fn a_passage_with_a_cambered_staggered_vane_is_blocked_whole_its_cut_faces_moved
     assert!(num(&twins["moved_with_their_twins"]) > 100.0, "{twins}");
     assert_eq!(twins["left_apart"], 0, "{twins}");
 }
+
+/// The half T of `test-fixtures/tjunction` (a main pipe of radius 0.5
+/// along x from -3 to 3, a branch of radius 0.25 along y up to 2, cut at
+/// z = 0) as an STL with its patch map; `whole` puts its mirror image in
+/// place of the cut face.
+fn round_tee(whole: bool) -> (Vec<u8>, Value) {
+    let text = std::fs::read_to_string(format!(
+        "{}/../../test-fixtures/tjunction/tjunction.stl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut patches: Vec<Value> = Vec::new();
+    let mut facet_patch: Vec<usize> = Vec::new();
+    let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
+    let mut corners: Vec<[f64; 3]> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["solid", name] => {
+                let role = match name {
+                    "main_inlet" | "branch_inlet" => "inlet",
+                    "walls" => "wall",
+                    other => other,
+                };
+                patches.push(serde_json::json!({"name": name, "role": role}));
+            }
+            ["vertex", x, y, z] => {
+                corners.push([x, y, z].map(|w| w.parse().unwrap()));
+                if let [a, b, c] = corners[..] {
+                    corners.clear();
+                    let patch = patches.len() - 1;
+                    if whole && patches[patch]["name"] == "symmetry" {
+                        continue;
+                    }
+                    facets.push([a, b, c]);
+                    facet_patch.push(patch);
+                    if whole {
+                        facets.push([a, c, b].map(|[x, y, z]| [x, y, -z]));
+                        facet_patch.push(patch);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut stl = String::from("solid tee\n");
+    for f in &facets {
+        stl += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in f {
+            stl += &format!("vertex {x} {y} {z}\n");
+        }
+        stl += "endloop\nendfacet\n";
+    }
+    stl += "endsolid tee\n";
+    (
+        stl.into_bytes(),
+        serde_json::json!({"patches": patches, "facet_patch": facet_patch}),
+    )
+}
+
+// Invariant (BS-28): a T of two round pipes is blocked whole by its
+// template, cut in half or not, every patch of the part on the blocks with
+// its own area, the main pipe read from the openings alone. Breaks if a
+// block of the template is turned inside out or left out, if the mirrored
+// half is not welded in the plane, or if an end takes another's name.
+#[test]
+fn a_round_tee_is_blocked_whole_as_half_model_and_as_full_part() {
+    use std::f64::consts::PI;
+    for (whole, blocks) in [(false, 27), (true, 54)] {
+        let (stl, map) = round_tee(whole);
+        let opts = ProposeOptions {
+            first_height: Some(0.04),
+            max_growth: 1.3,
+            ..ProposeOptions::default()
+        };
+        let p = propose(&stl, &map, &opts, &BTreeMap::new()).unwrap();
+        dump(if whole { "round-tee" } else { "half-tee" }, &stl, &p);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{}", r["regions"]);
+        assert_eq!(r["regions"][0]["kind"], "tee");
+        assert_eq!(r["tee"]["half_model"], !whole);
+        assert_eq!(num(&r["tee"]["main_radius"]), 0.5);
+        assert_eq!(num(&r["tee"]["branch_radius"]), 0.25);
+        let g = &r["regions"][0]["gate"];
+        assert_eq!(g["verdict"], "good", "{g}");
+        // coarse chords inside a round pipe, no hole and no overlap
+        let off = num(&g["relative_volume_difference"]);
+        assert!((-0.04..0.0).contains(&off), "{off}");
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks);
+        let areas = patch_areas(t);
+        let share = if whole { 1.0 } else { 0.5 };
+        for (name, exact) in [
+            ("main_inlet", 0.25 * PI * share),
+            ("outlet", 0.25 * PI * share),
+            ("branch_inlet", 0.0625 * PI * share),
+        ] {
+            let a = areas[name];
+            assert!((a / exact - 1.0).abs() < 0.04, "{name}: {a} for {exact}");
+        }
+        // the cut plane: 6 by 1, and the branch from the wall up to y = 2
+        assert_eq!(areas.contains_key("symmetry"), !whole);
+        if let Some(a) = areas.get("symmetry") {
+            assert!((a / (6.0 + 0.5 * 1.5) - 1.0).abs() < 0.01, "{a}");
+        }
+        assert!(confirm(t, false).unwrap().proposal.unwrap().confirmed);
+        assert!(picture(&p, "tee", &[]).contains("round T blocked by the junction template"));
+    }
+}

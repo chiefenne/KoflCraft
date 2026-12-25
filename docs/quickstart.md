@@ -152,6 +152,11 @@ rough: for the coarse mesh it says 20 440 instead of 26 434.
 All settings are in [mesh.md](mesh.md), and the
 [meshing guide](meshing-guide.md) says which mesher suits which geometry.
 
+**Hexahedra instead?** KoflCraft can also propose blocks for this junction:
+[recipe 293](recipes/block.md#tee-proposed). The
+[FoehnCraft quick start](https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md#6-a-mesh-of-blocks)
+runs that mesh and two meshes with local refinement, and compares them.
+
 # Part B: with an AI assistant
 
 An AI assistant can choose the settings, make the mesh and check it. It uses

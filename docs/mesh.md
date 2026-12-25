@@ -1095,7 +1095,7 @@ pipe keeps the O-grid of the pipe template (0.81; the cross-field layout
 reaches 0.85, inside the margin), a slot gets the cross-field layout,
 whose core is as long as the slot (0.80 against 0.50). The lines of a
 cross field bend beside a curved wall, and the block edges follow them as
-curves. Junctions, chambers and bodies in the
+curves. Junctions other than a round T, chambers and bodies in the
 flow are not blocked yet; they are listed with the reason, the picture
 shows them orange, and the result says that the proposal is not a whole
 blocking (`mesher.made`, `mesher.why`).
@@ -1117,6 +1117,20 @@ loop, such as
 a pipe whose caps are walls, is refused at once: set an inlet and an
 outlet with `patch.set_role`. `--mesher auto` and `regions.propose` still
 need an inlet and an outlet.
+
+**A round T-junction.** Two round pipes, a main pipe that runs straight
+through and a branch that meets it at a right angle, are blocked whole by
+a template (`tee_ogrid`; recipe 293), as a full part or as a half model cut by the
+plane through both axes (its cut face has the role `symmetry`). The radii
+and the axes are read from the rims of the three openings (two inlets and
+an outlet, or an inlet and two outlets). The half has 27 blocks, the full
+part 54: an O-grid with an H-core in every arm, the core of the branch
+standing on the core of the main pipe. The corners at the wall are moved
+onto the wall of the surface, so the edge between the pipes may be sharp or
+rounded, up to half a branch radius. `proposal.json` has the axes, the radii
+and `half_model` under `tee`; the region's kind is `tee`. A T with a step or a
+taper, an oblique branch, a branch wider than the main pipe or square pipes
+keep the region route: their straight arms are blocked, the junction is not.
 
 **A sector of a part of revolution.** A part cut out of a body of
 revolution between two planes through its axis (a bowl, a chamber), with
