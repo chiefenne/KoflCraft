@@ -160,7 +160,7 @@ impl Rings {
         self.flat.clear();
         self.ends.clear();
     }
-    fn push(&mut self, ring: &[usize]) {
+    pub(super) fn push(&mut self, ring: &[usize]) {
         self.flat.extend_from_slice(ring);
         self.ends.push(self.flat.len());
     }
@@ -171,7 +171,7 @@ impl Rings {
         let start = if i == 0 { 0 } else { self.ends[i - 1] };
         &self.flat[start..self.ends[i]]
     }
-    fn iter(&self) -> impl Iterator<Item = &[usize]> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &[usize]> + '_ {
         (0..self.len()).map(|i| self.get(i))
     }
     /// [`Rings::load`] with every node through `canon` (the welded twin of
@@ -189,7 +189,13 @@ impl Rings {
     fn load(&mut self, element: &Element) {
         self.clear();
         match *element {
-            Element::Polyhedron(ref poly) => poly.faces.iter().for_each(|r| self.push(r)),
+            Element::Polyhedron(ref poly) => {
+                self.flat.extend(poly.faces.corners());
+                self.ends.extend(poly.faces.iter().scan(0, |end, r| {
+                    *end += r.len();
+                    Some(*end)
+                }));
+            }
             Element::Tet([a, b, c, d]) => {
                 for ring in [[a, c, b], [a, b, d], [b, c, d], [c, a, d]] {
                     self.push(&ring);
@@ -324,23 +330,25 @@ fn fan_volume_centre(p: &[Vec3], rings: &Rings) -> (f64, Vec3) {
     (v6 / 6.0, origin + moment / v6)
 }
 
-/// A face's vertex set, sorted, with its hash: every cell that uses the face
-/// makes the same key. Triangles and quadrilaterals need no allocation.
+/// A face's vertex set, sorted: every cell that uses the face makes the
+/// same key. Triangles and quadrilaterals need no allocation. The hash is
+/// made from the vertices when a map asks (a key that kept it was 32 bytes
+/// for 24, in tables with an entry for every face of the mesh).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FaceKey {
-    hash: u64,
     vertices: KeyVertices,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum KeyVertices {
+    /// Up to four vertices, the unused places filled with `u32::MAX`.
     Small([u32; 4]),
     Large(Box<[usize]>),
 }
 
 impl std::hash::Hash for FaceKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.hash);
+        state.write_u64(self.code());
     }
 }
 
@@ -365,24 +373,32 @@ impl FaceKey {
                 *slot = v as u32;
             }
             vertices[..ring.len()].sort_unstable();
-            let h = vertices
-                .iter()
-                .fold(ring.len() as u64, |h, &v| mix(h, u64::from(v)));
             Self {
-                hash: avalanche(h),
                 vertices: KeyVertices::Small(vertices),
             }
         } else {
             let mut vertices = ring.to_vec();
             vertices.sort_unstable();
-            let h = vertices
-                .iter()
-                .fold(ring.len() as u64, |h, &v| mix(h, v as u64));
             Self {
-                hash: avalanche(h),
                 vertices: KeyVertices::Large(vertices.into_boxed_slice()),
             }
         }
+    }
+
+    /// The hash of the key: the number of vertices and every vertex.
+    fn code(&self) -> u64 {
+        let h = match &self.vertices {
+            KeyVertices::Small(vertices) => {
+                let count = vertices.iter().filter(|&&v| v != u32::MAX).count();
+                vertices
+                    .iter()
+                    .fold(count as u64, |h, &v| mix(h, u64::from(v)))
+            }
+            KeyVertices::Large(vertices) => vertices
+                .iter()
+                .fold(vertices.len() as u64, |h, &v| mix(h, v as u64)),
+        };
+        avalanche(h)
     }
 }
 
@@ -411,46 +427,147 @@ pub type KeySet = std::collections::HashSet<FaceKey, std::hash::BuildHasherDefau
 
 /// The cells that use one face, ascending (a cell that lists the face twice
 /// appears twice): the order in which a pass over the cells meets them.
+///
+/// One or two cells are kept in place as 32 bit numbers, anything else in
+/// a list of its own: 16 bytes for every face of the mesh in place of 24.
 #[derive(Clone)]
 enum Users {
-    Few([usize; 2], u8),
-    Many(Vec<usize>),
+    Few([u32; 2], u8),
+    /// Behind one thin pointer: a list in place would be 24 bytes for
+    /// every face, and only a faulty face or a cell number beyond 32 bits
+    /// has one.
+    #[allow(clippy::box_collection)]
+    Many(Box<Vec<usize>>),
 }
 
 impl Users {
-    fn as_slice(&self) -> &[usize] {
-        match self {
-            Users::Few(cells, n) => &cells[..usize::from(*n)],
-            Users::Many(cells) => cells,
+    fn of(cells: &[usize]) -> Self {
+        let short = |c: usize| u32::try_from(c).ok();
+        match *cells {
+            [a] => short(a).map(|a| Users::Few([a, 0], 1)),
+            [a, b] => short(a).zip(short(b)).map(|(a, b)| Users::Few([a, b], 2)),
+            _ => None,
         }
+        .unwrap_or_else(|| Users::Many(Box::new(cells.to_vec())))
+    }
+    fn one(cell: usize) -> Self {
+        Self::of(&[cell])
+    }
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let (few, many): (&[u32], &[usize]) = match self {
+            Users::Few(cells, n) => (&cells[..usize::from(*n)], &[]),
+            Users::Many(cells) => (&[], cells),
+        };
+        few.iter().map(|&c| c as usize).chain(many.iter().copied())
     }
     fn insert(&mut self, cell: usize) {
-        if let Users::Few(cells, n @ 1) = self {
-            cells[1] = cell;
+        // the second cell of a face, as nearly every face gets one
+        if let (Users::Few([first, second], n @ 1), Ok(short)) = (&mut *self, u32::try_from(cell)) {
+            (*first, *second) = ((*first).min(short), (*first).max(short));
             *n = 2;
-            if cells[0] > cells[1] {
-                cells.swap(0, 1);
-            }
             return;
         }
-        let mut cells = self.as_slice().to_vec();
+        let mut cells: Vec<usize> = self.iter().collect();
         let at = cells.partition_point(|&c| c <= cell);
         cells.insert(at, cell);
-        *self = Users::Many(cells);
+        *self = Self::of(&cells);
     }
     /// Removes one use by `cell`; true when no cell uses the face any more.
     fn remove(&mut self, cell: usize) -> bool {
-        let mut cells = self.as_slice().to_vec();
+        let mut cells: Vec<usize> = self.iter().collect();
         if let Some(i) = cells.iter().position(|&c| c == cell) {
             cells.remove(i);
         }
-        *self = match cells[..] {
-            [] => return true,
-            [a] => Users::Few([a, 0], 1),
-            [a, b] => Users::Few([a, b], 2),
-            _ => Users::Many(cells),
+        *self = Self::of(&cells);
+        cells.is_empty()
+    }
+}
+
+/// How the faces of a mesh are spread over hash maps (shards, by the hash
+/// of a face): every thread fills the maps of its own share of the faces.
+///
+/// A hash map has a power of two of places and takes entries for seven
+/// eighths of them. With one map per thread a table of 4.4 million faces
+/// had 8.4 million places, half of them empty. So a thread has up to three
+/// maps of four, two and one units of places, a unit being a power of two:
+/// four to seven units in all, the fewest that hold its faces, and every
+/// map gets the share of the faces that its places are of the whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Shards {
+    /// The threads that fill the table.
+    workers: usize,
+    /// Units of places of one thread, 4 to 7.
+    units: usize,
+    /// Entries the places of one unit take before a map grows.
+    room: usize,
+}
+
+impl Shards {
+    /// For about `faces` faces, with room for a tenth more: the boundary
+    /// faces (the count of faces is half the count of rings of the cells,
+    /// and a boundary face has one ring), and the faces that splits add.
+    fn for_faces(faces: usize) -> Self {
+        Self::on_threads(faces, threads())
+    }
+
+    fn on_threads(faces: usize, threads: usize) -> Self {
+        let workers = threads.max(1);
+        let need = (faces + faces / 10 + 64).div_ceil(workers);
+        let places = (need * 8).div_ceil(7);
+        let unit = places.div_ceil(7).next_power_of_two().max(8);
+        Self {
+            workers,
+            units: places.div_ceil(unit).clamp(4, 7),
+            room: unit / 8 * 7,
+        }
+    }
+
+    /// One map for a few faces: no thread is started for them.
+    fn single() -> Self {
+        Self {
+            workers: 1,
+            units: 4,
+            room: 0,
+        }
+    }
+
+    /// The maps of one thread.
+    fn maps(&self) -> usize {
+        self.units.count_ones() as usize
+    }
+
+    /// The entries map `slot` of a thread takes before it grows.
+    fn room_of(&self, slot: usize) -> usize {
+        let units = match slot {
+            0 => 4,
+            1 if self.units & 2 != 0 => 2,
+            _ => 1,
         };
-        false
+        units * self.room
+    }
+
+    /// The thread that holds `key` and which of its maps.
+    fn place(&self, key: &FaceKey) -> (usize, usize) {
+        let bits = (key.code() >> 32) as usize;
+        let slot = match (bits / self.workers) % self.units {
+            0..4 => 0,
+            4..6 if self.units & 2 != 0 => 1,
+            _ => self.maps() - 1,
+        };
+        (bits % self.workers, slot)
+    }
+
+    /// The map of `key` among all maps, those of the first thread first.
+    fn of(&self, key: &FaceKey) -> usize {
+        let (worker, slot) = self.place(key);
+        worker * self.maps() + slot
+    }
+
+    /// Which of its maps thread `worker` keeps `key` in, if it is one of
+    /// its own.
+    fn mine(&self, key: &FaceKey, worker: usize) -> Option<usize> {
+        let (holder, slot) = self.place(key);
+        (holder == worker).then_some(slot)
     }
 }
 
@@ -517,7 +634,13 @@ fn chunked<T: Send>(
 /// Face `at` of an element (a polyhedron's own ring, no copy of the rest).
 fn ring_of<'a>(element: &'a Element, at: usize, buffer: &'a mut Rings) -> &'a [usize] {
     match element {
-        Element::Polyhedron(poly) => &poly.faces[at],
+        Element::Polyhedron(poly) => {
+            buffer.clear();
+            if let Some(face) = poly.faces.get(at) {
+                buffer.flat.extend(face.iter());
+            }
+            &buffer.flat
+        }
         _ => {
             buffer.load(element);
             buffer.get(at)
@@ -538,6 +661,7 @@ fn face_count(element: &Element) -> usize {
 /// map is split into shards by hash, built in parallel.
 pub(super) struct FaceTable {
     shards: Vec<KeyMap<Users>>,
+    shape: Shards,
     /// Nodes that are welded after the build (the two sides of a rotor
     /// interface) and their twin: the faces are keyed by the twins, so the
     /// pieces of an interface are faces between two cells, as exported.
@@ -562,30 +686,56 @@ impl FaceTable {
     }
 
     pub(super) fn new_mapped(cells: &[Cell], canon: Option<Vec<usize>>) -> Result<Self, String> {
+        let started = std::time::Instant::now();
         let rings: usize = cells.iter().map(|c| face_count(&c.element)).sum();
         // one shard for a few cells, see `chunked`
-        let count = if rings < CHECK_CHUNK { 1 } else { threads() };
-        let shards = chunked(count, 1, |shard| {
-            let mut map = KeyMap::with_capacity_and_hasher(
-                rings / 2 / count + 16,
-                std::hash::BuildHasherDefault::default(),
-            );
+        let shape = if rings < CHECK_CHUNK {
+            Shards::single()
+        } else {
+            Shards::for_faces(rings / 2)
+        };
+        // every worker reads the cells once and fills the maps of its shards
+        let filled = chunked(shape.workers, 1, |worker| {
+            let mut maps: Vec<KeyMap<Users>> = (0..shape.maps())
+                .map(|slot| {
+                    KeyMap::with_capacity_and_hasher(shape.room_of(slot), Default::default())
+                })
+                .collect();
             let mut buffer = Rings::default();
             for (id, cell) in cells.iter().enumerate() {
                 buffer.load_mapped(&cell.element, canon.as_deref());
                 for ring in buffer.iter() {
                     let key = FaceKey::new(ring);
-                    if Self::shard_of(key.hash, count) == shard.start {
+                    if let Some(map) = shape
+                        .mine(&key, worker.start)
+                        .and_then(|at| maps.get_mut(at))
+                    {
                         map.entry(key)
                             .and_modify(|u: &mut Users| u.insert(id))
-                            .or_insert(Users::Few([id, 0], 1));
+                            .or_insert(Users::one(id));
                     }
                 }
             }
-            map
+            maps
         })?;
+        // the maps of the first thread first, see `Shards::of`
+        let shards: Vec<KeyMap<Users>> = filled.into_iter().flatten().collect();
+        if shards.len() != shape.workers * shape.maps() {
+            return Err("a shard of the face table is missing".into());
+        }
+        if crate::trace_enabled() && shards.len() > 1 {
+            let (faces, room) = shards
+                .iter()
+                .fold((0, 0), |(f, r), m| (f + m.len(), r + m.capacity()));
+            eprintln!(
+                "kofl trace: face table: {faces} faces in {} maps with room for {room}, {:.2} s",
+                shards.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
         Ok(Self {
             shards,
+            shape,
             canon,
             joined: KeyMap::default(),
         })
@@ -620,21 +770,19 @@ impl FaceTable {
         self.joined.get(&FaceKey::new(ring)).copied()
     }
 
-    fn shard_of(hash: u64, count: usize) -> usize {
-        (hash >> 32) as usize % count
-    }
-
-    fn users(&self, ring: &[usize]) -> &[usize] {
+    fn users(&self, ring: &[usize]) -> impl Iterator<Item = usize> + '_ {
         let key = FaceKey::new(ring);
-        self.shards[Self::shard_of(key.hash, self.shards.len())]
-            .get(&key)
-            .map_or(&[], Users::as_slice)
+        self.shards
+            .get(self.shape.of(&key))
+            .and_then(|shard| shard.get(&key))
+            .into_iter()
+            .flat_map(Users::iter)
     }
 
     /// The first cell other than `id` that uses the face, as the hand-off
     /// pairs it.
     pub(super) fn other(&self, ring: &[usize], id: usize) -> Option<usize> {
-        self.users(ring).iter().copied().find(|&c| c != id)
+        self.users(ring).find(|&c| c != id)
     }
 
     /// The cells that share a face with the cell, ascending, and itself not.
@@ -642,7 +790,7 @@ impl FaceTable {
         buffer.load_mapped(element, self.canon());
         let mut out: Vec<usize> = buffer
             .iter()
-            .flat_map(|r| self.users(r).iter().copied())
+            .flat_map(|r| self.users(r))
             .filter(|&c| c != id)
             .collect();
         out.sort_unstable();
@@ -655,19 +803,20 @@ impl FaceTable {
     pub(super) fn update(&mut self, id: usize, element: &Element, add: bool) -> Vec<usize> {
         let mut buffer = Rings::default();
         buffer.load_mapped(element, self.canon.as_deref());
-        let count = self.shards.len();
         let mut others = Vec::new();
         for ring in buffer.iter() {
             let key = FaceKey::new(ring);
-            let shard = &mut self.shards[Self::shard_of(key.hash, count)];
+            let Some(shard) = self.shards.get_mut(self.shape.of(&key)) else {
+                continue;
+            };
             if add {
                 let users = shard
                     .entry(key)
                     .and_modify(|u| u.insert(id))
-                    .or_insert(Users::Few([id, 0], 1));
-                others.extend(users.as_slice().iter().filter(|&&c| c != id));
+                    .or_insert(Users::one(id));
+                others.extend(users.iter().filter(|&c| c != id));
             } else if let Some(users) = shard.get_mut(&key) {
-                others.extend(users.as_slice().iter().filter(|&&c| c != id));
+                others.extend(users.iter().filter(|&c| c != id));
                 if users.remove(id) {
                     shard.remove(&key);
                 }
@@ -1380,8 +1529,8 @@ pub(super) fn face_integral(
 /// Every edge used twice in opposite directions, Euler characteristic 2.
 fn shell_closed(poly: &Polyhedron) -> Result<(), &'static str> {
     let mut edges = HashMap::<(usize, usize), (usize, i32)>::new();
-    for face in &poly.faces {
-        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+    for face in poly.faces.iter() {
+        for (a, b) in face.iter().zip(face.iter().cycle().skip(1)) {
             let e = edges.entry((a.min(b), a.max(b))).or_default();
             e.0 += 1;
             e.1 += if a < b { 1 } else { -1 };
@@ -1398,8 +1547,9 @@ fn shell_closed(poly: &Polyhedron) -> Result<(), &'static str> {
 fn poly_volume(poly: &Polyhedron, points: &[Vec3]) -> Result<(f64, f64), &'static str> {
     let mut volume = 0.0;
     let mut area = 0.0;
-    for face in &poly.faces {
-        let (v6, a, front) = face_integral(points, face, poly.interior)?;
+    let mut ring = Vec::new();
+    for face in poly.faces.iter() {
+        let (v6, a, front) = face_integral(points, face.read_into(&mut ring), poly.interior)?;
         if !v6.is_finite() || !front {
             return Err("inverted face or invalid polyhedron kernel");
         }
@@ -1463,47 +1613,58 @@ fn boundary_area(p: &[Vec3], nodes: &[usize]) -> f64 {
 /// Returns the number of faces between a layer cell and a core cell. The
 /// faces are split into shards by hash, one thread each.
 fn pair_faces(cells: &[Cell], boundary: &[BoundaryFace]) -> Result<usize, String> {
-    let shards = threads();
     // sized for every face up front: growing the maps cost more than the
     // lookups on a million-cell mesh
     let faces: usize = cells.iter().map(|c| face_count(&c.element)).sum();
-    let results = chunked(shards, 1, |range| -> Result<usize, String> {
-        let shard = range.start;
-        let mine = |k: &FaceKey| FaceTable::shard_of(k.hash, shards) == shard;
-        let mut exterior: KeyMap<&BoundaryFace> = KeyMap::default();
+    let shape = Shards::for_faces(faces / 2);
+    let results = chunked(shape.workers, 1, |range| -> Result<usize, String> {
+        let worker = range.start;
+        // the faces of one shard: the boundary faces not met yet, the faces
+        // met once so far with their (cell, face index, layer), and the
+        // faces met as often as they may be
+        struct Part<'a> {
+            exterior: KeyMap<&'a BoundaryFace>,
+            pending: KeyMap<(usize, usize, usize)>,
+            complete: KeySet,
+        }
+        let mut parts: Vec<Part> = (0..shape.maps())
+            .map(|slot| shape.room_of(slot))
+            .map(|room| Part {
+                exterior: KeyMap::default(),
+                pending: KeyMap::with_capacity_and_hasher(room / 2, Default::default()),
+                complete: KeySet::with_capacity_and_hasher(room, Default::default()),
+            })
+            .collect();
         for face in boundary {
             let k = FaceKey::new(&face.nodes);
-            if mine(&k) && exterior.insert(k, face).is_some() {
+            if let Some(part) = shape.mine(&k, worker).and_then(|at| parts.get_mut(at))
+                && part.exterior.insert(k, face).is_some()
+            {
                 return Err("duplicate outer boundary face".into());
             }
         }
-        // (cell, face index, layer) of a face met once so far
-        let mut pending: KeyMap<(usize, usize, usize)> =
-            KeyMap::with_capacity_and_hasher(faces / 8 / shards + 16, Default::default());
-        let mut complete =
-            KeySet::with_capacity_and_hasher(faces / 2 / shards + 16, Default::default());
         let (mut rings, mut earlier) = (Rings::default(), Rings::default());
         let mut prism_core_faces = 0;
         for (id, cell) in cells.iter().enumerate() {
             rings.load(&cell.element);
             for (index, ring) in rings.iter().enumerate() {
                 let k = FaceKey::new(ring);
-                if !mine(&k) {
+                let Some(part) = shape.mine(&k, worker).and_then(|at| parts.get_mut(at)) else {
                     continue;
-                }
-                if complete.contains(&k) {
+                };
+                if part.complete.contains(&k) {
                     return Err("too many incidences on one face".into());
                 }
-                if let Some(face) = exterior.remove(&k) {
-                    complete.insert(k);
+                if let Some(face) = part.exterior.remove(&k) {
+                    part.complete.insert(k);
                     if id != face.owner || !same_ring(&face.nodes, ring, false) {
                         return Err("incorrect boundary owner or winding".into());
                     }
-                } else if let Some((previous, at, other_layer)) = pending.remove(&k) {
+                } else if let Some((previous, at, other_layer)) = part.pending.remove(&k) {
                     if (other_layer == 0) != (cell.layer == 0) {
                         prism_core_faces += 1;
                     }
-                    complete.insert(k);
+                    part.complete.insert(k);
                     if !same_ring(
                         ring_of(&cells[previous].element, at, &mut earlier),
                         ring,
@@ -1512,11 +1673,14 @@ fn pair_faces(cells: &[Cell], boundary: &[BoundaryFace]) -> Result<usize, String
                         return Err("interior face has inconsistent winding".into());
                     }
                 } else {
-                    pending.insert(k, (id, index, cell.layer));
+                    part.pending.insert(k, (id, index, cell.layer));
                 }
             }
         }
-        if !pending.is_empty() || !exterior.is_empty() {
+        if parts
+            .iter()
+            .any(|part| !part.pending.is_empty() || !part.exterior.is_empty())
+        {
             return Err("unpaired interior or missing exterior face".into());
         }
         Ok(prism_core_faces)
@@ -2470,5 +2634,136 @@ mod tests {
         check.insert(3, &cells[3].element);
         check.recheck(&p, &cells).unwrap();
         assert_eq!(local(&check), whole(&p, &cells));
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    /// Invariant: the hash maps of a face table fit its faces. They take a
+    /// tenth more faces than asked for before one grows, they have at most
+    /// 1.35 times the places that this needs, every thread gets the same
+    /// share of the faces, and a map gets the share of them that its places
+    /// are of the whole.
+    ///
+    /// Broken by: one map per thread again (up to 2.3 times the places), a
+    /// map that gets the faces of another (it grows to twice its size while
+    /// the other stays half empty), a thread with twice the faces of
+    /// another (the check then takes as long as that thread).
+    ///
+    /// Not caught elsewhere: a table that is too large or lopsided gives
+    /// the same mesh; only the memory and the time of a large mesh show it.
+    #[test]
+    fn the_maps_of_the_face_table_fit_the_faces() {
+        for threads in [1, 2, 4, 6, 16] {
+            for faces in [
+                100_000, 262_144, 1_000_000, 4_418_075, 17_000_000, 60_000_001,
+            ] {
+                let shape = Shards::on_threads(faces, threads);
+                assert_eq!(shape.workers, threads);
+                assert!((4..=7).contains(&shape.units), "{shape:?}");
+                let room: usize = (0..shape.maps()).map(|slot| shape.room_of(slot)).sum();
+                assert_eq!(room, shape.units * shape.room);
+                let (need, room) = (faces + faces / 10, room * threads);
+                assert!(
+                    room >= need,
+                    "{faces} faces on {threads} threads: {shape:?}"
+                );
+                assert!(
+                    (room as f64) < 1.35 * need as f64,
+                    "{faces} faces on {threads} threads: room for {room}"
+                );
+                // a map of this room has a power of two of places
+                assert!((shape.room / 7 * 8).is_power_of_two());
+            }
+        }
+        // where the faces go: 5, 6 and 7 units are two, two and three maps
+        for (faces, units) in [(900_000, 5), (1_100_000, 6), (1_300_000, 7), (1_500_000, 4)] {
+            let shape = Shards::on_threads(faces, 4);
+            assert_eq!(shape.units, units, "{faces} faces");
+            let mut held = vec![0usize; shape.workers * shape.maps()];
+            let mut by_worker = vec![0usize; shape.workers];
+            let count = 240_000;
+            for n in 0..count {
+                let key = FaceKey::new(&[n, n + 1, 2 * n + 7]);
+                let (worker, slot) = shape.place(&key);
+                assert!(worker < shape.workers && slot < shape.maps());
+                assert_eq!(shape.of(&key), worker * shape.maps() + slot);
+                assert_eq!(shape.mine(&key, worker), Some(slot));
+                assert_eq!(shape.mine(&key, (worker + 1) % shape.workers), None);
+                held[shape.of(&key)] += 1;
+                by_worker[worker] += 1;
+            }
+            let even = count as f64 / shape.workers as f64;
+            for &n in &by_worker {
+                assert!((n as f64 / even - 1.).abs() < 0.03, "{by_worker:?}");
+            }
+            // every map as full as the others: its faces by its room
+            let all_room = (shape.workers * shape.units * shape.room) as f64;
+            for (map, &n) in held.iter().enumerate() {
+                let share = shape.room_of(map % shape.maps()) as f64 / all_room;
+                let expected = count as f64 * share;
+                assert!(
+                    (n as f64 / expected - 1.).abs() < 0.06,
+                    "{units} units, map {map}: {n} faces, {expected:.0} expected"
+                );
+            }
+        }
+        // a few faces: one map and no thread
+        let single = Shards::single();
+        assert_eq!((single.workers, single.maps()), (1, 1));
+        assert_eq!(single.of(&FaceKey::new(&[3, 1, 2])), 0);
+    }
+
+    /// Invariant: an entry of the face table is 40 bytes (the key of a face
+    /// and the cells that use it), the cells of a face come back ascending
+    /// whatever their number and order, and a face without a cell is known
+    /// as that.
+    ///
+    /// Broken by: the hash kept in the key again (48 bytes), the cells as
+    /// 64 bit numbers in place (56 bytes), a second cell that is put
+    /// before a smaller first one, a cell number above 32 bits cut short.
+    ///
+    /// Not caught elsewhere: the size shows in no result, and no mesh of
+    /// the tests has a face with three cells or four billion cells.
+    #[test]
+    fn an_entry_of_the_face_table_is_small_and_keeps_its_cells_in_order() {
+        assert!(std::mem::size_of::<(FaceKey, Users)>() <= 40);
+        let cells = |u: &Users| u.iter().collect::<Vec<usize>>();
+        let mut users = Users::one(9);
+        assert_eq!(cells(&users), [9]);
+        users.insert(4);
+        assert_eq!(cells(&users), [4, 9]);
+        assert!(matches!(users, Users::Few(..)));
+        // a third cell (a fault the check reports) and a cell twice
+        users.insert(7);
+        users.insert(7);
+        assert_eq!(cells(&users), [4, 7, 7, 9]);
+        assert!(!users.remove(7));
+        assert!(!users.remove(4));
+        assert_eq!(cells(&users), [7, 9]);
+        assert!(matches!(users, Users::Few(..)));
+        assert!(!users.remove(9));
+        assert!(users.remove(7));
+        // a number beyond 32 bits is kept whole
+        let far = 5_000_000_000;
+        let mut users = Users::one(far);
+        users.insert(3);
+        assert_eq!(cells(&users), [3, far]);
+        let mut users = Users::one(3);
+        users.insert(far);
+        users.insert(1);
+        assert_eq!(cells(&users), [1, 3, far]);
+        // the same face from any of its corners and windings is one key,
+        // with or without a fifth corner
+        for ring in [vec![5, 9, 2, 7], vec![5, 9, 2, 7, 11]] {
+            let mut turned = ring.clone();
+            turned.rotate_left(2);
+            turned.reverse();
+            let (a, b) = (FaceKey::new(&ring), FaceKey::new(&turned));
+            assert!(a == b && a.code() == b.code());
+            assert!(a != FaceKey::new(&ring[1..]));
+        }
     }
 }

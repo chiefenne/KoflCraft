@@ -1,4 +1,5 @@
 //! Vertex-centred median dual of a volume-filling tetrahedral scaffold.
+use super::polyhedral::short;
 use super::*;
 use mesh_core::geometry::PatchId;
 use mesh_geometry::SurfaceTriangle;
@@ -268,11 +269,24 @@ fn split_layers(front: &mut front::Front, cuts: &mut Subdivision) -> Result<(), 
 /// sub-wedges, or a core cell, its dual cell and its corner pieces.
 #[derive(Clone)]
 enum Origin {
-    /// Sub-wedges and column (see `merge_layer_prisms`).
-    Layer(Vec<[usize; 6]>, usize),
+    /// The number of its sub-wedges and its column (see
+    /// `merge_layer_prisms`). The sub-wedges are those of the cell itself
+    /// ([`layer_pieces`]): a copy of them here was a second list of all
+    /// sub-wedges of the mesh.
+    Layer(usize, usize),
     Core(usize, Vec<usize>),
     /// A cube of a hex core: no dual part, never split.
     Cube,
+}
+
+/// The sub-wedges of a layer cell: the wedge itself, or those a polygon
+/// prism is made of.
+fn layer_pieces(element: &Element) -> Vec<[usize; 6]> {
+    match element {
+        Element::Wedge(w) => vec![*w],
+        Element::Polyhedron(poly) => poly.prism.clone().unwrap_or_default(),
+        Element::Tet(_) => Vec::new(),
+    }
 }
 
 fn sorted_ring(ring: &[usize]) -> Vec<usize> {
@@ -315,12 +329,14 @@ fn prism_cell(p: &[Vec3], pieces: Vec<[usize; 6]>, layer: usize) -> Cell {
         let at = keys.partition_point(|k| *k < key);
         keys.get(at + 1) == Some(&key)
     };
-    let mut faces: Vec<Vec<usize>> = Vec::with_capacity(3 * pieces.len() + 2);
+    let mut faces = Faces::default();
     for &w in &pieces {
         let [a, b, c, d, e, f] = w;
-        faces.push(vec![a, c, b]);
-        faces.push(vec![d, e, f]);
-        faces.extend(sides(w).iter().filter(|q| !inside(q)).map(|q| q.to_vec()));
+        faces.push(&[a, c, b]);
+        faces.push(&[d, e, f]);
+        for q in sides(w).iter().filter(|q| !inside(q)) {
+            faces.push(q);
+        }
     }
     let volume: f64 = pieces
         .iter()
@@ -328,7 +344,7 @@ fn prism_cell(p: &[Vec3], pieces: Vec<[usize; 6]>, layer: usize) -> Cell {
         .sum();
     let interior =
         pieces.iter().flatten().fold(Vec3::ZERO, |s, &v| s + p[v]) / (6 * pieces.len()) as f64;
-    let mut poly = Polyhedron::new(faces, interior, None, volume);
+    let mut poly = Polyhedron::with_faces(faces, interior, None, volume);
     poly.prism = Some(pieces);
     Cell {
         element: Element::Polyhedron(Box::new(poly)),
@@ -403,7 +419,7 @@ pub fn prism_sectors(
 /// merged cell that fails the solver rules can be split back. Returns the
 /// sub-wedges of every cell, in cell order, and its column (the sector of
 /// wall triangles it stands on, the same in every layer).
-fn merge_layer_prisms(front: &mut front::Front) -> Vec<(Vec<[usize; 6]>, usize)> {
+fn merge_layer_prisms(front: &mut front::Front) -> Vec<(usize, usize)> {
     let wedges: Option<Vec<[usize; 6]>> = front
         .cells
         .iter()
@@ -412,14 +428,14 @@ fn merge_layer_prisms(front: &mut front::Front) -> Vec<(Vec<[usize; 6]>, usize)>
             _ => None,
         })
         .collect();
-    let identity = |front: &front::Front| -> Vec<(Vec<[usize; 6]>, usize)> {
+    let identity = |front: &front::Front| -> Vec<(usize, usize)> {
         front
             .cells
             .iter()
             .enumerate()
             .map(|(id, c)| match c.element {
-                Element::Wedge(n) => (vec![n], usize::MAX - id),
-                _ => (Vec::new(), usize::MAX - id),
+                Element::Wedge(_) => (1, usize::MAX - id),
+                _ => (0, usize::MAX - id),
             })
             .collect()
     };
@@ -508,8 +524,8 @@ fn merge_layer_prisms(front: &mut front::Front) -> Vec<(Vec<[usize; 6]>, usize)>
             for &s in part {
                 new_id[s] = cells.len();
             }
-            cells.push(prism_cell(p, pieces.clone(), layer));
-            parts.push((pieces, *sector));
+            parts.push((pieces.len(), *sector));
+            cells.push(prism_cell(p, pieces, layer));
         }
     }
     for face in &mut front.boundary {
@@ -527,15 +543,58 @@ fn merge_layer_prisms(front: &mut front::Front) -> Vec<(Vec<[usize; 6]>, usize)>
 #[derive(Clone, Copy, Default)]
 struct Corner {
     /// The three median-dual quadrilaterals towards the other vertices.
-    faces: [[usize; 4]; 3],
+    faces: [[u32; 4]; 3],
     /// The scaffold vertex across each of `faces`.
-    towards: [usize; 3],
+    towards: [u32; 3],
     /// The tetrahedron faces through the vertex (sorted scaffold ids) with
     /// the quadrilateral of the corner piece on each, oriented outward.
-    sides: [([usize; 3], [usize; 4]); 3],
+    sides: [([u32; 3], [u32; 4]); 3],
     volume: f64,
     /// Mean of the eight corner points, used only to group pieces.
     centre: Vec3,
+}
+
+/// The numbers of a piece are kept in 32 bits (176 bytes a piece in place
+/// of 320) and read as `usize`, as the points are indexed.
+impl Corner {
+    fn faces(&self) -> [[usize; 4]; 3] {
+        self.faces.map(|f| f.map(|n| n as usize))
+    }
+
+    fn towards(&self) -> [usize; 3] {
+        self.towards.map(|n| n as usize)
+    }
+
+    fn sides(&self) -> [([usize; 3], [usize; 4]); 3] {
+        self.sides
+            .map(|(key, quad)| (key.map(|n| n as usize), quad.map(|n| n as usize)))
+    }
+
+    /// Whether the piece lies on the tetrahedron face `key`.
+    fn has_side(&self, key: &[usize; 3]) -> bool {
+        self.sides
+            .iter()
+            .any(|(k, _)| k.iter().zip(key).all(|(&a, &b)| a as usize == b))
+    }
+
+    /// The corners of all six quadrilaterals, those of `faces` first.
+    fn points(&self) -> impl Iterator<Item = usize> + '_ {
+        let sides = self.sides.iter().flat_map(|(_, quad)| quad);
+        self.faces
+            .iter()
+            .flatten()
+            .chain(sides)
+            .map(|&n| n as usize)
+    }
+
+    fn set_face(&mut self, at: usize, quad: [usize; 4], towards: usize) {
+        self.faces[at] = quad.map(short);
+        self.towards[at] = short(towards);
+    }
+
+    fn set_side(&mut self, at: usize, key: [usize; 3], quad: [usize; 4]) {
+        self.sides[at] = (key.map(short), quad.map(short));
+    }
 }
 
 /// A fine boundary triangle, its patch and the scaffold face it lies on.
@@ -650,13 +709,7 @@ fn settle_lift(
     lift: &mut Lifted,
 ) -> usize {
     let folds = |p: &[Vec3], corner: &Corner, boundary: &[Fine]| {
-        let mut nodes: Vec<usize> = corner
-            .faces
-            .iter()
-            .chain(corner.sides.iter().map(|s| &s.1))
-            .flatten()
-            .copied()
-            .collect();
+        let mut nodes: Vec<usize> = corner.points().collect();
         nodes.sort_unstable();
         nodes.dedup();
         let centre = nodes.iter().fold(Vec3::ZERO, |s, &n| s + p[n]) / nodes.len() as f64;
@@ -668,8 +721,8 @@ fn settle_lift(
             }
             _ => false,
         };
-        let mut ok = corner.faces.iter().all(|f| add(f));
-        for (key, quad) in &corner.sides {
+        let mut ok = corner.faces().iter().all(|f| add(f));
+        for (key, quad) in &corner.sides() {
             ok = ok
                 && match quad[..] {
                     [v, a, f, b] if boundary.iter().any(|(_, _, k)| k == key) => {
@@ -683,12 +736,7 @@ fn settle_lift(
     let before = lift.dropped.len();
     // the moved points of a piece
     fn moved<'a>(corner: &'a Corner) -> impl Iterator<Item = usize> + 'a {
-        corner
-            .faces
-            .iter()
-            .chain(corner.sides.iter().map(|s| &s.1))
-            .flatten()
-            .copied()
+        corner.points()
     }
     // the pieces and sub-wedges with a moved corner
     let mut touched: Vec<(usize, usize)> = Vec::new();
@@ -812,10 +860,10 @@ fn piece_volume(p: &[Vec3], corner: &Corner, boundary: &[Fine]) -> Result<f64, &
         v6 += verify::face_integral(p, face, corner.centre)?.0;
         Ok(())
     };
-    for face in &corner.faces {
+    for face in &corner.faces() {
         add(face)?;
     }
-    for (key, quad) in &corner.sides {
+    for (key, quad) in &corner.sides() {
         if let ([v, a, f, b], true) = (quad[..].try_into().unwrap_or([0; 4]), quad.len() == 4)
             && boundary.iter().any(|(_, _, k)| k == key)
         {
@@ -832,24 +880,24 @@ fn piece_volume(p: &[Vec3], corner: &Corner, boundary: &[Fine]) -> Result<f64, &
 /// quadrilaterals, the boundary triangles on their tetrahedra, and the corner
 /// quadrilaterals on tetrahedron faces shared with a piece outside the group.
 /// Also returns the faces through the vertex and the boundary triangles used.
-fn part_faces(cell: &Dual<'_>, group: &[usize]) -> (Vec<Vec<usize>>, Vec<[usize; 3]>, Vec<usize>) {
-    let owns = |key: &[usize; 3]| {
-        group
-            .iter()
-            .any(|&c| cell.corners[c].sides.iter().any(|(k, _)| k == key))
-    };
-    let mut faces = Vec::new();
+fn part_faces(cell: &Dual<'_>, group: &[usize]) -> (verify::Rings, Vec<[usize; 3]>, Vec<usize>) {
+    let owns = |key: &[usize; 3]| group.iter().any(|&c| cell.corners[c].has_side(key));
+    // the rings one after the other in one block: a part is built and
+    // judged many times while a cell is split
+    let mut faces = verify::Rings::default();
     let mut planes = Vec::new();
     for &c in group {
         let corner = &cell.corners[c];
-        faces.extend(corner.faces.iter().map(|f| f.to_vec()));
-        for (key, quad) in &corner.sides {
+        for f in &corner.faces() {
+            faces.push(f);
+        }
+        for (key, quad) in &corner.sides() {
             let inside = group
                 .iter()
-                .any(|&o| o != c && cell.corners[o].sides.iter().any(|(k, _)| k == key));
+                .any(|&o| o != c && cell.corners[o].has_side(key));
             let on_boundary = cell.boundary.iter().any(|(_, _, k)| k == key);
             if !inside && !on_boundary {
-                faces.push(quad.to_vec());
+                faces.push(quad);
                 planes.push([quad[0], quad[1], quad[3]]);
             }
         }
@@ -857,7 +905,7 @@ fn part_faces(cell: &Dual<'_>, group: &[usize]) -> (Vec<Vec<usize>>, Vec<[usize;
     let mut used = Vec::new();
     for (i, (nodes, _, key)) in cell.boundary.iter().enumerate() {
         if owns(key) {
-            faces.push(nodes.to_vec());
+            faces.push(nodes);
             planes.push(*nodes);
             used.push(i);
         }
@@ -867,8 +915,9 @@ fn part_faces(cell: &Dual<'_>, group: &[usize]) -> (Vec<Vec<usize>>, Vec<[usize;
 
 /// Centroid of a closed shell, integrated over a fan from each face's vertex
 /// mean as FoehnCraft and the hand-off checks do.
-fn shell_centroid(points: &[Vec3], faces: &[Vec<usize>]) -> Vec3 {
-    let Some(&first) = faces.first().and_then(|f| f.first()) else {
+fn shell_centroid<'a>(points: &[Vec3], faces: impl Iterator<Item = &'a [usize]>) -> Vec3 {
+    let mut faces = faces.peekable();
+    let Some(&first) = faces.peek().and_then(|f| f.first()) else {
         return Vec3::ZERO;
     };
     let origin = points[first];
@@ -896,7 +945,7 @@ fn wall_inversions(
     wall: &dyn Fn(&[usize; 3]) -> Option<Vec3>,
 ) -> usize {
     let (faces, _, used) = part_faces(cell, group);
-    let centre = shell_centroid(p, &faces);
+    let centre = shell_centroid(p, faces.iter());
     used.iter()
         .filter(|&&i| {
             let nodes = cell.boundary[i].0;
@@ -1045,14 +1094,10 @@ fn connected_parts(cell: &Dual<'_>, groups: Vec<Vec<usize>>) -> Vec<Vec<usize>> 
             let mut part = vec![seed];
             let mut i = 0;
             while i < part.len() {
-                let keys: Vec<[usize; 3]> = cell.corners[part[i]]
-                    .sides
-                    .iter()
-                    .map(|(k, _)| *k)
-                    .collect();
+                let keys = cell.corners[part[i]].sides().map(|(k, _)| k);
                 let (join, rest): (Vec<usize>, Vec<usize>) = left
                     .iter()
-                    .partition(|&&o| cell.corners[o].sides.iter().any(|(k, _)| keys.contains(k)));
+                    .partition(|&&o| keys.iter().any(|k| cell.corners[o].has_side(k)));
                 part.extend(join);
                 left = rest;
                 i += 1;
@@ -1069,7 +1114,7 @@ fn connected_parts(cell: &Dual<'_>, groups: Vec<Vec<usize>>) -> Vec<Vec<usize>> 
 fn manifold(cell: &Dual<'_>, part: &[usize]) -> bool {
     let (faces, _, _) = part_faces(cell, part);
     let mut edges = HashMap::<(usize, usize), (i32, usize)>::new();
-    for f in &faces {
+    for f in faces.iter() {
         for (k, &a) in f.iter().enumerate() {
             let b = f[(k + 1) % f.len()];
             let e = edges.entry((a.min(b), a.max(b))).or_default();
@@ -1123,12 +1168,7 @@ fn welded_disks(cell: &Dual<'_>, group: &[usize], weld: &[usize]) -> bool {
         let rings: Vec<Vec<usize>> = cell
             .boundary
             .iter()
-            .filter(|(_, t, key)| {
-                *t == tag
-                    && group
-                        .iter()
-                        .any(|&c| cell.corners[c].sides.iter().any(|(k, _)| k == key))
-            })
+            .filter(|(_, t, key)| *t == tag && group.iter().any(|&c| cell.corners[c].has_side(key)))
             .map(|(nodes, _, _)| nodes.to_vec())
             .collect();
         let refs: Vec<&Vec<usize>> = rings.iter().collect();
@@ -1159,19 +1199,19 @@ fn split_invalid(
     // dual cell across (`towards`), a part split before (`split_quads`),
     // a part of this cell made before (`done`) and the rest of this cell.
     let valid = |group: &[usize], done: &[Vec<usize>]| {
-        let mut groups: HashMap<(u8, usize), Vec<&[usize; 4]>> = HashMap::new();
+        let mut groups: HashMap<(u8, usize), Vec<[usize; 4]>> = HashMap::new();
         let mut single: Vec<Vec<usize>> = Vec::new();
         for &c in group {
             let corner = &cell.corners[c];
-            for (f, &across) in corner.faces.iter().zip(&corner.towards) {
-                let key = match split_quads.get(&quad_key(f)) {
+            for (f, across) in corner.faces().into_iter().zip(corner.towards()) {
+                let key = match split_quads.get(&quad_key(&f)) {
                     Some(&owner) => (0, owner),
                     None => (1, across),
                 };
                 groups.entry(key).or_default().push(f);
             }
-            for (key, quad) in &corner.sides {
-                let shares = |o: usize| cell.corners[o].sides.iter().any(|(k, _)| k == key);
+            for (key, quad) in &corner.sides() {
+                let shares = |o: usize| cell.corners[o].has_side(key);
                 if group.iter().any(|&o| o != c && shares(o))
                     || cell.boundary.iter().any(|(_, _, k)| k == key)
                 {
@@ -1181,14 +1221,11 @@ fn split_invalid(
                 groups
                     .entry(to.map_or((3, 0), |j| (2, j)))
                     .or_default()
-                    .push(quad);
+                    .push(*quad);
             }
         }
         for (nodes, _, key) in cell.boundary {
-            if group
-                .iter()
-                .any(|&c| cell.corners[c].sides.iter().any(|(k, _)| k == key))
-            {
+            if group.iter().any(|&c| cell.corners[c].has_side(key)) {
                 single.push(nodes.to_vec());
             }
         }
@@ -1202,9 +1239,9 @@ fn split_invalid(
     };
     let touches = |a: usize, b: usize| {
         cell.corners[a]
-            .sides
+            .sides()
             .iter()
-            .any(|(k, _)| cell.corners[b].sides.iter().any(|(o, _)| o == k))
+            .any(|(k, _)| cell.corners[b].has_side(k))
     };
     // A solver takes one face between two cells, so the faces a part shares
     // with each neighbouring cell must tile one disk: with an unsplit dual
@@ -1214,11 +1251,11 @@ fn split_invalid(
     // quadrilaterals share its vertex, and its three dual quadrilaterals
     // face three different vertices.
     let simple = |group: &[usize], done: &[Vec<usize>]| {
-        let mut by_edge: HashMap<(bool, usize), Vec<&[usize; 4]>> = HashMap::new();
+        let mut by_edge: HashMap<(bool, usize), Vec<[usize; 4]>> = HashMap::new();
         for &c in group {
             let corner = &cell.corners[c];
-            for (f, &across) in corner.faces.iter().zip(&corner.towards) {
-                let key = match split_quads.get(&quad_key(f)) {
+            for (f, across) in corner.faces().into_iter().zip(corner.towards()) {
+                let key = match split_quads.get(&quad_key(&f)) {
                     Some(&owner) => (true, owner),
                     None => (false, across),
                 };
@@ -1230,14 +1267,10 @@ fn split_invalid(
             .all(|rings| super::voronoi_core::one_loop(rings))
             && welded_disks(cell, group, weld)
             && done.iter().all(|other| {
-                let shared: Vec<&[usize; 4]> = group
+                let shared: Vec<[usize; 4]> = group
                     .iter()
-                    .flat_map(|&c| cell.corners[c].sides.iter())
-                    .filter(|(k, _)| {
-                        other
-                            .iter()
-                            .any(|&o| cell.corners[o].sides.iter().any(|(q, _)| q == k))
-                    })
+                    .flat_map(|&c| cell.corners[c].sides())
+                    .filter(|(k, _)| other.iter().any(|&o| cell.corners[o].has_side(k)))
                     .map(|(_, quad)| quad)
                     .collect();
                 super::voronoi_core::one_loop(&shared)
@@ -1332,7 +1365,12 @@ fn build_part(
     // from that node instead of a new point at the same place.
     let apex = (witness == p[site] && faces.iter().flatten().any(|&v| v == site)).then_some(site);
     let built = Cell {
-        element: Element::Polyhedron(Box::new(Polyhedron::new(faces, witness, apex, part_volume))),
+        element: Element::Polyhedron(Box::new(Polyhedron::with_faces(
+            faces.iter().collect(),
+            witness,
+            apex,
+            part_volume,
+        ))),
         layer: 0,
         region: 0,
     };
@@ -1369,7 +1407,7 @@ fn quad_key(f: &[usize]) -> [usize; 4] {
 fn strict_witness(
     p: &[Vec3],
     site: Vec3,
-    faces: &[Vec<usize>],
+    faces: &verify::Rings,
     planes: &[[usize; 3]],
     volume: f64,
 ) -> Vec3 {
@@ -1395,7 +1433,7 @@ fn strict_witness(
     }
     let mut distance = volume.cbrt() * 0.1;
     let direction = direction / direction.length();
-    for face in faces {
+    for face in faces.iter() {
         let a = p[face[0]];
         let n = (p[face[1]] - a).cross(p[face[2]] - a);
         if n.dot(direction) > 0. {
@@ -1580,9 +1618,7 @@ pub(super) fn compact_points(
                 for n in &mut p.nodes {
                     *n = ids[*n];
                 }
-                for n in p.faces.iter_mut().flatten() {
-                    *n = ids[*n];
-                }
+                p.faces.renumber(|n| ids[n]);
                 p.cone_apex = p.cone_apex.map(|v| ids[v]);
                 for w in p.prism.iter_mut().flatten() {
                     *w = w.map(|v| ids[v]);
@@ -2242,11 +2278,9 @@ fn build_dual_once(
             let edge = cuts.mid(p, q[i], q[j]);
             let f = cuts.face(p, [q[i], q[j], q[k]]);
             let g = cuts.face(p, [q[i], q[j], q[l]]);
-            made[i].faces[faces[i]] = [edge, f, centroid, g];
-            made[i].towards[faces[i]] = t[j];
+            made[i].set_face(faces[i], [edge, f, centroid, g], t[j]);
             faces[i] += 1;
-            made[j].faces[faces[j]] = [g, centroid, f, edge];
-            made[j].towards[faces[j]] = t[i];
+            made[j].set_face(faces[j], [g, centroid, f, edge], t[i]);
             faces[j] += 1;
         }
         // The three tetrahedron faces through each vertex bound its corner
@@ -2266,7 +2300,8 @@ fn build_dual_once(
                 let (ma, mb) = (cuts.mid(p, v, q[x]), cuts.mid(p, v, q[y]));
                 let f = cuts.face(p, [v, q[x], q[y]]);
                 hint = hint + p[ma] + p[f];
-                made[i].sides[side] = (
+                made[i].set_side(
+                    side,
                     sorted([t[i], t[x], t[y]]),
                     corner_side(p, [v, q[x], q[y], q[z]], [ma, f, mb]),
                 );
@@ -2315,12 +2350,7 @@ fn build_dual_once(
         for id in 0..dual.len() {
             let (corners, boundary) = dual.cell_mut(id);
             for corner in corners.iter_mut() {
-                let touched = corner
-                    .faces
-                    .iter()
-                    .chain(corner.sides.iter().map(|s| &s.1))
-                    .flatten()
-                    .any(|n| lift.moved.contains_key(n));
+                let touched = corner.points().any(|n| lift.moved.contains_key(&n));
                 if touched {
                     corner.volume = piece_volume(p, corner, boundary).map_err(|e| {
                         format!("{e} at volume node {id} with its wall corners on the exact wall")
@@ -2335,6 +2365,10 @@ fn build_dual_once(
         .as_ref()
         .filter(|l| !l.moved.is_empty())
         .map(|l| surface_change(&surface, &patches, p, l));
+    // The middles of the edges and faces, the moves onto the exact wall
+    // and the pieces by tetrahedron are not read again: they go before the
+    // cells are made and checked, where the memory peaks.
+    drop((cuts, pieces));
     lap("piece volumes");
     // Wall prisms of the innermost layer by their inner end triangle.
     let mut prisms = HashMap::new();
@@ -2348,7 +2382,7 @@ fn build_dual_once(
     let prism_centres: Vec<Vec3> = front
         .cells
         .iter()
-        .map(|c| shell_centroid(p, &c.element.faces()))
+        .map(|c| shell_centroid(p, c.element.faces().iter().map(|f| &f[..])))
         .collect();
     // Dual quadrilaterals of cells already split, by the part that owns them.
     let mut split_quads: HashMap<[usize; 4], usize> = HashMap::new();
@@ -2400,7 +2434,7 @@ fn build_dual_once(
         if parts.len() > 1 {
             for (k, group) in parts.iter().enumerate() {
                 for &c in group {
-                    for f in &cell.corners[c].faces {
+                    for f in &cell.corners[c].faces() {
                         split_quads.insert(quad_key(f), owner_offset + k);
                     }
                 }
@@ -2419,6 +2453,7 @@ fn build_dual_once(
     // into halves by volume, until it passes or is a single corner piece.
     // After the first check of the whole mesh only the cells near a split
     // are checked again (verify::ExportedCheck), with the same verdicts.
+    drop((prisms, prism_centres));
     lap("dual cells");
     if let Some(core) = core {
         super::hex_join::join(core, p, &mut front.cells, &mut front.boundary)?;
@@ -2450,14 +2485,14 @@ fn build_dual_once(
                 // the prisms of each wall-triangle corner (two sub-wedges,
                 // whose faces keep the wall vertex); one of those that fails
                 // goes back to its two sub-wedges.
-                Origin::Layer(pieces, column) if pieces.len() > 2 => {
+                &Origin::Layer(pieces, column) if pieces > 2 => {
                     split_layer.extend(
-                        columns[column]
+                        columns[&column]
                             .iter()
-                            .filter(|&&c| matches!(&origin[c], Origin::Layer(p, _) if p.len() > 2)),
+                            .filter(|&&c| matches!(origin[c], Origin::Layer(p, _) if p > 2)),
                     );
                 }
-                Origin::Layer(pieces, _) if pieces.len() == 2 => {
+                Origin::Layer(2, _) => {
                     split_layer.insert(*id);
                 }
                 // a single sub-wedge or a cube of a hex core: its core
@@ -2505,9 +2540,10 @@ fn build_dual_once(
             }
         }
         for c in split_layer {
-            let Origin::Layer(pieces, column) = origin[c].clone() else {
+            let Origin::Layer(_, column) = origin[c] else {
                 continue;
             };
+            let pieces = layer_pieces(&front.cells[c].element);
             let groups: Vec<Vec<[usize; 6]>> = if pieces.len() > 2 {
                 pieces.chunks(2).map(<[_]>::to_vec).collect()
             } else {
@@ -2520,11 +2556,11 @@ fn build_dual_once(
                 let cell = prism_cell(p, group.clone(), level);
                 let id = if k == 0 {
                     front.cells[c] = cell;
-                    origin[c] = Origin::Layer(group.clone(), column);
+                    origin[c] = Origin::Layer(group.len(), column);
                     c
                 } else {
                     front.cells.push(cell);
-                    origin.push(Origin::Layer(group.clone(), column));
+                    origin.push(Origin::Layer(group.len(), column));
                     let id = front.cells.len() - 1;
                     columns.entry(column).or_default().push(id);
                     id
@@ -2566,7 +2602,7 @@ fn build_dual_once(
             for (k, piece) in pieces.into_iter().enumerate() {
                 let id = if k == 0 { c } else { front.cells.len() };
                 for &corner in &piece {
-                    for f in &cell.corners[corner].faces {
+                    for f in &cell.corners[corner].faces() {
                         split_quads.insert(quad_key(f), id);
                     }
                 }
@@ -2623,8 +2659,7 @@ fn build_dual_once(
     compact_points(p, &mut front.cells, &mut front.boundary);
     // The tables of the build go before the last check, which makes its
     // own of the whole mesh: with both the check was the peak of memory.
-    drop((exported, dual, origin, cells_of, split_quads, cuts));
-    drop((prisms, prism_centres, columns, pieces));
+    drop((exported, dual, origin, cells_of, split_quads, columns));
     lap("compact");
     // a layered wall on a welded side (a fluid against a solid, MD-13) is
     // judged as exported, as the splits above judged it: its wall faces
@@ -2861,11 +2896,11 @@ mod tests {
         assert!(
             poly.faces
                 .iter()
-                .all(|f| sorted_ring(f) != vec![0, 2, 4, 6])
+                .all(|f| sorted_ring(&f.to_vec()) != vec![0, 2, 4, 6])
         );
         assert!((poly.expected_volume - 1.).abs() < 1e-12);
         assert_eq!(poly.prism.as_ref(), Some(&pieces));
-        let shell = verify::cell_shell(&points, &poly.faces);
+        let shell = verify::cell_shell(&points, &poly.faces.to_vecs());
         assert!(!shell.open && (shell.volume - 1.).abs() < 1e-12);
         // one sub-wedge stays a wedge
         let single = prism_cell(&points, vec![pieces[0]], 1);
@@ -3110,6 +3145,79 @@ mod tests {
         // a piece is plain data of a fixed size
         fn plain<T: Copy>() {}
         plain::<Corner>();
-        assert!(std::mem::size_of::<Corner>() <= 320);
+        assert!(std::mem::size_of::<Corner>() <= 176);
+    }
+
+    /// Invariant: a corner piece gives back the quadrilaterals, the
+    /// vertices across and the tetrahedron faces it was given, although it
+    /// keeps them as 32 bit numbers, and its points come with those of the
+    /// three dual quadrilaterals first.
+    ///
+    /// Broken by: a face stored at the place of another, a key of a side
+    /// compared in part only, the points of the sides left out.
+    ///
+    /// Not caught elsewhere: the mesh tests would only show cells that do
+    /// not close, with no hint at the piece.
+    #[test]
+    fn a_corner_piece_gives_back_what_it_was_given() {
+        let mut piece = Corner::default();
+        let quads = [
+            [10, 11, 12, 13],
+            [20, 21, 22, 23],
+            [30, 31, 32, 3_000_000_000],
+        ];
+        for (at, quad) in quads.into_iter().enumerate() {
+            piece.set_face(at, quad, 100 + at);
+        }
+        let sides = [
+            ([1, 2, 3], [40, 41, 42, 43]),
+            ([1, 2, 4], [50, 51, 52, 53]),
+            ([1, 3, 4], [60, 61, 62, 63]),
+        ];
+        for (at, (key, quad)) in sides.into_iter().enumerate() {
+            piece.set_side(at, key, quad);
+        }
+        assert_eq!(piece.faces(), quads);
+        assert_eq!(piece.towards(), [100, 101, 102]);
+        assert_eq!(piece.sides(), sides);
+        assert!(piece.has_side(&[1, 2, 4]) && piece.has_side(&[1, 3, 4]));
+        assert!(!piece.has_side(&[1, 2, 5]) && !piece.has_side(&[2, 2, 4]));
+        let points: Vec<usize> = piece.points().collect();
+        let given: Vec<usize> = quads
+            .iter()
+            .chain(sides.iter().map(|(_, quad)| quad))
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(points, given);
+    }
+
+    /// Invariant: the sub-wedges of a layer cell are read from the cell: a
+    /// wedge is its own, a polygon prism has those it was made of, in their
+    /// order. The split of a failing prism takes them from there.
+    ///
+    /// Broken by: a polygon prism that loses or reorders its sub-wedges,
+    /// `layer_pieces` reading something else than the cell's own prism.
+    ///
+    /// Not caught elsewhere: a failing polygon prism is rare (a few hundred
+    /// of 300,000 on the heat exchanger); the fast mesh tests need none.
+    #[test]
+    fn the_sub_wedges_of_a_layer_cell_are_those_it_was_made_of() {
+        // a column over the square 0 1 2 3 with centre 4, top 5 to 9
+        let points: Vec<Vec3> = [(0., 0.), (1., 0.), (1., 1.), (0., 1.), (0.5, 0.5)]
+            .iter()
+            .flat_map(|&(x, y)| [Vec3::new(x, y, 0.), Vec3::new(x, y, 1.)])
+            .collect();
+        // point of corner k: 2 k below, 2 k + 1 above
+        let wedge = |a: usize, b: usize| [2 * a, 2 * b, 8, 2 * a + 1, 2 * b + 1, 9];
+        let pieces = vec![wedge(0, 1), wedge(1, 2), wedge(2, 3), wedge(3, 0)];
+        let one = prism_cell(&points, vec![pieces[0]], 2);
+        assert_eq!(layer_pieces(&one.element), vec![pieces[0]]);
+        let four = prism_cell(&points, pieces.clone(), 2);
+        assert!(matches!(four.element, Element::Polyhedron(_)));
+        assert_eq!(layer_pieces(&four.element), pieces);
+        let two = prism_cell(&points, pieces[2..].to_vec(), 2);
+        assert_eq!(layer_pieces(&two.element), pieces[2..].to_vec());
+        assert!(layer_pieces(&Element::Tet([0, 2, 4, 9])).is_empty());
     }
 }

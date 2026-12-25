@@ -1887,6 +1887,17 @@ fn generate_run(
         _ => None,
     };
     lap("zones");
+    // the cells keep the numbers of their points in 32 bits
+    if mesh.points.len() > duct::MOST_POINTS {
+        return Err(EngineError::new(
+            ErrorCode::ValidationFailed,
+            format!(
+                "the mesh has {} points, more than the {} its cells can number",
+                mesh.points.len(),
+                duct::MOST_POINTS
+            ),
+        ));
+    }
     let shells = if scaffold_shells {
         scaffold_shell_report(&mesh, stl_patches, &shell_report)
     } else {
