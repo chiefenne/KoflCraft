@@ -2486,6 +2486,57 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
     }
 }
 
+// Invariant (BS-06, BS-24): a wall spacing asked of a blade passage
+// (`layers.first_height`) reaches its stack: the made-up vaned passage
+// with a first height of 0.03 is blocked whole and good, its gate reports
+// the wall cells of the trial grid at the height asked on the vane, the
+// hub and the shroud (median within 5 %, the tallest within 25 %), the
+// ring round the vane has more than one cell across, and the span has
+// more cells than the passage from cut face to cut face (its layers), where
+// without a spacing it has as many. Breaks if the proposal does not hand
+// the first height to the stack (the wall cells are then 0.08 high), or
+// if the span falls back to the cell size from the vane's perimeter (6
+// cells). The passages above are proposed without a wall spacing.
+#[test]
+fn a_blade_passage_gets_the_wall_spacing_asked_on_its_vane_hub_and_shroud() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::vaned_sector();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "zmax", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let cells_of = |first_height: Option<f64>| {
+        let opts = ProposeOptions {
+            first_height,
+            ..ProposeOptions::default()
+        };
+        let p = propose(&stl, &json, &opts, &BTreeMap::new()).unwrap();
+        assert_eq!(p.report["complete"], true);
+        let g = p.report["regions"][0].clone();
+        assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+        g
+    };
+    let plain = cells_of(None);
+    assert_eq!(plain["cells"]["across_ring"], 1);
+    assert_eq!(plain["cells"]["span"], plain["cells"]["cut_to_cut"]);
+    assert_eq!(plain["cells"]["span"], 12);
+    assert!(plain["gate"]["wall_spacing"].is_null());
+    let asked = 0.03;
+    let g = cells_of(Some(asked));
+    let wall = &g["gate"]["wall_spacing"];
+    assert_eq!(num(&wall["asked"]), asked);
+    assert!((num(&wall["median"]) / asked - 1.0).abs() < 0.05, "{wall}");
+    assert!(num(&wall["largest"]) < 1.25 * asked, "{wall}");
+    let cells = &g["cells"];
+    assert!(cells["across_ring"].as_u64().unwrap() > 1, "{cells}");
+    assert!(
+        cells["span"].as_u64().unwrap() > cells["cut_to_cut"].as_u64().unwrap(),
+        "{cells}"
+    );
+}
+
 // Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel,
 // whose hub and shroud curve from along the axis to outward and whose
 // outlet is the rim, from the bare surface with only its inlet and its

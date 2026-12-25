@@ -1044,7 +1044,13 @@ passage of a vaned wheel whose two cut faces are a turned periodic pair
 the shroud of the passage may be straight (an axial wheel) or curved from
 along the axis to outward (a radial wheel, whose outlet on the rim
 `patch.propose` offers as an opening); its cut faces are planes through
-the axis.
+the axis or curved faces that follow a swept-back vane. From hub to
+shroud the passage has at least as many cells as from cut face to cut
+face past the vane, and with `layers.first_height` it gets wall layers on
+the vane, the hub and the shroud: the ring round the vane takes the cells
+that grow from the first height through its thickness, the lines that
+leave the ring go on from its last cell, and the edges from hub to shroud
+grow from both ends ([meshing guide](meshing-guide.md)).
 
 A region's section layouts are:
 

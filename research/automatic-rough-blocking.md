@@ -4919,6 +4919,157 @@ passage; few cells from hub to shroud at the default level; a section
 whose points lie in tight groups of three or more beside a sharp nose is
 untried.
 
+### Step 1c, part 13: cells from hub to shroud and wall layers in a passage
+
+Maintainer's card of 2026-12-25 (more span cells and wall layers): the
+wheel passages of the test kit get more cells from hub to shroud, and
+wall layers on the vane, the hub and the shroud. Modules
+`mesh_algorithms::block::passage` (the counts and the laws of the stack's
+edges) and `mesh_engine::block_propose::passage` (the first height handed
+on, the report).
+
+**Where it stood.** The stack had one cell size, the vane's perimeter at
+the middle station over `cells_around` (16), and counted the span with
+it: 6 cells from hub to shroud on the two axial test passages, 3 on the
+radial one and 2 on the swept one, whose vane is long and whose passage
+is low. A wall spacing (`layers.first_height`) was reported by the gate
+and not used by the stack: the ring round the vane was one cell thick
+(0.06 to 0.14 on the test parts) and the cells on hub and shroud a share
+of the span.
+
+**The span's count.** The span takes at least as many cells as the
+passage has from cut face to cut face past the vane at the even size:
+the two gaps and twice the ring. A passage between two walls needs its
+cells across the distance between them whatever that distance is beside
+the vane's length, and the count across the pitch is the one the layout
+already has for the other pair of sides. 12, 15, 12 and 10 cells on the
+four test passages.
+
+**Wall layers.** With a first height h and the growth g (1.25, or
+`layers.growth`):
+
+1. *Across the ring.* The ring's edges take the growth law of BS-06
+   from h at the vane, with as many cells as the longest of them needs
+   (the fewest that reach its length from h with a growth of at most g).
+   A first height no smaller than the ring's even cell leaves the ring
+   as it was.
+2. *Beyond the ring.* Each of the ten lines that leave the ring's outer
+   side (three toward the inlet, three toward the outlet, two to each
+   cut line) starts from the ring's last cell at its corner grown once
+   more and grows to the even size, so the cells do not jump where the
+   ring ends. Its class takes the count that needs. The edges on the
+   inlet, the outlet and the cut lines stay even: in the four corner
+   blocks the lines fan from the graded side to the even one.
+3. *Along the span.* Every edge from hub to shroud takes the growth law
+   from h at both ends, up to the even size between; the count is the
+   larger of the one that needs and the span's count above.
+
+One rule holds for all three: an edge takes the growth law only where
+it has room for its first cell once per cell, and keeps even cells
+otherwise (the law would shrink the cells away from the wall there, and
+it refuses an edge shorter than its first cell).
+
+The grid's own rule (step 1a part 5) then gives every line that ends on
+a wall the end cell of its block edges.
+
+**Compared** (ALG-16), on the four test passages with h = 0.04, gate
+numbers of the smoothed trial grid: the lines beyond the ring graded as
+built (the corner blocks fan), against the grading carried on along the
+whole class, to the inlet, the outlet and the cut lines, as an H grid
+carries its clustering (six more edges with a law, the two cut lines'
+start cells made equal).
+
+| | cells | as built: scaled Jacobian, worst face, growth | carried on |
+|---|---|---|---|
+| Straight vane | 9,744 | 0.81, 16.7°, 3.3 | 0.81, 13.6°, 3.2 |
+| Cambered 40° | 13,620 | 0.55, 33.7°, 5.1 | 0.61, 32.1°, 6.7 |
+| Radial | 24,640 | 0.59, 35.8°, 7.6 | 0.57, 32.9°, 7.5 |
+| Swept back 45° | 30,492 | 0.32, 57.4°, 14.1 | 0.33, 57.5°, 13.6 |
+
+No difference beyond what the smoother evens out; the variant with
+fewer rules is built.
+
+**Results** (default level, `--plan` from the bare surface).
+
+| | before | now, no wall spacing | with wall layers |
+|---|---|---|---|
+| Straight vane | 2,112 cells, 6 span, 0.81 | 4,224, 12 span, 0.81, 15.4° | h 0.03: 11,136 cells, 16 span, 2 across the ring, good 0.81, wall cells 0.030 (tallest 0.034) |
+| Cambered 40° | 2,724, 6, 0.66 | 6,810, 15, 0.67, 32.7° | h 0.03: 17,424, 16, 3, good 0.51, 0.030 (0.032) |
+| Radial | 768, 3, 0.67 | 3,072, 12, 0.66, 23.4° | h 0.04: 24,640, 20, 5, good 0.59, 0.032 (0.046) |
+| Swept back 45° | 488, 2, 0.43 | 2,440, 10, 0.43, 54.0° | h 0.08: 16,672, 16, 3, **flagged 0.34**, 0.048 (0.082) |
+
+The wall cells are those of the gate's `wall_spacing`: the median and
+the tallest height of the trial grid's cells on the walls, normal to the
+wall. Where the ring is thinner than its cells at h (round the nose of
+the radial parts) the cells are lower than asked. The wheels of eight
+without a wall spacing: 33,792, 54,480, 24,576 and 19,520 cells.
+
+**The swept vane with layers is flagged.** With any first height tried
+(0.08 to 0.01: scaled Jacobian 0.34, 0.33, 0.32, 0.32, 0.27) the worst
+cell is the first one on the vane at a corner of its sharp tail, on the
+hub; at h = 0.03 four cells of 37,680 are below 0.4. Before the
+smoother the ring's blocks are fair there (0.39 to 0.69) and the H
+blocks are not (0.19, their cells lean by the sweep); the smoother
+squares the H blocks (0.5 to 0.9) by moving the nodes on the ring and on
+the vane along the vane, toward the tail on one side, and the one-cell
+fan round the tail turns with them. With the wall's nodes held (wall
+sliding off) the ring stays fair and the H blocks stay at 0.15. So the
+cause is the layout's lean at the cut lines (part 12's limit), which
+thin cells at the tail show more than the one thick cell did. Tried and
+dropped: the cells along the vane starting at the tail and the nose from
+the cell round them, or from the first height (1.3 to 1.6 times the
+cells, the radial gate 195 s instead of 18 s, the swept part still
+0.31).
+
+**Time.** The gate's smoother takes 200 to 600 steps on the layered
+grids of the three passages cut along planes (2 to 11 s) and 2,000 to
+2,800 on the swept one, also without layers (16 s for its 2,440 cells,
+3 s before for 488; 37 s with h = 0.08). The test kit now has 48 steps
+and takes about 4 minutes on four cores (40 steps in 41 s before).
+
+**Tests.** `mesh_algorithms::block::passage`:
+`the_span_has_as_many_cells_as_the_passage_from_cut_face_to_cut_face`,
+`a_first_height_gives_wall_layers_on_the_vane_the_hub_and_the_shroud`
+(the wall cells of the grid, the first and last cells of the ring's
+edges, of the lines that leave it and of the span's edges, the cut faces
+still matched when turned),
+`a_first_height_as_thick_as_the_ring_leaves_the_ring_even`;
+`mesh-engine/tests/block_propose.rs`:
+`a_blade_passage_gets_the_wall_spacing_asked_on_its_vane_hub_and_shroud`.
+The test kit proposes and writes each of the four passages a second
+time with wall layers.
+
+**Literature.** Nothing new opened. The ring with its clustering and
+the H blocks as in part 7 (Chen and Schwab 1988); the growth law is
+this crate's own (BS-06).
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none of them was read back there.
+
+**Rules taken out one by one to see a test fail:** 15. Eleven were
+caught at once (the span's floor and the ring in its count, the ring's
+count and law, the first height the ring cannot hold, the lines that
+leave the ring with their counts and their start one growth above the
+ring's last cell, the span's law, the first height refused where it is
+not positive, the engine handing the height on). Three were guards of
+the same kind, one each across the ring, beyond it and along the span:
+even cells where the edge has no room for its first cell. No test part
+has such an edge across or beyond the ring, so none failed; they are now
+one rule (`grown`) with a test of its own, and the stack is asked for a
+first height taller than the passage. One was removed: the start cell of
+a line that leaves the ring was held at the even size, which the growth
+law does by itself.
+
+Limits: the vane's layers must fit in the ring (5 % of the chord), so a
+first height above the ring's even cell gives layers on hub and shroud
+only; round the nose and the tail the vane has one cell per 45° at the
+default level, with layers too; the cells along the vane do not start
+smaller beside the layers, so the first cells on the vane are long
+(aspect up to 50 on the radial part with h = 0.01); a swept vane with
+layers is flagged until the layout stops leaning at the cut lines; the
+lines across the ring lean toward its 45° corners, so the wall cell is a
+little lower than h there.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

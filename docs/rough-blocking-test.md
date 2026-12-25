@@ -18,7 +18,8 @@ python3 tools/checks/rough_blocking.py
 ```
 
 It prints one line per step, PASS or FAIL, and ends with
-`ALL 40 STEPS PASSED`. The seven parts:
+`ALL 48 STEPS PASSED`, after about four minutes on four cores. The seven
+parts:
 
 | Part | What it shows |
 |---|---|
@@ -34,7 +35,27 @@ Each part's files are in `target/rough-blocking-check/<part>/`:
 
 - `plan/blocks.svg`: the proposed block edges on the part;
 - `mesh/foehncraft.vtkhdf`: the mesh, to open in ParaView;
-- `wheel/foehncraft.vtkhdf`: for the four passages, the whole wheel.
+- `wheel/foehncraft.vtkhdf`: for the four passages, the whole wheel;
+- `plan-layers/` and `mesh-layers/foehncraft.vtkhdf`: for the four
+  passages, the blocks and the mesh a second time, with wall layers.
+
+**Wall layers in the passages.** Each passage is proposed and written
+twice: as it comes, and with a wall spacing, the height of the first
+cell on the vane, the hub and the shroud (`layers.first_height`: 0.03 on
+the two small passages, 0.04 on the radial one, 0.08 on the swept one;
+the cells grow from it by 1.25). The line of that step shows what the
+trial grid got: the gate's verdict, the median and the tallest wall cell
+beside the height asked, the cells from hub to shroud and across the
+ring round the vane. The swept-back vane with wall layers is kept and
+flagged (scaled Jacobian 0.34, below the 0.4 of a good grid; without
+layers it is good): its cells lean with the sweep at the cut faces, and
+the thin cells at the vane's sharp tail show it. The kit passes that
+step on good or flagged and prints which. For your own passage:
+
+```sh
+echo '{"layers": {"first_height": 0.04}}' > layers.json
+kofl mesh my.stl plan --mesher block --plan --settings layers.json
+```
 
 ## 2. Your own STL file
 
@@ -73,7 +94,7 @@ best cut so that each opening is a flat face.
 |---|---|
 | pipes and bends with round or rounded sections | junctions (tee, fork, header) |
 | revolved parts and stretches round an axis, whole, half or a sector | bodies in the flow other than one vane in a wheel passage |
-| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel); the cut faces planes through the axis or, for a vane swept back by up to about 50°, curved faces that follow the vane | a vane cambered 50° or more; a vane swept back by 55° or more (blocked with leaning cells and flagged, or its cut faces not found); a passage whose inlet reaches the axis |
+| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel); the cut faces planes through the axis or, for a vane swept back by up to about 50°, curved faces that follow the vane; with at least as many cells from hub to shroud as from cut face to cut face, and with wall layers on the vane, the hub and the shroud when a first height is asked | a vane cambered 50° or more; a swept-back vane with wall layers as a good grid (it is kept and flagged); a vane swept back by 55° or more (blocked with leaning cells and flagged, or its cut faces not found); a passage whose inlet reaches the axis |
 | | solid parts (structural meshes) |
 
 The gate says `good` when the smallest scaled Jacobian of the trial grid
