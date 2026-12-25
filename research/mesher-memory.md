@@ -113,7 +113,8 @@ finer once (219,290 surface points in place of 154,604).
 - 11.4 GB for the swept mesh is close to what a machine with 16 GB has
   free. Candidates 4 to 6 are the next steps.
 - With `--paraview` or `--gmsh` the hand-off still copies the faces of
-  the cells (about 3.5 GB more at default sizes, below the peak of the
-  build).
+  the cells: on the coarse mesh that step then holds 2.37 GB in place of
+  1.73 GB, below the peak of the build (2.57 GB), and the hand-off file
+  is the same. At default sizes this was not run.
 - The stirred tank with tubular baffles of the application gallery, which
   ran out of memory in the hand-off, was not run again.

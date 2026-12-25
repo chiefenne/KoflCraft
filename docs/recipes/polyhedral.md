@@ -321,7 +321,7 @@ two tube sheets, three baffles) and a cap over each of its four nozzles.
 The file calls every body the same plastic, so the settings say what the
 regions are made of, by name; `*` stands for any run of characters, and
 the longer pattern wins (`tube_sheet_inlet` is steel). The sizes are
-coarse, for a first look in about two minutes and 3 GB. Without `size`
+coarse, for a first look in about two minutes and 2.6 GB. Without `size`
 and `advanced` the default sizes are used: 730,000 cells, every zone
 within 0.2 % of its CAD volume, in about nine minutes and 9.5 GB:
 

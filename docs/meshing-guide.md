@@ -284,7 +284,7 @@ and material, ready to edit and pass back. A model with many small tubes
 is large at the default sizes: the heat exchanger of the fixtures gives
 730,000 cells in nine minutes and needs 9.5 GB. For a first look start
 with larger `size.min`, `size.max` and `advanced.tolerance`, as recipe
-254 does (two minutes, 3 GB). `KOFL_TRACE=1` prints every stage of a
+254 does (two minutes, 2.6 GB). `KOFL_TRACE=1` prints every stage of a
 build with its seconds and the memory the process holds.
 
 ### Block-structured mesher ([reference](block-mesher.md))
