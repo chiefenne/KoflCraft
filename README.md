@@ -31,6 +31,7 @@ airfoil. The earlier Manifold slideshow is on the
 
 <p align="center">
   <b><a href="#install">Install</a></b> ·
+  <b><a href="docs/quickstart.md">Quick start</a></b> ·
   <b><a href="docs/gallery.md">Example gallery</a></b> ·
   <b><a href="docs/recipes.md">Recipes</a></b> ·
   <b><a href="docs/applications.md">Application gallery</a></b> ·
@@ -513,6 +514,7 @@ Claude Code adds the server for the current folder only.
 
 | Kind | Where |
 |---|---|
+| **Quick start**: from an STL to a mesh, a flow and a picture, by hand and with an AI assistant | [docs/quickstart.md](docs/quickstart.md) |
 | Install on macOS, Linux and Windows | [docs/install.md](docs/install.md) |
 | Requirements, decisions and status | [docs/requirements.md](docs/requirements.md) |
 | **Which meshing tool for what, how to call it, what combines** | [docs/meshing-guide.md](docs/meshing-guide.md) |
