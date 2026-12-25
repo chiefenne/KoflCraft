@@ -24,6 +24,7 @@ not exist yet (IO003: delete or rename the old one).
 | 253 | [Mesh the flow inside a housing drawn as metal](#flow-space) |
 | 254 | [Mesh a shell and tube heat exchanger with its materials](#heat-exchanger) |
 | 256 | [Mesh the air side and the water side of an assembly](#flow-assembly) |
+| 290 | [Keep the wall layers when you refine the inside](#same-layers) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -538,6 +539,31 @@ gaps closed and `"advanced": {"max_relative_geometry_error": 0.012}`,
 tank, both pipes, the float and the two fluids are six zones in 126,250
 cells, in about a minute.
 
+
+<a id="same-layers"></a>
+## Keep the wall layers when you refine the inside
+
+A solver with wall functions needs a first cell of a certain thickness
+(y⁺ of 30 or more). To compare a coarse and a finer mesh, halve `size` and
+leave `layers` alone:
+
+```json
+{
+  "format": "koflcraft.mesh-settings",
+  "format_version": 1,
+  "size": { "min": 1.2, "max": 2.5 },
+  "layers": { "count": 2, "first_height": 1.2, "growth": 1.2 }
+}
+```
+
+```
+kofl --check mesh part.stl mesh_fine --settings mesh_fine.json   # about how many cells
+kofl mesh part.stl mesh_fine --settings mesh_fine.json
+```
+
+`--level medium` and `--level fine` instead refine everything that the
+settings leave open. The [quick start](../quickstart.md) does this for a pipe
+junction and solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
 
 <a id="step"></a>
 ## Mesh a STEP part on its exact faces
