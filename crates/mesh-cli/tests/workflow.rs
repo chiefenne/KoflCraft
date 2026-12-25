@@ -2532,6 +2532,43 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     assert_eq!(settings["advanced"]["flat_wall_faces"], true);
 }
 
+/// Invariant: a tolerance for single zones or patches
+/// (`advanced.tolerance_of`) is refused for a model of one body, with
+/// the key that holds for it. It is read for STEP files of several
+/// bodies only; a build of one body that took the settings and ignored
+/// the table would leave the engineer with a surface as coarse as
+/// before and no word about it. Breaks when the table is dropped for
+/// one body without a word. The assembly tests give it to assemblies
+/// only.
+#[test]
+fn a_tolerance_by_name_is_refused_for_a_single_body() {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("elbow.step"),
+        include_bytes!("../../../test-fixtures/block-bench/elbow.step"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("own.json"),
+        r#"{"advanced": {"tolerance_of": {"wall": 1e-9}}}"#,
+    )
+    .unwrap();
+    let error = work.fail(&[
+        "mesh",
+        "elbow.step",
+        "own",
+        "--level",
+        "coarse",
+        "--settings",
+        "own.json",
+    ]);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("advanced.tolerance_of is for STEP files with several bodies"),
+        "{message}"
+    );
+}
+
 /// Invariant: the porous chain works from the command line: `porous new`
 /// writes a starter that `porous inspect` accepts, `porous cell` writes a
 /// closed STL with as many triangles as the result says and a TOML

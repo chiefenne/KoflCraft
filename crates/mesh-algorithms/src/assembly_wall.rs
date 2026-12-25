@@ -104,7 +104,20 @@ pub fn assembly_wall_in_parts(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
 ) -> Result<AssemblyWall, String> {
-    assembly_wall_of(assembly, tess, opts, part, field, &|side| side, &|_| None)
+    assembly_wall_of(assembly, tess, opts, part, field, &|side| side, &|_| {
+        FaceAsk::default()
+    })
+}
+
+/// What one CAD face asks of the surface mesh beyond the options that
+/// hold for all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceAsk {
+    /// The measure of length of its triangles ([`Stretch`]).
+    pub stretch: Option<Stretch>,
+    /// A chord tolerance of its own, for a face that is to be meshed
+    /// finer than `opts.tolerance` asks.
+    pub tolerance: Option<f64>,
 }
 
 /// [`assembly_wall_in_parts`] with every side taken for what `taken`
@@ -115,6 +128,8 @@ pub fn assembly_wall_in_parts(
 /// the sides as taken, so that the wall of a part runs on over what is
 /// added to it. The sides of the faces are found with all bodies in
 /// place, so a body that is left out still bounds the spaces it touches.
+/// `ask` is what single faces ask for; a class takes the measure of its
+/// first face that has one and the smallest tolerance of its faces.
 pub fn assembly_wall_of(
     assembly: &Assembly,
     tess: &TessOptions,
@@ -122,7 +137,7 @@ pub fn assembly_wall_of(
     part: &dyn Fn(usize) -> usize,
     field: Option<&SizeField>,
     taken: &dyn Fn(Side) -> Side,
-    stretch: &dyn Fn(usize) -> Option<Stretch>,
+    ask: &dyn Fn(usize) -> FaceAsk,
 ) -> Result<AssemblyWall, String> {
     if let Some(problem) = assembly.problems.first() {
         return Err(format!("the bodies are not joined: {problem}"));
@@ -200,13 +215,20 @@ pub fn assembly_wall_of(
     let keep = vec![false; wall.triangles.len()];
     // the measure of a class: that of its first face that has one
     let stretched: HashMap<usize, Stretch> = (classes.iter().enumerate())
-        .filter_map(|(c, class)| Some((c, class.faces.iter().find_map(|&f| stretch(f))?)))
+        .filter_map(|(c, class)| Some((c, class.faces.iter().find_map(|&f| ask(f).stretch)?)))
+        .collect();
+    let finer: HashMap<usize, f64> = (classes.iter().enumerate())
+        .filter_map(|(c, class)| {
+            let all = class.faces.iter().filter_map(|&f| ask(f).tolerance);
+            Some((c, all.reduce(f64::min)?))
+        })
         .collect();
     let source = ExactSource {
         surface: &wall.faces,
         lines: &wall.curves,
         relaxed: &wall.relaxed,
         stretch: (!stretched.is_empty()).then_some(&stretched),
+        tolerance: (!finer.is_empty()).then_some(&finer),
     };
     let r = remesh_exact(
         &wall.vertices,
@@ -317,5 +339,81 @@ impl AssemblyWall {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh_step::assembly::assemble;
+    use mesh_step::resolution::{Resolution, model_size};
+    use mesh_step::step::read_step;
+
+    /// Invariant (MD-14): a face that asks for a chord tolerance of its
+    /// own ([`FaceAsk::tolerance`]) is meshed finer, and the faces of the
+    /// other bodies keep their triangles. Of two pipes end to end, the
+    /// faces of the first at a quarter of the tolerance get more than
+    /// twice the triangles on its outside; the outside of the second,
+    /// which meets the first at one ring only, grows by less than a
+    /// third (beside that ring, from where the sizes grow). Breaks when
+    /// the tolerance of a face does not reach its class, or reaches all
+    /// classes. The remesh test has groups it numbers itself; this one
+    /// holds the way from the faces of a body to the classes.
+    #[test]
+    fn the_faces_that_ask_are_meshed_finer_and_the_others_stay() {
+        let path = format!(
+            "{}/../../test-fixtures/step-assemblies/two_pipes.step",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let model = read_step(&std::fs::read(path).unwrap()).unwrap();
+        let joined = assemble(&model);
+        let tess = Resolution::default()
+            .options(model_size(&joined.brep))
+            .unwrap();
+        let opts = RemeshOptions {
+            max_size: 4e-3,
+            min_size: 5e-4,
+            tolerance: 2e-4,
+            complex: true,
+            ..RemeshOptions::default()
+        };
+        let body = |name: &str| {
+            (joined.brep.bodies.iter())
+                .position(|b| b.name == name)
+                .unwrap()
+        };
+        let (a, b) = (body("pipe_a"), body("pipe_b"));
+        let run = |own: Option<f64>| {
+            assembly_wall_of(&joined, &tess, opts, &|_| 0, None, &|side| side, &|f| {
+                FaceAsk {
+                    stretch: None,
+                    tolerance: own.filter(|_| joined.brep.faces[f].body == a),
+                }
+            })
+            .unwrap()
+        };
+        // the triangles between a body and the surroundings
+        let outside = |wall: &AssemblyWall, body: usize| {
+            (wall.class.iter())
+                .filter(|&&c| {
+                    let class = &wall.classes[c];
+                    let sides = [class.behind, class.front];
+                    sides.contains(&Side::Body(body)) && sides.contains(&Side::Outside)
+                })
+                .count()
+        };
+        let (free, fine) = (run(None), run(Some(5e-5)));
+        let check = fine.check();
+        assert_eq!((check.open_edges, check.double_triangles), (0, 0));
+        let (was, now) = (outside(&free, a), outside(&fine, a));
+        assert!(
+            now > 2 * was,
+            "the pipe that asks: {was} triangles, then {now}"
+        );
+        let (was, now) = (outside(&free, b), outside(&fine, b));
+        assert!(
+            3 * now < 4 * was,
+            "the other pipe: {was} triangles, then {now}"
+        );
     }
 }

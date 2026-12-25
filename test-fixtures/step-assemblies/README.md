@@ -65,27 +65,27 @@ with the suggested settings.
 |---|---|
 | `shaft_in_sleeve`, `collar_on_shaft`, `l_bracket`, `two_pipes`, `tube_in_block`, default settings | meshed, no inverted face, no tangled cell |
 | `pipe`, default settings | meshed as the pipe and its water (one solid with caps is an assembly too), 19,617 cells |
-| `tube_through_plate`, `two_tubes_in_block`, default settings | meshed. The wall is refined once until the caps (radius 7 and 6 mm) meet the default 0.2 % on their exact CAD area |
+| `tube_through_plate`, `two_tubes_in_block`, default settings | meshed. The faces of the caps (radius 7 and 6 mm) are meshed finer once, until they meet the default 0.2 % on their exact CAD area; the other faces keep their triangles (`two_tubes_in_block`: 44,660 cells, 61,519 with every face finer) |
 | `l_bracket` | meshed, exact: contact 800 mm², block 8,000 mm³. The cell of the bracket round the edge where the two planes of the contact meet is split, one part per plane |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
-| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 23,851 cells. The surface is meshed a second time, finer: the tube would be 0.19 % large, and with swept solids a zone may use 0.18 % of the 0.2 % at the surface. It is 0.10 % large in the mesh |
-| `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 14,062 cells |
-| `collar_on_shaft`, collar swept (suggested) | meshed, 9,844 cells |
+| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 23,851 cells. The faces of the tube are meshed a second time, finer: the tube would be 0.19 % large, and with swept solids a zone may use 0.18 % of the 0.2 % at the surface. It is 0.10 % large in the mesh |
+| `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 10,906 cells |
+| `collar_on_shaft`, collar swept (suggested) | meshed, 5,674 cells |
 | `tube_in_block`, tube swept (suggested) | meshed, 25,670 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
-| `two_tubes_in_block`, tubes swept | meshed, 68,388 cells |
+| `two_tubes_in_block`, tubes swept | meshed, 54,375 cells |
 | `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,164 cells, 109 s |
 | `flanges_with_gasket`, default settings | meshed, 21,802 cells, 19 s; with the gasket swept (suggested) 22,415 cells |
-| `finned_tube`, default settings | meshed, 83,115 cells, 53 s |
-| `finned_tube`, tube and fins swept (suggested) | meshed, 85,942 cells, 61 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |
-| `valve`, default settings | meshed, 64,227 cells, 34 s. The surface is meshed a second time, finer: on the first the outlet cap is 0.35 % small and the inlet cap 0.21 % (limit 0.2 %) |
-| `valve_closed`, default settings | meshed, 63,134 cells, 34 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
-| `tee`, default settings | meshed, 50,139 cells, 40 s, the fluid is `water` |
+| `finned_tube`, default settings | meshed, 66,074 cells, 33 s |
+| `finned_tube`, tube and fins swept (suggested) | meshed, 69,509 cells, 47 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |
+| `valve`, default settings | meshed, 49,105 cells, 35 s. The faces of three patches are meshed finer, the body keeps its triangles (64,227 cells with every face finer): on the first surface the outside of the plug is 0.55 % small, the outlet cap 0.35 % and the inlet cap 0.21 % (limit 0.2 %) |
+| `valve_closed`, default settings | meshed, 48,412 cells, 37 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
+| `tee`, default settings | meshed, 34,619 cells, 23 s, the fluid is `water` |
 | `ball_in_socket`, default settings | meshed, 4,027 cells, 5 s, contact 401.8 mm² (exact 402.1) |
 | `ball_between_sockets`, default settings | meshed, 5,634 cells, 6 s, two contacts of 301.4 mm² (exact 301.6) |
-| `round_pin_in_hole`, default settings | meshed, 4,565 cells, 7 s, contact 470.7 mm² (exact 471.2). The pin is an eighth of the model and small beside the default cells: on the first surface its cells would hold 0.37 % too little, so the surface is meshed finer twice (report: "the zone pin at tolerance 0.0000441 would miss the volume of its body in the STEP file by 0.369%"), and the pin of the mesh is 0.19 % small |
-| `ball_valve`, default settings | meshed, 50,584 cells, 28 s, zones `body`, `ball`, `water`; also from its flow space file, the water alone (10 s) or with both solids |
-| `ball_valve_closed`, default settings | meshed, 48,961 cells, 24 s, zones `body`, `ball`, `water`, `water_2` and the shut bore of the ball as `space_3`. `kofl flow propose` finds no likely opening in it (two dead ends) |
+| `round_pin_in_hole`, default settings | meshed, 4,565 cells, 7 s, contact 470.7 mm² (exact 471.2). The pin is an eighth of the model and small beside the default cells: on the first surface its cells would hold 0.37 % too little, so the faces of the pin are meshed finer twice (report: "the zone pin at tolerance 0.0000441 would miss the volume of its body in the STEP file by 0.369%"), and the pin of the mesh is 0.19 % small |
+| `ball_valve`, default settings | meshed, 39,314 cells, 26 s, zones `body`, `ball`, `water`; also from its flow space file, the water alone (10 s) or with both solids |
+| `ball_valve_closed`, default settings | meshed, 37,126 cells, 22 s, zones `body`, `ball`, `water`, `water_2` and the shut bore of the ball as `space_3`. `kofl flow propose` finds no likely opening in it (two dead ends) |
 
 Every mesh of the ten files from `flanges_with_gasket` on was read back
 by FoehnCraft as valid. Every zone of every file is within 0.2 % of the

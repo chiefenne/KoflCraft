@@ -682,6 +682,7 @@ mod tests {
                 lines: &wall.curves,
                 relaxed: &wall.relaxed,
                 stretch: None,
+                tolerance: None,
             };
             let r = remesh_exact(
                 &wall.vertices,

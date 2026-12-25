@@ -168,6 +168,13 @@ pub struct ExactSource<'a> {
     /// Groups whose edges are measured stretched ([`Stretch`]), by the
     /// number of the group; `None`: all lengths as they are.
     pub stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+    /// Groups with a chord tolerance of their own, by the number of the
+    /// group; the others (and all with `None`) take
+    /// [`RemeshOptions::tolerance`]. A group with a smaller one is meshed
+    /// finer where it is curved, and so are its border lines: the source
+    /// facets of its neighbours that touch it are sized for its tolerance
+    /// too, from where the sizes grow at [`RemeshOptions::rate`].
+    pub tolerance: Option<&'a std::collections::HashMap<usize, f64>>,
 }
 
 /// A measure of length for the facets of one group: what runs across
@@ -388,6 +395,8 @@ struct Work<'a> {
     relaxed: Option<&'a ClosestSet>,
     /// The groups whose lengths are measured stretched.
     stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+    /// The groups with a chord tolerance of their own.
+    finer: Option<&'a std::collections::HashMap<usize, f64>>,
     opts: RemeshOptions,
     stats: RemeshStats,
 }
@@ -456,7 +465,7 @@ fn release_stub_corners(w: &mut Work<'_>) {
             if !w.corner[b] || (w.p[a] - w.p[b]).length() >= SHORT * w.edge_target(a, b) {
                 continue;
             }
-            if segment_distance(w.p[a], w.p[u], w.p[b]) <= w.opts.tolerance {
+            if segment_distance(w.p[a], w.p[u], w.p[b]) <= w.tolerance_near(a) {
                 w.corner[a] = false;
                 w.stats.released_corners += 1;
                 break;
@@ -506,21 +515,37 @@ impl Work<'_> {
     /// facet's longest edge) `RELAXED_CHORD` of that edge, since a facet
     /// that goes over a sharp edge cuts its corner by a share of its own
     /// size however small it is.
-    fn tolerance_at(&self, t: [Vec3; 3]) -> f64 {
+    fn tolerance_at(&self, group: usize, t: [Vec3; 3]) -> f64 {
         /// 0.35 of its length is what an edge straddling a right angle
         /// cuts off; 0.5 leaves room for sharper ones.
         const RELAXED_CHORD: f64 = 0.5;
+        let tolerance = self.tolerance_of(group);
         let Some(relaxed) = self.relaxed else {
-            return self.opts.tolerance;
+            return tolerance;
         };
         let longest = (0..3)
             .map(|i| (t[i] - t[(i + 1) % 3]).length())
             .fold(0.0, f64::max);
         let centre = (t[0] + t[1] + t[2]) * (1.0 / 3.0);
         match relaxed.closest(centre) {
-            Some((_, d)) if d < longest => self.opts.tolerance.max(RELAXED_CHORD * longest),
-            _ => self.opts.tolerance,
+            Some((_, d)) if d < longest => tolerance.max(RELAXED_CHORD * longest),
+            _ => tolerance,
         }
+    }
+
+    /// The chord tolerance of the facets of `group`.
+    fn tolerance_of(&self, group: usize) -> f64 {
+        (self.finer.and_then(|t| t.get(&group)).copied()).unwrap_or(self.opts.tolerance)
+    }
+
+    /// The smallest chord tolerance of the facets at vertex `v`.
+    fn tolerance_near(&self, v: usize) -> f64 {
+        let Some(table) = self.finer else {
+            return self.opts.tolerance;
+        };
+        (self.vf[v].iter())
+            .filter_map(|&f| table.get(&self.group[f]).copied())
+            .fold(self.opts.tolerance, f64::min)
     }
 
     fn edge_target(&self, a: usize, b: usize) -> f64 {
@@ -955,7 +980,7 @@ impl Work<'_> {
             if n.length() <= 0.0 || unit(n).dot(m) < 0.8 {
                 return false;
             }
-            let limit = self.tolerance_at(p);
+            let limit = self.tolerance_at(self.group[f0], p);
             if samples(p)
                 .iter()
                 .any(|&x| self.surface.closest(x).is_some_and(|(_, d)| d > limit))
@@ -1217,12 +1242,33 @@ pub fn remesh_exact(
     let geometry = SurfaceGeometry::from_triangles(vertices.to_vec(), triangles.to_vec());
     // curvature sizes on wall facets
     let kappa = normal_cycle_curvature(&geometry, opts.feature_angle);
+    // the chord tolerance at every source vertex: the smallest of the
+    // groups that meet there, so the border of a finer group is as fine
+    let own = exact.and_then(|e| e.tolerance).filter(|t| !t.is_empty());
+    if own.is_some_and(|t| t.values().any(|&x| x <= 0.0 || !x.is_finite())) {
+        return Err("invalid remesh options".into());
+    }
+    let near: Option<Vec<f64>> = own.map(|table| {
+        let mut near = vec![opts.tolerance; vertices.len()];
+        for (t, g) in triangles.iter().zip(group) {
+            if let Some(&x) = table.get(g) {
+                for &v in t {
+                    near[v] = near[v].min(x);
+                }
+            }
+        }
+        near
+    });
+    let tolerance_on = |f: usize| match &near {
+        Some(near) => (triangles[f].iter()).fold(opts.tolerance, |x, &v| x.min(near[v])),
+        None => opts.tolerance,
+    };
     let mut sizes: Vec<Weighted> = Vec::new();
     for (f, &k) in kappa.iter().enumerate() {
         if keep[f] || !k.is_finite() {
             continue;
         }
-        let h = chord_length(k, opts.tolerance).clamp(opts.min_size, opts.max_size);
+        let h = chord_length(k, tolerance_on(f)).clamp(opts.min_size, opts.max_size);
         if h < opts.max_size {
             sizes.push(Weighted {
                 primitive: Primitive::Triangle(geometry.corners(f)),
@@ -1420,6 +1466,7 @@ pub fn remesh_exact(
         local: local.as_ref(),
         relaxed: relaxed.as_ref(),
         stretch: exact.and_then(|e| e.stretch),
+        finer: exact.and_then(|e| e.tolerance),
         opts,
         stats: RemeshStats::default(),
     };
@@ -1554,7 +1601,9 @@ pub fn remesh_exact(
             if !w.alive[f] || w.keep[f] || *done {
                 continue;
             }
-            if w.facet_deviation(f) > w.tolerance_at(w.corners_of(f)) + w.rim_deviation(f) {
+            if w.facet_deviation(f)
+                > w.tolerance_at(w.group[f], w.corners_of(f)) + w.rim_deviation(f)
+            {
                 far.push(f);
             } else {
                 *done = true;
@@ -2056,6 +2105,7 @@ pub(crate) mod tests {
                 lines: &BarRims,
                 relaxed: &[],
                 stretch,
+                tolerance: None,
             };
             remesh_exact(
                 &v,
@@ -2095,6 +2145,109 @@ pub(crate) mod tests {
         assert!(
             (n_now as f64 / n_was as f64 - 1.0).abs() < 0.25,
             "caps: {n_was} triangles free, {n_now} stretched"
+        );
+    }
+
+    /// The rims of [`RoundBar`] and the two lines along its side at y = 0,
+    /// where the two halves of its side meet.
+    struct HalvedBarLines;
+
+    impl Closest for HalvedBarLines {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let (rim, d) = BarRims.closest(p)?;
+            let x = if p.x < 0.0 { -1.0 } else { 1.0 };
+            let line = Vec3::new(x, 0.0, p.z.clamp(0.0, 4.0));
+            let dl = (line - p).length();
+            Some(if d <= dl { (rim, d) } else { (line, dl) })
+        }
+    }
+
+    /// Invariant (MD-14): a group with a chord tolerance of its own
+    /// ([`ExactSource::tolerance`]) is meshed to it, and the other groups
+    /// keep theirs. Of the two halves of a round bar's side (radius 1)
+    /// the one with an eighth of the tolerance gets several times the
+    /// triangles and lies within its tolerance of the round side; the
+    /// other half has far fewer triangles (more than free only beside
+    /// the finer half, from where the sizes grow) and is as far off the
+    /// side as the tolerance of all allows. Breaks when the table is not
+    /// read (both halves alike), when it is read for all groups (both
+    /// fine), or when the pass that splits facets too far off measures
+    /// against the tolerance of all. The assembly tests see a zone
+    /// volume move by a tenth of a per cent, which does not tell where
+    /// the triangles went.
+    #[test]
+    fn a_group_with_a_tolerance_of_its_own_is_meshed_finer_alone() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        // the side facets are the first two of every four; the strips
+        // with y > 0 are group 0, those with y < 0 group 2, the caps 1
+        let group: Vec<usize> = (0..t.len())
+            .map(|f| match (f % 4 >= 2, f / 4 < 4) {
+                (true, _) => 1,
+                (false, true) => 0,
+                (false, false) => 2,
+            })
+            .collect();
+        let opts = RemeshOptions {
+            tolerance: 0.02,
+            min_size: 0.05,
+            max_size: 0.6,
+            ..Default::default()
+        };
+        let own = 0.0025;
+        let table: std::collections::HashMap<usize, f64> = [(2, own)].into();
+        let run = |tolerance| {
+            let source = ExactSource {
+                surface: &RoundBar,
+                lines: &HalvedBarLines,
+                relaxed: &[],
+                stretch: None,
+                tolerance,
+            };
+            remesh_exact(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[],
+                Some(source),
+            )
+            .unwrap()
+        };
+        // the number of triangles of one group, and how far the middle
+        // of the worst is off the round side
+        let shape = |r: &Remeshed, g: usize| {
+            let (mut n, mut off) = (0, 0.0f64);
+            for (tri, _) in r.triangles.iter().zip(&r.group).filter(|x| *x.1 == g) {
+                n += 1;
+                let c = tri.iter().fold(Vec3::default(), |s, &i| s + r.vertices[i]) * (1.0 / 3.0);
+                off = off.max(1.0 - c.x.hypot(c.y));
+            }
+            (n, off)
+        };
+        let (free, fine) = (run(None), run(Some(&table)));
+        assert_closed(&fine.triangles);
+        let ((n_free, off_free), (n_fine, off_fine)) = (shape(&free, 2), shape(&fine, 2));
+        assert!(off_free > 2.0 * own, "free: {off_free} off the side");
+        assert!(off_fine <= own, "fine: {off_fine} off the side");
+        assert!(
+            n_fine > 3 * n_free,
+            "the half that asks: {n_free} free, {n_fine}"
+        );
+        let (n_other, off_other) = shape(&fine, 0);
+        assert!(off_other > 2.0 * own, "the other half: {off_other} off");
+        assert!(
+            2 * n_other < n_fine,
+            "the other half: {n_other} triangles beside {n_fine}"
+        );
+        let (n_other_free, _) = shape(&free, 0);
+        assert!(
+            5 * n_other < 6 * n_other_free,
+            "the other half: {n_other_free} triangles free, {n_other}"
         );
     }
 

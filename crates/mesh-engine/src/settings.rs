@@ -325,6 +325,12 @@ pub struct AdvancedSettings {
     /// the surface mesh. Off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_wall_faces: Option<bool>,
+    /// Of a STEP assembly: the chord tolerance of single zones and
+    /// patches, by name, each below `tolerance`. The faces of a zone (or
+    /// of a patch of the outer boundary) are meshed that fine, the others
+    /// stay as they are. A build writes here what it tightened itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_of: Option<BTreeMap<String, f64>>,
 }
 
 /// The partition a build runs on, the settings with every choice written
@@ -633,6 +639,16 @@ fn resolve_surface(
     }
     scaffold.merge_cells_above = a.merge_cells_above;
     scaffold.flat_wall_faces = a.flat_wall_faces.unwrap_or(false);
+    for (name, &v) in a.tolerance_of.iter().flatten() {
+        positive(&format!("advanced.tolerance_of.{name}"), Some(v))?;
+        if v > build.tolerance {
+            return Err(invalid(format!(
+                "advanced.tolerance_of.{name} ({v}) is above the tolerance of the whole surface ({}): a zone or patch can only be meshed finer than the rest",
+                build.tolerance
+            )));
+        }
+    }
+    scaffold.tolerance_of = a.tolerance_of.clone().unwrap_or_default();
     // the openings setup lists without layers (a symmetry plane or several
     // inlets or outlets) stay; layers.none_on adds patches
     for name in &s.layers.none_on {
@@ -1179,6 +1195,8 @@ fn written_out(
             hex_core: scaffold.hex_core,
             merge_cells_above: scaffold.merge_cells_above,
             flat_wall_faces: scaffold.flat_wall_faces.then_some(true),
+            tolerance_of: (!scaffold.tolerance_of.is_empty())
+                .then(|| scaffold.tolerance_of.clone()),
         },
     })
 }

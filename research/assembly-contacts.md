@@ -242,6 +242,88 @@ of all decided, so one cap that stood still kept other patches off
 their areas: the valve's outlet cap was 0.35 % small and is now within
 the limit (64,227 cells in place of 47,822).
 
+## Finer only where a zone or patch asks (2026-12-25)
+
+Meshing the whole surface again at a finer tolerance mends the zone that
+asks and pays for it everywhere: every round face of the model gets the
+finer triangles, and the cells behind them. In the valve the outside of
+the plug (a disc of 3 mm radius) and two caps asked, and the body, forty
+times the plug, was meshed finer with them: 64,227 cells in place of
+47,822.
+
+Candidates:
+
+1. **The whole surface finer** (as built before). One number, no new
+   input; the cost above.
+2. **A chord tolerance per group of faces in the remesh.** The target
+   length of Dunyach, Vanderhaeghe, Barthe & Botsch, *Adaptive Remeshing
+   for Real-Time Mesh Deformation* (Eurographics 2013, short papers),
+   L = √(6ε/κ − 3ε²), takes ε as a constant; nothing in it needs that.
+   With ε per group the curvature sizes, the pass that splits facets too
+   far off the source and the flip test read the group's own ε, and the
+   loop of Botsch & Kobbelt, *A Remeshing Approach to Multiresolution
+   Modeling* (SGP 2004), is unchanged. The faces of the zone or patch
+   that asks get the smaller ε, the border lines the smaller of the two
+   sides, and the sizes grow from there at the rate of the build.
+3. **A size source round the part** (a ball or box of smaller size in
+   the size field). It asks for a size, not a deviation: flat faces and
+   the volume near the part are refined too, the pass that measures the
+   deviation still accepts the coarse triangles, and the size that
+   mends a given miss has to be guessed.
+4. **Leave the surface, move the cells' corners outward** until every
+   zone holds its volume. The wall of the cells then leaves the CAD
+   faces; not followed.
+
+Built: candidate 2 (`remesh::ExactSource::tolerance`, by group;
+`assembly_wall::FaceAsk::tolerance`, by CAD face; `duct::tighten`, by
+zone and patch). The table gives the cells at the default sizes with
+the whole surface finer and with the faces that ask alone; in both
+every zone is within 0.2 % of its body, and all meshes are valid in
+FoehnCraft.
+
+| file | what asks | whole surface | faces that ask |
+|---|---|---|---|
+| `valve` | outside of the plug, two caps | 64,227 | 49,105 |
+| `valve_closed` | outside of the plug, two caps | 63,134 | 48,412 |
+| `tee` | one cap | 50,139 | 34,619 |
+| `two_tubes_in_block` | four caps | 61,519 | 44,660 |
+| `finned_tube` | two caps | 83,115 | 66,074 |
+| `ball_valve` | two caps | 50,584 | 39,314 |
+| `ball_valve_closed` | two caps | 48,961 | 37,126 |
+| `tube_in_block` | two caps | 29,587 | 22,055 |
+| `shaft_in_sleeve` | the shaft | 7,178 | 6,539 |
+| `round_pin_in_hole` | the pin | 4,565 | 4,565 |
+| `tube_through_plate` | the tube, two caps | 22,164 | 22,164 |
+| `ball_in_socket`, `ball_between_sockets` | the ball | 4,027, 5,634 | 4,027, 5,634 |
+
+The pin, the balls and the thin tube gain nothing: their only round
+faces are the ones that ask, and the neighbour that shares such a face
+is refined with it. On the round bar of the remesh test (radius 1, half
+of its side at an eighth of the tolerance) the half that asks goes from
+636 to 2,774 triangles and the other from 632 to 666.
+
+Two more things changed with it. The volume inside the outer boundary
+asked for a finer surface on its own, measured on the flat triangles of
+the surface mesh; the cells' corners lie on the exact faces, and that
+volume is the sum of the zones, each held to its body, so it asks for
+nothing now and is checked through the zones at the end (the swept
+collar on its shaft: 5,674 cells in place of 9,844, shaft −0.09 %,
+collar −0.01 %). And the tolerances used are kept by name in the written
+settings (`advanced.tolerance_of`): a zone or patch named there keeps
+its value, so a build from those settings gives the same file, bit for
+bit, with one surface mesh in place of three (valve: 27 s in place of
+33 s).
+
+Found on the way, not built: the patch areas that ask are measured on
+the flat triangles too. The cells' corners on the rim of a cap lie on
+the exact circle, which gives the cap twice the rim points and a quarter
+of the miss. With its three patches held at the tolerance of the rest
+the valve has 47,822 cells and passes the final check of 0.2 %: the
+outside of the plug is 0.14 % small in the mesh where the surface mesh
+says 0.55 %, the caps 0.05 % and 0.09 % where it says 0.21 % and
+0.35 %. A forecast of the patch areas as the cells will hold them, as
+for the zone volumes, would spare most of these retries.
+
 ## Limits
 
 - Planes, cylinders, cones and spheres. Faces that lie on each other on a

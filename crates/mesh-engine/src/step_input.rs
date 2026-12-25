@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use mesh_algorithms::assembly_sweep::{START_SHARE, SweepAsk, Swept, start_stretch, sweep_walls};
-use mesh_algorithms::assembly_wall::assembly_wall_of;
+use mesh_algorithms::assembly_wall::{FaceAsk, assembly_wall_of};
 use mesh_algorithms::exact_source::{ExactCurves, ExactFaces, StepWall, step_wall};
 use mesh_algorithms::remesh::{RemeshOptions, RemeshStats};
 use mesh_algorithms::sizing::SizeField;
@@ -647,6 +647,24 @@ impl Joined {
         (self.regions.iter()).position(|r| r.side == side || r.also.contains(&side))
     }
 
+    /// The chord tolerance face `f` has of its own by `finer`: the
+    /// smallest of the regions on its two sides and, on the outer
+    /// boundary, of its patch (`by_face`).
+    fn own_tolerance(&self, f: usize, by_face: &[usize], finer: &FinerWalls) -> Option<f64> {
+        if finer.is_empty() {
+            return None;
+        }
+        let around = self.sides.of_face.get(f)?.map(|s| self.region_of(s));
+        let outer = around[0].is_some() != around[1].is_some();
+        let patch =
+            (by_face.get(f).filter(|_| outer)).map(|&t| mesh_algorithms::duct::patch_index(t));
+        (around.iter().flatten())
+            .filter_map(|r| finer.regions.get(r))
+            .chain(patch.and_then(|p| finer.patches.get(&p)))
+            .copied()
+            .reduce(f64::min)
+    }
+
     /// The solids that are not swept although their row asks for it, each
     /// with the reason.
     pub fn held(&self) -> &[(String, String)] {
@@ -833,6 +851,29 @@ fn points_inside(
         }
     }
     out
+}
+
+/// The parts of an assembly's surface with a chord tolerance of their
+/// own, smaller than that of the rest: the faces of a region (by its
+/// number) and the faces of a patch of the outer boundary (by its id).
+/// A face takes the smallest that holds for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FinerWalls {
+    pub regions: std::collections::BTreeMap<usize, f64>,
+    pub patches: std::collections::BTreeMap<usize, f64>,
+}
+
+impl FinerWalls {
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty() && self.patches.is_empty()
+    }
+
+    /// The smallest tolerance in it.
+    pub fn smallest(&self) -> Option<f64> {
+        (self.regions.values().chain(self.patches.values()))
+            .copied()
+            .reduce(f64::min)
+    }
 }
 
 /// The surface mesh of an assembly for the volume mesh (see
@@ -1277,11 +1318,14 @@ impl StepInput {
     /// the joined bodies meshed as one surface on their exact CAD faces,
     /// so the two regions of a contact share its triangles. `by_face` is
     /// the patch tag of every face on the outer boundary
-    /// ([`StepInput::face_patches`]). `None` for a single body.
+    /// ([`StepInput::face_patches`]). The faces of the regions and
+    /// patches in `finer` are meshed at their own chord tolerance, the
+    /// others at that of `opts`. `None` for a single body.
     pub fn joined_wall(
         &self,
         by_face: &[usize],
         opts: RemeshOptions,
+        finer: &FinerWalls,
         field: Option<&SizeField>,
         swept: &[SweepAsk],
     ) -> Result<Option<JoinedWall>, EngineError> {
@@ -1328,7 +1372,10 @@ impl StepInput {
             &|f| parts.get(f).copied().unwrap_or(0),
             field,
             &|side| (j.region_of(side)).map_or(Side::Outside, |r| j.regions[r].side),
-            &|f| stretch.get(&f).copied(),
+            &|f| FaceAsk {
+                stretch: stretch.get(&f).copied(),
+                tolerance: j.own_tolerance(f, by_face, finer),
+            },
         )
         .map_err(|e| failed(format!("the surface mesh of the joined bodies: {e}")))?;
         let outcomes = sweep_walls(&mut wall, swept);
