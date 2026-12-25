@@ -55,6 +55,36 @@
 //!    carry the same block corners, one the other shifted by the pitch;
 //!    between curved cut lines they arrive round the axis all the same,
 //!    so the cells there lean by the vane's sweep.
+//!
+//!    *A swept tail.* A sharp tail (its two sides, read over the ring's
+//!    thickness, stand at less than 60°) swept back between curved cut
+//!    lines gets its own layout, 21 blocks, wherever that layout fits at
+//!    every station (on the made-up swept vane from a sweep of 15°; its
+//!    scaled Jacobian is no worse than that of the ring and ten H blocks
+//!    from there on, and from 30° clearly better with wall layers).
+//!    Lines that meet
+//!    both cut lines at the same `m′` cannot all stand square on a cut
+//!    line that leans: the line square from the trailing edge to the cut
+//!    line the tail leans away from, carried on to the other cut line's
+//!    end, cuts a triangle off the passage behind the tail. So the ring
+//!    ends at the trailing edge, where four blocks meet, each of the
+//!    ring's two lines across there half way between its side and the
+//!    wake line; the wake line runs from the edge straight down the
+//!    passage and meets the outlet square; the tail's line stands square
+//!    on its cut line, and from its twin at the same `m′` on the other
+//!    cut line a line crosses to the ring on the vane's far side. The
+//!    triangle left between the wake line, the outlet and the other cut
+//!    line's end is filled by three blocks round a centre point (three
+//!    quadrilaterals round a point of valence 3 fill a triangle, as in
+//!    the tri-center split of this crate), below the wake line's
+//!    middle; the centre point's line runs from the outlet
+//!    through that point across the wake line to the cut line, and its
+//!    twin crosses to the ring as well. Four blocks, two by two, lie
+//!    between the wake line and the tail's cut line. Cut lines that fall
+//!    along the passage get the same layout turned over. A passage
+//!    whose stations do not all take it (a round tail, no room on the
+//!    far side, an outlet so far behind the tail that the other cut line
+//!    has passed the tail's `θ`) keeps the ring and ten H blocks.
 //! 5. *Stack.* Every station has the same blocks; the blocks run from the
 //!    hub station to the shroud station, and their edges along the span are
 //!    splines through the stations between. The blocks are wound all
@@ -88,9 +118,14 @@
 //! and the shroud are read just inside them.
 //!
 //! Limits: a curved cut face runs from the inlet to the outlet without
-//! turning back along the passage, and the cells at it lean by about the
-//! vane's sweep (a made-up vane swept back by 55° is flagged by the
-//! gate); the inlet lies off the axis, as `m′` has no end there; the vane
+//! turning back along the passage, and with the ring and ten H blocks the
+//! cells at it lean by about the vane's sweep (a made-up vane swept back
+//! by 55° is flagged by the gate with that layout, and good with the
+//! layout of a swept tail, where the worst cells are those at the nose);
+//! where a cut face meets the inlet or the outlet at a constant radius
+//! the corner is 90° less the sweep with any layout, so no cell there
+//! has a scaled Jacobian over the sweep's cosine; the inlet lies off the
+//! axis, as `m′` has no end there; the vane
 //! reaches from the hub to the shroud and has one section at every
 //! station; the
 //! nose and the tail are where the wall turns by 45° either side of the
@@ -99,7 +134,9 @@
 //! leaves the lines to the inlet too little room to bend in. With wall layers
 //! the first cells on the vane are thin at a sharp tail, and where the
 //! smoother has to square cells that lean with a sweep it turns them: the
-//! made-up vane swept back by 45° is flagged with layers.
+//! made-up vane swept back by 45° is flagged with layers when it is given
+//! the ring and ten H blocks. A strongly swept vane with a round or a cut
+//! off tail has no layout of its own yet.
 
 use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeSpec, PatchSpec};
 use mesh_core::geometry::Vec3;
@@ -118,8 +155,10 @@ pub const OUTLET: &str = "outlet";
 /// The cut face at the angle 0 and the one at the pitch.
 pub const CUT_FIRST: &str = "cut_first";
 pub const CUT_SECOND: &str = "cut_second";
-/// The name of the layout in a proposal.
+/// The names of the layouts in a proposal: the ring and ten H blocks, and
+/// the layout of a vane swept back at a sharp tail.
 pub const LAYOUT: &str = "ring_h";
+pub const LAYOUT_SWEPT: &str = "ring_h_swept_tail";
 
 /// Thickness of the ring round the vane over its chord, and the largest
 /// share of the gap to a cut line, the inlet or the outlet it takes (as the
@@ -140,6 +179,16 @@ const RIM_REACH: f64 = 0.02;
 /// the pieces either side of them count as one point for the wall's
 /// normal.
 const CLOSE: f64 = 0.2;
+/// A tail is sharp where its two sides, each read from the trailing edge
+/// to its point the ring's thickness along it, stand at less than this to
+/// each other (radians).
+const SHARP_WEDGE: f64 = std::f64::consts::FRAC_PI_3;
+/// Behind a swept tail the centre point's line meets the wake line at
+/// this share of the way from the trailing edge to the outlet.
+const BEHIND: f64 = 0.5;
+/// The pieces of the vane's far side between the lines of a swept tail's
+/// layout are at least this share of the ring's thickness long.
+const ROOM: f64 = 0.5;
 /// A corner of the ring within this share of a piece of the section from
 /// one of its two points is that point.
 const CORNER_SNAP: f64 = 1e-3;
@@ -190,6 +239,10 @@ pub struct StackOptions {
     /// wall layers that grow from it by `max_growth`. None: even cells
     /// across the ring and along the span.
     pub first_height: Option<f64>,
+    /// The layout; None: that of a swept tail where it fits at every
+    /// station (a sharp tail swept back between curved cut lines), and
+    /// the ring and ten H blocks elsewhere.
+    pub layout: Option<Kind>,
 }
 
 impl Default for StackOptions {
@@ -199,6 +252,7 @@ impl Default for StackOptions {
             max_growth: 1.25,
             stations: 9,
             first_height: None,
+            layout: None,
         }
     }
 }
@@ -208,6 +262,12 @@ impl Default for StackOptions {
 pub struct Plane {
     /// The span share of the station.
     pub t: f64,
+    /// Its layout, and whether it is read turned over, from the second
+    /// cut line to the first (a swept tail between cut lines that fall
+    /// along the passage): the section then runs clockwise, and the
+    /// blocks turn the other way round.
+    pub kind: Kind,
+    pub turned: bool,
     /// The vertices of the layout (see the constants `LE` to `T_B`).
     pub vertices: Vec<P2>,
     /// The edges: their two vertices and their points from the first to
@@ -245,6 +305,9 @@ pub struct Stacked {
     /// Cells of the even size from cut face to cut face past the vane:
     /// the fewest the span takes.
     pub across_cells: usize,
+    /// The layout, and the layouts the passage can have.
+    pub layout: Kind,
+    pub alternatives: Vec<Kind>,
 }
 
 // the vertices of a station's layout: the vane's six, counter-clockwise
@@ -271,7 +334,52 @@ const B_F: usize = 22;
 const B_B: usize = 23;
 const T_F: usize = 24;
 const T_B: usize = 25;
+#[cfg(test)]
 const VERTICES: usize = 26;
+// the vertices the layout of a swept tail has besides: two more on the
+// vane's first side and on the ring out from them, the feet of the line
+// from the centre point on the two cut lines, the centre point, and the
+// points where that line crosses the wake line and the line from the
+// ring's corner on the second side. (It has no `TEL`, `TEU` and `O + TE`:
+// its ring ends at the trailing edge, `O + TEL` out from it on the first
+// side and `O + TEU` on the second.)
+const XB: usize = 26;
+const XC: usize = 27;
+const O_XB: usize = 28;
+const O_XC: usize = 29;
+const B_M: usize = 30;
+const T_M: usize = 31;
+const CENTRE: usize = 32;
+const WAKE: usize = 33;
+const KNEE: usize = 34;
+/// The places a vertex of a layout can have.
+const SLOTS: usize = 35;
+
+/// The layouts of a station.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The ring round the vane and ten H blocks ([`LAYOUT`]).
+    RingH,
+    /// The layout of a vane swept back at a sharp tail ([`LAYOUT_SWEPT`]).
+    SweptTail,
+}
+
+impl Kind {
+    /// The name of the layout in a proposal.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::RingH => LAYOUT,
+            Kind::SweptTail => LAYOUT_SWEPT,
+        }
+    }
+
+    /// The layout of that name.
+    pub fn named(name: &str) -> Option<Kind> {
+        [Kind::RingH, Kind::SweptTail]
+            .into_iter()
+            .find(|k| k.name() == name)
+    }
+}
 
 /// The classes of edges that carry one cell count each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,12 +392,15 @@ enum Class {
     GapLow,
     GapUp,
     Ring,
+    /// Behind a swept tail: along the wake line as far as the centre
+    /// point's line, and the edges across the blocks from those.
+    Back,
 }
 
 /// The place of [`Class::Ring`] in [`CLASSES`].
 const RING_CLASS: usize = 7;
 
-const CLASSES: [Class; 8] = [
+const CLASSES: [Class; 9] = [
     Class::Nose,
     Class::Side,
     Class::Tail,
@@ -298,88 +409,313 @@ const CLASSES: [Class; 8] = [
     Class::GapLow,
     Class::GapUp,
     Class::Ring,
+    Class::Back,
 ];
 
 /// How an edge's points are made.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Shape {
-    /// The vane's section from one of its vertices to the next.
-    Vane(usize),
-    /// The ring's outer side from one of its vertices to the next.
-    Outer(usize),
+    /// The vane's section from the place of one vertex to the next's
+    /// (the places of [`Layout::ring`]).
+    Vane(usize, usize),
+    /// The ring's outer side out from the same two.
+    Outer(usize, usize),
+    /// A straight line, or the line of the station's plane between the
+    /// two vertices where it has one (a line that bends from the ring to
+    /// the inlet, the outlet or a cut line; a piece of a cut line).
     Straight,
 }
 
-/// The edges of the layout: vertices, class, shape.
-fn edge_list() -> Vec<([usize; 2], Class, Shape)> {
-    let side = [
-        Class::Nose,
-        Class::Side,
-        Class::Tail,
-        Class::Tail,
-        Class::Side,
-        Class::Nose,
-    ];
-    let mut e = Vec::new();
-    for (k, &class) in side.iter().enumerate() {
-        let next = (k + 1) % 6;
-        e.push(([k, next], class, Shape::Vane(k)));
-        e.push(([O + k, O + next], class, Shape::Outer(k)));
-        e.push(([k, O + k], Class::Ring, Shape::Straight));
-    }
-    for (a, b, c) in [
-        (IB, B_F, Class::In),
-        (B_F, B_B, Class::Side),
-        (B_B, EB, Class::Out),
-        (IT, T_F, Class::In),
-        (T_F, T_B, Class::Side),
-        (T_B, ET, Class::Out),
-        (IB, I_LO, Class::GapLow),
-        (I_LO, I_MID, Class::Nose),
-        (I_MID, I_UP, Class::Nose),
-        (I_UP, IT, Class::GapUp),
-        (EB, E_LO, Class::GapLow),
-        (E_LO, E_MID, Class::Tail),
-        (E_MID, E_UP, Class::Tail),
-        (E_UP, ET, Class::GapUp),
-        (I_LO, O + LOW, Class::In),
-        (I_MID, O + LE, Class::In),
-        (I_UP, O + UP, Class::In),
-        (B_F, O + LOW, Class::GapLow),
-        (T_F, O + UP, Class::GapUp),
-        (B_B, O + TEL, Class::GapLow),
-        (T_B, O + TEU, Class::GapUp),
-        (O + TEL, E_LO, Class::Out),
-        (O + TE, E_MID, Class::Out),
-        (O + TEU, E_UP, Class::Out),
-    ] {
-        e.push(([a, b], c, Shape::Straight));
-    }
-    e
+/// One edge of a layout.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    ends: [usize; 2],
+    class: Class,
+    shape: Shape,
+    /// Whether the edge's length counts for the cells of its class. (The
+    /// others take the count as it comes across their blocks.)
+    lead: bool,
+    /// With wall layers: the end the edge's first cell lies at (0 or 1)
+    /// and the place in [`Layout::ring`] of the ring's line across whose
+    /// last cell it carries on from.
+    from_ring: Option<(usize, usize)>,
 }
 
-/// The blocks of the layout, counter-clockwise in the plane but for the
-/// ring's.
-fn quad_list() -> Vec<[usize; 4]> {
-    let mut q: Vec<[usize; 4]> = (0..6)
-        .map(|k| {
-            let next = (k + 1) % 6;
-            [k, next, O + next, O + k]
-        })
-        .collect();
-    q.extend([
-        [IB, B_F, O + LOW, I_LO],
-        [I_LO, O + LOW, O + LE, I_MID],
-        [I_MID, O + LE, O + UP, I_UP],
-        [I_UP, O + UP, T_F, IT],
-        [B_F, B_B, O + TEL, O + LOW],
-        [O + UP, O + TEU, T_B, T_F],
-        [B_B, EB, E_LO, O + TEL],
-        [O + TEL, E_LO, E_MID, O + TE],
-        [O + TE, E_MID, E_UP, O + TEU],
-        [O + TEU, E_UP, ET, T_B],
-    ]);
-    q
+/// The blocks, edges and vertices of a layout, the same at every station.
+#[derive(Clone, Debug)]
+struct Layout {
+    kind: Kind,
+    /// The ring's places counter-clockwise from the leading edge: a
+    /// vertex of the vane, the ring's vertex out from it, and the place
+    /// of the vane's vertex in the section (`TEL` and `TEU` are the
+    /// trailing edge of a sharp tail seen from its two sides).
+    ring: Vec<(usize, usize, usize)>,
+    edges: Vec<Edge>,
+    /// The blocks, counter-clockwise in the plane but for the ring's,
+    /// which come first.
+    quads: Vec<[usize; 4]>,
+    ring_blocks: usize,
+    /// The pieces of the vane's wall.
+    wall: Vec<[usize; 2]>,
+    /// The pieces of the inlet, the outlet and the two cut lines.
+    inlet: Vec<[usize; 2]>,
+    outlet: Vec<[usize; 2]>,
+    cut_first: Vec<[usize; 2]>,
+    cut_second: Vec<[usize; 2]>,
+    /// The places in use, rising, and each place's number among them.
+    used: Vec<usize>,
+    number: [usize; SLOTS],
+}
+
+impl Layout {
+    fn new(kind: Kind) -> Self {
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut add = |a: usize, b: usize, class: Class, shape: Shape, lead: bool| {
+            edges.push(Edge {
+                ends: [a, b],
+                class,
+                shape,
+                lead,
+                from_ring: None,
+            });
+        };
+        let straight = Shape::Straight;
+        let (ring, quads, ring_blocks, inlet, outlet, cut_first, cut_second);
+        match kind {
+            Kind::RingH => {
+                ring = (0..6).map(|k| (k, O + k, k)).collect::<Vec<_>>();
+                let side = [
+                    Class::Nose,
+                    Class::Side,
+                    Class::Tail,
+                    Class::Tail,
+                    Class::Side,
+                    Class::Nose,
+                ];
+                for (k, &class) in side.iter().enumerate() {
+                    let next = (k + 1) % 6;
+                    add(k, next, class, Shape::Vane(k, next), true);
+                    add(O + k, O + next, class, Shape::Outer(k, next), true);
+                    add(k, O + k, Class::Ring, straight, true);
+                }
+                for (a, b, c) in [
+                    (IB, B_F, Class::In),
+                    (B_F, B_B, Class::Side),
+                    (B_B, EB, Class::Out),
+                    (IT, T_F, Class::In),
+                    (T_F, T_B, Class::Side),
+                    (T_B, ET, Class::Out),
+                    (IB, I_LO, Class::GapLow),
+                    (I_LO, I_MID, Class::Nose),
+                    (I_MID, I_UP, Class::Nose),
+                    (I_UP, IT, Class::GapUp),
+                    (EB, E_LO, Class::GapLow),
+                    (E_LO, E_MID, Class::Tail),
+                    (E_MID, E_UP, Class::Tail),
+                    (E_UP, ET, Class::GapUp),
+                    (I_LO, O + LOW, Class::In),
+                    (I_MID, O + LE, Class::In),
+                    (I_UP, O + UP, Class::In),
+                    (B_F, O + LOW, Class::GapLow),
+                    (T_F, O + UP, Class::GapUp),
+                    (B_B, O + TEL, Class::GapLow),
+                    (T_B, O + TEU, Class::GapUp),
+                    (O + TEL, E_LO, Class::Out),
+                    (O + TE, E_MID, Class::Out),
+                    (O + TEU, E_UP, Class::Out),
+                ] {
+                    add(a, b, c, straight, true);
+                }
+                let mut q: Vec<[usize; 4]> = (0..6)
+                    .map(|k| {
+                        let next = (k + 1) % 6;
+                        [k, next, O + next, O + k]
+                    })
+                    .collect();
+                ring_blocks = q.len();
+                q.extend([
+                    [IB, B_F, O + LOW, I_LO],
+                    [I_LO, O + LOW, O + LE, I_MID],
+                    [I_MID, O + LE, O + UP, I_UP],
+                    [I_UP, O + UP, T_F, IT],
+                    [B_F, B_B, O + TEL, O + LOW],
+                    [O + UP, O + TEU, T_B, T_F],
+                    [B_B, EB, E_LO, O + TEL],
+                    [O + TEL, E_LO, E_MID, O + TE],
+                    [O + TE, E_MID, E_UP, O + TEU],
+                    [O + TEU, E_UP, ET, T_B],
+                ]);
+                quads = q;
+                inlet = vec![[IB, I_LO], [I_LO, I_MID], [I_MID, I_UP], [I_UP, IT]];
+                outlet = vec![[EB, E_LO], [E_LO, E_MID], [E_MID, E_UP], [E_UP, ET]];
+                cut_first = vec![[IB, B_F], [B_F, B_B], [B_B, EB]];
+                cut_second = vec![[IT, T_F], [T_F, T_B], [T_B, ET]];
+            }
+            Kind::SweptTail => {
+                let (ol, ou) = (O + TEL, O + TEU);
+                ring = vec![
+                    (LE, O + LE, LE),
+                    (LOW, O + LOW, LOW),
+                    (XB, O_XB, XB),
+                    (XC, O_XC, XC),
+                    (TE, ol, TEL),
+                    (TE, ou, TEU),
+                    (UP, O + UP, UP),
+                ];
+                // round the vane: the first side in three pieces, no
+                // piece round the tail
+                let pieces = [
+                    (0, 1, Class::Nose, true),
+                    (1, 2, Class::Side, true),
+                    (2, 3, Class::Back, false),
+                    (3, 4, Class::GapLow, false),
+                    (5, 6, Class::Side, true),
+                    (6, 0, Class::Nose, true),
+                ];
+                for (a, b, class, lead) in pieces {
+                    let ((va, oa, pa), (vb, ob, pb)) = (ring[a], ring[b]);
+                    add(va, vb, class, Shape::Vane(pa, pb), lead);
+                    add(oa, ob, class, Shape::Outer(pa, pb), lead);
+                }
+                for &(v, o, _) in &ring {
+                    add(v, o, Class::Ring, straight, true);
+                }
+                for (a, b, c, shape, lead) in [
+                    // the two cut lines
+                    (IB, B_F, Class::In, straight, true),
+                    (B_F, B_B, Class::Side, straight, true),
+                    (B_B, B_M, Class::Back, straight, false),
+                    (B_M, EB, Class::GapLow, straight, false),
+                    (IT, T_F, Class::In, straight, true),
+                    (T_F, T_B, Class::Side, straight, true),
+                    (T_B, T_M, Class::Back, straight, false),
+                    (T_M, ET, Class::GapLow, straight, true),
+                    // the inlet and the outlet
+                    (IB, I_LO, Class::GapLow, straight, true),
+                    (I_LO, I_MID, Class::Nose, straight, true),
+                    (I_MID, I_UP, Class::Nose, straight, true),
+                    (I_UP, IT, Class::GapUp, straight, true),
+                    (EB, E_LO, Class::Back, straight, true),
+                    (E_MID, E_LO, Class::Ring, straight, false),
+                    (E_MID, E_UP, Class::Ring, straight, false),
+                    (E_UP, ET, Class::GapUp, straight, true),
+                    // from the ring to the inlet and the cut lines
+                    (I_LO, O + LOW, Class::In, straight, true),
+                    (I_MID, O + LE, Class::In, straight, true),
+                    (I_UP, O + UP, Class::In, straight, true),
+                    (B_F, O + LOW, Class::GapLow, straight, true),
+                    (T_F, O + UP, Class::GapUp, straight, true),
+                    (B_B, O_XB, Class::GapLow, straight, true),
+                    (B_M, O_XC, Class::GapLow, straight, true),
+                    (EB, ol, Class::GapLow, straight, true),
+                    (T_B, ou, Class::GapUp, straight, true),
+                    // behind the tail: along the wake as far as the
+                    // centre point's line, that line, and on to the outlet
+                    (ol, CENTRE, Class::Back, straight, true),
+                    (TE, WAKE, Class::Back, straight, true),
+                    (ou, KNEE, Class::Back, straight, true),
+                    (WAKE, CENTRE, Class::Ring, straight, false),
+                    (WAKE, KNEE, Class::Ring, straight, false),
+                    (KNEE, T_M, Class::GapUp, straight, true),
+                    (CENTRE, E_LO, Class::GapLow, straight, false),
+                    (WAKE, E_MID, Class::GapLow, straight, false),
+                    (KNEE, E_UP, Class::GapLow, straight, false),
+                ] {
+                    add(a, b, c, shape, lead);
+                }
+                let mut q: Vec<[usize; 4]> = [(0, 1), (1, 2), (2, 3), (3, 4), (5, 6), (6, 0)]
+                    .into_iter()
+                    .map(|(a, b)| [ring[a].0, ring[b].0, ring[b].1, ring[a].1])
+                    .collect();
+                ring_blocks = q.len();
+                q.extend([
+                    [IB, B_F, O + LOW, I_LO],
+                    [I_LO, O + LOW, O + LE, I_MID],
+                    [I_MID, O + LE, O + UP, I_UP],
+                    [I_UP, O + UP, T_F, IT],
+                    [B_F, B_B, O_XB, O + LOW],
+                    [O + UP, ou, T_B, T_F],
+                    [B_B, B_M, O_XC, O_XB],
+                    [B_M, EB, ol, O_XC],
+                    // the three blocks round the centre point
+                    [ol, CENTRE, WAKE, TE],
+                    [EB, E_LO, CENTRE, ol],
+                    [CENTRE, E_LO, E_MID, WAKE],
+                    // and the four between the wake line and the second
+                    // cut line
+                    [TE, WAKE, KNEE, ou],
+                    [ou, KNEE, T_M, T_B],
+                    [WAKE, E_MID, E_UP, KNEE],
+                    [KNEE, E_UP, ET, T_M],
+                ]);
+                quads = q;
+                inlet = vec![[IB, I_LO], [I_LO, I_MID], [I_MID, I_UP], [I_UP, IT]];
+                outlet = vec![[EB, E_LO], [E_LO, E_MID], [E_MID, E_UP], [E_UP, ET]];
+                cut_first = vec![[IB, B_F], [B_F, B_B], [B_B, B_M], [B_M, EB]];
+                cut_second = vec![[IT, T_F], [T_F, T_B], [T_B, T_M], [T_M, ET]];
+            }
+        }
+        // With wall layers a line that leaves the ring's outer side for
+        // the inlet, the outlet or a cut line carries on from the ring's
+        // last cell at its corner.
+        let outer_place = |v: usize| ring.iter().position(|r| r.1 == v);
+        let on_vane = |v: usize| ring.iter().any(|r| r.0 == v);
+        for e in &mut edges {
+            if e.shape != straight {
+                continue;
+            }
+            let [a, b] = e.ends;
+            e.from_ring = match (outer_place(a), outer_place(b)) {
+                (Some(k), None) if !on_vane(b) => Some((0, k)),
+                (None, Some(k)) if !on_vane(a) => Some((1, k)),
+                _ => None,
+            };
+        }
+        if kind == Kind::SweptTail {
+            // the lines behind the tail carry on from the ring's corners
+            // there: along the wake from the trailing edge, and from the
+            // centre point's line on as from the ring
+            let (first, second) = (4, 5);
+            for e in &mut edges {
+                let follows = match e.ends {
+                    [TE, WAKE] => Some((0, first)),
+                    [a, KNEE] if a == O + TEU => Some((0, second)),
+                    [KNEE, T_M] => Some((0, second)),
+                    [CENTRE, E_LO] | [WAKE, E_MID] | [KNEE, E_UP] => Some((0, first)),
+                    _ => None,
+                };
+                if follows.is_some() {
+                    e.from_ring = follows;
+                }
+            }
+        }
+        let mut used: Vec<usize> = quads.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let mut number = [usize::MAX; SLOTS];
+        for (i, &v) in used.iter().enumerate() {
+            number[v] = i;
+        }
+        let wall = edges
+            .iter()
+            .filter(|e| matches!(e.shape, Shape::Vane(..)))
+            .map(|e| e.ends)
+            .collect();
+        Self {
+            kind,
+            ring,
+            edges,
+            quads,
+            ring_blocks,
+            wall,
+            inlet,
+            outlet,
+            cut_first,
+            cut_second,
+            used,
+            number,
+        }
+    }
 }
 
 fn sub(a: P2, b: P2) -> P2 {
@@ -693,8 +1029,8 @@ impl CutLine {
             .collect()
     }
 
-    /// The least distance of `q` from the line shifted by `shift`.
-    fn distance(&self, q: P2, shift: f64) -> f64 {
+    /// The point of the line shifted by `shift` nearest to `q`.
+    fn nearest(&self, q: P2, shift: f64) -> P2 {
         let at = |k: usize| [self.m[k], self.theta[k] + shift];
         (0..self.m.len() - 1)
             .map(|k| {
@@ -706,9 +1042,15 @@ impl CutLine {
                 } else {
                     0.0
                 };
-                dist(q, lerp(a, b, s))
+                lerp(a, b, s)
             })
-            .fold(f64::INFINITY, f64::min)
+            .min_by(|a, b| dist(q, *a).total_cmp(&dist(q, *b)))
+            .unwrap_or(q)
+    }
+
+    /// The least distance of `q` from the line shifted by `shift`.
+    fn distance(&self, q: P2, shift: f64) -> f64 {
+        dist(q, self.nearest(q, shift))
     }
 }
 
@@ -825,6 +1167,7 @@ fn signed_area(p: &[P2]) -> f64 {
 /// section in (`m′`, `θ`), the inlet at `m′ = inlet`, the outlet at
 /// `outlet`, the cut lines at `θ = 0` and `θ = pitch`, or along `cut` and
 /// along it shifted by the pitch.
+#[cfg(test)]
 fn plane(
     t: f64,
     section: Vec<P2>,
@@ -833,6 +1176,56 @@ fn plane(
     pitch: f64,
     cut: Option<&CutLine>,
 ) -> Result<Plane, String> {
+    plane_of(
+        t,
+        section,
+        inlet,
+        outlet,
+        pitch,
+        cut,
+        &Layout::new(Kind::RingH),
+    )
+}
+
+/// The point of the closed line `s` at the length `x` along it (`along`:
+/// the length at each of its points and, last, its whole length).
+fn at_arc_of(s: &[P2], along: &[f64], x: f64) -> P2 {
+    let n = s.len();
+    let x = x.rem_euclid(along[n]);
+    let i = along.partition_point(|&a| a <= x).clamp(1, n) - 1;
+    let piece = along[i + 1] - along[i];
+    let f = if piece > 0.0 {
+        (x - along[i]) / piece
+    } else {
+        0.0
+    };
+    lerp(s[i], s[(i + 1) % n], f)
+}
+
+/// Where the layout of a swept tail has its lines behind the tail.
+struct Behind {
+    /// `m′` of the feet of the tail's line and of the centre point's line
+    /// on the cut lines.
+    back: f64,
+    mid: f64,
+    /// The centre point and the point of the wake line across from it.
+    centre: P2,
+    wake: P2,
+}
+
+/// The layout `layout` of one station in its plane; that of a swept tail
+/// for cut lines that rise along the passage (the layout's blocks behind
+/// the tail lie toward the second cut line).
+fn plane_of(
+    t: f64,
+    section: Vec<P2>,
+    inlet: f64,
+    outlet: f64,
+    pitch: f64,
+    cut: Option<&CutLine>,
+    layout: &Layout,
+) -> Result<Plane, String> {
+    let swept = layout.kind == Kind::SweptTail;
     // the first cut line's angle at m′
     let c = |m: f64| cut.map_or(0.0, |l| l.at(m));
     let mut s = section;
@@ -894,18 +1287,7 @@ fn plane(
         along
     };
     let along = arcs(&s);
-    let perimeter = along[n];
-    let at_arc = |x: f64| -> P2 {
-        let x = x.rem_euclid(perimeter);
-        let i = along.partition_point(|&a| a <= x).clamp(1, n) - 1;
-        let piece = along[i + 1] - along[i];
-        let f = if piece > 0.0 {
-            (x - along[i]) / piece
-        } else {
-            0.0
-        };
-        lerp(s[i], s[(i + 1) % n], f)
-    };
+    let at_arc = |x: f64| -> P2 { at_arc_of(&s, &along, x) };
     let mean_normal = |i: usize, reach: f64| -> P2 {
         let d = sub(at_arc(along[i] + reach), at_arc(along[i] - reach));
         let l = d[0].hypot(d[1]);
@@ -963,6 +1345,42 @@ fn plane(
     let rotate = |d: P2, by: f64| -> P2 {
         let (sin, cos) = by.sin_cos();
         [cos * d[0] - sin * d[1], sin * d[0] + cos * d[1]]
+    };
+    // Behind a swept tail: the tail's line stands square on the second
+    // cut line, and the wake line runs from the trailing edge straight
+    // down the passage, so it meets the outlet square. The triangle
+    // between the wake line, the outlet and the line from the trailing
+    // edge to the first cut line's end gets its centre point below the
+    // wake line's point half way to the outlet (BEHIND), half way down
+    // to the triangle's third side; the centre point's line runs square
+    // from the outlet through that point to the wake line, and from
+    // there to the second cut line, as far along it from the tail's foot
+    // to its end as along the wake line.
+    let behind = if swept {
+        let edge = s[te];
+        let back = match cut {
+            Some(l) => l.nearest(edge, pitch)[0],
+            None => edge[0],
+        };
+        let corner = [outlet, c(outlet)];
+        let wake = lerp(edge, [outlet, edge[1]], BEHIND);
+        let centre = lerp(wake, lerp(edge, corner, BEHIND), 0.5);
+        let mid = back + (outlet - back) * BEHIND;
+        // (the tail's foot on its cut line lies ahead of the tail: cut
+        // lines that lean with the vane)
+        if back >= edge[0] {
+            return Err(format!(
+                "the vane's tail at span share {t:.3} is not swept back between cut lines that lean with it, as the layout of a swept tail needs it"
+            ));
+        }
+        Some(Behind {
+            back,
+            mid,
+            centre,
+            wake,
+        })
+    } else {
+        None
     };
     let (s, idx) = {
         let mut normals = walls(&s, &along);
@@ -1022,14 +1440,74 @@ fn plane(
                 c.1 = c.1.clamp(CORNER_SNAP, 1.0 - CORNER_SNAP);
             }
         }
-        let mut with: Vec<P2> = Vec::with_capacity(n + 4);
-        let mut idx = [0; 6];
+        // The layout of a swept tail: the tail is sharp (the ring ends
+        // at the trailing edge, on either side), and the first side has
+        // two vertices more, across from the feet the tail's line and
+        // the centre point's line have on the first cut line.
+        let mut inserts: Vec<(usize, (usize, f64))> = vec![(LOW, corners[0]), (UP, corners[3])];
+        if let Some(b) = &behind {
+            let side = |to: f64| sub(at_arc(along[te] + to), s[te]);
+            let (first, second) = (side(-ring), side(ring));
+            let wedge = ((first[0] * second[0] + first[1] * second[1])
+                / (first[0].hypot(first[1]) * second[0].hypot(second[1])))
+            .clamp(-1.0, 1.0)
+            .acos();
+            if wedge.is_nan() || wedge > SHARP_WEDGE {
+                return Err(format!(
+                    "the vane's tail at span share {t:.3} is not sharp: the layout of a swept tail ends the ring at the trailing edge"
+                ));
+            }
+            // the place along the first side nearest to a point
+            let nearest = |q: P2| -> f64 {
+                (0..te)
+                    .map(|j| {
+                        let (d, w) = (sub(s[j + 1], s[j]), sub(q, s[j]));
+                        let l2 = d[0] * d[0] + d[1] * d[1];
+                        let f = if l2 > 0.0 {
+                            ((w[0] * d[0] + w[1] * d[1]) / l2).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        (
+                            dist(q, lerp(s[j], s[j + 1], f)),
+                            along[j] + f * (along[j + 1] - along[j]),
+                        )
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map_or(0.0, |best| best.1)
+            };
+            let xb = nearest([b.back, c(b.back)]);
+            let xc = nearest([b.mid, c(b.mid)]);
+            // room for the ring's blocks between them and to the ends
+            let room = ROOM * ring;
+            if !(xb - at(corners[0]) >= room && xc - xb >= room && along[te] - xc >= room) {
+                return Err(format!(
+                    "the vane's section at span share {t:.3} has no room on its first side for the lines of a swept tail's layout"
+                ));
+            }
+            for (slot, x) in [(XB, xb), (XC, xc)] {
+                let i = along.partition_point(|&a| a <= x).clamp(1, n) - 1;
+                let f = (x - along[i]) / (along[i + 1] - along[i]);
+                inserts.push((slot, (i, f.clamp(CORNER_SNAP, 1.0 - CORNER_SNAP))));
+            }
+        } else {
+            inserts.extend([(TEL, corners[1]), (TEU, corners[2])]);
+        }
+        inserts.sort_by(|a, b| a.1.0.cmp(&b.1.0).then(a.1.1.total_cmp(&b.1.1)));
+        let mut with: Vec<P2> = Vec::with_capacity(n + 6);
+        let mut idx = [usize::MAX; SLOTS];
         for j in 0..n {
             if j == te {
+                // a sharp tail's edge once for each of its two sides
+                if swept {
+                    idx[TEL] = with.len();
+                    with.push(s[j]);
+                    idx[TEU] = with.len();
+                }
                 idx[TE] = with.len();
             }
             with.push(s[j]);
-            for (slot, &(piece, f)) in [LOW, TEL, TEU, UP].into_iter().zip(&corners) {
+            for &(slot, (piece, f)) in &inserts {
                 if piece != j {
                     continue;
                 }
@@ -1041,6 +1519,7 @@ fn plane(
                 }
             }
         }
+        idx[LE] = 0;
         (with, idx)
     };
     let n = s.len();
@@ -1055,32 +1534,103 @@ fn plane(
     // corner's turn as the point lies near it along the wall: a normal
     // turned at the corner alone leaves the outer side folded over to the
     // next point where that one is close by.
-    let wanted = [
-        n_le,
-        rotate(n_le, CORNER_TURN),
-        rotate(n_te, -CORNER_TURN),
-        n_te,
-        rotate(n_te, CORNER_TURN),
-        rotate(n_le, -CORNER_TURN),
-    ];
     let mut normals = walls(&s, &along);
+    // the ring's corners by their place in the section, the direction
+    // the ring is set off along at each, and how the normals run from it
+    // to the next: fanned by 45°, turned with the corners at both ends
+    // (a side), or not at all (a sharp tail's edge)
+    #[derive(Clone, Copy, PartialEq)]
+    enum Run {
+        Fan,
+        Side,
+        Edge,
+    }
+    let anchors: Vec<(usize, P2, Run)> = if swept {
+        // At a sharp tail the ring ends at the edge on either side, and
+        // four blocks meet there: the ring's last on each side and the
+        // two either side of the wake line. The ring's line across leaves
+        // the edge half way between its side and the wake line, so the
+        // two blocks between them share the angle; and the normals of
+        // the side turn to it from square over twice the ring's
+        // thickness. A side's direction at the edge is that of the line
+        // from the edge to the side's point the ring's thickness along
+        // it, and so are the normals that far along the side (the wall's
+        // own turn into the edge, a small round or a facet or two, would
+        // turn the ring's outer side past its corner there).
+        let own = |from: P2, to: P2| -> P2 {
+            let d = sub(to, from);
+            let l = d[0].hypot(d[1]);
+            [d[1] / l, -d[0] / l]
+        };
+        let (first, second) = (idx[TEL], idx[TEU]);
+        let square = [
+            own(at_arc_of(&s, &along, along[first] - ring), s[first]),
+            own(s[second], at_arc_of(&s, &along, along[second] + ring)),
+        ];
+        // the turn from square to half way to the wake line, which runs
+        // down the passage: a side lies a quarter turn from its normal,
+        // and the wake line `open` round the edge from the side
+        let down = [1.0, 0.0];
+        let turn_to = |a: P2, b: P2| (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let open = [
+            turn_to(square[0], down) + quarter,
+            turn_to(down, square[1]) + quarter,
+        ];
+        let tilt = [0.5 * open[0] - quarter, quarter - 0.5 * open[1]];
+        let (n_first, n_second) = (rotate(square[0], tilt[0]), rotate(square[1], tilt[1]));
+        let fade = |d: f64| (1.0 - d / (2.0 * ring)).max(0.0);
+        for i in idx[LOW]..=first {
+            let d = along[first] - along[i];
+            if d < 2.0 * ring {
+                let base = if d < ring { square[0] } else { normals[i] };
+                normals[i] = rotate(base, tilt[0] * fade(d));
+            }
+        }
+        for i in second..n {
+            let d = along[i] - along[second];
+            if d < 2.0 * ring {
+                let base = if d < ring { square[1] } else { normals[i] };
+                normals[i] = rotate(base, tilt[1] * fade(d));
+            }
+        }
+        vec![
+            (idx[LE], n_le, Run::Fan),
+            (idx[LOW], rotate(n_le, CORNER_TURN), Run::Side),
+            (first, n_first, Run::Edge),
+            (second, n_second, Run::Side),
+            (idx[UP], rotate(n_le, -CORNER_TURN), Run::Fan),
+        ]
+    } else {
+        vec![
+            (idx[LE], n_le, Run::Fan),
+            (idx[LOW], rotate(n_le, CORNER_TURN), Run::Side),
+            (idx[TEL], rotate(n_te, -CORNER_TURN), Run::Fan),
+            (idx[TE], n_te, Run::Fan),
+            (idx[TEU], rotate(n_te, CORNER_TURN), Run::Side),
+            (idx[UP], rotate(n_le, -CORNER_TURN), Run::Fan),
+        ]
+    };
     let turn_to = |a: P2, b: P2| (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
-    let turns: Vec<f64> = (0..6)
-        .map(|k| turn_to(normals[idx[k]], wanted[k]))
+    let turns: Vec<f64> = anchors
+        .iter()
+        .map(|&(i, wanted, _)| turn_to(normals[i], wanted))
         .collect();
-    for k in 0..6 {
-        let (a, b) = (idx[k], if k == 5 { n } else { idx[k + 1] });
+    for (k, &(a, wanted, run)) in anchors.iter().enumerate() {
+        let b = anchors.get(k + 1).map_or(n, |next| next.0);
         let length = along[b] - along[a];
-        let side = k == LOW || k == TEU;
         for i in a + 1..b {
             let f = (along[i] - along[a]) / length;
-            normals[i] = if side {
-                rotate(normals[i], (1.0 - f) * turns[k] + f * turns[k + 1])
-            } else {
-                rotate(wanted[k], f * CORNER_TURN)
+            normals[i] = match run {
+                Run::Side => rotate(
+                    normals[i],
+                    (1.0 - f) * turns[k] + f * turns[(k + 1) % turns.len()],
+                ),
+                Run::Fan => rotate(wanted, f * CORNER_TURN),
+                Run::Edge => normals[i],
             };
         }
-        normals[a] = wanted[k];
+        normals[a] = wanted;
     }
     // the ring's outer side may not fold where the wall is concave
     let offset = |d: f64| -> Vec<P2> {
@@ -1091,7 +1641,8 @@ fn plane(
     let folds = |o: &[P2]| {
         (0..n).any(|i| {
             let (a, b) = (sub(s[(i + 1) % n], s[i]), sub(o[(i + 1) % n], o[i]));
-            a[0] * b[0] + a[1] * b[1] <= 0.0
+            // (not across a sharp tail's edge, one point for each side)
+            a != [0.0, 0.0] && a[0] * b[0] + a[1] * b[1] <= 0.0
         })
     };
     let mut outer = offset(ring);
@@ -1106,10 +1657,10 @@ fn plane(
         ring *= 0.5;
         outer = offset(ring);
     }
-    let mut v = vec![[0.0; 2]; VERTICES];
-    for k in 0..6 {
-        v[k] = s[idx[k]];
-        v[O + k] = outer[idx[k]];
+    let mut v = vec![[0.0; 2]; SLOTS];
+    for &(vane, out, place) in &layout.ring {
+        v[vane] = s[idx[place]];
+        v[out] = outer[idx[place]];
     }
     v[IB] = [inlet, c(inlet)];
     v[IT] = [inlet, c(inlet) + pitch];
@@ -1130,7 +1681,7 @@ fn plane(
     // the passage: as far from the first cut line at the inlet as at the
     // leading edge.
     let turn = |d: P2, quarter: f64| -> P2 { [-quarter * d[1], quarter * d[0]] };
-    let ends = |mid: usize, sides: [usize; 2], across: P2, end: f64| -> [f64; 3] {
+    let ends = |v: &[P2], mid: usize, sides: [usize; 2], across: P2, end: f64| -> [f64; 3] {
         let b = sides.map(|k| {
             let d = sub(v[O + k], v[O + mid]);
             d[0] * across[0] + d[1] * across[1]
@@ -1138,37 +1689,71 @@ fn plane(
         let at = v[O + mid][1] - c(v[O + mid][0]) + c(end);
         [at + b[0], at, at + b[1]]
     };
-    let at_inlet = ends(LE, [LOW, UP], turn(n_le, -1.0), inlet);
-    let at_outlet = ends(TE, [TEL, TEU], turn(n_te, 1.0), outlet);
+    let at_inlet = ends(&v, LE, [LOW, UP], turn(n_le, -1.0), inlet);
     v[I_LO] = [inlet, at_inlet[0]];
     v[I_MID] = [inlet, at_inlet[1]];
     v[I_UP] = [inlet, at_inlet[2]];
-    v[E_LO] = [outlet, at_outlet[0]];
-    v[E_MID] = [outlet, at_outlet[1]];
-    v[E_UP] = [outlet, at_outlet[2]];
     // the lines to the cut lines reach both at the same m′
     let front = 0.5 * (v[O + LOW][0] + v[O + UP][0]);
-    let back = 0.5 * (v[O + TEL][0] + v[O + TEU][0]);
     v[B_F] = [front, c(front)];
     v[T_F] = [front, c(front) + pitch];
+    let back = match &behind {
+        None => {
+            let at_outlet = ends(&v, TE, [TEL, TEU], turn(n_te, 1.0), outlet);
+            v[E_LO] = [outlet, at_outlet[0]];
+            v[E_MID] = [outlet, at_outlet[1]];
+            v[E_UP] = [outlet, at_outlet[2]];
+            0.5 * (v[O + TEL][0] + v[O + TEU][0])
+        }
+        // Behind a swept tail: the wake line and the line from the
+        // ring's corner on the second side run straight down the passage
+        // to the outlet; the centre point's line runs straight from the
+        // outlet through the centre point to the wake line and from
+        // there, across the ring's line, to its foot on the second cut
+        // line.
+        Some(b) => {
+            let ring_line = v[O + TEU][1];
+            // (the centre point no lower than half way from the wake
+            // line down to the ring's corner on the first side: the
+            // block from that corner to the first cut line's end turns
+            // in at a centre point below the corner, which a wide
+            // triangle behind a thin ring would give)
+            let level = b.centre[1].max(0.5 * (v[O + TEL][1] + b.wake[1]));
+            v[CENTRE] = [b.centre[0], level];
+            v[WAKE] = b.wake;
+            v[B_M] = [b.mid, c(b.mid)];
+            v[T_M] = [b.mid, c(b.mid) + pitch];
+            v[E_LO] = [outlet, level];
+            v[E_MID] = [outlet, b.wake[1]];
+            v[E_UP] = [outlet, ring_line];
+            // where the centre point's line crosses the ring's line
+            let share = (ring_line - v[WAKE][1]) / (v[T_M][1] - v[WAKE][1]);
+            v[KNEE] = lerp(v[WAKE], v[T_M], share);
+            b.back
+        }
+    };
     v[B_B] = [back, c(back)];
     v[T_B] = [back, c(back) + pitch];
     // each line: from its corner, the direction it leaves in, its end and
     // the direction it arrives in
     let (up_passage, down_passage, down_cut, up_cut) =
         ([-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]);
-    let lines: [(usize, P2, usize, P2); 10] = [
+    let mut lines: Vec<(usize, P2, usize, P2)> = vec![
         (O + LOW, n_le, I_LO, up_passage),
         (O + LE, n_le, I_MID, up_passage),
         (O + UP, n_le, I_UP, up_passage),
         (O + LOW, turn(n_le, 1.0), B_F, down_cut),
         (O + UP, turn(n_le, -1.0), T_F, up_cut),
-        (O + TEL, n_te, E_LO, down_passage),
-        (O + TE, n_te, E_MID, down_passage),
-        (O + TEU, n_te, E_UP, down_passage),
-        (O + TEL, turn(n_te, -1.0), B_B, down_cut),
-        (O + TEU, turn(n_te, 1.0), T_B, up_cut),
     ];
+    if !swept {
+        lines.extend([
+            (O + TEL, n_te, E_LO, down_passage),
+            (O + TE, n_te, E_MID, down_passage),
+            (O + TEU, n_te, E_UP, down_passage),
+            (O + TEL, turn(n_te, -1.0), B_B, down_cut),
+            (O + TEU, turn(n_te, 1.0), T_B, up_cut),
+        ]);
+    }
     let bent = |from: usize, leave: P2, to: usize, arrive: P2| -> Vec<P2> {
         let (a, b) = (v[from], v[to]);
         let chord = sub(b, a);
@@ -1199,41 +1784,51 @@ fn plane(
             })
             .collect()
     };
+    // the inlet's and the outlet's points in their order across the
+    // passage, the feet on the cut lines in theirs along it
+    let rising =
+        |pieces: &[[usize; 2]], axis: usize| pieces.iter().all(|p| v[p[0]][axis] < v[p[1]][axis]);
     let order_ok = inlet < front
-        && front < back
-        && back < outlet
-        && v[IB][1] < v[I_LO][1]
-        && v[I_LO][1] < v[I_MID][1]
-        && v[I_MID][1] < v[I_UP][1]
-        && v[I_UP][1] < v[IT][1]
-        && v[EB][1] < v[E_LO][1]
-        && v[E_LO][1] < v[E_MID][1]
-        && v[E_MID][1] < v[E_UP][1]
-        && v[E_UP][1] < v[ET][1];
+        && rising(&layout.cut_first, 0)
+        && rising(&layout.cut_second, 0)
+        && rising(&layout.inlet, 1)
+        && rising(&layout.outlet, 1);
     if !order_ok {
         return Err(format!(
             "the blocks round the vane's section at span share {t:.3} do not fit between the inlet, the outlet and the cut faces"
         ));
     }
-    let between = |pts: &[P2], k: usize| -> Vec<P2> {
-        let (a, b) = (idx[k], idx[(k + 1) % 6]);
+    let between = |pts: &[P2], from: usize, to: usize| -> Vec<P2> {
+        let (a, b) = (idx[from], idx[to]);
         let end = if b == 0 { n } else { b };
-        let mut out: Vec<P2> = pts[a..end].to_vec();
+        // (beside a sharp tail's edge without the points of the wall's
+        // own turn into it, a small round or a facet or two much less
+        // than the ring is thick: the side would leave the edge along
+        // them, and not along itself)
+        let near = |i: usize| {
+            swept
+                && [idx[TEL], idx[TEU]]
+                    .iter()
+                    .any(|&e| i != e && (along[i] - along[e]).abs() < 0.5 * ring)
+        };
+        let mut out: Vec<P2> = (a..end).filter(|&i| !near(i)).map(|i| pts[i]).collect();
         out.push(pts[b % n]);
         out
     };
-    let edges: Vec<([usize; 2], Vec<P2>)> = edge_list()
-        .into_iter()
-        .map(|(e, _, shape)| {
-            let pts = match shape {
-                Shape::Vane(k) => between(&s, k),
-                Shape::Outer(k) => between(&outer, k),
+    let on = |side: &[[usize; 2]], e: [usize; 2]| side.iter().any(|p| *p == e || [p[1], p[0]] == e);
+    let edges: Vec<([usize; 2], Vec<P2>)> = layout
+        .edges
+        .iter()
+        .map(|edge| {
+            let e = edge.ends;
+            let pts = match edge.shape {
+                Shape::Vane(a, b) => between(&s, a, b),
+                Shape::Outer(a, b) => between(&outer, a, b),
                 Shape::Straight => {
                     // the pieces of the two cut lines follow a curved cut
-                    let on = |side: [usize; 4]| side.contains(&e[0]) && side.contains(&e[1]);
                     let along = match cut {
-                        Some(l) if on([IB, B_F, B_B, EB]) => Some((l, 0.0)),
-                        Some(l) if on([IT, T_F, T_B, ET]) => Some((l, pitch)),
+                        Some(l) if on(&layout.cut_first, e) => Some((l, 0.0)),
+                        Some(l) if on(&layout.cut_second, e) => Some((l, pitch)),
                         _ => None,
                     };
                     match lines.iter().find(|l| [l.0, l.2] == e || [l.2, l.0] == e) {
@@ -1256,9 +1851,11 @@ fn plane(
         .collect();
     let p = Plane {
         t,
+        kind: layout.kind,
+        turned: false,
         vertices: v,
         edges,
-        quads: quad_list(),
+        quads: layout.quads.clone(),
         section: s,
         ring,
         inlet,
@@ -1286,7 +1883,11 @@ fn plane(
             outline.extend_from_slice(&pts[..pts.len() - 1]);
         }
         let area = signed_area(&outline);
-        if !(if q < 6 { area < 0.0 } else { area > 0.0 }) {
+        if !(if q < layout.ring_blocks {
+            area < 0.0
+        } else {
+            area > 0.0
+        }) {
             return Err(format!(
                 "block {q} of the layout at span share {t:.3} turns the wrong way round"
             ));
@@ -1458,7 +2059,7 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     let k_last = o.stations - 1;
     let shares: Vec<f64> = (0..o.stations).map(|k| k as f64 / k_last as f64).collect();
     let mut stations = Vec::with_capacity(o.stations);
-    let mut planes = Vec::with_capacity(o.stations);
+    let mut read: Vec<(Vec<P2>, Option<CutLine>)> = Vec::with_capacity(o.stations);
     for &t in &shares {
         let st = Station::new(&ch, t)?;
         // the section just inside the vane's span at the hub and the shroud
@@ -1512,9 +2113,75 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
                 Some(l)
             }
         };
-        planes.push(plane(t, sec, 0.0, st.length(), p.pitch, cut.as_ref())?);
+        read.push((sec, cut));
         stations.push(st);
     }
+    // The layout. A swept tail's blocks lie toward the cut line the tail
+    // leans away from: the second where the cut lines rise along the
+    // passage, and the first where they fall (the station's plane is then
+    // read turned over, from the second cut line to the first).
+    let planes_of = |kind: Kind, turned: bool| -> Result<Vec<Plane>, String> {
+        let layout = Layout::new(kind);
+        shares
+            .iter()
+            .zip(&read)
+            .zip(&stations)
+            .map(|((&t, (sec, cut)), st)| {
+                if !turned {
+                    return plane_of(
+                        t,
+                        sec.clone(),
+                        0.0,
+                        st.length(),
+                        p.pitch,
+                        cut.as_ref(),
+                        &layout,
+                    );
+                }
+                let over = |q: P2| [q[0], p.pitch - q[1]];
+                let sec: Vec<P2> = sec.iter().map(|&q| over(q)).collect();
+                let cut = cut.as_ref().map(|l| CutLine {
+                    m: l.m.clone(),
+                    theta: l.theta.iter().map(|a| -a).collect(),
+                });
+                let mut plane = plane_of(t, sec, 0.0, st.length(), p.pitch, cut.as_ref(), &layout)?;
+                for q in plane
+                    .vertices
+                    .iter_mut()
+                    .chain(plane.section.iter_mut())
+                    .chain(plane.edges.iter_mut().flat_map(|e| e.1.iter_mut()))
+                {
+                    *q = over(*q);
+                }
+                plane.turned = true;
+                Ok(plane)
+            })
+            .collect()
+    };
+    // (the cut lines' rise at the tail, summed over the stations)
+    let rise: f64 = read
+        .iter()
+        .zip(&stations)
+        .map(|((sec, cut), st)| {
+            let Some(l) = cut else { return 0.0 };
+            let tail = sec.iter().map(|q| q[0]).fold(f64::NEG_INFINITY, f64::max);
+            l.at(tail) - l.at(tail - 0.02 * st.length())
+        })
+        .sum();
+    let turned = rise < 0.0;
+    let swept = planes_of(Kind::SweptTail, turned);
+    let mut alternatives = vec![Kind::RingH];
+    if swept.is_ok() {
+        alternatives.push(Kind::SweptTail);
+    }
+    let (kind, planes) = match (o.layout, swept) {
+        (Some(Kind::SweptTail), swept) => (Kind::SweptTail, swept?),
+        (None, Ok(planes)) => (Kind::SweptTail, planes),
+        _ => (Kind::RingH, planes_of(Kind::RingH, false)?),
+    };
+    let layout = Layout::new(kind);
+    let nv = layout.used.len();
+    let num = |v: usize| layout.number[v];
     let to3 = |k: usize, q: P2| -> Vec3 {
         let st = &stations[k];
         frame.point(ch.at(st.u_of(q[0]), st.t), q[1])
@@ -1543,13 +2210,13 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     let size = around / o.cells_around.max(4) as f64;
     // counts per class from the longest edge of the class at hub and
     // shroud
-    let list = edge_list();
+    let list = &layout.edges;
     let index = |c: Class| CLASSES.iter().position(|x| *x == c).unwrap_or(0);
-    let mut longest = [0.0f64; 8];
-    for (e, (_, class, _)) in list.iter().enumerate() {
+    let mut longest = [0.0f64; CLASSES.len()];
+    for (e, edge) in list.iter().enumerate().filter(|(_, edge)| edge.lead) {
         for k in [0, k_last] {
             let l = polyline_length(&path(k, &planes[k].edges[e].1));
-            longest[index(*class)] = longest[index(*class)].max(l);
+            longest[index(edge.class)] = longest[index(edge.class)].max(l);
         }
     }
     let mut count: Vec<usize> = longest
@@ -1562,7 +2229,7 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     let outer_cell = |k: usize| -> f64 {
         list.iter()
             .enumerate()
-            .filter(|(_, (_, class, _))| *class == Class::Ring)
+            .filter(|(_, edge)| edge.class == Class::Ring && edge.lead)
             .map(|(e, _)| polyline_length(&path(k, &planes[k].edges[e].1)) / even_ring as f64)
             .fold(f64::INFINITY, f64::min)
     };
@@ -1588,8 +2255,9 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
             &planes[ends_k[side_index]].edges[e].1,
         ))
     };
+    // (the ring's lines across, in the order of its places)
     let ring_edges: Vec<usize> = (0..list.len())
-        .filter(|&e| list[e].1 == Class::Ring)
+        .filter(|&e| list[e].class == Class::Ring && list[e].lead)
         .collect();
     let ring_lengths: Vec<f64> = (0..2)
         .flat_map(|s| ring_edges.iter().map(move |&e| (s, e)))
@@ -1614,28 +2282,15 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         let s = fractions(&ring_law(length), ring_cells, length).ok()?;
         Some((1.0 - s[ring_cells - 1]) * length * o.max_growth)
     };
-    // the end of an edge on the ring's outer side: which, and its corner
-    let ring_end = |ends: [usize; 2], shape: Shape| -> Option<(usize, usize)> {
-        if !matches!(shape, Shape::Straight) {
-            return None;
-        }
-        let on = |v: usize| (O..O + 6).contains(&v);
-        match (on(ends[0]), on(ends[1])) {
-            (true, false) if ends[1] >= O + 6 => Some((0, ends[0] - O)),
-            (false, true) if ends[0] >= O + 6 => Some((1, ends[1] - O)),
-            _ => None,
-        }
-    };
     // the cell an edge starts from at the ring
     let leaving = |side_index: usize, e: usize| -> Option<(usize, f64)> {
-        let (ends, _, shape) = list[e];
-        let (end, corner) = ring_end(ends, shape)?;
+        let (end, corner) = list[e].from_ring?;
         Some((end, ring_last(side_index, corner)?))
     };
-    for (e, (_, class, _)) in list.iter().enumerate() {
+    for (e, edge) in list.iter().enumerate().filter(|(_, edge)| edge.lead) {
         for s in 0..2 {
             if let Some((_, first)) = leaving(s, e) {
-                let c = &mut count[index(*class)];
+                let c = &mut count[index(edge.class)];
                 *c = (*c).max(cells(
                     length_of(s, e),
                     size,
@@ -1648,16 +2303,17 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     let count = count;
     let class_of = |a: usize, b: usize| -> usize {
         list.iter()
-            .find(|(e, ..)| *e == [a, b] || *e == [b, a])
-            .and_then(|(_, c, _)| CLASSES.iter().position(|x| x == c))
-            .unwrap_or(0)
+            .find(|e| e.ends == [a, b] || e.ends == [b, a])
+            .map_or(0, |e| index(e.class))
     };
     // the span: the longest line from hub to shroud, with at least as
     // many cells as the passage has from cut face to cut face (its even
     // size comes from the vane's perimeter, and a passage lower than its
     // vane is long would get two or three cells between hub and shroud)
-    let span_paths: Vec<Vec<Vec3>> = (0..VERTICES)
-        .map(|v| {
+    let span_paths: Vec<Vec<Vec3>> = layout
+        .used
+        .iter()
+        .map(|&v| {
             (0..o.stations)
                 .map(|k| to3(k, planes[k].vertices[v]))
                 .collect()
@@ -1671,8 +2327,8 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     // the topology: the hub station's vertices, then the shroud's
     let mut topo = BlockTopology::default();
     for k in [0, k_last] {
-        for &q in &planes[k].vertices {
-            topo.vertices.push(to3(k, q));
+        for &v in &layout.used {
+            topo.vertices.push(to3(k, planes[k].vertices[v]));
         }
     }
     let distinct = |pts: Vec<Vec3>, a: Vec3, b: Vec3| -> Vec<Vec3> {
@@ -1689,11 +2345,12 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         out
     };
     for (side_index, k) in [(0, 0), (1, k_last)] {
-        for (e, (ends, class, _)) in list.iter().enumerate() {
+        for (e, edge) in list.iter().enumerate() {
+            let class = &edge.class;
             let pts = path(k, &planes[k].edges[e].1);
             let (a, b) = (
-                side_index * VERTICES + ends[0],
-                side_index * VERTICES + ends[1],
+                side_index * nv + num(edge.ends[0]),
+                side_index * nv + num(edge.ends[1]),
             );
             let through = distinct(
                 pts[1..pts.len() - 1].to_vec(),
@@ -1742,7 +2399,7 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         }
     }
     for (v, pts) in span_paths.iter().enumerate() {
-        let (a, b) = (v, VERTICES + v);
+        let (a, b) = (v, nv + v);
         let through = distinct(
             pts[1..pts.len() - 1].to_vec(),
             topo.vertices[a],
@@ -1772,59 +2429,67 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     // them or none: by all the blocks together, and not each by its four
     // corners, which turn the other way for the ring's thin block along a
     // swept vane's side, bent round the axis with it.
-    let hub_planes = &planes[0];
-    let with_span = hub_planes
-        .quads
+    let quads: Vec<[usize; 4]> = layout.quads.iter().map(|q| q.map(num)).collect();
+    let ring_block = |q: usize| q < layout.ring_blocks;
+    let with_span = quads
         .iter()
         .enumerate()
         .map(|(q, quad)| {
             let pv = |i: usize| topo.vertices[quad[i]];
-            let up: Vec3 = (0..4).fold(Vec3::ZERO, |s, i| {
-                s + topo.vertices[VERTICES + quad[i]] - pv(i)
-            });
+            let up: Vec3 = (0..4).fold(Vec3::ZERO, |s, i| s + topo.vertices[nv + quad[i]] - pv(i));
             let turn = (pv(2) - pv(0)).cross(pv(3) - pv(1));
-            turn.dot(up) * if q < 6 { -1.0 } else { 1.0 }
+            turn.dot(up) * if ring_block(q) { -1.0 } else { 1.0 }
         })
         .sum::<f64>()
         > 0.0;
-    for (q, quad) in hub_planes.quads.iter().enumerate() {
-        let q = if with_span == (q >= 6) {
+    for (q, quad) in quads.iter().enumerate() {
+        let q4 = if with_span != ring_block(q) {
             *quad
         } else {
             [quad[0], quad[3], quad[2], quad[1]]
         };
+        let slots = layout.quads[q];
+        let cells_of = |a: usize, b: usize| {
+            let at = |v: usize| quad.iter().position(|x| *x == v).map_or(0, |i| slots[i]);
+            count[class_of(at(a), at(b))]
+        };
         topo.blocks.push(BlockSpec {
             vertices: [
-                q[0],
-                q[1],
-                q[2],
-                q[3],
-                VERTICES + q[0],
-                VERTICES + q[1],
-                VERTICES + q[2],
-                VERTICES + q[3],
+                q4[0],
+                q4[1],
+                q4[2],
+                q4[3],
+                nv + q4[0],
+                nv + q4[1],
+                nv + q4[2],
+                nv + q4[3],
             ],
-            cells: [
-                count[class_of(q[0], q[1])],
-                count[class_of(q[0], q[3])],
-                span_cells,
-            ],
+            cells: [cells_of(q4[0], q4[1]), cells_of(q4[0], q4[3]), span_cells],
             domain: "fluid".into(),
         });
     }
     // the patches
-    let side_face = |a: usize, b: usize| [a, b, VERTICES + b, VERTICES + a];
-    let hub_faces: Vec<[usize; 4]> = hub_planes.quads.clone();
-    let shroud_faces: Vec<[usize; 4]> = hub_faces.iter().map(|q| q.map(|v| VERTICES + v)).collect();
-    let vane_faces: Vec<[usize; 4]> = (0..6).map(|k| side_face(k, (k + 1) % 6)).collect();
+    let side_face = |e: &[usize; 2]| {
+        let (a, b) = (num(e[0]), num(e[1]));
+        [a, b, nv + b, nv + a]
+    };
+    let hub_faces: Vec<[usize; 4]> = quads.clone();
+    let shroud_faces: Vec<[usize; 4]> = hub_faces.iter().map(|q| q.map(|v| nv + v)).collect();
+    let vane_faces: Vec<[usize; 4]> = layout.wall.iter().map(side_face).collect();
     let wall: Vec<[usize; 4]> = hub_faces
         .iter()
         .chain(&shroud_faces)
         .chain(&vane_faces)
         .copied()
         .collect();
-    let faces = |pairs: &[(usize, usize)]| -> Vec<[usize; 4]> {
-        pairs.iter().map(|&(a, b)| side_face(a, b)).collect()
+    let faces =
+        |pieces: &[[usize; 2]]| -> Vec<[usize; 4]> { pieces.iter().map(side_face).collect() };
+    // (a plane read turned over has its first cut line on the second cut
+    // face)
+    let (on_first, on_second) = if planes[0].turned {
+        (&layout.cut_second, &layout.cut_first)
+    } else {
+        (&layout.cut_first, &layout.cut_second)
     };
     topo.patches = vec![
         PatchSpec {
@@ -1833,22 +2498,26 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         },
         PatchSpec {
             name: INLET.into(),
-            faces: faces(&[(IB, I_LO), (I_LO, I_MID), (I_MID, I_UP), (I_UP, IT)]),
+            faces: faces(&layout.inlet),
         },
         PatchSpec {
             name: OUTLET.into(),
-            faces: faces(&[(EB, E_LO), (E_LO, E_MID), (E_MID, E_UP), (E_UP, ET)]),
+            faces: faces(&layout.outlet),
         },
         PatchSpec {
             name: CUT_FIRST.into(),
-            faces: faces(&[(IB, B_F), (B_F, B_B), (B_B, EB)]),
+            faces: faces(on_first),
         },
         PatchSpec {
             name: CUT_SECOND.into(),
-            faces: faces(&[(IT, T_F), (T_F, T_B), (T_B, ET)]),
+            faces: faces(on_second),
         },
     ];
-    let around_cells = 2 * (count[0] + count[1] + count[2]);
+    let around_cells: usize = layout
+        .wall
+        .iter()
+        .map(|e| count[class_of(e[0], e[1])])
+        .sum();
     let three = [
         planes[0].clone(),
         planes[mid].clone(),
@@ -1865,6 +2534,8 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         around_cells,
         ring_cells,
         across_cells,
+        layout: kind,
+        alternatives,
     })
 }
 
@@ -1992,13 +2663,33 @@ mod tests {
         cut_triangles: &[[usize; 3]],
         options: &StackOptions,
     ) -> Stacked {
+        stack_to(
+            [-2.0, 2.0],
+            points,
+            triangles,
+            cut_points,
+            cut_triangles,
+            options,
+        )
+    }
+
+    /// The same with the passage's inlet and outlet at `ends` along the
+    /// axis.
+    fn stack_to(
+        ends: [f64; 2],
+        points: &[Vec3],
+        triangles: &[[usize; 3]],
+        cut_points: &[Vec3],
+        cut_triangles: &[[usize; 3]],
+        options: &StackOptions,
+    ) -> Stacked {
         let passage = Passage {
             origin: Vec3::ZERO,
             axis: Vec3::new(0.0, 0.0, 1.0),
             start: Vec3::new(1.0, 0.0, 0.0),
             pitch: std::f64::consts::FRAC_PI_4,
-            hub: &[[-2.0, 1.0], [2.0, 1.0]],
-            shroud: &[[-2.0, 2.0], [2.0, 2.0]],
+            hub: &[[ends[0], 1.0], [ends[1], 1.0]],
+            shroud: &[[ends[0], 2.0], [ends[1], 2.0]],
             vane_points: points,
             vane_triangles: triangles,
             cut_points,
@@ -2755,5 +3446,325 @@ mod tests {
                 out(v)
             );
         }
+    }
+
+    /// A lens with sharp ends (chord 1.2 about (1, 0.5), half thickness
+    /// 0.06 at mid chord, its sides parabolas), turned by `by` about its
+    /// middle; `around` points round it.
+    fn lens(around: usize, by: f64) -> Vec<P2> {
+        let (sin, cos) = by.sin_cos();
+        (0..around)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / around as f64;
+                let x = 0.6 * a.cos();
+                let y = 0.06 * (1.0 - (x / 0.6).powi(2)) * a.sin().signum();
+                [1.0 + cos * x - sin * y, 0.5 + sin * x + cos * y]
+            })
+            .collect()
+    }
+
+    /// The layout of a swept tail round the lens swept back by 45°
+    /// between the cut lines θ = m′ − 0.9 and that plus 0.8, from the
+    /// inlet at 0.2 to the outlet at 1.65 (the line through the tail
+    /// square to the cut lines meets the first one at 1.624).
+    fn swept_tail_plane() -> Plane {
+        let line = CutLine {
+            m: vec![-1.0, 3.0],
+            theta: vec![-1.9, 2.1],
+        };
+        plane_of(
+            0.5,
+            lens(96, std::f64::consts::FRAC_PI_4),
+            0.2,
+            1.65,
+            0.8,
+            Some(&line),
+            &Layout::new(Kind::SweptTail),
+        )
+        .unwrap()
+    }
+
+    // Invariant: in both layouts the two edges across a block from each
+    // other carry one cell count (they are of one class), every side of a
+    // block is an edge of the layout, and an edge lies between two blocks
+    // or on the vane, the inlet, the outlet or a cut line, each of which
+    // is covered once. Breaks if a line of the swept tail's layout is
+    // given the class of the line beside it (the grid then does not
+    // conform across the block, which the stack's tests would only show
+    // as a build error) or a block is left out behind the tail.
+    #[test]
+    fn across_a_block_of_a_layout_the_edges_carry_one_cell_count() {
+        for (kind, blocks) in [(Kind::RingH, 16), (Kind::SweptTail, 21)] {
+            let l = Layout::new(kind);
+            assert_eq!(l.quads.len(), blocks);
+            let find = |a: usize, b: usize| {
+                l.edges
+                    .iter()
+                    .position(|e| e.ends == [a, b] || e.ends == [b, a])
+                    .unwrap_or_else(|| panic!("{kind:?}: no edge {a}-{b}"))
+            };
+            let mut uses = vec![0; l.edges.len()];
+            for q in &l.quads {
+                let e: Vec<usize> = (0..4).map(|c| find(q[c], q[(c + 1) % 4])).collect();
+                for &i in &e {
+                    uses[i] += 1;
+                }
+                for c in 0..2 {
+                    assert_eq!(
+                        l.edges[e[c]].class,
+                        l.edges[e[c + 2]].class,
+                        "{kind:?}: block {q:?}"
+                    );
+                }
+            }
+            let rim: Vec<[usize; 2]> = [&l.wall, &l.inlet, &l.outlet, &l.cut_first, &l.cut_second]
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            for (i, e) in l.edges.iter().enumerate() {
+                let on_rim = rim.iter().filter(|r| find(r[0], r[1]) == i).count();
+                assert_eq!(uses[i] + on_rim, 2, "{kind:?}: edge {:?}", e.ends);
+            }
+        }
+    }
+
+    // Invariant: behind a sharp tail swept back by 45° the layout has the
+    // tail's line square on the second cut line, the feet of its lines at
+    // the same m′ on both cut lines, the wake line straight down the
+    // passage (square to the outlet), and the ring's two lines across at
+    // the trailing edge half way between their sides and the wake line:
+    // 45°, the sweep, further apart from the wake line on the second side
+    // than on the first. Its 21 blocks turn one way each (the layout
+    // checks that). Breaks if the tail's foot is set at the tail's own m′
+    // (the line then leans by the sweep, as the ring and ten H blocks
+    // have it), if the feet of one cut line are set off from the other's
+    // (no periodic pair), or if the ring's lines leave the edge square to
+    // the sides (90° less twice the lens's half angle apart from each
+    // other's mirror: the block between the first side's and the wake
+    // line is then squeezed to 35°); the stack's tests see the grid, not
+    // where the lines lie.
+    #[test]
+    fn a_sharp_swept_tail_gets_square_feet_and_a_wake_line_square_to_the_outlet() {
+        let p = swept_tail_plane();
+        let v = &p.vertices;
+        assert_eq!(p.kind, Kind::SweptTail);
+        assert_eq!(p.quads.len(), 21);
+        // the tail's line: square on the cut line, which runs along (1, 1)
+        let line = sub(v[T_B], v[TE]);
+        assert!((line[0] + line[1]).abs() < 1e-9, "{line:?}");
+        assert!((v[T_B][1] - (v[T_B][0] - 0.9 + 0.8)).abs() < 1e-12);
+        for (first, second) in [(B_F, T_F), (B_B, T_B), (B_M, T_M), (EB, ET)] {
+            assert_eq!(v[first][0], v[second][0]);
+            assert!((v[second][1] - v[first][1] - 0.8).abs() < 1e-12);
+        }
+        // the wake line and the line from the ring's corner beside it
+        assert_eq!(v[E_MID], [1.65, v[TE][1]]);
+        assert_eq!(v[WAKE][1], v[TE][1]);
+        assert_eq!(v[E_UP], [1.65, v[O + TEU][1]]);
+        assert!((v[KNEE][1] - v[O + TEU][1]).abs() < 1e-12);
+        // the centre point's line: half way along the wake line, and as
+        // far along the second cut line from the tail's foot to its end
+        assert!((v[WAKE][0] - 0.5 * (v[TE][0] + 1.65)).abs() < 1e-12);
+        assert!((v[T_M][0] - 0.5 * (v[T_B][0] + 1.65)).abs() < 1e-12);
+        assert_eq!(v[E_LO], [1.65, v[CENTRE][1]]);
+        // the ring's lines across at the edge, from the wake line's
+        // direction: counter-clockwise on the second side, clockwise on
+        // the first
+        let angle = |to: usize| {
+            let d = sub(v[to], v[TE]);
+            d[1].atan2(d[0]).abs().to_degrees()
+        };
+        let (first, second) = (angle(O + TEL), angle(O + TEU));
+        assert!((second - first - 45.0).abs() < 1e-6, "{first} {second}");
+        assert!(first > 55.0 && second < 115.0, "{first} {second}");
+        for o in [O + TEL, O + TEU] {
+            assert!((dist(v[o], v[TE]) - p.ring).abs() < 1e-12);
+        }
+    }
+
+    // Invariant: the layout of a swept tail is for a sharp tail: the
+    // ellipse of the other tests, whose tail is round at the ring's
+    // thickness (its two sides 100° apart there), is refused by name.
+    // Breaks if the tail's sharpness is not asked for (the ring would end
+    // at a round tail's edge, its lines across leaving the wall at 40°);
+    // the lens is sharp.
+    #[test]
+    fn the_layout_of_a_swept_tail_is_refused_at_a_round_tail() {
+        let line = CutLine {
+            m: vec![-1.0, 3.0],
+            theta: vec![-1.9, 2.1],
+        };
+        let (sin, cos) = std::f64::consts::FRAC_PI_4.sin_cos();
+        let ellipse: Vec<P2> = bow(96, 0.0, false)
+            .iter()
+            .map(|q| {
+                let (x, y) = (q[0] - 1.0, q[1] - 0.5);
+                [1.0 + cos * x - sin * y, 0.5 + sin * x + cos * y]
+            })
+            .collect();
+        let why = plane_of(
+            0.5,
+            ellipse,
+            0.2,
+            1.65,
+            0.8,
+            Some(&line),
+            &Layout::new(Kind::SweptTail),
+        )
+        .unwrap_err();
+        assert!(why.contains("is not sharp"), "{why}");
+    }
+
+    // Invariant: the layout of a swept tail is for cut lines that lean
+    // with the vane: the lens turned by 45° between cut lines that run
+    // straight down the passage (planes through the axis) is refused by
+    // name, though its far side has room for the layout's lines. Breaks
+    // if the tail's foot may lie at the tail's own m′ (the layout is then
+    // laid behind a staggered vane between plane cut faces, where no
+    // triangle is cut off and no test part has measured it); the tests
+    // above have cut lines that lean.
+    #[test]
+    fn the_layout_of_a_swept_tail_is_refused_between_cut_lines_that_do_not_lean() {
+        let why = plane_of(
+            0.5,
+            lens(96, std::f64::consts::FRAC_PI_4),
+            0.2,
+            1.65,
+            1.6,
+            None,
+            &Layout::new(Kind::SweptTail),
+        )
+        .unwrap_err();
+        assert!(why.contains("is not swept back between cut lines"), "{why}");
+    }
+
+    /// A vane with sharp ends (the section of [`lens`], chord 1.2 along
+    /// the axis, half thickness 0.06 rad) swept round the axis by `sweep`
+    /// rad per unit of m′ = z / r (the same lean at every station), and
+    /// the first cut face of a passage cut along it from z = −0.9 to 0.9.
+    fn sharp_swept(sweep: f64) -> (Mesh, Mesh) {
+        let grid = |rows: usize, columns: usize, wrap: bool, at: &dyn Fn(f64, usize) -> Vec3| {
+            let across = if wrap { columns } else { columns + 1 };
+            let mut points = Vec::new();
+            for m in 0..=rows {
+                let r = 1.0 + m as f64 / rows as f64;
+                points.extend((0..across).map(|i| at(r, i)));
+            }
+            let mut triangles = Vec::new();
+            for m in 0..rows {
+                for i in 0..columns {
+                    let (p, q) = (m * across + i, m * across + (i + 1) % across);
+                    triangles.push([p, q, q + across]);
+                    triangles.push([p, q + across, p + across]);
+                }
+            }
+            (points, triangles)
+        };
+        let vane = grid(10, 96, true, &|r, i| {
+            let a = std::f64::consts::TAU * i as f64 / 96.0;
+            let z = 0.6 * a.cos();
+            let theta = std::f64::consts::FRAC_PI_8
+                + sweep * z / r
+                + 0.06 * (1.0 - (z / 0.6).powi(2)) * a.sin().signum();
+            Vec3::new(r * theta.cos(), r * theta.sin(), z)
+        });
+        let cut = grid(2, 36, false, &|r, j| {
+            let z = -0.9 + 0.05 * j as f64;
+            let theta = sweep * z / r;
+            Vec3::new(r * theta.cos(), r * theta.sin(), z)
+        });
+        (vane, cut)
+    }
+
+    // Invariant: a passage whose vane has a sharp tail swept back between
+    // curved cut faces (0.9 rad per unit of m′: 42°), with its inlet and
+    // outlet close to the vane, is stacked with the layout of a swept
+    // tail: 21 blocks without a folded cell whose cut faces match node
+    // for node when turned. Chosen by name the ring and ten H blocks
+    // stack it too, and both are named as its layouts. With the outlet
+    // far behind the tail (the first cut line has passed the tail's θ
+    // there: no triangle is left to fill) it keeps the ring and ten H
+    // blocks. Breaks if the layout is not taken by itself, if a block
+    // behind the tail is wound inside out or its edges are given cell
+    // counts that do not conform, if the centre point lies half way down
+    // the triangle whatever the ring's thickness (at the shroud, where
+    // the triangle is wide, it then lies below the ring's corner and the
+    // block from that corner to the first cut line's end turns in: no
+    // right-handed block), or if the layout is taken wherever the cut
+    // lines lean (far outlet: blocks behind the tail fold); the plane's
+    // test sees one station with the outlet close by.
+    #[test]
+    fn a_sharp_swept_tail_is_stacked_with_its_own_layout() {
+        let ((points, triangles), (cut_points, cut_triangles)) = sharp_swept(0.9);
+        let stacked = |outlet: f64, layout: Option<Kind>| {
+            stack_to(
+                [-0.9, outlet],
+                &points,
+                &triangles,
+                &cut_points,
+                &cut_triangles,
+                &StackOptions {
+                    layout,
+                    ..StackOptions::default()
+                },
+            )
+        };
+        let s = stacked(0.9, None);
+        assert_eq!(s.layout, Kind::SweptTail);
+        assert_eq!(s.alternatives, [Kind::RingH, Kind::SweptTail]);
+        assert_eq!(s.topology.blocks.len(), 21);
+        assert_eq!(s.vane_faces.len(), 6);
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0, "{q:?}");
+        let worst = cut_faces_apart(&s, &g);
+        assert!(worst < 1e-9, "{worst}");
+        let chosen = stacked(0.9, Some(Kind::RingH));
+        assert_eq!(chosen.layout, Kind::RingH);
+        assert_eq!(chosen.topology.blocks.len(), 16);
+        let far = stacked(2.0, None);
+        assert_eq!(far.layout, Kind::RingH);
+        assert_eq!(far.alternatives, [Kind::RingH]);
+    }
+
+    // Invariant: a tail swept the other way (the cut faces fall along
+    // the passage) gets the same layout turned over: the mirror image of
+    // the passage has the mirror image of every vertex of the hub
+    // station's layout, its blocks behind the tail toward the first cut
+    // line, and its cut faces still match when turned. Breaks if the
+    // blocks behind the tail are laid toward the second cut line
+    // whichever way the tail is swept (no layout: the tail's foot on
+    // that line lies behind the outlet) or if the turned-over plane
+    // keeps its cut lines' names (the two cut patches swapped: no
+    // periodic pair); the other tests sweep the tail one way.
+    #[test]
+    fn a_tail_swept_the_other_way_gets_the_layout_turned_over() {
+        let stacked = |sweep: f64| {
+            let ((points, triangles), (cut_points, cut_triangles)) = sharp_swept(sweep);
+            stack_to(
+                [-0.9, 0.9],
+                &points,
+                &triangles,
+                &cut_points,
+                &cut_triangles,
+                &StackOptions::default(),
+            )
+        };
+        // (the lens is its own mirror image: the passage swept by −0.9
+        // is the mirror image of the one swept by 0.9)
+        let (home, s) = (stacked(0.9), stacked(-0.9));
+        assert_eq!(s.layout, Kind::SweptTail);
+        assert!(s.planes[0].turned && !home.planes[0].turned);
+        for &v in &Layout::new(Kind::SweptTail).used {
+            let (a, b) = (home.planes[0].vertices[v], s.planes[0].vertices[v]);
+            let apart = (b[0] - a[0]).hypot(b[1] - (std::f64::consts::FRAC_PI_4 - a[1]));
+            assert!(apart < 1e-6, "vertex {v}: {a:?} {b:?}");
+        }
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0, "{q:?}");
+        let worst = cut_faces_apart(&s, &g);
+        assert!(worst < 1e-9, "{worst}");
     }
 }

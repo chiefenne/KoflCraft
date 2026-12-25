@@ -29,7 +29,7 @@ parts:
 | vaned-passage | one passage of a wheel with a straight vane: a ring round the vane and H blocks, stacked from hub to shroud; the cut faces a periodic pair, written as one passage and as the wheel of eight |
 | cambered-vane-passage | the same with a cambered, staggered vane (camber 40°) |
 | radial-wheel-passage | one passage of a radial wheel: the hub and the shroud curve from along the axis to outward, the flow leaves through the rim; the same ring and H blocks, stacked from the curved hub to the curved shroud |
-| swept-vane-passage | the radial wheel with its vane swept back by 45°: the vane wraps further round the axis than one passage is wide, so the passage is cut along two curved faces that follow the vane; they are found as a periodic pair and the blocks lie between them (the cells lean with the vane at the cut faces: scaled Jacobian 0.43) |
+| swept-vane-passage | the radial wheel with its vane swept back by 45°: the vane wraps further round the axis than one passage is wide, so the passage is cut along two curved faces that follow the vane; they are found as a periodic pair and the blocks lie between them; its sharp tail gets the layout of a swept tail, 21 blocks whose cells stand square on the cut faces (scaled Jacobian 0.47) |
 
 Each part's files are in `target/rough-blocking-check/<part>/`:
 
@@ -46,11 +46,13 @@ the two small passages, 0.04 on the radial one, 0.08 on the swept one;
 the cells grow from it by 1.25). The line of that step shows what the
 trial grid got: the gate's verdict, the median and the tallest wall cell
 beside the height asked, the cells from hub to shroud and across the
-ring round the vane. The swept-back vane with wall layers is kept and
-flagged (scaled Jacobian 0.34, below the 0.4 of a good grid; without
-layers it is good): its cells lean with the sweep at the cut faces, and
-the thin cells at the vane's sharp tail show it. The kit passes that
-step on good or flagged and prints which. For your own passage:
+ring round the vane. Every passage has to come out good with wall
+layers, the swept-back vane too (scaled Jacobian 0.51 with the layout of
+a swept tail; it was flagged with 0.34 before). The median wall cell may
+be up to 5 % taller than asked and the tallest up to 30 %: on the swept
+part the smoother opens the one cell at the tip of the sharp tail on the
+hub to 0.102 for the 0.08 asked (28 % over; every other wall cell stays
+within 18 %). For your own passage:
 
 ```sh
 echo '{"layers": {"first_height": 0.04}}' > layers.json
@@ -94,7 +96,7 @@ best cut so that each opening is a flat face.
 |---|---|
 | pipes and bends with round or rounded sections | junctions (tee, fork, header) |
 | revolved parts and stretches round an axis, whole, half or a sector | bodies in the flow other than one vane in a wheel passage |
-| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel); the cut faces planes through the axis or, for a vane swept back by up to about 50°, curved faces that follow the vane; with at least as many cells from hub to shroud as from cut face to cut face, and with wall layers on the vane, the hub and the shroud when a first height is asked | a vane cambered 50° or more; a swept-back vane with wall layers as a good grid (it is kept and flagged); a vane swept back by 55° or more (blocked with leaning cells and flagged, or its cut faces not found); a passage whose inlet reaches the axis |
+| one passage of a wheel with one vane from hub to shroud, straight or cambered up to about 40°; the hub and the shroud straight (an axial wheel) or curved from along the axis to outward (a radial wheel); the cut faces planes through the axis or, for a vane swept back by up to about 55°, curved faces that follow the vane (a sharp tail swept back by 15° or more gets its own layout); with at least as many cells from hub to shroud as from cut face to cut face, and with wall layers on the vane, the hub and the shroud when a first height is asked | a vane cambered 50° or more; a strongly swept vane with a round or cut-off tail as a good grid (it keeps the leaning cells and is flagged from about 50°); a vane swept back by 60° or more (its cut faces are not found on the test part); a passage whose inlet reaches the axis |
 | | solid parts (structural meshes) |
 
 The gate says `good` when the smallest scaled Jacobian of the trial grid

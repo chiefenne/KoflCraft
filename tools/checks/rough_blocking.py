@@ -46,18 +46,15 @@ KOFL = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")).resolve() / "re
 
 # part: the patches to name after patch.propose (name, role); for one
 # passage of a wheel (its cut faces a periodic pair) the first cell height
-# of the wall layers of its second proposal, and the gate verdicts that
-# proposal may get. The swept-back vane with layers is kept and flagged:
-# its cells lean with the sweep, and the thin cells at the vane's tail
-# show it (docs/rough-blocking-test.md).
+# of the wall layers of its second proposal.
 PARTS = [
-    ("bent-pipe", [("opening_1", "inlet"), ("opening_2", "outlet")], None, ()),
-    ("stepped-chamber", [("opening_1", "inlet"), ("opening_2", "outlet")], None, ()),
-    ("bowl-sector", [("zmax", "wall")], None, ()),
-    ("vaned-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03, ("good",)),
-    ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03, ("good",)),
-    ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.04, ("good",)),
-    ("swept-vane-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.08, ("good", "flagged")),
+    ("bent-pipe", [("opening_1", "inlet"), ("opening_2", "outlet")], None),
+    ("stepped-chamber", [("opening_1", "inlet"), ("opening_2", "outlet")], None),
+    ("bowl-sector", [("zmax", "wall")], None),
+    ("vaned-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03),
+    ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03),
+    ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.04),
+    ("swept-vane-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.08),
 ]
 
 results = []
@@ -124,10 +121,11 @@ def planned(folder):
     return judge
 
 
-def layered(folder, asked, verdicts):
-    """The proposal with wall layers: blocked whole, the gate's verdict one
-    of `verdicts`, the wall cells no higher than asked (median up to 5 %,
-    the tallest up to 25 % over it), more than one cell across the ring."""
+def layered(folder, asked):
+    """The proposal with wall layers: blocked whole, the gate's verdict
+    good, the wall cells no higher than asked (median up to 5 %, the
+    tallest up to 30 % over it: the smoother opens the cell at the tip of
+    a sharp swept tail by 28 %), more than one cell across the ring."""
 
     def judge(status, out):
         proposal = json.loads((folder / "plan-layers" / "proposal.json").read_text())
@@ -139,9 +137,9 @@ def layered(folder, asked, verdicts):
         ok = (
             status == 0
             and proposal.get("complete") is True
-            and gate.get("verdict") in verdicts
+            and gate.get("verdict") == "good"
             and median <= 1.05 * asked
-            and largest <= 1.25 * asked
+            and largest <= 1.30 * asked
             and cells.get("across_ring", 0) > 1
             and cells.get("span", 0) >= cells.get("cut_to_cut", 1)
         )
@@ -176,7 +174,7 @@ def call(folder, tool, request):
     return [str(KOFL), "call", tool, "--input", path.name]
 
 
-def run_part(part, stl, roles, layers=None, verdicts=(), propose_only=False):
+def run_part(part, stl, roles, layers=None, propose_only=False):
     """Patches, roles, --plan, --confirm (and the whole wheel) of one part."""
     folder = WORK / part
     folder.mkdir(parents=True)
@@ -214,7 +212,7 @@ def run_part(part, stl, roles, layers=None, verdicts=(), propose_only=False):
             step(
                 f"{part}: --plan, wall layers",
                 [str(KOFL), "mesh", "part.stl", "plan-layers", "--mesher", "block", "--plan", "--settings", "layers.json"],
-                layered(folder, layers, verdicts),
+                layered(folder, layers),
                 cwd=folder,
             )
             and step(
@@ -272,8 +270,8 @@ def main():
         wrote,
     )
     if ok:
-        for part, roles, layers, verdicts in PARTS:
-            run_part(part, WORK / "parts" / f"{part}.stl", roles, layers, verdicts)
+        for part, roles, layers in PARTS:
+            run_part(part, WORK / "parts" / f"{part}.stl", roles, layers)
     finish()
 
 
