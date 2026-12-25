@@ -18,7 +18,8 @@ tools (`kofl motion`) use `kofl mesh` meshes as their building blocks.
 Every tool works the same from the shell (`kofl call TOOL --input
 file.json`) and from an assistant over MCP (`kofl mcp`).
 
-Short command sequences are in the [recipes](recipes.md), pictures in the
+New to KoflCraft? The [quick start](quickstart.md) meshes a pipe junction
+step by step. Short command sequences are in the [recipes](recipes.md), pictures in the
 [gallery](gallery.md), every option in the reference pages linked below.
 
 **Keep this page current.** A pull request that adds, changes or removes a
