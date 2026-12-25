@@ -3392,8 +3392,18 @@ fn finer_wall_gained(
 
 /// The share of the geometry limit that the surface mesh of an assembly
 /// may miss the volume of a region by, as its cells will hold it: the
-/// finished mesh has that volume to a hundredth of the limit.
+/// finished mesh has that volume to a hundredth of the limit. (With
+/// swept solids, whose prisms the forecast does not know, to a
+/// thirtieth: such an assembly gets the room of the outer boundary.)
 const REGION_ROOM: f64 = 0.99;
+
+/// A surface mesh of an assembly that missed its measures, kept while a
+/// finer one is tried.
+struct TriedWall {
+    wall: crate::step_input::JoinedWall,
+    tolerance: f64,
+    misses: Vec<(Measure, f64)>,
+}
 
 /// One of the measures a wall is held to ([`WallMeasures`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -4112,16 +4122,18 @@ fn load_joined(
     let aim = WallMeasures::exact(x, patches)?;
     // the volume mesh is checked again, and its walls come out a little
     // different: the exact faces leave it that room. The volume of a
-    // region is the one its cells will hold, so it needs next to none.
+    // region is the one its cells will hold, so it needs next to none,
+    // unless solids are swept
     let allowed = 0.9 * spec.max_relative_geometry_error;
+    let room = if swept.is_empty() { REGION_ROOM } else { 0.9 };
     let allowed_of = |m: Measure| match m {
-        Measure::Region(_) => REGION_ROOM * spec.max_relative_geometry_error,
+        Measure::Region(_) => room * spec.max_relative_geometry_error,
         _ => allowed,
     };
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
     let mut first_miss: Option<Measure> = None;
-    let mut before: Option<(crate::step_input::JoinedWall, f64, Vec<(Measure, f64)>)> = None;
+    let mut before: Option<TriedWall> = None;
     let mut stuck: std::collections::BTreeSet<Measure> = Default::default();
     let wall = loop {
         let Some(wall) = x.joined_wall(&by_face, options(tolerance), field, swept)? else {
@@ -4163,12 +4175,12 @@ fn load_joined(
         // chords are within the tolerance already): it is left out from
         // here on, and where nothing over the limit shrank the wall
         // before stands
-        if let Some((last, at, was)) = before.take()
-            && !finer_wall_gained(&was, &parts, allowed_of, &mut stuck)
+        if let Some(last) = before.take()
+            && !finer_wall_gained(&last.misses, &parts, allowed_of, &mut stuck)
         {
             misses.pop();
-            tolerance = at;
-            break last;
+            tolerance = last.tolerance;
+            break last.wall;
         }
         // the measure that is furthest over what it may miss
         let over = |x: &(Measure, f64)| x.1 / allowed_of(x.0);
@@ -4183,7 +4195,11 @@ fn load_joined(
         }
         misses.push(worst.1);
         first_miss.get_or_insert(worst.0);
-        before = Some((wall, tolerance, parts));
+        before = Some(TriedWall {
+            wall,
+            tolerance,
+            misses: parts,
+        });
         let v = tolerance / std::f64::consts::SQRT_2;
         let digits = 10f64.powi(3 - v.log10().ceil() as i32);
         tolerance = (v * digits).round() / digits;

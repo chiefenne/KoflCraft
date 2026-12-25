@@ -330,7 +330,7 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
   small round cap or a small round part misses
   `advanced.max_relative_geometry_error`, the surface is meshed again at
   a finer tolerance, twice at most; where that is not enough, raise the
-  limit (`"advanced": {"max_relative_geometry_error": 0.005}`), as in
+  limit (`"advanced": {"max_relative_geometry_error": 0.012}`), as in
   [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
 
 Files written before version 1.3 have no `meshed` line: they mesh the
@@ -766,7 +766,11 @@ its name and the difference: take a finer level or a smaller
 `advanced.tolerance`, or allow more with
 `advanced.max_relative_geometry_error`. Round parts lose a little and
 the parts round them gain it (the pin of the fixtures −0.19 %, its block
-+0.03 %); a thin tube gains from the fluid in its bore.
++0.03 %); a thin tube gains from the fluid in its bore. With coarse
+sizes the limit must fit them: the tube walls of the heat exchanger
+recipe hold 0.9 % too little at its sizes, so its settings allow 1.2 %;
+with 0.5 % the surface is meshed finer twice and the tubes come out
+0.43 % small, in five and a half minutes in place of three and a half.
 
 Check a new file with
 `domain.bodies` first: bodies that do not join, a cap that closes

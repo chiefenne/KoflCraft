@@ -222,9 +222,12 @@ the body's exact volume:
 | `valve`, plug (sharp edges) | −0.320 | −0.195 | −0.195 |
 
 Over the twenty fixture assemblies the forecast and the finished mesh
-agree to 0.001 % in every zone, also with plates and tubes swept. So
-the forecast decides, with next to no room (99 % of the limit; the
-outer boundary keeps its 90 %): a surface whose zones would miss
+agree to 0.001 % in every zone. With plates and tubes swept they agree
+less well, since the forecast does not know the prisms: to 0.007 % on
+the small files, to 0.015 % on the heat exchanger at coarse sizes (a
+tube: forecast −0.446 %, mesh −0.433 %). So the forecast decides, with
+next to no room (99 % of the limit; 90 %, as for the outer boundary,
+where solids are swept): a surface whose zones would miss
 `advanced.max_relative_geometry_error` is meshed again at the tolerance
 divided by √2, twice at most, as for the outer boundary, and the
 finished mesh is checked zone by zone (`cad_volume`, `volume_error` in

@@ -320,7 +320,7 @@ minutes:
 {
   "size": {"min": 0.0015, "max": 0.0055},
   "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-               "max_relative_geometry_error": 0.005},
+               "max_relative_geometry_error": 0.012},
   "domains": {"regions": [
     {"name": "tube_*", "material": "copper"},
     {"name": "tube_sheet_*", "material": "steel"},
@@ -344,7 +344,12 @@ shared by both zones. The boundary has `water_inlet`, `water_outlet`,
 `air_inlet`, `air_outlet` and `housing_wall`. `mesh-hx/settings.json`
 lists all 15 regions with kind and material: edit that list to change
 one (`"kind": "fluid"` makes a body a fluid). The model is in
-millimetres in the file and in metres in the mesh. Finer sizes follow
+millimetres in the file and in metres in the mesh. Every zone is held
+to the volume of its body in the CAD file, and `mesh-evidence.json`
+gives the difference zone by zone (`volume_error`); at these coarse
+sizes the tube walls hold 0.9 % too little, which is why the settings
+allow 1.2 %. With `"max_relative_geometry_error": 0.005` the surface is
+meshed finer twice and the tube walls come out 0.43 % small. Finer sizes follow
 the tubes more closely (the default tolerance is 0.06 mm) and need more
 memory; numbers and what is open are in
 [research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).
@@ -471,7 +476,7 @@ Then mesh each fluid. With these coarse sizes (`hx.json`)
 {
   "size": {"min": 0.0015, "max": 0.0055},
   "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-               "max_relative_geometry_error": 0.005}
+               "max_relative_geometry_error": 0.012}
 }
 ```
 

@@ -1314,8 +1314,10 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates() {
 fn heat_exchanger(mesher: Option<&str>) -> Value {
     let mut settings = json!({
         "size": {"min": 0.0015, "max": 0.0055},
+        // at these coarse sizes the cells of a tube wall hold 0.9 % less
+        // than the tube (MD-14); a tighter limit meshes the surface finer
         "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-            "max_relative_geometry_error": 0.005},
+            "max_relative_geometry_error": 0.012},
         "domains": {"regions": [
             {"name": "tube_*", "material": "copper"},
             {"name": "tube_sheet_*", "material": "steel"},
