@@ -449,7 +449,122 @@ fn round_assemblies() -> Vec<Round> {
 /// or when a cap closes no space; the box fixtures have only planes.
 #[test]
 fn round_bodies_of_a_cad_kernel_join_on_their_cylinders() {
-    for (name, contacts, fluids) in round_assemblies() {
+    check_round(round_assemblies());
+}
+
+/// The cap a bore of radius 3 cuts from a ball of radius 8 (mm²).
+fn bore_cap() -> f64 {
+    2.0 * PI * 8.0 * (8.0 - 55f64.sqrt())
+}
+
+fn ball_assemblies() -> Vec<Round> {
+    // a ball of radius 8: its surface 256 π, its volume 2144.660585
+    vec![
+        // half the ball: 2 π 8²
+        ("ball_in_socket", &[("block", "ball", 128.0 * PI)], &[]),
+        // two caps 6 high: 2 π 8 × 6 each; the blocks do not touch
+        (
+            "ball_between_sockets",
+            &[("low", "ball", 96.0 * PI), ("high", "ball", 96.0 * PI)],
+            &[],
+        ),
+        // the hole's wall 2 π 5 × 10 and its round bottom 2 π 5²
+        ("round_pin_in_hole", &[("block", "pin", 150.0 * PI)], &[]),
+    ]
+}
+
+/// Invariant (MD-10, MD-21): bodies join on a sphere as on a cylinder,
+/// also where the faces of the bodies cover the sphere all round. A ball
+/// half in a socket (the ball is a face without an edge), a ball between
+/// two sockets (two contacts on one sphere, a bare band between them)
+/// and a pin with a round end in a hole with a round bottom (the contact
+/// runs from a cylinder on to half a sphere): every contact has the area
+/// of the shared part of the sphere, and no problem is listed. A sphere
+/// has no map to the plane that holds all of it; the map leaves out one
+/// point, and the faces that hold that point cover the map's outside.
+/// Breaks when the outside of the map is taken as bare (the ball in its
+/// socket then touched the block over the whole sphere, 804 mm² instead
+/// of 402 mm², and the block was reported as not closed), or when a
+/// sphere that is covered all round is given up; the files above have
+/// no sphere.
+#[test]
+fn bodies_of_a_cad_kernel_join_on_spheres() {
+    check_round(ball_assemblies());
+}
+
+/// Invariant (MD-10, MD-19): a ball valve joins, open and shut. Open,
+/// body and ball touch on the whole sphere less the two ends of the bore
+/// and the water is one space through both; shut, they touch on the
+/// sphere less four such caps, the water is two spaces that end at the
+/// ball, and the bore of the ball is a closed space between ball and
+/// body. The bore of the open ball cuts the seam of its sphere, which
+/// then ends at the two poles inside the face. Breaks when a seam that
+/// runs out to a pole and back is read as the rim of the face (the face
+/// then held no point but its seam, and the join took the covered top of
+/// the ball for bare), or when the two bodies' faces on one sphere, which
+/// cover it all, are not laid over each other; the ball in its socket has
+/// no seam inside a face and no fluid.
+#[test]
+fn a_ball_valve_joins_open_and_shut() {
+    let all = 256.0 * PI;
+    let water = 848.230016;
+    let bore = 2144.660585 - 1708.569473;
+    let open = [("body", "ball", all - 2.0 * bore_cap())];
+    check_joined("ball_valve", &open, &[water]);
+    let shut = [("body", "ball", all - 4.0 * bore_cap())];
+    let half = 412.138909 / 2.0;
+    check_joined("ball_valve_closed", &shut, &[half, half, bore]);
+}
+
+/// Invariant: the inside test of a trimmed sphere face holds for a face
+/// whose seam ends at the poles inside it: the ball of the valve (a
+/// sphere with a bore along x, written by the CAD kernel with its seam
+/// from each pole to the rim of the bore) holds a point of its upper half
+/// and does not hold the middle of the bore's end, which lies 3.06 mm
+/// from its rim. The highest point of the face's loop is the tip of the
+/// seam, where the loop turns back on itself and has no direction; read
+/// there, the face was taken to lie outside its loop (the upper half 6
+/// mm from the face, the wall point of a mesh on it moved to the seam).
+/// The join test above fails with it, but only through the map of the
+/// sphere; this one names the cause.
+#[test]
+fn a_sphere_face_whose_seam_ends_at_its_poles_holds_them() {
+    let model = fixture("step-assemblies/ball_valve.step");
+    let ball = model.body("ball").unwrap();
+    let face = (model.faces.iter())
+        .find(|f| f.body == ball && f.surface.kind() == "sphere")
+        .unwrap();
+    let (trimmed, why) = model.trimmed(face);
+    assert!(why.is_none(), "{why:?}");
+    let away = |x: f64, y: f64, z: f64| {
+        let p = mesh_step::Vec3::new(x, y, z) * 0.008;
+        (trimmed.closest(p).unwrap().point - p).length()
+    };
+    for (x, y, z) in [
+        (0.0, 0.6, 0.8),
+        (0.0, 0.6, -0.8),
+        (0.0, 1.0, 0.0),
+        (0.1, 0.1, 0.99),
+    ] {
+        let n = f64::sqrt(x * x + y * y + z * z);
+        assert!(away(x / n, y / n, z / n) < 1e-9, "{x} {y} {z}");
+    }
+    for x in [1.0, -1.0] {
+        let d = away(x, 0.0, 0.0);
+        assert!(close(d, 3.0563e-3, 1e-3), "{d}");
+    }
+}
+
+fn check_round(list: Vec<Round>) {
+    for (name, contacts, fluids) in list {
+        check_joined(name, contacts, fluids);
+    }
+}
+
+/// The assembly `name` joins without a problem to the contacts `contacts`
+/// (two bodies and their area, mm²) and the fluids `fluids` (mm³).
+fn check_joined(name: &str, contacts: &[(&str, &str, f64)], fluids: &[f64]) {
+    {
         let data = std::fs::read(format!(
             "{}/../../test-fixtures/step-assemblies/{name}.step",
             env!("CARGO_MANIFEST_DIR")

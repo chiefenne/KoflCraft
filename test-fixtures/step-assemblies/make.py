@@ -264,13 +264,72 @@ def tee():
 
 def ball_in_socket():
     """A ball half in a round socket of a block: a contact on a sphere
-    that the ball's own face covers all round. Not joined yet: the file is
-    the test of the refusal."""
+    that the ball's own face covers all round (the kernel writes a whole
+    sphere as a face without an edge)."""
     block = less(box(-15, -15, 0, 30, 30, 12), (3, occ.addSphere(0, 0, 12, 8)))
     return {"block": block, "ball": [(3, occ.addSphere(0, 0, 12, 8))]}, {}, {}
 
 
-new = (flanges_with_gasket, finned_tube, valve, valve_closed, tee, ball_in_socket)
+def ball(x=0.0, y=0.0, z=0.0, r=8.0):
+    return (3, occ.addSphere(x, y, z, r))
+
+
+def ball_valve(across=False):
+    """A ball with a bore in the round seat of a valve body, its bore in
+    line with the body's: body and ball touch on the whole sphere less the
+    two ends of the bore, and the water runs through both. The bore meets
+    the seam of the ball's sphere, which ends at the two poles inside the
+    face. `across`: the ball is turned by a quarter, its bore is shut by
+    the body."""
+    body = less(box(-15, -12, -12, 30, 24, 24), ball(), cyl(-15, 0, 0, 30, 0, 0, 3))
+    bore = cyl(0, -10, 0, 0, 20, 0, 3) if across else cyl(-10, 0, 0, 20, 0, 0, 3)
+    caps = {
+        "water_inlet": (2, occ.addDisk(-15, 0, 0, 3, 3, zAxis=[1, 0, 0])),
+        "water_outlet": (2, occ.addDisk(15, 0, 0, 3, 3, zAxis=[1, 0, 0])),
+    }
+    water = cyl(-15, 0, 0, 30, 0, 0, 3)
+    water = less(water, ball()) if across else [water]
+    return {"body": body, "ball": less(ball(), bore)}, caps, {"water": water}
+
+
+def ball_valve_closed():
+    """The ball valve shut: the water is two spaces that end at the ball
+    (`water`, `water_2`), and the bore of the ball is a closed space of
+    its own between ball and body (`space_3`)."""
+    return ball_valve(across=True)
+
+
+def ball_between_sockets():
+    """A ball held between two blocks with round sockets, 4 mm apart: two
+    contacts on one sphere and a bare band between them."""
+    low = less(box(-12, -12, -10, 24, 24, 8), ball())
+    high = less(box(-12, -12, 2, 24, 24, 8), ball())
+    return {"low": low, "high": high, "ball": [ball()]}, {}, {}
+
+
+def round_pin_in_hole():
+    """A pin with a round end in a blind hole with a round bottom: a
+    contact on a cylinder that runs on into a contact on half a sphere."""
+
+    def pin(top):
+        return join([cyl(0, 0, 0, 0, 0, top, 5)], [ball(0, 0, 0, 5)])
+
+    block = less(box(-12, -12, -10, 24, 24, 20), *pin(10))
+    return {"block": block, "pin": pin(16)}, {}, {}
+
+
+new = (
+    flanges_with_gasket,
+    finned_tube,
+    valve,
+    valve_closed,
+    tee,
+    ball_in_socket,
+    ball_valve,
+    ball_valve_closed,
+    ball_between_sockets,
+    round_pin_in_hole,
+)
 for f in () if __name__ != "__main__" else (
     shaft_in_sleeve,
     collar_on_shaft,

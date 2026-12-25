@@ -260,8 +260,7 @@ kofl mesh exchanger.flow.toml air --space fluid_2
 - Refused, with the parts and the place: parts that run into each other (a
   press fit drawn with overlap), and a part that pokes out through an
   opening. Leave the part out or mend the CAD file. Parts that touch on a
-  torus or a free-form surface are not joined there; a full sphere in a
-  full seat neither.
+  torus or a free-form surface are not joined there.
 
 ### The metal in the same mesh
 
@@ -590,11 +589,10 @@ kofl call domain.bodies --input bodies.json
   no caps.
 
 The contacts are found on the CAD faces themselves: two faces on the same
-plane or the same cylinder are cut along each other's edges, and the
+plane, cylinder, cone or sphere are cut along each other's edges, and the
 common area becomes one face with a solid on each side. Areas and volumes
 are measured on triangles at `resolution` (`{"preset": "fine"}` for
-closer numbers). Contacts on cones, spheres, tori and free-form faces are
-not joined yet.
+closer numbers). Contacts on tori and free-form faces are not joined yet.
 
 ### A STEP assembly: the table of regions
 
@@ -721,9 +719,12 @@ kofl mesh exchanger.step mesh
   its seat, the edge of a wedge), the wall layers along the tip are as
   high as the layers beside it on the wall: thinner than elsewhere, but
   never flat.
-- A contact on a sphere (a ball in its socket) is not joined yet: the
-  run stops and names the two bodies. Contacts on planes, cylinders and
-  cones are joined.
+- Contacts are joined on planes, cylinders, cones and spheres. A ball in
+  its socket, a pin with a round end in a round hole and the ball of a
+  ball valve in its seat share their part of the sphere, also where the
+  two faces cover the sphere all round. In a ball valve that is shut the
+  water is two zones that end at the ball, and the bore of the ball, shut
+  by the body, is a closed space and so a zone of its own (`space_3`).
 - `domains.regions` in the settings changes the kind and the material of
   a region by its name (see below).
 - Where two regions touch, their cells share faces and points

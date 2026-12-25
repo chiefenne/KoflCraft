@@ -863,6 +863,104 @@ fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
     assert_eq!(patch(&s, "water_outlet")["role"], "outlet");
 }
 
+/// Invariant (MD-06, MD-10, MD-14): solids that touch on a sphere are
+/// zones of one mesh with the contact meshed once on the sphere: a ball
+/// half in a socket (2π · 8² mm²), a ball between two sockets 4 mm apart
+/// (a cap of 2π · 8 · 6 mm² each, the blocks do not touch), and a pin
+/// with a round end in a hole with a round bottom, whose contact runs
+/// from the cylinder on to half a sphere (2π · 5 · 10 + 2π · 5² mm²).
+/// Breaks when the surface mesh of a contact on a sphere does not close
+/// (a face of a sphere without a seam, or with its poles inside), or
+/// when the regions on the two sides are swapped; the join's tests cut
+/// the sphere into triangles but build no cells. The balls and the pin
+/// are small beside the default cells: their volumes hold to 0.3 % and
+/// 0.5 %, the check of a mesh against its CAD volume looks at the outer
+/// boundary.
+#[test]
+fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
+    let pi = std::f64::consts::PI;
+    let ball = 2144.660585;
+    let (s, _) = summary("ball_in_socket");
+    check_cad_zones(
+        &s,
+        &[("block", "solid", 9727.669708), ("ball", "solid", ball)],
+        3e-3,
+    );
+    check_cad_contact(&s, "block", "ball", 128.0 * pi, 3e-3);
+    let (s, _) = summary("ball_between_sockets");
+    check_cad_zones(
+        &s,
+        &[
+            ("low", "solid", 3929.415987),
+            ("high", "solid", 3929.415987),
+            ("ball", "solid", ball),
+        ],
+        3e-3,
+    );
+    for block in ["low", "high"] {
+        check_cad_contact(&s, block, "ball", 96.0 * pi, 3e-3);
+    }
+    assert!(contact(&s, "low", "high").is_none());
+    let (s, _) = summary("round_pin_in_hole");
+    check_cad_zones(
+        &s,
+        &[
+            ("block", "solid", 10472.802449),
+            ("pin", "solid", 1518.436449),
+        ],
+        5e-3,
+    );
+    check_cad_contact(&s, "block", "pin", 150.0 * pi, 5e-3);
+}
+
+/// Invariant (MD-06, MD-10, MD-19): a ball valve is meshed open and shut.
+/// Open, the water is one zone through body and ball, and body and ball
+/// touch on the whole sphere less the two ends of the bore. Shut, the
+/// water is two zones that end at the ball (`water`, `water_2`), the bore
+/// of the ball is a closed zone of its own between ball and body
+/// (`space_3`), and body and ball touch on the sphere less four caps.
+/// Breaks when a contact that covers a whole sphere but for holes is not
+/// meshed, when the fluid's wall layers do not close round the rim where
+/// bore and sphere meet, or when a space without caps is lost. The fast
+/// test of the sphere has no fluid.
+#[test]
+#[ignore = "full run: a ball valve, open and shut (about 1 minute)"]
+fn a_ball_valve_is_meshed_open_and_shut() {
+    let pi = std::f64::consts::PI;
+    let cap = 2.0 * pi * 8.0 * (8.0 - 55f64.sqrt());
+    let (body, ball) = (14723.200510, 1708.569473);
+    let (s, _) = summary("ball_valve");
+    check_cad_zones(
+        &s,
+        &[
+            ("body", "solid", body),
+            ("ball", "solid", ball),
+            ("water", "fluid", 848.230016),
+        ],
+        3e-3,
+    );
+    check_cad_contact(&s, "body", "ball", 256.0 * pi - 2.0 * cap, 3e-3);
+    let (s, _) = summary("ball_valve_closed");
+    let half = 412.138909 / 2.0;
+    check_cad_zones(
+        &s,
+        &[
+            ("body", "solid", body),
+            ("ball", "solid", ball),
+            ("water", "fluid", half),
+            ("water_2", "fluid", half),
+            ("space_3", "fluid", 2144.660585 - ball),
+        ],
+        3e-3,
+    );
+    check_cad_contact(&s, "body", "ball", 256.0 * pi - 4.0 * cap, 3e-3);
+    for water in ["water", "water_2"] {
+        check_cad_contact(&s, "ball", water, cap, 5e-3);
+    }
+    assert!(contact(&s, "water", "water_2").is_none());
+    assert!(contact(&s, "water", "space_3").is_none());
+}
+
 /// Invariant (MD-06, MD-10, MD-24): a tube with three fins across a duct
 /// is seven zones, two of them fluids that never meet (the air round
 /// tube and fins, the water in the tube), and the thin fins are swept

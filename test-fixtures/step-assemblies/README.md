@@ -41,7 +41,11 @@ entity.
 | `valve.step` | a lifted plug over a conical seat, the outlet through a side bore: cones, a bore that meets a chamber from the side, a stem in its guide | `body` 82485.938030, `plug` 1601.165056 | water 11912.896594 |
 | `valve_closed.step` | the same valve with the plug on its seat: a contact on a band of a cone, the water in two spaces that end in wedges of 45° | `body` 82485.938030, `plug` 1705.884811 | water and water_2 together 11808.176708 |
 | `tee.step` | a main pipe with a branch: two bores that cross, a contact on a saddle-shaped band of a cylinder, one fluid with three caps (`water_inlet`, `water_outlet_a`, `water_outlet_b`) | `main` 6543.991508, `branch` 1883.211141 | water 14621.021885 |
-| `ball_in_socket.step` | a ball half in a round socket: a contact on a whole sphere, which is refused by name | `block` 9727.669708, `ball` 2144.660585 | |
+| `ball_in_socket.step` | a ball half in a round socket: a contact on a sphere that the ball's face covers all round | `block` 9727.669708, `ball` 2144.660585 | |
+| `ball_between_sockets.step` | a ball between two blocks with round sockets, 4 mm apart: two contacts on one sphere, a bare band between them | `low`, `high` 3929.415987 each, `ball` 2144.660585 | |
+| `round_pin_in_hole.step` | a pin with a round end in a blind hole with a round bottom: a contact that runs from a cylinder on to half a sphere | `block` 10472.802449, `pin` 1518.436449 | |
+| `ball_valve.step` | a ball with a bore in the round seat of a valve body, open: a contact on the whole sphere less the two ends of the bore; the bore cuts the seam of the ball's sphere | `body` 14723.200510, `ball` 1708.569473 | water 848.230016 |
+| `ball_valve_closed.step` | the ball turned by a quarter: the water in two spaces that end at the ball, the ball's bore a closed space between ball and body | `body` 14723.200510, `ball` 1708.569473 | water and water_2 together 412.138909; the bore 436.091112 |
 
 The volumes are the CAD kernel's (`occ.getMass`), printed by `make.py`.
 The caps are named `<fluid>_inlet` and `<fluid>_outlet` (the T-piece
@@ -77,10 +81,15 @@ with the suggested settings.
 | `valve`, default settings | meshed, 47,822 cells, 36 s |
 | `valve_closed`, default settings | meshed, 47,019 cells, 41 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
 | `tee`, default settings | meshed, 50,139 cells, 40 s, the fluid is `water` |
-| `ball_in_socket` | refused: "the bodies ball and block lie on one sphere that their faces cover all round: a contact on a whole sphere is not joined yet". A ball with a bore through it, which leaves a part of the sphere bare, is not joined either (its body is reported as not closed): contacts on a sphere wait for a step of their own |
+| `ball_in_socket`, default settings | meshed, 4,027 cells, 5 s, contact 401.8 mm² (exact 402.1) |
+| `ball_between_sockets`, default settings | meshed, 5,634 cells, 6 s, two contacts of 301.4 mm² (exact 301.6) |
+| `round_pin_in_hole`, default settings | meshed, 2,225 cells, 3 s, contact 470.2 mm² (exact 471.2). The pin comes out 0.37 % small: it is small beside the default cells, and the check of a mesh against its CAD volume looks at the outer boundary only |
+| `ball_valve`, default settings | meshed, 50,584 cells, 28 s, zones `body`, `ball`, `water`; also from its flow space file, the water alone (10 s) or with both solids |
+| `ball_valve_closed`, default settings | meshed, 48,961 cells, 24 s, zones `body`, `ball`, `water`, `water_2` and the shut bore of the ball as `space_3`. `kofl flow propose` finds no likely opening in it (two dead ends) |
 
-Every mesh of the six new files was read back by FoehnCraft as valid,
-with every zone within 0.2 % of the CAD kernel's volume. Tried by hand
+Every mesh of the ten files from `flanges_with_gasket` on was read back
+by FoehnCraft as valid, with every zone within 0.2 % of the CAD kernel's
+volume but the round pin (0.37 %, see its row). Tried by hand
 as well, not kept as files: the valve with a lift of 0.7 mm (meshed,
 49,308 cells) and the flanges with a gasket of 0.5 mm (meshed, 21,715
 cells).
