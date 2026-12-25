@@ -314,15 +314,69 @@ its value, so a build from those settings gives the same file, bit for
 bit, with one surface mesh in place of three (valve: 27 s in place of
 33 s).
 
-Found on the way, not built: the patch areas that ask are measured on
-the flat triangles too. The cells' corners on the rim of a cap lie on
-the exact circle, which gives the cap twice the rim points and a quarter
-of the miss. With its three patches held at the tolerance of the rest
-the valve has 47,822 cells and passes the final check of 0.2 %: the
-outside of the plug is 0.14 % small in the mesh where the surface mesh
-says 0.55 %, the caps 0.05 % and 0.09 % where it says 0.21 % and
-0.35 %. A forecast of the patch areas as the cells will hold them, as
-for the zone volumes, would spare most of these retries.
+Found on the way: the patch areas that ask were measured on the flat
+triangles too. The cells' corners on the rim of a cap lie on the exact
+circle, which gives the cap twice the rim points and a quarter of the
+miss. The next section mends it.
+
+## Patch areas as the cells hold them (2026-12-25)
+
+The caps in the table above asked for a finer surface that the finished
+mesh did not need: its check of the patch areas, on the faces of the
+cells, passed without. Three candidates for the measure that decides:
+
+1. **The flat triangles, with a larger allowance** (four times the
+   limit for a patch that is a disc). A guess per shape: a cap with a
+   hole, a ring or a patch on a cylinder gain other shares.
+2. **Build the cells, then measure**, and mesh the surface again where
+   a patch misses. Exact, but each try costs a whole mesh (the valve:
+   25 s in place of the 2 s of a surface).
+3. **A forecast from the surface mesh**, as for the zone volumes
+   (above, "The volume of every zone"): every triangle of the outer
+   boundary gives three pieces, one at each vertex (the vertex, the
+   middle of the edge after it, the centre, the middle of the edge
+   before it), with the centre and the middles moved onto the exact
+   faces and edge curves by the same table the cells' corners take
+   (`exact_source::wall_lift`); a piece is measured as two triangles
+   from its vertex.
+
+Built: candidate 3 (`step_input::cell_areas`, `JoinedWall::areas`). As
+one quadrilateral (half the cross product of its diagonals) a piece on a
+curved wall came out 0.003 % of the patch larger than in the mesh; as
+two triangles it agrees. Forecast against the finished mesh, largest
+difference over all patches of a file, in % of the patch area: 0.0005
+without swept solids (23 files at the default sizes), 0.0033 with swept
+solids (five files with the suggested settings). The areas are so given
+the room of the volumes: 0.99 of the limit, 0.9 with swept solids.
+
+| file | asked, by triangles | asks now | cells before | cells now |
+|---|---|---|---|---|
+| `valve` | stem end, two caps | nothing | 49,105 | 47,822 |
+| `valve_closed` | stem end, two caps | nothing | 48,412 | 47,019 |
+| `tee` | one cap | nothing | 34,619 | 34,226 |
+| `two_tubes_in_block` | four caps | nothing | 44,660 | 43,093 |
+| `finned_tube` | two caps | nothing | 66,074 | 64,880 |
+| `ball_valve` | two caps | nothing | 39,314 | 38,455 |
+| `ball_valve_closed` | two caps | nothing | 37,126 | 36,209 |
+| `tube_in_block` | two caps | nothing | 22,055 | 21,120 |
+| `tube_through_plate` | the tube, two caps | the tube | 22,164 | 22,164 |
+| `shaft_in_sleeve`, `round_pin_in_hole`, the balls | a zone | the same zone | 6,539, 4,565, 4,027, 5,634 | the same |
+
+The valve: stem end (a disc of 3 mm radius) 0.55 % small as triangles,
+0.14 % small as the cells hold it and in the mesh; outlet cap 0.35 % and
+0.09 %; inlet cap 0.21 % and 0.05 %. All 23 meshes at the default sizes
+and the eight with the suggested swept solids are valid in FoehnCraft.
+No patch asks at the default sizes in any of the files any more; what
+still asks is the volume of a small round zone. The cells saved are few
+(1 to 4 %) since the step before already kept the finer triangles to
+the caps; the gain is one surface mesh in place of two (valve 25 s in
+place of 35 s, tee 18 s in place of 23 s) and settings without a table
+of tolerances for caps.
+
+Seen in these runs, not from this change: with the block of
+`two_tubes_in_block` swept as well as its tubes (what `domain.propose`
+suggests) the mesh is valid but 56,005 of its faces are steeper than
+70 degrees.
 
 ## Limits
 

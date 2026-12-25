@@ -247,7 +247,7 @@ gasket, a finned tube across a duct, a valve open and closed, a T-piece,
 a ball in a socket, a ball valve open and shut) are in
 [test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
 with what each one gives today. The closed valve
-(`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 48,412
+(`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 47,019
 cells in half a minute) has its water in two zones, `water` at the inlet
 and `water_2` at the outlet, each ending in a wedge of 45° between plug
 and seat; the wall layers run into the tip of the wedge. The areas and volumes of an assembly are
@@ -260,12 +260,13 @@ difference `volume_error`, and a small round part asks for the finer
 surface itself (the pin of `round_pin_in_hole.step`, an eighth of the
 model: 0.37 % small on the first surface, 0.19 % on the one that is
 meshed, 4,565 cells in place of 2,225). Only the faces of what asks are
-meshed finer: in the open valve the outside of the plug and the two caps
-ask, the body keeps its triangles, and the mesh has 49,105 cells (64,227
-with every face that fine). `settings.json` of the run keeps the
-tolerances by name, to build the same mesh again or to change one:
-`"advanced": {"tolerance_of": {"plug_wall": 9.97e-06, "water_inlet":
-1.41e-05, "water_outlet": 1.41e-05}}`.
+meshed finer, and `settings.json` of the run keeps the tolerances by
+name, to build the same mesh again or to change one: `"advanced":
+{"tolerance_of": {"pin": 2.21e-05}}`. A cap or a wall patch is judged by
+the faces its cells will have, whose corners on the rim are twice as
+many as those of the surface triangles: the open valve, with a stem end
+of 3 mm radius and two caps, asks for nothing and has 47,822 cells
+(64,227 when the whole surface was meshed finer for the three).
 
 
 <a id="flow-space"></a>
