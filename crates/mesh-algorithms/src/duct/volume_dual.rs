@@ -1,6 +1,6 @@
 //! Vertex-centred median dual of a volume-filling tetrahedral scaffold.
-use super::*;
 use super::polyhedral::short;
+use super::*;
 use mesh_core::geometry::PatchId;
 use mesh_geometry::SurfaceTriangle;
 use std::collections::{HashMap, HashSet};
@@ -580,7 +580,11 @@ impl Corner {
     /// The corners of all six quadrilaterals, those of `faces` first.
     fn points(&self) -> impl Iterator<Item = usize> + '_ {
         let sides = self.sides.iter().flat_map(|(_, quad)| quad);
-        self.faces.iter().flatten().chain(sides).map(|&n| n as usize)
+        self.faces
+            .iter()
+            .flatten()
+            .chain(sides)
+            .map(|&n| n as usize)
     }
 
     fn set_face(&mut self, at: usize, quad: [usize; 4], towards: usize) {
@@ -877,11 +881,7 @@ fn piece_volume(p: &[Vec3], corner: &Corner, boundary: &[Fine]) -> Result<f64, &
 /// quadrilaterals on tetrahedron faces shared with a piece outside the group.
 /// Also returns the faces through the vertex and the boundary triangles used.
 fn part_faces(cell: &Dual<'_>, group: &[usize]) -> (verify::Rings, Vec<[usize; 3]>, Vec<usize>) {
-    let owns = |key: &[usize; 3]| {
-        group
-            .iter()
-            .any(|&c| cell.corners[c].has_side(key))
-    };
+    let owns = |key: &[usize; 3]| group.iter().any(|&c| cell.corners[c].has_side(key));
     // the rings one after the other in one block: a part is built and
     // judged many times while a cell is split
     let mut faces = verify::Rings::default();
@@ -1168,12 +1168,7 @@ fn welded_disks(cell: &Dual<'_>, group: &[usize], weld: &[usize]) -> bool {
         let rings: Vec<Vec<usize>> = cell
             .boundary
             .iter()
-            .filter(|(_, t, key)| {
-                *t == tag
-                    && group
-                        .iter()
-                        .any(|&c| cell.corners[c].has_side(key))
-            })
+            .filter(|(_, t, key)| *t == tag && group.iter().any(|&c| cell.corners[c].has_side(key)))
             .map(|(nodes, _, _)| nodes.to_vec())
             .collect();
         let refs: Vec<&Vec<usize>> = rings.iter().collect();
@@ -1230,10 +1225,7 @@ fn split_invalid(
             }
         }
         for (nodes, _, key) in cell.boundary {
-            if group
-                .iter()
-                .any(|&c| cell.corners[c].has_side(key))
-            {
+            if group.iter().any(|&c| cell.corners[c].has_side(key)) {
                 single.push(nodes.to_vec());
             }
         }
@@ -3169,7 +3161,11 @@ mod tests {
     #[test]
     fn a_corner_piece_gives_back_what_it_was_given() {
         let mut piece = Corner::default();
-        let quads = [[10, 11, 12, 13], [20, 21, 22, 23], [30, 31, 32, 3_000_000_000]];
+        let quads = [
+            [10, 11, 12, 13],
+            [20, 21, 22, 23],
+            [30, 31, 32, 3_000_000_000],
+        ];
         for (at, quad) in quads.into_iter().enumerate() {
             piece.set_face(at, quad, 100 + at);
         }
@@ -3208,16 +3204,10 @@ mod tests {
     #[test]
     fn the_sub_wedges_of_a_layer_cell_are_those_it_was_made_of() {
         // a column over the square 0 1 2 3 with centre 4, top 5 to 9
-        let points: Vec<Vec3> = [
-            (0., 0.),
-            (1., 0.),
-            (1., 1.),
-            (0., 1.),
-            (0.5, 0.5),
-        ]
-        .iter()
-        .flat_map(|&(x, y)| [Vec3::new(x, y, 0.), Vec3::new(x, y, 1.)])
-        .collect();
+        let points: Vec<Vec3> = [(0., 0.), (1., 0.), (1., 1.), (0., 1.), (0.5, 0.5)]
+            .iter()
+            .flat_map(|&(x, y)| [Vec3::new(x, y, 0.), Vec3::new(x, y, 1.)])
+            .collect();
         // point of corner k: 2 k below, 2 k + 1 above
         let wedge = |a: usize, b: usize| [2 * a, 2 * b, 8, 2 * a + 1, 2 * b + 1, 9];
         let pieces = vec![wedge(0, 1), wedge(1, 2), wedge(2, 3), wedge(3, 0)];

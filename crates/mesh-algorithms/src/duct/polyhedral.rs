@@ -218,11 +218,7 @@ mod tests {
             assert_eq!(face.read_into(&mut buffer), &ring[..]);
         }
         assert!(faces.get(4).is_none());
-        assert!(
-            faces
-                .corners()
-                .eq(rings.iter().flatten().copied())
-        );
+        assert!(faces.corners().eq(rings.iter().flatten().copied()));
         // one more face, and every corner renumbered
         faces.push(&[12, 13, 14]);
         faces.renumber(|v| v + 1);

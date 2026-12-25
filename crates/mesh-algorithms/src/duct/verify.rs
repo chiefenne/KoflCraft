@@ -433,6 +433,10 @@ pub type KeySet = std::collections::HashSet<FaceKey, std::hash::BuildHasherDefau
 #[derive(Clone)]
 enum Users {
     Few([u32; 2], u8),
+    /// Behind one thin pointer: a list in place would be 24 bytes for
+    /// every face, and only a faulty face or a cell number beyond 32 bits
+    /// has one.
+    #[allow(clippy::box_collection)]
     Many(Box<Vec<usize>>),
 }
 
@@ -2653,14 +2657,19 @@ mod table_tests {
     #[test]
     fn the_maps_of_the_face_table_fit_the_faces() {
         for threads in [1, 2, 4, 6, 16] {
-            for faces in [100_000, 262_144, 1_000_000, 4_418_075, 17_000_000, 60_000_001] {
+            for faces in [
+                100_000, 262_144, 1_000_000, 4_418_075, 17_000_000, 60_000_001,
+            ] {
                 let shape = Shards::on_threads(faces, threads);
                 assert_eq!(shape.workers, threads);
                 assert!((4..=7).contains(&shape.units), "{shape:?}");
                 let room: usize = (0..shape.maps()).map(|slot| shape.room_of(slot)).sum();
                 assert_eq!(room, shape.units * shape.room);
                 let (need, room) = (faces + faces / 10, room * threads);
-                assert!(room >= need, "{faces} faces on {threads} threads: {shape:?}");
+                assert!(
+                    room >= need,
+                    "{faces} faces on {threads} threads: {shape:?}"
+                );
                 assert!(
                     (room as f64) < 1.35 * need as f64,
                     "{faces} faces on {threads} threads: room for {room}"

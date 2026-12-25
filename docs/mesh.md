@@ -939,8 +939,8 @@ the mesher of a solid:
 **Sizes of a large assembly.** Sizes follow `size` and the curvature as
 for one body, so a model with many small tubes gives a large mesh at the
 default level. The shell and tube heat exchanger of the fixtures has
-about 310,000 surface triangles there and 730,000 cells; a machine with
-16 GB builds it in about nine minutes and holds 9.5 GB at the peak, and
+about 310,000 surface triangles there and 730,000 cells; the build takes
+about ten minutes and holds 4.1 GB at the peak, and
 with these sizes every zone is within 0.2 % of its CAD volume with no
 setting ([note](../research/mesher-memory.md)). For a
 first look, raise `size.min`, `size.max` and `advanced.tolerance`
