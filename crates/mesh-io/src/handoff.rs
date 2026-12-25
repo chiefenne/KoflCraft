@@ -72,6 +72,7 @@ fn fail<T>(message: impl Into<String>) -> Result<T, HandoffError> {
 }
 
 /// One cell as its outward face rings, and its zone.
+#[derive(Clone)]
 pub struct CellFaces {
     pub faces: Vec<Vec<usize>>,
     pub zone: usize,
@@ -319,7 +320,7 @@ impl HandoffMesh {
     /// error: the result is always conforming and fully classified.
     pub fn from_cells(
         points: Vec<Vec3>,
-        cells: Vec<CellFaces>,
+        mut cells: Vec<CellFaces>,
         zones: Vec<String>,
         boundary: &[(Vec<usize>, usize)],
         patches: Vec<Patch>,
@@ -358,14 +359,18 @@ impl HandoffMesh {
         let mut open: KeyMap<(usize, usize)> =
             KeyMap::with_capacity_and_hasher(faces / 8 + boundary.len() + 16, Default::default());
         let mut interior: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(faces / 2);
-        for (c, cell) in cells.iter().enumerate() {
-            if cell.zone >= zones.len() {
-                return fail(format!("cell {c} has the unknown zone {}", cell.zone));
+        // A ring moves out of its cell into the list of faces (the ring of
+        // the second cell goes): a copy of every face beside the cells was
+        // as much memory again as the cells.
+        for c in 0..cells.len() {
+            if cells[c].zone >= zones.len() {
+                return fail(format!("cell {c} has the unknown zone {}", cells[c].zone));
             }
-            if cell.faces.len() < 4 {
-                return fail(format!("cell {c} has {} faces", cell.faces.len()));
+            if cells[c].faces.len() < 4 {
+                return fail(format!("cell {c} has {} faces", cells[c].faces.len()));
             }
-            for (f, ring) in cell.faces.iter().enumerate() {
+            for f in 0..cells[c].faces.len() {
+                let ring = &cells[c].faces[f];
                 if ring.len() < 3 || ring.iter().any(|&v| v >= points.len()) {
                     return fail(format!("cell {c} face {f} is not a polygon of the points"));
                 }
@@ -375,16 +380,13 @@ impl HandoffMesh {
                         open.insert(key, (c, f));
                     }
                     Some((o, of)) => {
-                        let first = &cells[o].faces[of];
-                        let (lo, hi, ring) = if o < c {
-                            (o, c, first.clone())
-                        } else {
-                            (c, o, ring.clone())
-                        };
-                        if lo == hi {
+                        // a cell before this one has the face: its ring stays
+                        if o == c {
                             return fail(format!("cell {c} has a face twice"));
                         }
-                        interior.push((lo, hi, ring));
+                        let ring = std::mem::take(&mut cells[o].faces[of]);
+                        cells[c].faces[f] = Vec::new();
+                        interior.push((o, c, ring));
                     }
                 }
             }
@@ -398,7 +400,7 @@ impl HandoffMesh {
                     "cell {c} face {f} has no neighbour and is no boundary face"
                 ));
             };
-            bfaces.push((patch, c, cells[c].faces[f].clone()));
+            bfaces.push((patch, c, std::mem::take(&mut cells[c].faces[f])));
         }
         if !boundary_patch.is_empty() {
             return fail(format!(
@@ -406,6 +408,8 @@ impl HandoffMesh {
                 boundary_patch.len()
             ));
         }
+        let cell_zone: Vec<usize> = cells.iter().map(|c| c.zone).collect();
+        drop(cells);
         interior.sort_by_key(|a| (a.0, a.1));
         let (interior, merged_faces) = merge_shared(interior)?;
         bfaces.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
@@ -418,7 +422,7 @@ impl HandoffMesh {
             neighbour: Vec::new(),
             patch_starts: Vec::new(),
             patches,
-            cell_zone: cells.iter().map(|c| c.zone).collect(),
+            cell_zone,
             zones,
             zone_tags: Vec::new(),
             zone_cad_volumes: Vec::new(),
@@ -1462,6 +1466,86 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(error.0.contains("no boundary face"), "{error}");
+    }
+
+    /// The cells of [`two_hexes`] as outward face rings, and all their
+    /// boundary faces on one patch.
+    fn hexes_as_rings() -> (HandoffMesh, Vec<CellFaces>, Vec<(Vec<usize>, usize)>) {
+        let m = two_hexes();
+        let cells: Vec<CellFaces> = m
+            .cell_faces()
+            .iter()
+            .map(|faces| CellFaces {
+                faces: faces
+                    .iter()
+                    .map(|&(f, out)| {
+                        let mut r = m.face(f).to_vec();
+                        if !out {
+                            r.reverse();
+                        }
+                        r
+                    })
+                    .collect(),
+                zone: 0,
+            })
+            .collect();
+        let boundary: Vec<_> = (1..m.face_count())
+            .map(|f| (m.face(f).to_vec(), 0))
+            .collect();
+        (m, cells, boundary)
+    }
+
+    /// Keep: the rings of the cells move into the list of faces (the ring
+    /// of the first of two cells is the face, that of the second goes),
+    /// and the result is the mesh a copy of every ring gave: the same
+    /// faces, wound from the cell with the lower number. A face that a
+    /// third cell lists, or one cell twice, is still refused, though the
+    /// rings of the first two are gone by then. A copy of every ring was
+    /// as much memory again as the cells (1 GB on the coarse heat
+    /// exchanger). Taking the ring of the wrong cell turns faces over,
+    /// which only this test sees on a mesh this small.
+    #[test]
+    fn the_rings_of_the_cells_become_the_faces_and_a_third_use_is_refused() {
+        let (m, cells, boundary) = hexes_as_rings();
+        let again = HandoffMesh::from_cells(
+            m.points.clone(),
+            cells.clone(),
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap();
+        assert_eq!(again.face_count(), m.face_count());
+        assert_eq!(again.neighbour, vec![1]);
+        assert_eq!(again.owner[0], 0);
+        // the face between the two is the ring of cell 0, as before
+        assert_eq!(again.face(0), m.face(0));
+        assert_eq!(again.summary().inverted_faces, 0);
+        // a third cell on the face between the two
+        let mut three = cells.clone();
+        three.push(cells[1].clone());
+        let error = HandoffMesh::from_cells(
+            m.points.clone(),
+            three,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap_err();
+        assert!(error.0.contains("no boundary face"), "{error}");
+        // one cell with a face twice
+        let mut twice = cells;
+        let face = twice[0].faces[0].clone();
+        twice[0].faces.push(face);
+        let error = HandoffMesh::from_cells(
+            m.points.clone(),
+            twice,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap_err();
+        assert!(error.0.contains("has a face twice"), "{error}");
     }
 
     /// A bar with the arrowhead section (0,0), (1,0), (d,d), (0,1) in x
