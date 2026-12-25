@@ -85,6 +85,46 @@
 //!    whose stations do not all take it (a round tail, no room on the
 //!    far side, an outlet so far behind the tail that the other cut line
 //!    has passed the tail's `θ`) keeps the ring and ten H blocks.
+//!
+//!    *A swept nose.* Ahead of the nose the same holds turned round. The
+//!    lines the two layouts above have there run from the ring to feet at
+//!    the same `m′` on both cut lines: beside a nose swept back by 60°
+//!    they run nearly along the vane, and the first grid folds. Where the
+//!    cut lines lean by 40° or more at the nose (the mean of the
+//!    stations) and the layout fits every station, the passage gets the
+//!    layout of a swept nose: that of a swept tail behind the nose's
+//!    feet, and ahead of them its own lines, 40 blocks in all. The
+//!    nose's line stands square on both cut lines, so its foot on the
+//!    second lies further up the passage than its foot on the first. A
+//!    line across the passage that joins twins stands at one `m′`, and
+//!    the corner it leaves with a cut line is 90° less the lean there;
+//!    so the cross line, where the four blocks from the inlet end,
+//!    stands up the passage from the nose, and between it and the nose's
+//!    line the blocks are set off by one: the twin of the nose's foot on
+//!    the first cut line is the corner of a triangle whose other two are
+//!    the cross line's ends, three blocks round a centre point as behind
+//!    the tail. Between the triangle and the nose's line the three lines
+//!    from the ring's corners at the nose run up the passage to the
+//!    triangle's third side and on through it to the cross line and the
+//!    inlet; the centre point's line ends on the first cut line, the
+//!    line from its twin crosses those three to a foot on the first cut
+//!    line further down, and from that foot's twin and from the twin of
+//!    the nose's foot a line crosses to the ring on the vane's second
+//!    side. The cross line stands where the triangle's third side leaves
+//!    the second cut line half way between that line and the cross line
+//!    (the two blocks beside it there get the same angle): between cut
+//!    lines that lean evenly the triangle has two sides alike, and where
+//!    they lose their lean ahead of the nose the cross line stands where
+//!    they lean less. The centre point's line ends where the first cut
+//!    line turns between the triangle's corners (the mean of its points
+//!    weighed by the fourth power of their distance from the straight
+//!    line between the corners, each distance raised by 2 % of that
+//!    line's length, so the middle where the line hardly turns). The
+//!    layout needs a tail that takes the layout of a swept tail, room on the
+//!    vane's second side for its two lines, and room for the cross line
+//!    within the first 80 % of the way from the nose to the inlet; below
+//!    40° the layout of a swept tail does as well or better with 21
+//!    blocks (benchmark: research/automatic-rough-blocking.md, step 1c part 15).
 //! 5. *Stack.* Every station has the same blocks; the blocks run from the
 //!    hub station to the shroud station, and their edges along the span are
 //!    splines through the stations between. The blocks are wound all
@@ -136,7 +176,8 @@
 //! smoother has to square cells that lean with a sweep it turns them: the
 //! made-up vane swept back by 45° is flagged with layers when it is given
 //! the ring and ten H blocks. A strongly swept vane with a round or a cut
-//! off tail has no layout of its own yet.
+//! off tail has no layout of its own yet, and so none for its nose
+//! either: the layout of a swept nose carries that of a swept tail.
 
 use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeSpec, PatchSpec};
 use mesh_core::geometry::Vec3;
@@ -159,6 +200,8 @@ pub const CUT_SECOND: &str = "cut_second";
 /// the layout of a vane swept back at a sharp tail.
 pub const LAYOUT: &str = "ring_h";
 pub const LAYOUT_SWEPT: &str = "ring_h_swept_tail";
+/// The layout of a vane swept back at its nose and at a sharp tail.
+pub const LAYOUT_SWEPT_NOSE: &str = "ring_h_swept_nose_tail";
 
 /// Thickness of the ring round the vane over its chord, and the largest
 /// share of the gap to a cut line, the inlet or the outlet it takes (as the
@@ -186,6 +229,23 @@ const SHARP_WEDGE: f64 = std::f64::consts::FRAC_PI_3;
 /// Behind a swept tail the centre point's line meets the wake line at
 /// this share of the way from the trailing edge to the outlet.
 const BEHIND: f64 = 0.5;
+/// Ahead of a swept nose: the shares of the way across the passage, from
+/// the first cut line, at which the cross line and the triangle's third
+/// side are met by the lines from the ring's corner on the first side,
+/// at the leading edge and on the second side.
+const ACROSS: [f64; 3] = [0.3, 0.45, 0.6];
+/// The centre point's line ahead of a swept nose ends where the first
+/// cut line is furthest from the straight line between the triangle's
+/// corners on it; this share of that line's length is added to every
+/// distance, so that a cut line that hardly turns has the end in the
+/// middle.
+const KNEE_FLOOR: f64 = 0.02;
+/// The cross line ahead of a swept nose lies no further up the passage
+/// than this share of the way from the nose's foot to the inlet.
+const AHEAD: f64 = 0.8;
+/// The stack takes the layout of a swept nose by itself from this lean
+/// of the cut lines at the nose (radians).
+const SWEPT_NOSE: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// The pieces of the vane's far side between the lines of a swept tail's
 /// layout are at least this share of the ring's thickness long.
 const ROOM: f64 = 0.5;
@@ -352,8 +412,43 @@ const T_M: usize = 31;
 const CENTRE: usize = 32;
 const WAKE: usize = 33;
 const KNEE: usize = 34;
+// the vertices the layout of a swept nose has besides: two more on the
+// vane's second side and on the ring out from them (across from the
+// twin of the nose's foot and from the next one up the passage); on the
+// two cut lines the feet of the line across the blocks between the
+// triangle and the nose's line (B_N, T_N), the ends of the cross line
+// (VB, VT), the twin of the nose's foot on the second cut line and that
+// foot (WB, WT) and the foot of the centre point's line and its twin
+// (UB, UT); the three points between on the cross line (V_), on the
+// triangle's third side (W_) and on the line across (A_); the centre
+// point, and the two points where its line to the first cut line is
+// crossed (STAG, KNEE_N).
+const XF: usize = 35;
+const XD: usize = 36;
+const O_XF: usize = 37;
+const O_XD: usize = 38;
+const B_N: usize = 39;
+const T_N: usize = 40;
+const VB: usize = 41;
+const VT: usize = 42;
+const V_LO: usize = 43;
+const V_MID: usize = 44;
+const V_UP: usize = 45;
+const CENTRE_N: usize = 46;
+const STAG: usize = 47;
+const KNEE_N: usize = 48;
+const WB: usize = 49;
+const WT: usize = 50;
+const UB: usize = 51;
+const UT: usize = 52;
+const W_LO: usize = 53;
+const W_MID: usize = 54;
+const W_UP: usize = 55;
+const A_LO: usize = 56;
+const A_MID: usize = 57;
+const A_UP: usize = 58;
 /// The places a vertex of a layout can have.
-const SLOTS: usize = 35;
+const SLOTS: usize = 59;
 
 /// The layouts of a station.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +457,9 @@ pub enum Kind {
     RingH,
     /// The layout of a vane swept back at a sharp tail ([`LAYOUT_SWEPT`]).
     SweptTail,
+    /// The layout of a vane swept back at its nose and at a sharp tail
+    /// ([`LAYOUT_SWEPT_NOSE`]).
+    SweptNose,
 }
 
 impl Kind {
@@ -370,14 +468,26 @@ impl Kind {
         match self {
             Kind::RingH => LAYOUT,
             Kind::SweptTail => LAYOUT_SWEPT,
+            Kind::SweptNose => LAYOUT_SWEPT_NOSE,
         }
     }
 
+    /// Every layout.
+    pub const ALL: [Kind; 3] = [Kind::RingH, Kind::SweptTail, Kind::SweptNose];
+
     /// The layout of that name.
     pub fn named(name: &str) -> Option<Kind> {
-        [Kind::RingH, Kind::SweptTail]
-            .into_iter()
-            .find(|k| k.name() == name)
+        Kind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    /// Whether the layout has the lines of a swept tail, and those of a
+    /// swept nose.
+    fn swept_tail(self) -> bool {
+        matches!(self, Kind::SweptTail | Kind::SweptNose)
+    }
+
+    fn swept_nose(self) -> bool {
+        self == Kind::SweptNose
     }
 }
 
@@ -395,12 +505,16 @@ enum Class {
     /// Behind a swept tail: along the wake line as far as the centre
     /// point's line, and the edges across the blocks from those.
     Back,
+    /// Ahead of a swept nose: along the lines from the ring's corners at
+    /// the nose up the passage as far as the line across them, and the
+    /// edges across the blocks from those.
+    Front,
 }
 
 /// The place of [`Class::Ring`] in [`CLASSES`].
 const RING_CLASS: usize = 7;
 
-const CLASSES: [Class; 9] = [
+const CLASSES: [Class; 10] = [
     Class::Nose,
     Class::Side,
     Class::Tail,
@@ -410,6 +524,7 @@ const CLASSES: [Class; 9] = [
     Class::GapUp,
     Class::Ring,
     Class::Back,
+    Class::Front,
 ];
 
 /// How an edge's points are made.
@@ -424,6 +539,9 @@ enum Shape {
     /// two vertices where it has one (a line that bends from the ring to
     /// the inlet, the outlet or a cut line; a piece of a cut line).
     Straight,
+    /// A line along the passage between curved cut lines: as far from
+    /// the first cut line all along as its two ends are.
+    Along,
 }
 
 /// One edge of a layout.
@@ -654,6 +772,204 @@ impl Layout {
                 cut_first = vec![[IB, B_F], [B_F, B_B], [B_B, B_M], [B_M, EB]];
                 cut_second = vec![[IT, T_F], [T_F, T_B], [T_B, T_M], [T_M, ET]];
             }
+            Kind::SweptNose => {
+                let (ol, ou) = (O + TEL, O + TEU);
+                // round the vane: the second side in three pieces ahead
+                // of the nose's corner; behind, the ring of the tail's
+                // layout
+                ring = vec![
+                    (LE, O + LE, LE),
+                    (LOW, O + LOW, LOW),
+                    (XB, O_XB, XB),
+                    (XC, O_XC, XC),
+                    (TE, ol, TEL),
+                    (TE, ou, TEU),
+                    (XF, O_XF, XF),
+                    (XD, O_XD, XD),
+                    (UP, O + UP, UP),
+                ];
+                let pieces = [
+                    (0, 1, Class::Nose, true),
+                    (1, 2, Class::Side, true),
+                    (2, 3, Class::Back, false),
+                    (3, 4, Class::GapLow, false),
+                    (5, 6, Class::Side, true),
+                    (6, 7, Class::Front, false),
+                    (7, 8, Class::GapUp, false),
+                    (8, 0, Class::Nose, true),
+                ];
+                let rings: Vec<(usize, usize)> = pieces.iter().map(|p| (p.0, p.1)).collect();
+                for &(a, b, class, lead) in &pieces {
+                    let ((va, oa, pa), (vb, ob, pb)) = (ring[a], ring[b]);
+                    add(va, vb, class, Shape::Vane(pa, pb), lead);
+                    add(oa, ob, class, Shape::Outer(pa, pb), lead);
+                }
+                for &(v, o, _) in &ring {
+                    add(v, o, Class::Ring, straight, true);
+                }
+                let along = Shape::Along;
+                // ahead of the nose
+                for (a, b, c, shape) in [
+                    // the two cut lines as far as the nose's feet
+                    (IB, VB, Class::In, straight),
+                    (VB, UB, Class::GapUp, straight),
+                    (UB, WB, Class::Front, straight),
+                    (WB, B_N, Class::GapUp, straight),
+                    (B_N, B_F, Class::Front, straight),
+                    (IT, VT, Class::In, straight),
+                    (VT, UT, Class::GapUp, straight),
+                    (UT, WT, Class::Front, straight),
+                    (WT, T_N, Class::GapUp, straight),
+                    (T_N, T_F, Class::Front, straight),
+                    // the inlet and the cross line
+                    (IB, I_LO, Class::GapLow, straight),
+                    (I_LO, I_MID, Class::Nose, straight),
+                    (I_MID, I_UP, Class::Nose, straight),
+                    (I_UP, IT, Class::Front, straight),
+                    (VB, V_LO, Class::GapLow, straight),
+                    (V_LO, V_MID, Class::Nose, straight),
+                    (V_MID, V_UP, Class::Nose, straight),
+                    (V_UP, VT, Class::Front, straight),
+                    // from the inlet to the cross line
+                    (I_LO, V_LO, Class::In, along),
+                    (I_MID, V_MID, Class::In, along),
+                    (I_UP, V_UP, Class::In, along),
+                    // the triangle's third side
+                    (WB, W_LO, Class::GapLow, straight),
+                    (W_LO, W_MID, Class::Nose, straight),
+                    (W_MID, W_UP, Class::Nose, straight),
+                    (W_UP, VT, Class::GapUp, straight),
+                    // the three lines from the centre point to the
+                    // triangle's sides, and the two lines across them
+                    (UB, KNEE_N, Class::GapLow, straight),
+                    (KNEE_N, STAG, Class::Nose, straight),
+                    (STAG, CENTRE_N, Class::Nose, straight),
+                    (CENTRE_N, V_UP, Class::GapUp, straight),
+                    (STAG, V_MID, Class::GapUp, straight),
+                    (KNEE_N, V_LO, Class::GapUp, straight),
+                    (CENTRE_N, W_UP, Class::Front, straight),
+                    (STAG, W_MID, Class::Front, straight),
+                    (KNEE_N, W_LO, Class::Front, straight),
+                    // between the triangle and the nose's line: the line
+                    // across and the three lines from the ring
+                    (B_N, A_LO, Class::GapLow, straight),
+                    (A_LO, A_MID, Class::Nose, straight),
+                    (A_MID, A_UP, Class::Nose, straight),
+                    (A_UP, UT, Class::GapUp, straight),
+                    (W_LO, A_LO, Class::GapUp, straight),
+                    (W_MID, A_MID, Class::GapUp, straight),
+                    (W_UP, A_UP, Class::GapUp, straight),
+                    (A_LO, O + LOW, Class::Front, straight),
+                    (A_MID, O + LE, Class::Front, straight),
+                    (A_UP, O + UP, Class::Front, straight),
+                    // from the ring to the cut lines
+                    (B_F, O + LOW, Class::GapLow, straight),
+                    (WT, O + UP, Class::GapUp, straight),
+                    (T_N, O_XD, Class::GapUp, straight),
+                    (T_F, O_XF, Class::GapUp, straight),
+                ] {
+                    add(a, b, c, shape, true);
+                }
+                let mut q: Vec<[usize; 4]> = rings
+                    .iter()
+                    .map(|&(a, b)| [ring[a].0, ring[b].0, ring[b].1, ring[a].1])
+                    .collect();
+                ring_blocks = q.len();
+                q.extend([
+                    // from the inlet to the cross line
+                    [IB, VB, V_LO, I_LO],
+                    [I_LO, V_LO, V_MID, I_MID],
+                    [I_MID, V_MID, V_UP, I_UP],
+                    [I_UP, V_UP, VT, IT],
+                    // the triangle: at the cross line's foot on the first
+                    // cut line,
+                    [KNEE_N, V_LO, VB, UB],
+                    [STAG, V_MID, V_LO, KNEE_N],
+                    [CENTRE_N, V_UP, V_MID, STAG],
+                    // at its corner further along the first cut line,
+                    [W_LO, KNEE_N, UB, WB],
+                    [W_MID, STAG, KNEE_N, W_LO],
+                    [W_UP, CENTRE_N, STAG, W_MID],
+                    // and at the cross line's end on the second
+                    [VT, V_UP, CENTRE_N, W_UP],
+                    // between the triangle and the nose's line
+                    [WB, B_N, A_LO, W_LO],
+                    [W_LO, A_LO, A_MID, W_MID],
+                    [W_MID, A_MID, A_UP, W_UP],
+                    [W_UP, A_UP, UT, VT],
+                    [B_N, B_F, O + LOW, A_LO],
+                    [A_LO, O + LOW, O + LE, A_MID],
+                    [A_MID, O + LE, O + UP, A_UP],
+                    [A_UP, O + UP, WT, UT],
+                    // and the two from the second cut line to the ring
+                    [T_N, WT, O + UP, O_XD],
+                    [T_F, T_N, O_XD, O_XF],
+                ]);
+                inlet = vec![[IB, I_LO], [I_LO, I_MID], [I_MID, I_UP], [I_UP, IT]];
+                // behind the nose's feet, the layout of a swept tail
+                for (a, b, c, shape, lead) in [
+                    (B_F, B_B, Class::Side, straight, true),
+                    (B_B, B_M, Class::Back, straight, false),
+                    (B_M, EB, Class::GapLow, straight, false),
+                    (T_F, T_B, Class::Side, straight, true),
+                    (T_B, T_M, Class::Back, straight, false),
+                    (T_M, ET, Class::GapLow, straight, true),
+                    (EB, E_LO, Class::Back, straight, true),
+                    (E_MID, E_LO, Class::Ring, straight, false),
+                    (E_MID, E_UP, Class::Ring, straight, false),
+                    (E_UP, ET, Class::GapUp, straight, true),
+                    (B_B, O_XB, Class::GapLow, straight, true),
+                    (B_M, O_XC, Class::GapLow, straight, true),
+                    (EB, ol, Class::GapLow, straight, true),
+                    (T_B, ou, Class::GapUp, straight, true),
+                    (ol, CENTRE, Class::Back, straight, true),
+                    (TE, WAKE, Class::Back, straight, true),
+                    (ou, KNEE, Class::Back, straight, true),
+                    (WAKE, CENTRE, Class::Ring, straight, false),
+                    (WAKE, KNEE, Class::Ring, straight, false),
+                    (KNEE, T_M, Class::GapUp, straight, true),
+                    (CENTRE, E_LO, Class::GapLow, straight, false),
+                    (WAKE, E_MID, Class::GapLow, straight, false),
+                    (KNEE, E_UP, Class::GapLow, straight, false),
+                ] {
+                    add(a, b, c, shape, lead);
+                }
+                q.extend([
+                    [B_F, B_B, O_XB, O + LOW],
+                    [O_XF, ou, T_B, T_F],
+                    [B_B, B_M, O_XC, O_XB],
+                    [B_M, EB, ol, O_XC],
+                    [ol, CENTRE, WAKE, TE],
+                    [EB, E_LO, CENTRE, ol],
+                    [CENTRE, E_LO, E_MID, WAKE],
+                    [TE, WAKE, KNEE, ou],
+                    [ou, KNEE, T_M, T_B],
+                    [WAKE, E_MID, E_UP, KNEE],
+                    [KNEE, E_UP, ET, T_M],
+                ]);
+                cut_first = vec![
+                    [IB, VB],
+                    [VB, UB],
+                    [UB, WB],
+                    [WB, B_N],
+                    [B_N, B_F],
+                    [B_F, B_B],
+                    [B_B, B_M],
+                    [B_M, EB],
+                ];
+                cut_second = vec![
+                    [IT, VT],
+                    [VT, UT],
+                    [UT, WT],
+                    [WT, T_N],
+                    [T_N, T_F],
+                    [T_F, T_B],
+                    [T_B, T_M],
+                    [T_M, ET],
+                ];
+                quads = q;
+                outlet = vec![[EB, E_LO], [E_LO, E_MID], [E_MID, E_UP], [E_UP, ET]];
+            }
         }
         // With wall layers a line that leaves the ring's outer side for
         // the inlet, the outlet or a cut line carries on from the ring's
@@ -661,7 +977,7 @@ impl Layout {
         let outer_place = |v: usize| ring.iter().position(|r| r.1 == v);
         let on_vane = |v: usize| ring.iter().any(|r| r.0 == v);
         for e in &mut edges {
-            if e.shape != straight {
+            if !matches!(e.shape, Shape::Straight) {
                 continue;
             }
             let [a, b] = e.ends;
@@ -671,11 +987,12 @@ impl Layout {
                 _ => None,
             };
         }
-        if kind == Kind::SweptTail {
+        if kind.swept_tail() {
             // the lines behind the tail carry on from the ring's corners
             // there: along the wake from the trailing edge, and from the
             // centre point's line on as from the ring
-            let (first, second) = (4, 5);
+            let first = ring.iter().position(|r| r.2 == TEL).unwrap_or(0);
+            let second = first + 1;
             for e in &mut edges {
                 let follows = match e.ends {
                     [TE, WAKE] => Some((0, first)),
@@ -1213,9 +1530,21 @@ struct Behind {
     wake: P2,
 }
 
+/// Where the layout of a swept nose has its lines ahead of the nose:
+/// `m′` of the nose's feet on the cut lines, of the cross line and of the
+/// feet of the centre point's line.
+struct Ahead {
+    front: f64,
+    foot: f64,
+    mid: f64,
+    cross: f64,
+    split: f64,
+}
+
 /// The layout `layout` of one station in its plane; that of a swept tail
-/// for cut lines that rise along the passage (the layout's blocks behind
-/// the tail lie toward the second cut line).
+/// or nose for cut lines that rise along the passage (the layout's blocks
+/// behind the tail lie toward the second cut line, those ahead of the
+/// nose toward the first).
 fn plane_of(
     t: f64,
     section: Vec<P2>,
@@ -1225,7 +1554,7 @@ fn plane_of(
     cut: Option<&CutLine>,
     layout: &Layout,
 ) -> Result<Plane, String> {
-    let swept = layout.kind == Kind::SweptTail;
+    let (swept, nose) = (layout.kind.swept_tail(), layout.kind.swept_nose());
     // the first cut line's angle at m′
     let c = |m: f64| cut.map_or(0.0, |l| l.at(m));
     let mut s = section;
@@ -1382,6 +1711,7 @@ fn plane_of(
     } else {
         None
     };
+    let mut ahead: Option<Ahead> = None;
     let (s, idx) = {
         let mut normals = walls(&s, &along);
         normals[0] = n_le;
@@ -1445,6 +1775,112 @@ fn plane_of(
         // two vertices more, across from the feet the tail's line and
         // the centre point's line have on the first cut line.
         let mut inserts: Vec<(usize, (usize, f64))> = vec![(LOW, corners[0]), (UP, corners[3])];
+        // the place along the section, between two of its points, nearest
+        // to a point
+        let nearest_on = |q: P2, from: usize, to: usize| -> f64 {
+            (from..to)
+                .map(|j| {
+                    let (a, b) = (s[j], s[(j + 1) % n]);
+                    let (d, w) = (sub(b, a), sub(q, a));
+                    let l2 = d[0] * d[0] + d[1] * d[1];
+                    let f = if l2 > 0.0 {
+                        ((w[0] * d[0] + w[1] * d[1]) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    (
+                        dist(q, lerp(a, b, f)),
+                        along[j] + f * (along[j + 1] - along[j]),
+                    )
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map_or(0.0, |best| best.1)
+        };
+        // The layout of a swept nose: the nose's line stands square on
+        // the first cut line, and the cross line ahead of the nose
+        // starts where the line from the ring's corner on the second
+        // side meets the second cut line square. The second side has two
+        // vertices more, across from the feet the nose's line and the
+        // centre point's line have on the second cut line.
+        if nose {
+            let Some(l) = cut else {
+                return Err(format!(
+                    "the cut faces are planes through the axis at span share {t:.3}: the layout of a swept nose is for cut lines that lean with the vane"
+                ));
+            };
+            let out = |c: (usize, f64), by: f64| -> P2 {
+                let (p, d) = (at_arc(at(c)), rotate(n_le, by));
+                [p[0] + ring * d[0], p[1] + ring * d[1]]
+            };
+            let (low, up) = (out(corners[0], CORNER_TURN), out(corners[3], -CORNER_TURN));
+            let front = l.nearest(low, 0.0)[0];
+            let cross = l.nearest(up, pitch)[0];
+            let mid = cross + (front - cross) * BEHIND;
+            let xf = nearest_on([front, c(front) + pitch], te, n);
+            let xd = nearest_on([mid, c(mid) + pitch], te, n);
+            let room = ROOM * ring;
+            let from = if swept { along[te] } else { at(corners[2]) };
+            if !(xf - from >= room && xd - xf >= room && at(corners[3]) - xd >= room) {
+                return Err(format!(
+                    "the vane's section at span share {t:.3} has no room on its second side for the lines of a swept nose's layout"
+                ));
+            }
+            for (slot, x) in [(XF, xf), (XD, xd)] {
+                let i = along.partition_point(|&a| a <= x).clamp(1, n) - 1;
+                let f = (x - along[i]) / (along[i + 1] - along[i]);
+                inserts.push((slot, (i, f.clamp(CORNER_SNAP, 1.0 - CORNER_SNAP))));
+            }
+            // The cross line lies up the passage from the foot where the
+            // triangle's third side, from the cross line's end on the
+            // second cut line to the foot's twin on the first, leaves
+            // that cut line half way between it and the cross line: the
+            // two blocks beside it there get the same angle. Between cut
+            // lines that lean evenly the triangle then has two sides
+            // alike; where they lose their lean ahead of the nose the
+            // cross line lies where they lean less. It keeps within the
+            // first share AHEAD of the way to the inlet.
+            let steps = 200;
+            let step = AHEAD * (cross - inlet) / steps as f64;
+            let window = 0.05 * pitch;
+            let twin = [cross, l.at(cross)];
+            let open = |m: f64| -> f64 {
+                let lean = ((l.at(m + window) - l.at(m - window)) / (2.0 * window)).atan();
+                let below = (l.at(m) + pitch - twin[1]).atan2(cross - m);
+                below + 0.5 * lean - std::f64::consts::FRAC_PI_4
+            };
+            let Some(at_cross) = (1..=steps)
+                .map(|i| cross - step * i as f64)
+                .find(|&m| open(m) <= 0.0)
+            else {
+                return Err(format!(
+                    "the vane's nose at span share {t:.3} leaves no room between the inlet and its line to the second cut face for the cross line of a swept nose's layout"
+                ));
+            };
+            // The centre point's line ends on the first cut line where
+            // that line turns between the cross line and the foot's twin:
+            // at the place the line is furthest from the straight line
+            // between the two, weighed so that a line that hardly turns
+            // has it in the middle.
+            let (from, to) = ([at_cross, l.at(at_cross)], twin);
+            let chord = sub(to, from);
+            let length = chord[0].hypot(chord[1]);
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for i in 0..=steps {
+                let m = at_cross + (cross - at_cross) * i as f64 / steps as f64;
+                let w = sub([m, l.at(m)], from);
+                let off = (w[0] * chord[1] - w[1] * chord[0]).abs() / length;
+                let share = (off / length + KNEE_FLOOR).powi(4);
+                sum += share * m;
+                weight += share;
+            }
+            ahead = Some(Ahead {
+                front,
+                foot: cross,
+                mid,
+                cross: at_cross,
+                split: sum / weight,
+            });
+        }
         if let Some(b) = &behind {
             let side = |to: f64| sub(at_arc(along[te] + to), s[te]);
             let (first, second) = (side(-ring), side(ring));
@@ -1457,27 +1893,8 @@ fn plane_of(
                     "the vane's tail at span share {t:.3} is not sharp: the layout of a swept tail ends the ring at the trailing edge"
                 ));
             }
-            // the place along the first side nearest to a point
-            let nearest = |q: P2| -> f64 {
-                (0..te)
-                    .map(|j| {
-                        let (d, w) = (sub(s[j + 1], s[j]), sub(q, s[j]));
-                        let l2 = d[0] * d[0] + d[1] * d[1];
-                        let f = if l2 > 0.0 {
-                            ((w[0] * d[0] + w[1] * d[1]) / l2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        (
-                            dist(q, lerp(s[j], s[j + 1], f)),
-                            along[j] + f * (along[j + 1] - along[j]),
-                        )
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map_or(0.0, |best| best.1)
-            };
-            let xb = nearest([b.back, c(b.back)]);
-            let xc = nearest([b.mid, c(b.mid)]);
+            let xb = nearest_on([b.back, c(b.back)], 0, te);
+            let xc = nearest_on([b.mid, c(b.mid)], 0, te);
             // room for the ring's blocks between them and to the ends
             let room = ROOM * ring;
             if !(xb - at(corners[0]) >= room && xc - xb >= room && along[te] - xc >= room) {
@@ -1689,14 +2106,63 @@ fn plane_of(
         let at = v[O + mid][1] - c(v[O + mid][0]) + c(end);
         [at + b[0], at, at + b[1]]
     };
-    let at_inlet = ends(&v, LE, [LOW, UP], turn(n_le, -1.0), inlet);
-    v[I_LO] = [inlet, at_inlet[0]];
-    v[I_MID] = [inlet, at_inlet[1]];
-    v[I_UP] = [inlet, at_inlet[2]];
-    // the lines to the cut lines reach both at the same m′
-    let front = 0.5 * (v[O + LOW][0] + v[O + UP][0]);
-    v[B_F] = [front, c(front)];
-    v[T_F] = [front, c(front) + pitch];
+    let front = match &ahead {
+        None => {
+            let at_inlet = ends(&v, LE, [LOW, UP], turn(n_le, -1.0), inlet);
+            v[I_LO] = [inlet, at_inlet[0]];
+            v[I_MID] = [inlet, at_inlet[1]];
+            v[I_UP] = [inlet, at_inlet[2]];
+            // the lines to the cut lines reach both at the same m′
+            let front = 0.5 * (v[O + LOW][0] + v[O + UP][0]);
+            v[B_F] = [front, c(front)];
+            v[T_F] = [front, c(front) + pitch];
+            front
+        }
+        // Ahead of a swept nose: the nose's line stands square on both
+        // cut lines. The cut lines lean, so its foot on the second lies
+        // further up the passage than its foot on the first, and the
+        // twin of that foot on the first cut line is the corner of a
+        // triangle whose other two are the ends of the cross line. The
+        // triangle is three blocks round its centre point; between it
+        // and the nose's line the three lines from the ring's corners
+        // run straight to the triangle's third side, crossed by the line
+        // from the twin of the foot the centre point's line has on the
+        // first cut line. From the cross line to the inlet the lines
+        // keep their place between the cut lines.
+        Some(a) => {
+            let on = |m: f64, shift: f64| [m, c(m) + shift];
+            for (first, second, m) in [
+                (B_F, T_F, a.front),
+                (B_N, T_N, a.mid),
+                (WB, WT, a.foot),
+                (UB, UT, a.split),
+                (VB, VT, a.cross),
+            ] {
+                v[first] = on(m, 0.0);
+                v[second] = on(m, pitch);
+            }
+            let places = [
+                (V_LO, W_LO, A_LO),
+                (V_MID, W_MID, A_MID),
+                (V_UP, W_UP, A_UP),
+            ];
+            for ((at_cross, at_side, across), share) in places.into_iter().zip(ACROSS) {
+                v[at_cross] = lerp(v[VB], v[VT], share);
+                v[at_side] = lerp(v[WB], v[VT], share);
+                v[across] = lerp(v[B_N], v[UT], share);
+                v[match at_cross {
+                    V_LO => I_LO,
+                    V_MID => I_MID,
+                    _ => I_UP,
+                }] = on(inlet, v[at_cross][1] - c(a.cross));
+            }
+            let third = |k: usize| (v[UB][k] + v[W_UP][k] + v[V_UP][k]) / 3.0;
+            v[CENTRE_N] = [third(0), third(1)];
+            v[KNEE_N] = lerp(v[UB], v[CENTRE_N], ACROSS[0] / ACROSS[2]);
+            v[STAG] = lerp(v[UB], v[CENTRE_N], ACROSS[1] / ACROSS[2]);
+            a.cross
+        }
+    };
     let back = match &behind {
         None => {
             let at_outlet = ends(&v, TE, [TEL, TEU], turn(n_te, 1.0), outlet);
@@ -1738,13 +2204,17 @@ fn plane_of(
     // the direction it arrives in
     let (up_passage, down_passage, down_cut, up_cut) =
         ([-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]);
-    let mut lines: Vec<(usize, P2, usize, P2)> = vec![
-        (O + LOW, n_le, I_LO, up_passage),
-        (O + LE, n_le, I_MID, up_passage),
-        (O + UP, n_le, I_UP, up_passage),
-        (O + LOW, turn(n_le, 1.0), B_F, down_cut),
-        (O + UP, turn(n_le, -1.0), T_F, up_cut),
-    ];
+    let mut lines: Vec<(usize, P2, usize, P2)> = if nose {
+        Vec::new()
+    } else {
+        vec![
+            (O + LOW, n_le, I_LO, up_passage),
+            (O + LE, n_le, I_MID, up_passage),
+            (O + UP, n_le, I_UP, up_passage),
+            (O + LOW, turn(n_le, 1.0), B_F, down_cut),
+            (O + UP, turn(n_le, -1.0), T_F, up_cut),
+        ]
+    };
     if !swept {
         lines.extend([
             (O + TEL, n_te, E_LO, down_passage),
@@ -1824,6 +2294,19 @@ fn plane_of(
             let pts = match edge.shape {
                 Shape::Vane(a, b) => between(&s, a, b),
                 Shape::Outer(a, b) => between(&outer, a, b),
+                Shape::Along => match cut {
+                    Some(l) => {
+                        let off = |k: usize| v[e[k]][1] - l.at(v[e[k]][0]);
+                        (0..=BENT_POINTS)
+                            .map(|i| {
+                                let f = i as f64 / BENT_POINTS as f64;
+                                let m = v[e[0]][0] + f * (v[e[1]][0] - v[e[0]][0]);
+                                [m, l.at(m) + off(0) + f * (off(1) - off(0))]
+                            })
+                            .collect()
+                    }
+                    None => vec![v[e[0]], v[e[1]]],
+                },
                 Shape::Straight => {
                     // the pieces of the two cut lines follow a curved cut
                     let along = match cut {
@@ -2174,9 +2657,29 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     if swept.is_ok() {
         alternatives.push(Kind::SweptTail);
     }
-    let (kind, planes) = match (o.layout, swept) {
-        (Some(Kind::SweptTail), swept) => (Kind::SweptTail, swept?),
-        (None, Ok(planes)) => (Kind::SweptTail, planes),
+    let nose = planes_of(Kind::SweptNose, turned);
+    if nose.is_ok() {
+        alternatives.push(Kind::SweptNose);
+    }
+    // The layout of a swept nose where the cut lines lean by SWEPT_NOSE
+    // or more at the nose (the mean of the stations): below that the
+    // lines the tail's layout has ahead of the nose do as well or better
+    // with half the blocks.
+    let lean = |planes: &[Plane]| -> f64 {
+        planes
+            .iter()
+            .map(|p| {
+                let d = sub(p.vertices[B_F], p.vertices[WB]);
+                (d[1] / d[0]).abs().atan()
+            })
+            .sum::<f64>()
+            / planes.len() as f64
+    };
+    let (kind, planes) = match (o.layout, swept, nose) {
+        (Some(Kind::SweptTail), swept, _) => (Kind::SweptTail, swept?),
+        (Some(Kind::SweptNose), _, nose) => (Kind::SweptNose, nose?),
+        (None, _, Ok(planes)) if lean(&planes) >= SWEPT_NOSE => (Kind::SweptNose, planes),
+        (None, Ok(planes), _) => (Kind::SweptTail, planes),
         _ => (Kind::RingH, planes_of(Kind::RingH, false)?),
     };
     let layout = Layout::new(kind);
@@ -3484,17 +3987,22 @@ mod tests {
         .unwrap()
     }
 
-    // Invariant: in both layouts the two edges across a block from each
+    // Invariant: in every layout the two edges across a block from each
     // other carry one cell count (they are of one class), every side of a
     // block is an edge of the layout, and an edge lies between two blocks
     // or on the vane, the inlet, the outlet or a cut line, each of which
-    // is covered once. Breaks if a line of the swept tail's layout is
-    // given the class of the line beside it (the grid then does not
-    // conform across the block, which the stack's tests would only show
-    // as a build error) or a block is left out behind the tail.
+    // is covered once. Breaks if a line of the swept tail's or the swept
+    // nose's layout is given the class of the line beside it (the grid
+    // then does not conform across the block, which the stack's tests
+    // would only show as a build error) or a block is left out behind
+    // the tail or ahead of the nose.
     #[test]
     fn across_a_block_of_a_layout_the_edges_carry_one_cell_count() {
-        for (kind, blocks) in [(Kind::RingH, 16), (Kind::SweptTail, 21)] {
+        for (kind, blocks) in [
+            (Kind::RingH, 16),
+            (Kind::SweptTail, 21),
+            (Kind::SweptNose, 40),
+        ] {
             let l = Layout::new(kind);
             assert_eq!(l.quads.len(), blocks);
             let find = |a: usize, b: usize| {
@@ -3766,5 +4274,228 @@ mod tests {
         assert_eq!(q.folded_corners, 0, "{q:?}");
         let worst = cut_faces_apart(&s, &g);
         assert!(worst < 1e-9, "{worst}");
+    }
+
+    /// The layout of a swept nose round the lens swept back by 45° from
+    /// the inlet at −1.4 to the outlet at 1.65, between the first cut
+    /// line `line` and that plus 0.8.
+    fn swept_nose_plane(line: &CutLine) -> Plane {
+        plane_of(
+            0.5,
+            lens(96, std::f64::consts::FRAC_PI_4),
+            -1.4,
+            1.65,
+            0.8,
+            Some(line),
+            &Layout::new(Kind::SweptNose),
+        )
+        .unwrap()
+    }
+
+    // Invariant: ahead of a nose swept back by 45° between cut lines that
+    // lean with it all the way (θ = m′ − 0.9 and that plus 0.8) the
+    // layout has the nose's line square on both cut lines, its foot on
+    // the second further up the passage than its foot on the first; the
+    // twin of that foot on the first cut line, the foot of the centre
+    // point's line and the cross line's ends at the same m′ on both cut
+    // lines; the cross line as far up the first cut line from that twin
+    // as it is long (the triangle has two sides alike, 0.8), the centre
+    // point's line ending half way; and the lines to the second side of
+    // the vane at its points nearest their feet. Its 40 blocks turn one
+    // way each (the layout checks that). Breaks if the nose's feet are
+    // set at one m′ (the lines then lean by the sweep, as the tail's
+    // layout has them ahead of the nose), if the feet of one cut line
+    // are set off from the other's (no periodic pair), or if the cross
+    // line stands at the foot's twin (no triangle: the corner between
+    // the cross line and the first cut line is 90° less the sweep); the
+    // stack's test sees the grid, not where the lines lie.
+    #[test]
+    fn a_swept_nose_gets_a_line_square_on_both_cut_lines_and_a_cross_line_up_the_passage() {
+        let p = swept_nose_plane(&CutLine {
+            m: vec![-3.0, 3.0],
+            theta: vec![-3.9, 2.1],
+        });
+        let v = &p.vertices;
+        assert_eq!(p.kind, Kind::SweptNose);
+        assert_eq!(p.quads.len(), 40);
+        // the nose's line: square on the cut lines, which run along (1, 1)
+        for (foot, corner) in [(B_F, O + LOW), (WT, O + UP)] {
+            let line = sub(v[foot], v[corner]);
+            assert!((line[0] + line[1]).abs() < 1e-9, "{line:?}");
+        }
+        assert!(v[WT][0] < v[LE][0] && v[LE][0] < v[B_F][0]);
+        for (first, second) in [
+            (IB, IT),
+            (VB, VT),
+            (UB, UT),
+            (WB, WT),
+            (B_N, T_N),
+            (B_F, T_F),
+        ] {
+            assert_eq!(v[first][0], v[second][0]);
+            assert!((v[second][1] - v[first][1] - 0.8).abs() < 1e-12);
+            assert!((v[first][1] - (v[first][0] - 0.9)).abs() < 1e-12);
+        }
+        // the triangle: the cross line, and the first cut line from its
+        // foot to the twin of the nose's foot (the cross line's place is
+        // looked for in steps of 0.005)
+        assert!(
+            (dist(v[VB], v[WB]) - 0.8).abs() < 0.01,
+            "{:?} {:?}",
+            v[VB],
+            v[WB]
+        );
+        assert!(dist(v[UB], lerp(v[VB], v[WB], 0.5)) < 1e-9);
+        assert!((v[B_N][0] - 0.5 * (v[WB][0] + v[B_F][0])).abs() < 1e-12);
+        for (at, share) in [(V_LO, ACROSS[0]), (V_MID, ACROSS[1]), (V_UP, ACROSS[2])] {
+            assert!(dist(v[at], lerp(v[VB], v[VT], share)) < 1e-12);
+        }
+        for (foot, on_vane) in [(T_F, XF), (T_N, XD)] {
+            let nearest = p
+                .section
+                .iter()
+                .map(|q| dist(*q, v[foot]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(dist(v[on_vane], v[foot]) <= nearest + 1e-5);
+        }
+    }
+
+    // Invariant: the layout of a swept nose is refused where the two
+    // lines that cross to the vane's second side have no room there (the
+    // same lens in a wide passage, between the cut lines θ = m′ − 2.3
+    // and that plus 2.0: the nose's foot on the first cut line lies down
+    // the passage beside the tail, and the points of the second side
+    // nearest the twins of the feet lie at the trailing edge). Breaks if
+    // the room is not asked for: the layout is then laid out with those
+    // lines less than half a ring thickness apart or from the tail's
+    // edge, and the stack's check of the blocks is left to find it. The
+    // passages of the other tests are narrow beside their vanes.
+    #[test]
+    fn the_layout_of_a_swept_nose_is_refused_without_room_on_the_second_side() {
+        let line = CutLine {
+            m: vec![-3.0, 4.0],
+            theta: vec![-5.3, 1.7],
+        };
+        let why = plane_of(
+            0.5,
+            lens(96, std::f64::consts::FRAC_PI_4),
+            -1.4,
+            3.0,
+            2.0,
+            Some(&line),
+            &Layout::new(Kind::SweptNose),
+        )
+        .unwrap_err();
+        assert!(why.contains("no room on its second side"), "{why}");
+    }
+
+    // Invariant: between cut lines that lose their lean ahead of the nose
+    // at once (they lie along the passage up to m′ = 0 and lean by 45°
+    // from there) the cross line stands ahead of the turn, where the
+    // triangle's third side leaves the second cut line half way between
+    // it and the cross line (45° here: 0.454 ahead of the twin of the
+    // nose's foot), and the centre point's line ends nearer the turn of
+    // the first cut line than the middle of the triangle's side. Breaks
+    // if the cross line is set by the length of the first cut line alone
+    // (0.8 from the twin: it stands 0.4 ahead of the turn and the third
+    // side leaves the second cut line at 35°, the block beside it thin),
+    // or if the centre point's line ends half way (0.07 from the turn:
+    // the turn of 45° then lies inside one block's side and the corner
+    // of the second cut line across from it inside another's); the test
+    // above has cut lines without a turn.
+    #[test]
+    fn the_cross_line_ahead_of_a_swept_nose_stands_where_the_cut_lines_lean_less() {
+        let p = swept_nose_plane(&CutLine {
+            m: vec![-3.0, 0.0, 3.0],
+            theta: vec![-0.9, -0.9, 2.1],
+        });
+        let v = &p.vertices;
+        assert!(v[VB][0] < 0.0 && v[VB][1] == -0.9, "{:?}", v[VB]);
+        let third = sub(v[WB], v[VT]);
+        let below = (-third[1]).atan2(third[0]).to_degrees();
+        assert!((below - 45.0).abs() < 1.0, "{below}");
+        assert!((v[WB][0] - v[VB][0] - 0.454).abs() < 0.01, "{:?}", v[VB]);
+        let middle = 0.5 * (v[VB][0] + v[WB][0]);
+        assert!(
+            v[UB][0].abs() < 0.06 && v[UB][0] < middle - 0.05,
+            "{:?}",
+            v[UB]
+        );
+        assert_eq!(v[UB][0], v[UT][0]);
+    }
+
+    // Invariant: a passage whose vane has a nose swept back between
+    // curved cut faces with room ahead of it (the lens of the tests
+    // above, the inlet at z = −3.5) is stacked with the layout of a swept
+    // nose from 40° of lean at the nose (0.9 rad per unit of m′: 42°): 40
+    // blocks without a folded cell whose cut faces match node for node
+    // when turned, eight faces on the vane; the two plainer layouts are
+    // named as its others. At 35° (0.7) it keeps the layout of a swept
+    // tail by itself and takes that of a swept nose by name; with the
+    // inlet close to the nose (z = −0.9) it cannot have it. Breaks if a
+    // block ahead of the nose is wound inside out or its edges are given
+    // cell counts that do not conform, if the layout is taken wherever
+    // it fits (below 40° the tail's layout does as well with half the
+    // blocks) or never by itself, or if it is laid out without room for
+    // the cross line (squeezed against the inlet: a sliver of a
+    // triangle); the plane's tests see one station.
+    #[test]
+    fn a_swept_nose_is_stacked_with_its_own_layout_from_40_degrees() {
+        let stacked = |sweep: f64, inlet: f64, layout: Option<Kind>| {
+            let ((points, triangles), (cut_points, cut_triangles)) = sharp_swept(sweep);
+            stack_to(
+                [inlet, 0.9],
+                &points,
+                &triangles,
+                &cut_points,
+                &cut_triangles,
+                &StackOptions {
+                    layout,
+                    ..StackOptions::default()
+                },
+            )
+        };
+        let all = [Kind::RingH, Kind::SweptTail, Kind::SweptNose];
+        let s = stacked(0.9, -3.5, None);
+        assert_eq!(s.layout, Kind::SweptNose);
+        assert_eq!(s.alternatives, all);
+        assert_eq!(s.topology.blocks.len(), 40);
+        assert_eq!(s.vane_faces.len(), 8);
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0, "{q:?}");
+        let worst = cut_faces_apart(&s, &g);
+        assert!(worst < 1e-9, "{worst}");
+        let below = stacked(0.7, -3.5, None);
+        assert_eq!(below.layout, Kind::SweptTail);
+        assert_eq!(below.alternatives, all);
+        let chosen = stacked(0.7, -3.5, Some(Kind::SweptNose));
+        assert_eq!(chosen.layout, Kind::SweptNose);
+        assert_eq!(chosen.topology.blocks.len(), 40);
+        let near = stacked(0.9, -0.9, None);
+        assert_eq!(near.layout, Kind::SweptTail);
+        assert_eq!(near.alternatives, [Kind::RingH, Kind::SweptTail]);
+        let ((points, triangles), (cut_points, cut_triangles)) = sharp_swept(0.9);
+        let why = stack(
+            &Passage {
+                origin: Vec3::ZERO,
+                axis: Vec3::new(0.0, 0.0, 1.0),
+                start: Vec3::new(1.0, 0.0, 0.0),
+                pitch: std::f64::consts::FRAC_PI_4,
+                hub: &[[-0.9, 1.0], [0.9, 1.0]],
+                shroud: &[[-0.9, 2.0], [0.9, 2.0]],
+                vane_points: &points,
+                vane_triangles: &triangles,
+                cut_points: &cut_points,
+                cut_triangles: &cut_triangles,
+            },
+            &StackOptions {
+                layout: Some(Kind::SweptNose),
+                ..StackOptions::default()
+            },
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(why.contains("leaves no room between the inlet"), "{why}");
     }
 }

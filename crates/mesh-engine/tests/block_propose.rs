@@ -2763,6 +2763,131 @@ fn a_swept_tail_layout_chosen_where_it_does_not_fit_is_refused_by_name() {
     assert_eq!(g["blocks"]["count"], 16);
 }
 
+// Invariant (BS-32, BS-25, BS-26): the made-up passage whose vane leaves
+// the radius by 65° at its round nose and by 50° at its sharp tail,
+// between cut faces that follow it and lose their lean ahead of the
+// nose, from the bare surface with only its inlet and its outlet named,
+// is blocked whole and passes the gate as good. It gets the layout of a
+// swept nose by itself, 40 blocks: the nose's line stands square on
+// both cut faces, and the cross line ahead of it lies where they lean
+// less. The two plainer layouts are named as its others; with them the
+// first grid is folded beside the nose and is not untangled in a
+// minute. Breaks if the passage keeps the layout of a swept tail (the
+// lines from the nose's ring then run to feet at the same m′ on both
+// cut lines, nearly along the vane), if the cross line stands at the
+// nose's foot, where the cut faces lean most (scaled Jacobian 0.10), if
+// the centre point's line ends anywhere but where the first cut line
+// turns (0.39, at the shroud). No other test part has a nose swept back
+// by more than 45° with room ahead of it.
+#[test]
+fn a_passage_with_a_nose_swept_back_by_65_degrees_is_blocked_whole_with_the_layout_of_a_swept_nose()
+{
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_nose_sector(65.0, 50.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("swept-nose-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let g = &r["regions"][0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["layout"], "ring_h_swept_nose_tail");
+    assert_eq!(
+        g["alternatives"],
+        serde_json::json!(["ring_h", "ring_h_swept_tail", "ring_h_swept_nose_tail"])
+    );
+    assert_eq!(g["blocks"]["count"], 40);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.43,
+        "{}",
+        g["gate"]
+    );
+    // the first grid is sound: the smoother has nothing to untangle
+    assert!(
+        num(&g["gate"]["smoother_iterations"]) < 2000.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+    }
+}
+
+// Invariant (BS-25): where the nose is swept back by less than 40° (the
+// same passage with 20° at the nose and 15° at the tail) the passage
+// keeps the layout of a swept tail by itself, and the layout of a swept
+// nose is one of its others: chosen by name it is taken, 40 right-handed
+// blocks. A layout chosen by name that does not pass the gate (the ring
+// and ten H blocks: the needle of a tail leaves their ring cells at 0.12)
+// is refused with the layout's name and the gate's number. Breaks if the
+// layout of a swept nose is taken wherever it fits (below 40° the tail's
+// layout does as well or better with 21 blocks), or if a chosen layout
+// that fails the gate is passed on as "not a blade passage" (the answer
+// then is that region 0 is a junction without layouts, which names
+// neither the layout nor the gate); in the tests above a chosen layout
+// either fits and is not gated, or does not fit.
+#[test]
+fn a_nose_swept_by_less_than_40_degrees_keeps_the_tail_layout_and_a_chosen_layout_must_pass_the_gate()
+ {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_nose_sector(20.0, 15.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    let nose = BTreeMap::from([(0, "ring_h_swept_nose_tail".to_string())]);
+    for (choice, layout, blocks) in [
+        (BTreeMap::new(), "ring_h_swept_tail", 21),
+        (nose, "ring_h_swept_nose_tail", 40),
+    ] {
+        let p = propose(&stl, &json, &options, &choice).unwrap();
+        let g = &p.report["regions"][0];
+        assert_eq!(g["layout"], layout);
+        assert_eq!(
+            g["alternatives"],
+            serde_json::json!(["ring_h", "ring_h_swept_tail", "ring_h_swept_nose_tail"])
+        );
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks, "{layout}");
+        block::check(t).unwrap();
+    }
+    let ring_h = BTreeMap::from([(0, "ring_h".to_string())]);
+    let Err(why) = propose(&stl, &json, &ProposeOptions::default(), &ring_h) else {
+        panic!("the ring and ten H blocks passed the gate");
+    };
+    assert_eq!(why.code, ErrorCode::InvalidArguments);
+    assert!(
+        why.message
+            .contains("region 0 does not pass the gate with the layout ring_h: its least scaled Jacobian is 0.1"),
+        "{}",
+        why.message
+    );
+}
+
 // Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
 // with a cambered, staggered vane (camber 40° at the mid radius, its nose
 // 29° off the axis at the hub and 48° at the shroud), from the bare

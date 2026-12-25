@@ -339,25 +339,54 @@ pub(super) fn propose_passage(
             return Err(bad(
                 ErrorCode::InvalidArguments,
                 format!(
-                    "region 0 has no layout {name}; its layouts are {} and {}",
-                    passage::LAYOUT,
-                    passage::LAYOUT_SWEPT
+                    "region 0 has no layout {name}; its layouts are {}",
+                    passage::Kind::ALL.map(|k| k.name()).join(", ")
                 ),
             ));
         }
     }
     let chosen = choice.get(&0).and_then(|name| passage::Kind::named(name));
-    let first = stacked(surface, sha, roles, &pmap, &r, opts, chosen, start)?;
-    // The layout of a swept tail that the stack took by itself and that
-    // did not pass the gate: the ring and ten H blocks, which every
-    // passage had before, instead. (No test part does this.)
-    match &first {
-        Bladed::Not(why) if chosen.is_none() && why["layout"] == passage::LAYOUT_SWEPT => {
-            let ring_h = Some(passage::Kind::RingH);
-            stacked(surface, sha, roles, &pmap, &r, opts, ring_h, start)
-        }
-        _ => Ok(first),
+    let mut result = stacked(surface, sha, roles, &pmap, &r, opts, chosen, start)?;
+    // A layout the engineer chose and that did not pass the gate: said
+    // so, with the gate's numbers. (Handed on as "not a blade passage",
+    // the part would be refused for a layout chosen for a region it does
+    // not have.)
+    if let (Some(kind), Bladed::Not(why)) = (chosen, &result)
+        && why.get("gate").is_some()
+    {
+        let gate = &why["gate"];
+        let numbers = match (gate.get("failed"), gate.get("min_scaled_jacobian")) {
+            (Some(check), _) => format!("{} failed", check.as_str().unwrap_or("a check")),
+            (None, Some(least)) => format!("its least scaled Jacobian is {least}"),
+            _ => "it has folded cells".to_string(),
+        };
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            format!(
+                "region 0 does not pass the gate with the layout {}: {numbers}; leave the choice out and the passage gets the layout that fits it",
+                kind.name()
+            ),
+        ));
     }
+    // A swept layout that the stack took by itself and that did not pass
+    // the gate: the next plainer one the passage can have instead, down
+    // to the ring and ten H blocks, which every passage had before. (No
+    // test part does this.)
+    while chosen.is_none() {
+        let Bladed::Not(why) = &result else { break };
+        let alternatives: Vec<&str> = why["alternatives"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let plainer = alternatives
+            .iter()
+            .position(|name| why["layout"] == *name)
+            .filter(|&at| at > 0)
+            .and_then(|at| passage::Kind::named(alternatives[at - 1]));
+        let Some(kind) = plainer else { break };
+        result = stacked(surface, sha, roles, &pmap, &r, opts, Some(kind), start)?;
+    }
+    Ok(result)
 }
 
 /// The passage stacked with the layout `chosen` (None: the stack's own),
@@ -376,36 +405,37 @@ fn stacked(
     let facets = surface.facets().len();
     let t2 = Instant::now();
     let volume = surface.volume();
-    let stacked = match passage::stack(
-        &Passage {
-            origin: r.origin,
-            axis: r.axis,
-            start: r.start,
-            pitch: r.pitch,
-            hub: &r.hub,
-            shroud: &r.shroud,
-            vane_points: &r.vane_points,
-            vane_triangles: &r.vane_triangles,
-            cut_points: &r.cut_points,
-            cut_triangles: &r.cut_triangles,
-        },
-        &StackOptions {
-            cells_around: opts.cells_around,
-            max_growth: opts.max_growth,
-            first_height: opts.first_height,
-            layout: chosen,
-            ..StackOptions::default()
-        },
-    ) {
+    let passage = Passage {
+        origin: r.origin,
+        axis: r.axis,
+        start: r.start,
+        pitch: r.pitch,
+        hub: &r.hub,
+        shroud: &r.shroud,
+        vane_points: &r.vane_points,
+        vane_triangles: &r.vane_triangles,
+        cut_points: &r.cut_points,
+        cut_triangles: &r.cut_triangles,
+    };
+    let options = |layout: Option<passage::Kind>| StackOptions {
+        cells_around: opts.cells_around,
+        max_growth: opts.max_growth,
+        first_height: opts.first_height,
+        layout,
+        ..StackOptions::default()
+    };
+    let stacked = match passage::stack(&passage, &options(chosen)) {
         Ok(s) => s,
-        // a layout the engineer chose and the passage cannot have
+        // a layout the engineer chose and the passage cannot have, with
+        // the one it gets by itself
         Err(why) if chosen.is_some_and(|k| k != passage::Kind::RingH) => {
+            let own = passage::stack(&passage, &options(None))
+                .map_or(passage::LAYOUT, |s| s.layout.name());
             return Err(bad(
                 ErrorCode::InvalidArguments,
                 format!(
-                    "region 0 cannot have the layout {}: {why}; its layout is {}",
-                    passage::LAYOUT_SWEPT,
-                    passage::LAYOUT
+                    "region 0 cannot have the layout {}: {why}; its layout is {own}",
+                    chosen.map_or(passage::LAYOUT, |k| k.name())
                 ),
             ));
         }
@@ -548,6 +578,7 @@ fn stacked(
         return Ok(Bladed::Not(json!({
             "route": "not_blocked",
             "layout": layout,
+            "alternatives": alternatives,
             "gate": numbers,
             "reason": "the blade passage stacked from hub to shroud did not pass the gate (block.check, no folds, scaled Jacobian of at least 0.2)",
         })));
