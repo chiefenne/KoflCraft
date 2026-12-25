@@ -63,6 +63,28 @@ fn length(x: f64) -> String {
     format!("{v:.digits$} {unit}")
 }
 
+/// The reason of a solid that gets swept prisms along a way of `way`
+/// that is not thin (4 cells of `max` or more): a body that is thin
+/// between its walls (`thickness`) but can only be swept along its
+/// length, as a block with bores along the bores. Its rows are not the
+/// three of a thin plate: the sweep gives it as many as the edges of its
+/// ends ask for (`mesh_algorithms::assembly_sweep::ROW_ASPECT`). None for
+/// a sweep across a thin way.
+pub fn long_sweep(thickness: Option<f64>, way: f64, max: f64) -> Option<String> {
+    if way.is_nan() || way / max < THIN_BELOW {
+        return None;
+    }
+    let thin = thickness.map_or(String::new(), |t| {
+        format!(" Between its other walls it is about {} thick.", length(t))
+    });
+    Some(format!(
+        "A solid that is swept along {}, {:.1} cells of the largest size ({}): swept prisms in rows along that way, as many as the edges of its two ends ask for, not {THIN_CELLS}.{thin}",
+        length(way),
+        way / max,
+        length(max)
+    ))
+}
+
 /// The mesher of a region of the kind `kind`, the thickness `thickness`,
 /// the longest side `extent` and the largest cell `max`: its name in the
 /// menu of MD-23, the cells the solid has across at `max`, and the reason
@@ -243,6 +265,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
     let mut list = Vec::new();
     let mut swept = 0usize;
     let mut tubes = 0usize;
+    let mut long = 0usize;
     let mut unnamed: Vec<String> = Vec::new();
     let mut file_materials: Vec<String> = Vec::new();
     let pairs = |v: &Value, key: &str, with: &str| -> Vec<Value> {
@@ -296,6 +319,13 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
         let extent = side(0).max(side(1)).max(side(2));
         let sweep = crate::thin::verdict(&v["sweep"]);
         let (mut mesher, across, mut reason) = mesher(kind, thickness, extent, max, sweep.as_ref());
+        let along = (v["sweep"]["thickness"].as_f64())
+            .filter(|_| mesher == Mesher::ThinPrisms)
+            .and_then(|way| long_sweep(thickness, way, max));
+        let is_long = (v["sweep"]["thickness"].as_f64()).is_some_and(|way| way / max >= THIN_BELOW);
+        if let Some(text) = along {
+            reason = text;
+        }
         // the engineer's own pick in the list wins
         let picked = entry.and_then(|e| e.mesher).filter(|m| *m != mesher);
         if let Some(m) = picked {
@@ -326,7 +356,9 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             reason = format!("Set in the regions list. The table's own pick: {reason}");
             mesher = m;
         }
-        if mesher == Mesher::ThinPrisms {
+        if mesher == Mesher::ThinPrisms && is_long {
+            long += 1;
+        } else if mesher == Mesher::ThinPrisms {
             swept += 1;
             tubes += usize::from(matches!(sweep, Some(Ok(Shape::Tube))));
         }
@@ -391,6 +423,14 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             if swept == 1 { "gets" } else { "get" }
         ));
     }
+    if long > 0 {
+        notes.push(format!(
+            "{long} solid{} swept along {} length {} swept prisms in rows along it, as many as the edges of its ends ask for (`mesher: thin_prisms` in `settings`). Set `mesher: polyhedral` for a row in `regions` to fill it with polyhedral cells instead.",
+            if long == 1 { " that is" } else { "s that are" },
+            if long == 1 { "its" } else { "their" },
+            if long == 1 { "gets" } else { "get" }
+        ));
+    }
     file_materials.sort();
     file_materials.dedup();
     if solids.len() > 1
@@ -424,7 +464,7 @@ pub fn propose(bytes: &[u8], ask: &Ask) -> Result<Value, EngineError> {
             "fluids": table.iter().filter(|r| r["kind"] == "fluid").count(),
             "solids": table.iter().filter(|r| r["kind"] == "solid").count(),
             "thin": swept,
-            "swept": swept,
+            "swept": swept + long,
         },
         "regions": table,
         "settings": {"domains": {"regions": list}},

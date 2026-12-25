@@ -1159,6 +1159,50 @@ fn two_tubes_in_a_block_carry_two_fluids_that_never_meet() {
     }
 }
 
+/// Invariant (MD-24): a solid that is thick along its sweep gets rows no
+/// taller than its rim edges ask for, and what stands on its sides gets
+/// faces of a fit shape with them. The block of the two tubes swept along
+/// its bores (40 mm, rim edges of 0.8 mm at the bores) has over twenty
+/// rows, the two tube walls swept from its sides have no inner face above
+/// 70 degrees, the five zones keep their volumes and contacts, and no
+/// face is inverted. Breaks when the three rows of a thin plate are built
+/// along the block: its sides then carry quadrilaterals of 13 mm by
+/// 0.8 mm, each tube has 2,616 inner faces above 70 degrees, the mesh
+/// 80,164 cells and, read by FoehnCraft, 56,005 such faces in place of
+/// 81. The surface test of the rows holds their number; this one holds
+/// what the neighbours gain.
+#[test]
+fn a_block_swept_along_its_bores_has_rows_that_fit_its_rim_edges() {
+    let swept = ["block", "tube_hot", "tube_cold"];
+    let (s, report, _) = summary_with("two_tubes_in_block", Some(with_swept(json!({}), &swept)));
+    check_round_zones(
+        &s,
+        &[
+            ("block", "solid", 72000.0 - 5120.0 * PI),
+            ("tube_hot", "solid", 1120.0 * PI),
+            ("tube_cold", "solid", 1120.0 * PI),
+            ("hot", "fluid", 1440.0 * PI),
+            ("cold", "fluid", 1440.0 * PI),
+        ],
+    );
+    check_round_contact(&s, "block", "tube_hot", 640.0 * PI);
+    check_round_contact(&s, "tube_cold", "cold", 480.0 * PI);
+    let surfaces = report["scaffold"]["build"]["swept_surfaces"]
+        .as_array()
+        .unwrap();
+    let rows = |body: &str| {
+        let row = surfaces.iter().find(|x| x["body"] == body).unwrap();
+        assert_eq!(row["swept"], true, "{row}");
+        row["layers"].as_u64().unwrap()
+    };
+    assert!(rows("block") > 20, "{surfaces:?}");
+    assert_eq!((rows("tube_hot"), rows("tube_cold")), (3, 3));
+    for cells in report["swept_cells"].as_array().unwrap() {
+        assert_eq!(cells["inner_faces_above_70"], 0, "{cells}");
+    }
+    assert!(s["cells"].as_u64().unwrap() < 60_000, "{}", s["cells"]);
+}
+
 /// Invariant (MD-06, MD-13, MD-26): `domains.regions` in the settings
 /// gives a body of a STEP file its kind and material by its name, a
 /// pattern with `*` gives them to every body it fits, and the exact name

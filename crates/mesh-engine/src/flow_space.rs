@@ -220,8 +220,16 @@ fn table(flow: &mut FlowFile, model: &StepBrep, d: &Domain) -> Result<(), Engine
             .position(|b| b.solid && b.name == s.name)
             .map(|b| crate::thin::entry(model, b));
         let sweep = entry.as_ref().and_then(crate::thin::verdict);
-        let (mesher, _, note) =
+        let (mesher, _, mut note) =
             crate::domain_table::mesher(kind, thickness, extent, max, sweep.as_ref());
+        // swept along a way that is not thin: rows as its edges ask for
+        let along = (entry.as_ref())
+            .filter(|_| mesher == Mesher::ThinPrisms)
+            .and_then(|e| e["thickness"].as_f64())
+            .and_then(|way| crate::domain_table::long_sweep(thickness, way, max));
+        if let Some(text) = along {
+            note = text;
+        }
         s.mesher = Some(mesher);
         // the prisms go through the distance of the two CAD faces, which
         // the measure on the triangles only comes close to

@@ -477,6 +477,34 @@ fn release_stub_corners(w: &mut Work<'_>) {
 /// Edges below this share of their target length count as not converged.
 const SHORT: f64 = 0.25;
 
+/// A split nearer to an end of a feature edge than this share of it
+/// leaves a short piece. Tried at a third, a quarter and a fifth on the
+/// test assemblies: a fifth mends the heat exchanger's rim edge (foot at
+/// 0.13) and leaves the polyhedral meshes that have no such foot as they
+/// were (research/thin-swept-prisms.md).
+const SHORT_PIECE: f64 = 0.2;
+
+/// Where the segment rule splits the feature edge from `pa` to `pb` for
+/// the apex `pc` in its diametral ball, as a share of the edge from `pa`:
+/// at the foot of the apex, which leaves the apex in the ball of neither
+/// piece. A foot in an outer fifth would leave a piece much shorter than
+/// its neighbours on the line, and whatever is built on the line carries
+/// it (the strips of a swept plate, the columns of the tube beside it):
+/// there the edge is split in its middle, where that frees both halves
+/// too (the split of Ruppert 1995 and Chew 1993). The foot is kept a
+/// twentieth off the ends.
+fn ball_split(pa: Vec3, pb: Vec3, pc: Vec3) -> f64 {
+    let ab = pb - pa;
+    let frees = |m: Vec3| (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0;
+    let foot = (pc - pa).dot(ab) / ab.dot(ab);
+    let near_end = !(SHORT_PIECE..=1.0 - SHORT_PIECE).contains(&foot);
+    if near_end && frees(pa + ab * 0.5) {
+        0.5
+    } else {
+        foot.clamp(0.05, 0.95)
+    }
+}
+
 /// New facets must not be worse than this, or than the worst they replace.
 const MIN_SHAPE: f64 = 0.1;
 
@@ -721,9 +749,10 @@ impl Work<'_> {
     /// Keep the diametral ball of every feature edge free of the apexes of
     /// its two facets (the segment rule of Ruppert 1995 and Chew 1993 on
     /// the surface): an apex that sees the edge under more than 90° lies
-    /// in the ball, so the edge is split at the foot of the apex, and an
-    /// apex nearer to the foot than `SNAP` of the shorter half is merged
-    /// into it. A wall vertex just beside a long sharp edge would
+    /// in the ball, so the edge is split at the foot of the apex (in its
+    /// middle where the foot is near an end and the middle frees both
+    /// halves as well), and an apex nearer to the new point than `SNAP`
+    /// of the shorter half is merged into it. A wall vertex just beside a long sharp edge would
     /// otherwise keep that edge out of every Delaunay tetrahedralization
     /// of the wall vertices. Returns the number of edges split.
     fn clear_feature_balls(&mut self) -> usize {
@@ -756,7 +785,7 @@ impl Work<'_> {
                 }
             }
             let Some((_, c)) = worst else { continue };
-            let s = ((self.p[c] - pa).dot(ab) / ab.dot(ab)).clamp(0.05, 0.95);
+            let s = ball_split(pa, pb, self.p[c]);
             let Some(m) = self.split_at(a, b, pa + ab * s) else {
                 continue;
             };
@@ -1796,6 +1825,58 @@ pub(crate) mod tests {
             ..Default::default()
         };
         remesh(&v, &t, &keep, opts).unwrap()
+    }
+
+    // Keep rule (SW-18, MD-24). Invariant: the segment rule splits a
+    // feature edge so that the apex in its ball lies in the ball of
+    // neither piece, at the foot of the apex, and in the middle of the
+    // edge where the foot is in an outer fifth and the middle frees both
+    // halves: no piece is then shorter than a fifth of the edge unless
+    // the apex is too near the edge for the middle. The rim edge of a
+    // baffle of the heat exchanger (2.49 mm, apex 0.84 mm off it, foot
+    // 0.33 mm from its end) is halved. Breaks when such an edge is split
+    // at the foot again: the piece of 0.33 mm beside edges of 2.1 mm
+    // gives the swept baffle strips of 0.33 mm by 2 mm, the tube beside
+    // it stands on those needles, and six of its columns are cut into
+    // sectors with 35 faces above 70 degrees. The surface tests of the
+    // heat exchanger see the short rim edge, not the choice that made it.
+    #[test]
+    fn a_line_edge_is_split_in_its_middle_where_the_foot_is_near_an_end() {
+        let (pa, pb) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.49, 0.0, 0.0));
+        let frees = |pc: Vec3, s: f64| {
+            let m = pa + (pb - pa) * s;
+            (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0
+        };
+        // the baffle's rim edge
+        let apex = Vec3::new(2.49 - 0.33, 0.84, 0.0);
+        assert_eq!(ball_split(pa, pb, apex), 0.5);
+        // a foot off the ends: the foot, as before
+        let s = ball_split(pa, pb, Vec3::new(1.0, 0.5, 0.0));
+        assert!((s - 1.0 / 2.49).abs() < 1e-12, "{s}");
+        // near an end and near the edge: the middle would not free it
+        let low = Vec3::new(0.4, 0.1, 0.0);
+        let s = ball_split(pa, pb, low);
+        assert!((s - 0.4 / 2.49).abs() < 1e-12 && !frees(low, 0.5), "{s}");
+        // never at an end
+        assert_eq!(ball_split(pa, pb, Vec3::new(0.01, 0.05, 0.0)), 0.05);
+        // every apex in the ball is freed, and a piece under a fifth of
+        // the edge only where the middle does not free it
+        let centre = (pa + pb) * 0.5;
+        for i in 1..40 {
+            for j in 1..20 {
+                let pc = Vec3::new(2.49 * i as f64 / 40.0, 1.245 * j as f64 / 20.0, 0.0);
+                if (pc - centre).length() >= 1.245 {
+                    continue;
+                }
+                let s = ball_split(pa, pb, pc);
+                // (a foot at an end is kept a twentieth off it, and the
+                // apex is then merged into the new point)
+                let off_end = (0.05..=0.95).contains(&(pc.x / 2.49));
+                assert!(frees(pc, s) || !off_end, "{pc:?}: {s}");
+                let long = (0.2..=0.8).contains(&s);
+                assert!(long || !frees(pc, 0.5), "{pc:?}: {s}");
+            }
+        }
     }
 
     // Keep rule (SW-18): the remeshed sphere is closed and every sampled

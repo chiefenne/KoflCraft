@@ -624,6 +624,88 @@ its faces joined per side; where that differs from the file, the swept
 column is cut afterwards, the dual's cell is not split. The hand-off's
 own check stays the last word.
 
+### Rows along a thick solid, and short rim edges (2026-12-25)
+
+Two sources of faces above 70 degrees that are not the squeeze of step
+3c, both on the sides of a swept solid, where its strips are the start
+triangles or the wall of its neighbour.
+
+**Three rows along a thick solid.** `domain.propose` suggests swept
+prisms for the block of `two_tubes_in_block.step`: thin between its
+bores and its outside (10.8 mm, under 4 cells), but swept along its
+bores, 40 mm. Three rows of 13.3 mm on rim edges of 0.8 mm are needles;
+the tube walls are swept from them and the fluids stand on the same
+pattern in the bores. Candidates:
+
+1. Do not sweep such a solid (propose polyhedral cells; refuse the ask).
+   The mesh of before, 54,375 cells with the tubes swept; an engineer who
+   asks for the block swept gets a refusal.
+2. Rows by the largest cell size (`size.max`, 2.87 mm: 14 rows). The
+   rim edges at the bores are a quarter of that.
+3. Rows by the edges of the rim: no row taller than a set number of
+   median rim edges, never fewer rows than asked.
+
+Built: candidate 3 (`assembly_sweep::rows_for`, `ROW_ASPECT`), since the
+strip triangles then have the shape of the free mesh whatever the sizes
+are. Measured on the two tubes with block and tube walls swept, the
+whole mesh read back by FoehnCraft:
+
+| rows of the block | row / median rim edge | cells | faces above 70° | time |
+|---|---|---|---|---|
+| 3 (before) | 16.7 | 80,164 | 56,005 | 112 s |
+| 14 (candidate 2) | 3.6 | 29,087 | 5,863 | 19 s |
+| 17 | 3 | 29,146 | 1,555 | 17 s |
+| 25 | 2 | 38,904 | 226 | 21 s |
+| 29 | 1.72 | 44,150 | 83 | 19 s |
+| 33 (built) | 1.5 | 49,944 | 81 | 20 s |
+| 40 | 1.25 | 59,952 | 93 | 24 s |
+| 50 | 1 | 74,570 | 219 | 28 s |
+
+With three rows each tube wall had 2,616 inner faces above 70 degrees
+(worst 86.6); from 29 rows on it has none. A thin plate keeps three
+rows: 1.5 is taken, not 1.72, to stay off the rise towards 2. Other
+swept fixtures: the plate of `tube_through_plate` gets 4 rows (48 to 19
+faces above 70 degrees in the whole mesh), the collar on its shaft 5
+(24 to 0), the sleeve round its shaft 5 (23 to 17); tube walls, gasket
+and fins keep 3 and their meshes. The proposal names the way of such a
+solid and its rows in place of "3 cells across".
+
+**A short rim edge.** On the heat exchanger meshed finer (limit 0.5 %)
+six columns of one tube were cut into sectors, with 35 inner faces
+above 70 degrees (worst 85.2). They stand on strips of a baffle of
+0.33 mm by 2 mm: one rim edge of the baffle's hole is 0.33 mm long
+beside edges of 2.1 mm. The surface mesher made it: its segment rule
+(no facet apex in the diametral ball of a feature edge, Ruppert 1995,
+Chew 1993) split a rim edge of 2.49 mm at the foot of an apex 0.84 mm
+off it, 0.33 mm from its end. Candidates:
+
+1. Merge short rim edges in the sweep. The apex is in the ball of the
+   merged edge again, which the rule is there to prevent (the edge may
+   then be missing in the tetrahedra).
+2. Split in the middle always (the split of Ruppert and Chew). Mends
+   the tube (no column cut, worst angle 55.1), but changes every
+   polyhedral mesh a little, and not for the better on the fixtures:
+   faces above 70 degrees of 22 default meshes together 1,044 to 1,184,
+   the finned tube 507 to 640.
+3. Split in the middle only where the foot is nearer to an end than a
+   share of the edge and the middle frees both halves; at the foot
+   otherwise, as before.
+
+Built: candidate 3 (`remesh::ball_split`, `SHORT_PIECE`). The share:
+
+| share | heat exchanger, columns cut / steep inner faces | default meshes that change (of 23) |
+|---|---|---|
+| none (before) | 8 / 35 | - |
+| a third | 1 / 0 | 14, finned tube 507 to 579 |
+| a quarter | not run | finned tube 507 to 557, tee 30 to 43 |
+| a fifth (built) | 0 / 0 | 1 (`valve_closed`, 212 to 220) |
+| all (candidate 2) | 0 / 0 | 16, finned tube 507 to 640 |
+
+At a fifth the finer heat exchanger has no cut column in any of its
+twelve swept solids, their worst inner angle is 68.1 degrees (a baffle;
+59.4 in the tubes), and 22 of the 23 default meshes have the cells and
+the steep faces they had.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra

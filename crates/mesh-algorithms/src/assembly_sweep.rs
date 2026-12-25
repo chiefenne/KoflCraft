@@ -53,6 +53,14 @@ pub enum Motion {
 }
 
 impl Motion {
+    /// The way from end 0 to end 1.
+    pub fn thickness(&self) -> f64 {
+        match *self {
+            Motion::Plate { thickness, .. } => thickness,
+            Motion::Tube { inner, outer, .. } => outer - inner,
+        }
+    }
+
     /// `p` of the end `master` moved the part `s` (0 to 1) of the way to
     /// the other end.
     fn at(&self, p: Vec3, master: usize, s: f64) -> Vec3 {
@@ -167,6 +175,38 @@ impl SweepAsk {
             sides,
             layers,
         })
+    }
+}
+
+/// The rows of a sweep are at most this many times as tall as the middle
+/// edge of the rim of its start face is long.
+///
+/// A row is one quadrilateral per rim edge on the sides of the solid,
+/// cut into two triangles that the neighbour's cells stand on. With the
+/// three rows of a thin plate along a thick solid these are needles (a
+/// block of 40 mm with rim edges of 0.8 mm: 13 mm by 0.8 mm), and the
+/// cells on them, the solid's and its neighbours', have steep faces.
+/// Measured on that block between its two tubes and fluids, faces above
+/// 70 degrees in the whole mesh: 1,555 at 3, 226 at 2, 81 at 1.5, 93 at
+/// 1.25, 219 at 1 (research/thin-swept-prisms.md).
+pub const ROW_ASPECT: f64 = 1.5;
+
+/// The rows a solid of the thickness `thickness` needs so that none is
+/// taller than [`ROW_ASPECT`] times the median of `rim`, the lengths of
+/// the rim edges of its start face (0 without a rim).
+pub fn rows_for(thickness: f64, rim: impl Iterator<Item = f64>) -> usize {
+    let mut lengths: Vec<f64> = rim.filter(|x| x.is_finite() && *x > 0.0).collect();
+    if lengths.is_empty() {
+        return 0;
+    }
+    lengths.sort_by(f64::total_cmp);
+    let median = lengths[lengths.len() / 2];
+    let rows = (thickness / (ROW_ASPECT * median)).ceil();
+    if rows.is_finite() && rows > 0.0 {
+        // a sweep of more rows than this is no thin solid's
+        rows.min(10_000.0) as usize
+    } else {
+        0
     }
 }
 
@@ -560,8 +600,7 @@ fn sweep_one(
     ask: &SweepAsk,
     frozen: &HashSet<usize>,
 ) -> Result<Swept, String> {
-    let n = ask.layers;
-    if n == 0 {
+    if ask.layers == 0 {
         return Err("no layers asked".to_string());
     }
     // the role of every class: all its faces in one role, or none
@@ -626,6 +665,13 @@ fn sweep_one(
         }
     }
     let rim_vertices: BTreeSet<usize> = rim.iter().flat_map(|(e, _)| *e).collect();
+    // as many rows as asked, and more where the solid is thick beside
+    // the edges of its rim
+    let n = ask.layers.max(rows_for(
+        ask.motion.thickness(),
+        rim.iter()
+            .map(|(e, _)| (wall.vertices[e[0]] - wall.vertices[e[1]]).length()),
+    ));
     let master_triangles: Vec<[usize; 3]> = tm.iter().map(|&t| wall.triangles[t]).collect();
 
     // what is replaced, and where its classes lie
@@ -1317,6 +1363,55 @@ mod tests {
                 assert!(now < 0.99 * was, "{file}: {was} to {now}");
             }
         }
+    }
+
+    /// Invariant (MD-24): a solid that is thick beside the edges of its
+    /// rim is swept in more rows than were asked, so that no row is taller
+    /// than [`ROW_ASPECT`] rim edges, and in no more than that takes; a
+    /// thin one keeps the rows asked. The block of the two tubes (40 mm
+    /// along its bores, whose rims have edges of under 1 mm) asked with
+    /// three rows gets over ten here; the floor of the duct asked with two
+    /// keeps two. Breaks when the rows asked are built whatever the
+    /// thickness: the sides of the block then carry quadrilaterals of
+    /// 13 mm by 0.8 mm, the tubes swept from them and the fluids in the
+    /// tubes stand on needles, and the mesh has 56,005 faces above 70
+    /// degrees in place of 81. The end-to-end test of that mesh is a full
+    /// run; this one holds the rule on the surface.
+    #[test]
+    fn a_thick_solid_is_swept_in_rows_no_taller_than_its_rim_edges_ask() {
+        assert_eq!(
+            rows_for(0.04, [0.0008; 5].into_iter().chain([0.0023; 2])),
+            34
+        );
+        assert_eq!(rows_for(0.002, [0.002; 4].into_iter()), 1);
+        assert_eq!(rows_for(0.002, std::iter::empty()), 0);
+        assert_eq!(rows_for(f64::NAN, [0.002; 4].into_iter()), 0);
+
+        let case = swept_wall(
+            "step-assemblies/two_tubes_in_block.step",
+            0.003,
+            3,
+            &["block"],
+        );
+        let (_, built) = &case.out[0];
+        let block = built.as_ref().unwrap();
+        let mut rim: Vec<f64> = (block.rim.iter())
+            .map(|e| (case.wall.vertices[e[0]] - case.wall.vertices[e[1]]).length())
+            .collect();
+        rim.sort_by(f64::total_cmp);
+        let median = rim[rim.len() / 2];
+        let thickness = case.asks[0].motion.thickness();
+        assert!((thickness - 0.04).abs() < 1e-9, "{thickness}");
+        let n = block.layers;
+        assert!(n > 10, "{n} rows");
+        assert!(thickness / n as f64 <= ROW_ASPECT * median * (1.0 + 1e-9));
+        assert!(thickness / (n - 1) as f64 > ROW_ASPECT * median);
+        // every column has a point per row
+        assert!(block.columns.values().all(|c| c.len() == n + 1));
+        sound(&case.before, &case.wall.check()).unwrap();
+
+        let thin = swept_wall("step-assemblies/duct.step", 0.15, 2, &["floor"]);
+        assert_eq!(thin.out[0].1.as_ref().unwrap().layers, 2);
     }
 
     /// Invariant: a solid that cannot be given its sweep is left exactly
