@@ -938,8 +938,13 @@ the mesher of a solid:
 
 **Sizes of a large assembly.** Sizes follow `size` and the curvature as
 for one body, so a model with many small tubes gives a large mesh at the
-default level (the shell and tube heat exchanger of the fixtures: about
-310,000 surface triangles, more than a machine with 16 GB builds). For a
+default level. The shell and tube heat exchanger of the fixtures has
+about 310,000 surface triangles there and 730,000 cells; a machine with
+16 GB builds it in about nine minutes and holds 9.5 GB at the peak, and
+with these sizes every zone is within 0.2 % of its CAD volume with no
+setting ([note](../research/mesher-memory.md)). With `--paraview` or
+`--gmsh` the build needs a few GB more, because those files are written
+from the cells while the hand-off is made. For a
 first look, raise `size.min`, `size.max` and `advanced.tolerance`
 ([recipe](recipes/polyhedral.md#heat-exchanger)); with a tolerance above
 the default, the checks `advanced.max_wall_deviation` and

@@ -281,8 +281,11 @@ solid body. `domains.regions` in the settings sets both by name, with
 What an entry leaves out, and every region no entry names, keeps what
 the file says. `settings.json` of a run lists every region with its kind
 and material, ready to edit and pass back. A model with many small tubes
-is large at the default sizes: start with larger `size.min`, `size.max`
-and `advanced.tolerance`, as recipe 254 does for the heat exchanger.
+is large at the default sizes: the heat exchanger of the fixtures gives
+730,000 cells in nine minutes and needs 9.5 GB. For a first look start
+with larger `size.min`, `size.max` and `advanced.tolerance`, as recipe
+254 does (two minutes, 3 GB). `KOFL_TRACE=1` prints every stage of a
+build with its seconds and the memory the process holds.
 
 ### Block-structured mesher ([reference](block-mesher.md))
 
