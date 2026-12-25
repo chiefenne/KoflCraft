@@ -655,7 +655,7 @@ fn element_faces(e: &duct::Element) -> Vec<Vec<usize>> {
             vec![*b, *c, *f, *e],
             vec![*c, *a, *d, *f],
         ],
-        duct::Element::Polyhedron(p) => p.faces.clone(),
+        duct::Element::Polyhedron(p) => p.faces.to_vecs(),
     }
 }
 
@@ -665,9 +665,7 @@ fn remap_element(e: &mut duct::Element, f: &dyn Fn(usize) -> usize) {
         duct::Element::Wedge(n) => n.iter_mut().for_each(|v| *v = f(*v)),
         duct::Element::Polyhedron(p) => {
             p.nodes.iter_mut().for_each(|v| *v = f(*v));
-            for face in &mut p.faces {
-                face.iter_mut().for_each(|v| *v = f(*v));
-            }
+            p.faces.renumber(f);
         }
     }
 }

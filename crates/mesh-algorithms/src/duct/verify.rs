@@ -189,7 +189,13 @@ impl Rings {
     fn load(&mut self, element: &Element) {
         self.clear();
         match *element {
-            Element::Polyhedron(ref poly) => poly.faces.iter().for_each(|r| self.push(r)),
+            Element::Polyhedron(ref poly) => {
+                self.flat.extend(poly.faces.corners());
+                self.ends.extend(poly.faces.iter().scan(0, |end, r| {
+                    *end += r.len();
+                    Some(*end)
+                }));
+            }
             Element::Tet([a, b, c, d]) => {
                 for ring in [[a, c, b], [a, b, d], [b, c, d], [c, a, d]] {
                     self.push(&ring);
@@ -517,7 +523,13 @@ fn chunked<T: Send>(
 /// Face `at` of an element (a polyhedron's own ring, no copy of the rest).
 fn ring_of<'a>(element: &'a Element, at: usize, buffer: &'a mut Rings) -> &'a [usize] {
     match element {
-        Element::Polyhedron(poly) => &poly.faces[at],
+        Element::Polyhedron(poly) => {
+            buffer.clear();
+            if let Some(face) = poly.faces.get(at) {
+                buffer.flat.extend(face.iter());
+            }
+            &buffer.flat
+        }
         _ => {
             buffer.load(element);
             buffer.get(at)
@@ -1380,8 +1392,8 @@ pub(super) fn face_integral(
 /// Every edge used twice in opposite directions, Euler characteristic 2.
 fn shell_closed(poly: &Polyhedron) -> Result<(), &'static str> {
     let mut edges = HashMap::<(usize, usize), (usize, i32)>::new();
-    for face in &poly.faces {
-        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+    for face in poly.faces.iter() {
+        for (a, b) in face.iter().zip(face.iter().cycle().skip(1)) {
             let e = edges.entry((a.min(b), a.max(b))).or_default();
             e.0 += 1;
             e.1 += if a < b { 1 } else { -1 };
@@ -1398,8 +1410,9 @@ fn shell_closed(poly: &Polyhedron) -> Result<(), &'static str> {
 fn poly_volume(poly: &Polyhedron, points: &[Vec3]) -> Result<(f64, f64), &'static str> {
     let mut volume = 0.0;
     let mut area = 0.0;
-    for face in &poly.faces {
-        let (v6, a, front) = face_integral(points, face, poly.interior)?;
+    let mut ring = Vec::new();
+    for face in poly.faces.iter() {
+        let (v6, a, front) = face_integral(points, face.read_into(&mut ring), poly.interior)?;
         if !v6.is_finite() || !front {
             return Err("inverted face or invalid polyhedron kernel");
         }

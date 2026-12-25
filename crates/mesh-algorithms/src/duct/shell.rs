@@ -1418,9 +1418,10 @@ fn relabel(cell: &mut Cell, map: &HashMap<usize, usize>) {
             p.nodes.iter_mut().for_each(sub);
             p.nodes.sort_unstable();
             p.nodes.dedup();
-            for r in &mut p.faces {
-                r.iter_mut().for_each(sub);
-            }
+            p.faces.renumber(|mut v| {
+                sub(&mut v);
+                v
+            });
             if let Some(prism) = &mut p.prism {
                 for w in prism {
                     w.iter_mut().for_each(sub);

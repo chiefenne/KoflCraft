@@ -29,7 +29,7 @@ use mesh_core::geometry::Vec3;
 use mesh_geometry::ClosedSurface;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use polyhedral::Polyhedron;
+pub use polyhedral::{Face, Faces, MOST_POINTS, Polyhedron};
 pub use shell::{PlanarShell, ShellStats, imprint_planar_shell};
 pub use verify::{FaceKey, KeyHasher, KeyMap, KeySet, Measurements};
 pub use yield_layers::{YieldPlane, extrude as extrude_yielding, shorten as shorten_yielding};
@@ -51,7 +51,7 @@ impl Element {
 
     pub(crate) fn faces(&self) -> Vec<Vec<usize>> {
         match *self {
-            Self::Polyhedron(ref p) => p.faces.clone(),
+            Self::Polyhedron(ref p) => p.faces.to_vecs(),
             Self::Tet([a, b, c, d]) => {
                 vec![vec![a, c, b], vec![a, b, d], vec![b, c, d], vec![c, a, d]]
             }

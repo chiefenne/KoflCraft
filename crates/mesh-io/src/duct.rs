@@ -48,7 +48,8 @@ pub fn volume(mesh: &DuctMesh, out: &mut dyn Write) -> io::Result<()> {
             };
             write!(out, "{}", p.faces.len())?;
             offset += 1;
-            for f in &p.faces {
+            for f in p.faces.iter() {
+                let f = &f.to_vec();
                 write!(out, " {} ", f.len())?;
                 write_ids(out, f, false)?;
                 offset += 1 + f.len() as i64;
@@ -113,7 +114,7 @@ impl Splits {
         asked.extend(mesh.boundary.iter().map(|f| FaceKey::new(&f.nodes)));
         for id in 0..mesh.cells.len() {
             if let Some(p) = general(id) {
-                asked.extend(p.faces.iter().map(|f| FaceKey::new(f)));
+                asked.extend(p.faces.iter().map(|f| FaceKey::new(&f.to_vec())));
             }
         }
         let mut caps = KeyMap::default();
@@ -126,7 +127,8 @@ impl Splits {
                     .iter()
                     .flat_map(|w| [[w[0], w[1], w[2]], [w[3], w[4], w[5]]])
                     .collect();
-                for face in &p.faces {
+                for face in p.faces.iter() {
+                    let face = &face.to_vec();
                     let key = FaceKey::new(face);
                     if !asked.contains(&key) {
                         continue;
@@ -139,16 +141,17 @@ impl Splits {
             }
         }
         let pairs: Vec<(usize, Vec<(usize, usize)>)> = (0..mesh.cells.len())
-            .filter_map(|id| general(id).map(|p| (id, folded_pairs(&p.faces))))
+            .filter_map(|id| general(id).map(|p| (id, folded_pairs(&p.faces.to_vecs()))))
             .filter(|(_, pairs)| !pairs.is_empty())
             .collect();
         // faces of tetrahedra, wedges and wall columns keep their shape
         let mut wanted = KeySet::default();
         for (id, list) in &pairs {
             if let Some(p) = general(*id) {
+                let faces = p.faces.to_vecs();
                 for &(i, j) in list {
-                    wanted.insert(FaceKey::new(&p.faces[i]));
-                    wanted.insert(FaceKey::new(&p.faces[j]));
+                    wanted.insert(FaceKey::new(&faces[i]));
+                    wanted.insert(FaceKey::new(&faces[j]));
                 }
             }
         }
@@ -173,8 +176,8 @@ impl Splits {
                         }
                     }
                     Element::Polyhedron(p) if natives[id] => {
-                        for f in &p.faces {
-                            keep(f);
+                        for f in p.faces.iter() {
+                            keep(&f.to_vec());
                         }
                     }
                     Element::Polyhedron(_) => {}
@@ -186,8 +189,9 @@ impl Splits {
             let Some(p) = general(id) else {
                 continue;
             };
+            let faces = p.faces.to_vecs();
             for (i, j) in list {
-                let (fi, fj) = (&p.faces[i], &p.faces[j]);
+                let (fi, fj) = (&faces[i], &faces[j]);
                 let fanned = |f: &Vec<usize>| {
                     let key = FaceKey::new(f);
                     f.len() > 4 || caps.contains_key(&key) || folds.contains(&key)
@@ -289,7 +293,7 @@ fn native(p: &mesh_algorithms::duct::Polyhedron) -> bool {
         .flat_map(|w| [[w[0], w[1], w[2]], [w[3], w[4], w[5]]])
         .collect();
     p.faces.iter().all(|f| {
-        let tris = end_triangles(&ends, f).len();
+        let tris = end_triangles(&ends, &f.to_vec()).len();
         tris + 2 == f.len() || (f.len() == 4 && tris == 0)
     })
 }
@@ -343,7 +347,8 @@ pub fn gmsh(mesh: &DuctMesh, version: GmshVersion, out: &mut dyn Write) -> io::R
             Element::Polyhedron(p) if !native => p
                 .faces
                 .iter()
-                .map(|f| (f.len() > 4 || splits.is_cap(f)).then(|| splits.split(&mut points, f)))
+                .map(|f| f.to_vec())
+                .map(|f| (f.len() > 4 || splits.is_cap(&f)).then(|| splits.split(&mut points, &f)))
                 .collect(),
             _ => Vec::new(),
         });
@@ -386,7 +391,7 @@ pub fn gmsh(mesh: &DuctMesh, version: GmshVersion, out: &mut dyn Write) -> io::R
             }
             Element::Polyhedron(p) => {
                 let apex = apexes[parent].expect("apex of a general polyhedron");
-                for (face, split) in p.faces.iter().zip(&cell_split[parent]) {
+                for (face, split) in p.faces.to_vecs().iter().zip(&cell_split[parent]) {
                     if face.contains(&apex) {
                         continue;
                     }
@@ -445,7 +450,7 @@ pub fn handoff_zoned(
         .enumerate()
         .map(|(c, cell)| {
             let faces = match &cell.element {
-                Element::Polyhedron(p) => p.faces.clone(),
+                Element::Polyhedron(p) => p.faces.to_vecs(),
                 native => native_faces(native),
             };
             let zone = cell_zone.map_or(0, |z| z[c]);
@@ -467,21 +472,19 @@ pub fn into_handoff_zoned(
         return Err(HandoffError("one zone per cell is needed".into()));
     }
     let points = &mesh.points;
-    let cells: Vec<CellFaces> = mesh
-        .cells
-        .iter_mut()
+    // every cell goes as soon as its faces are read
+    let cells: Vec<CellFaces> = std::mem::take(&mut mesh.cells)
+        .into_iter()
         .enumerate()
         .map(|(c, cell)| {
-            let faces = match &mut cell.element {
-                Element::Polyhedron(p) => std::mem::take(&mut p.faces),
+            let faces = match &cell.element {
+                Element::Polyhedron(p) => p.faces.to_vecs(),
                 native => native_faces(native),
             };
             let zone = cell_zone.map_or(0, |z| z[c]);
             CellFaces { faces, zone }.outward(points)
         })
         .collect();
-    // what is left of the cells (their nodes, the wedges of a layer cell)
-    mesh.cells = Vec::new();
     from_cell_faces(&mesh, cells, zones)
 }
 

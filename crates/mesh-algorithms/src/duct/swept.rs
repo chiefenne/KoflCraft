@@ -162,9 +162,9 @@ impl Block {
                 let n = poly.nodes.len().max(1) as f64;
                 let o = poly.nodes.iter().fold(Vec3::ZERO, |s, &v| s + p[v]) / n;
                 let (mut volume, mut moment) = (0.0, Vec3::ZERO);
-                for ring in &poly.faces {
+                for ring in poly.faces.iter() {
                     for k in 1..ring.len().saturating_sub(1) {
-                        let [a, b, c] = [ring[0], ring[k], ring[k + 1]].map(|v| p[v]);
+                        let [a, b, c] = [ring.at(0), ring.at(k), ring.at(k + 1)].map(|v| p[v]);
                         let v = (a - o).dot((b - o).cross(c - o));
                         volume += v;
                         moment = moment + (o + a + b + c) * (0.25 * v);
@@ -179,7 +179,8 @@ impl Block {
             let Element::Polyhedron(poly) = &cell.element else {
                 continue;
             };
-            for ring in &poly.faces {
+            for ring in poly.faces.iter() {
+                let ring = &ring.to_vec();
                 let mut key = ring.clone();
                 key.sort_unstable();
                 let Some(other) = first.insert(key, id) else {
@@ -208,7 +209,7 @@ impl Block {
         for mut cell in self.cells {
             if let Element::Polyhedron(p) = &mut cell.element {
                 p.nodes.iter_mut().for_each(|v| *v += points);
-                p.faces.iter_mut().flatten().for_each(|v| *v += points);
+                p.faces.renumber(|v| v + points);
             }
             mesh.cells.push(cell);
         }

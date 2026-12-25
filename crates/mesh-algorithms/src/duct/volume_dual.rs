@@ -1580,9 +1580,7 @@ pub(super) fn compact_points(
                 for n in &mut p.nodes {
                     *n = ids[*n];
                 }
-                for n in p.faces.iter_mut().flatten() {
-                    *n = ids[*n];
-                }
+                p.faces.renumber(|n| ids[n]);
                 p.cone_apex = p.cone_apex.map(|v| ids[v]);
                 for w in p.prism.iter_mut().flatten() {
                     *w = w.map(|v| ids[v]);
@@ -2861,11 +2859,11 @@ mod tests {
         assert!(
             poly.faces
                 .iter()
-                .all(|f| sorted_ring(f) != vec![0, 2, 4, 6])
+                .all(|f| sorted_ring(&f.to_vec()) != vec![0, 2, 4, 6])
         );
         assert!((poly.expected_volume - 1.).abs() < 1e-12);
         assert_eq!(poly.prism.as_ref(), Some(&pieces));
-        let shell = verify::cell_shell(&points, &poly.faces);
+        let shell = verify::cell_shell(&points, &poly.faces.to_vecs());
         assert!(!shell.open && (shell.volume - 1.).abs() < 1e-12);
         // one sub-wedge stays a wedge
         let single = prism_cell(&points, vec![pieces[0]], 1);
