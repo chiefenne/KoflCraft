@@ -67,6 +67,18 @@
 //!    and the cut lines beside them the cells start at both ends from the
 //!    cell across the ring grown once, so the cells round the ring do not
 //!    jump in size where the short nose and tail meet the long sides.
+//!    The span takes at least as many cells as the passage has from cut
+//!    face to cut face past the vane (the two gaps and twice the ring): a
+//!    passage lower than its vane is long would get two or three cells
+//!    between hub and shroud from that size.
+//! 7. *Wall layers* (BS-06), with a first height asked. The ring's edges
+//!    grow from it at the vane by the growth, with as many cells as the
+//!    longest needs; the ten lines that leave the ring's outer side start
+//!    from the ring's last cell at their corner grown once more and grow
+//!    to the even size (the edges on the inlet, the outlet and the cut
+//!    lines stay even, so the four corner blocks fan); the edges from hub
+//!    to shroud grow from the first height at both ends. A first height
+//!    no smaller than the ring's even cell leaves the ring even.
 //!
 //! The hub and the shroud may curve (a radial wheel, whose flow turns
 //! from along the axis to outward): the stations and `m′` follow their
@@ -84,10 +96,16 @@
 //! nose and the tail are where the wall turns by 45° either side of the
 //! point farthest up and down the passage. A vane staggered so far that
 //! its nose comes near a cut line (a made-up vane of camber 50° and more)
-//! leaves the lines to the inlet too little room to bend in.
+//! leaves the lines to the inlet too little room to bend in. With wall layers
+//! the first cells on the vane are thin at a sharp tail, and where the
+//! smoother has to square cells that lean with a sweep it turns them: the
+//! made-up vane swept back by 45° is flagged with layers.
 
 use mesh_core::block::{BlockSpec, BlockTopology, Curve, Distribution, EdgeSpec, PatchSpec};
 use mesh_core::geometry::Vec3;
+
+use super::distribution::fractions;
+use super::propose::geometric_cells;
 
 /// A point of the plane of a station: (`m′`, `θ`), or (`a`, `r`) in the
 /// meridional plane.
@@ -168,6 +186,10 @@ pub struct StackOptions {
     pub max_growth: f64,
     /// Stations from hub to shroud, both included.
     pub stations: usize,
+    /// The height of the first cell on the vane, the hub and the shroud:
+    /// wall layers that grow from it by `max_growth`. None: even cells
+    /// across the ring and along the span.
+    pub first_height: Option<f64>,
 }
 
 impl Default for StackOptions {
@@ -176,6 +198,7 @@ impl Default for StackOptions {
             cells_around: 16,
             max_growth: 1.25,
             stations: 9,
+            first_height: None,
         }
     }
 }
@@ -219,6 +242,9 @@ pub struct Stacked {
     pub span_cells: usize,
     pub around_cells: usize,
     pub ring_cells: usize,
+    /// Cells of the even size from cut face to cut face past the vane:
+    /// the fewest the span takes.
+    pub across_cells: usize,
 }
 
 // the vertices of a station's layout: the vane's six, counter-clockwise
@@ -1269,24 +1295,56 @@ fn plane(
     Ok(p)
 }
 
-/// The cells of an edge of length `length` with cells of `size`, at least
-/// one; with a first cell `first` grown by `growth` from one end (or from
-/// both, `ends` = 2) as many as reach `size`.
-fn cells(length: f64, size: f64, first: Option<f64>, growth: f64, ends: usize) -> usize {
-    let even = ((length / size).round() as usize).max(1);
-    let Some(f) = first.filter(|&f| f > 0.0 && f < size) else {
-        return even;
-    };
-    // grown cells from each end until a cell reaches the size
-    let (mut n, mut covered, mut h) = (0, 0.0, f);
-    while h < size && n < 200 {
-        covered += h;
-        h *= growth;
-        n += 1;
+/// The law of an edge of `n` cells that grow by `growth` from a first cell
+/// at its start, at its end or at both, up to cells of `largest`. Even
+/// cells where an end has no room for `n` cells of its first cell: the
+/// growth law would shrink the cells away from the wall there, and it
+/// refuses a first cell longer than the edge.
+fn grown(
+    firsts: [Option<f64>; 2],
+    n: usize,
+    length: f64,
+    growth: f64,
+    largest: Option<f64>,
+) -> Distribution {
+    let room = |f: &f64| f * (n as f64) < length;
+    if firsts == [None, None] || !firsts.iter().flatten().all(room) {
+        return Distribution::Uniform;
     }
-    let grown = (ends * n) as f64;
-    let rest = (length - ends as f64 * covered).max(0.0);
-    (grown as usize + (rest / size).ceil() as usize).max(even)
+    Distribution::Growth {
+        first: firsts[0],
+        first_ratio: growth,
+        last: firsts[1],
+        last_ratio: growth,
+        largest,
+    }
+}
+
+/// The cells of an edge of length `length` with cells of `size`, at least
+/// one; with a first cell at an end (`firsts`: at its start, at its end)
+/// grown by `growth` from there as many as reach `size`.
+fn cells(length: f64, size: f64, firsts: [Option<f64>; 2], growth: f64) -> usize {
+    let even = ((length / size).round() as usize).max(1);
+    // grown cells from each such end until a cell reaches the size
+    let (mut grown, mut covered) = (0, 0.0);
+    for f in firsts
+        .into_iter()
+        .flatten()
+        .filter(|&f| f > 0.0 && f < size)
+    {
+        let (mut n, mut h) = (0, f);
+        while h < size && n < 200 {
+            covered += h;
+            h *= growth;
+            n += 1;
+        }
+        grown += n;
+    }
+    if grown == 0 {
+        return even;
+    }
+    let rest = (length - covered).max(0.0);
+    (grown + (rest / size).ceil() as usize).max(even)
 }
 
 /// Block the passage as a stack from hub to shroud.
@@ -1296,6 +1354,11 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     }
     if !(p.pitch > 0.0 && p.pitch < std::f64::consts::PI) {
         return Err("the pitch of the passage must lie between 0 and 180°".into());
+    }
+    if let Some(h) = o.first_height
+        && !(h > 0.0 && h.is_finite())
+    {
+        return Err("first_height must be positive".into());
     }
     let axis = p.axis / p.axis.length();
     let e1 = p.start - axis * p.start.dot(axis);
@@ -1491,16 +1554,16 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     }
     let mut count: Vec<usize> = longest
         .iter()
-        .map(|&l| cells(l, size, None, o.max_growth, 1))
+        .map(|&l| cells(l, size, [None, None], o.max_growth))
         .collect();
     // the cell across the ring at hub and shroud: the sides start from it
     // grown once
-    let ring_cells = count[RING_CLASS];
+    let even_ring = count[RING_CLASS];
     let outer_cell = |k: usize| -> f64 {
         list.iter()
             .enumerate()
             .filter(|(_, (_, class, _))| *class == Class::Ring)
-            .map(|(e, _)| polyline_length(&path(k, &planes[k].edges[e].1)) / ring_cells as f64)
+            .map(|(e, _)| polyline_length(&path(k, &planes[k].edges[e].1)) / even_ring as f64)
             .fold(f64::INFINITY, f64::min)
     };
     let beyond = [
@@ -1512,7 +1575,76 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
     // them start from it at both ends: even cells along a side next to the
     // short nose and tail jump in size where they meet
     let side = index(Class::Side);
-    count[side] = cells(longest[side], size, least(beyond), o.max_growth, 2);
+    count[side] = cells(longest[side], size, [least(beyond); 2], o.max_growth);
+    // the cells of the even size from cut face to cut face past the vane
+    let across_cells = count[index(Class::GapLow)] + count[index(Class::GapUp)] + 2 * even_ring;
+    // Wall layers on the vane: the ring's cells grow from the first height
+    // at the vane, as many as its longest line across takes; a first
+    // height no smaller than the ring's even cell leaves the ring even.
+    let ends_k = [0, k_last];
+    let length_of = |side_index: usize, e: usize| {
+        polyline_length(&path(
+            ends_k[side_index],
+            &planes[ends_k[side_index]].edges[e].1,
+        ))
+    };
+    let ring_edges: Vec<usize> = (0..list.len())
+        .filter(|&e| list[e].1 == Class::Ring)
+        .collect();
+    let ring_lengths: Vec<f64> = (0..2)
+        .flat_map(|s| ring_edges.iter().map(move |&e| (s, e)))
+        .map(|(s, e)| length_of(s, e))
+        .collect();
+    let thinnest = ring_lengths.iter().copied().fold(f64::INFINITY, f64::min);
+    let vane_first = o.first_height.filter(|&h| h < thinnest / even_ring as f64);
+    if let Some(h) = vane_first {
+        count[RING_CLASS] = ring_lengths
+            .iter()
+            .map(|&l| geometric_cells(h, l, o.max_growth))
+            .fold(even_ring, usize::max);
+    }
+    let ring_cells = count[RING_CLASS];
+    let ring_law = |length: f64| grown([vane_first, None], ring_cells, length, o.max_growth, None);
+    // the ring's last cell at each of its outer corners (hub, shroud):
+    // the lines that leave the ring there start from it grown once more
+    let ring_last = |side_index: usize, corner: usize| -> Option<f64> {
+        vane_first?;
+        let e = ring_edges[corner];
+        let length = length_of(side_index, e);
+        let s = fractions(&ring_law(length), ring_cells, length).ok()?;
+        Some((1.0 - s[ring_cells - 1]) * length * o.max_growth)
+    };
+    // the end of an edge on the ring's outer side: which, and its corner
+    let ring_end = |ends: [usize; 2], shape: Shape| -> Option<(usize, usize)> {
+        if !matches!(shape, Shape::Straight) {
+            return None;
+        }
+        let on = |v: usize| (O..O + 6).contains(&v);
+        match (on(ends[0]), on(ends[1])) {
+            (true, false) if ends[1] >= O + 6 => Some((0, ends[0] - O)),
+            (false, true) if ends[0] >= O + 6 => Some((1, ends[1] - O)),
+            _ => None,
+        }
+    };
+    // the cell an edge starts from at the ring
+    let leaving = |side_index: usize, e: usize| -> Option<(usize, f64)> {
+        let (ends, _, shape) = list[e];
+        let (end, corner) = ring_end(ends, shape)?;
+        Some((end, ring_last(side_index, corner)?))
+    };
+    for (e, (_, class, _)) in list.iter().enumerate() {
+        for s in 0..2 {
+            if let Some((_, first)) = leaving(s, e) {
+                let c = &mut count[index(*class)];
+                *c = (*c).max(cells(
+                    length_of(s, e),
+                    size,
+                    [Some(first), None],
+                    o.max_growth,
+                ));
+            }
+        }
+    }
     let count = count;
     let class_of = |a: usize, b: usize| -> usize {
         list.iter()
@@ -1520,7 +1652,10 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
             .and_then(|(_, c, _)| CLASSES.iter().position(|x| x == c))
             .unwrap_or(0)
     };
-    // the span: the longest line from hub to shroud
+    // the span: the longest line from hub to shroud, with at least as
+    // many cells as the passage has from cut face to cut face (its even
+    // size comes from the vane's perimeter, and a passage lower than its
+    // vane is long would get two or three cells between hub and shroud)
     let span_paths: Vec<Vec<Vec3>> = (0..VERTICES)
         .map(|v| {
             (0..o.stations)
@@ -1532,7 +1667,7 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         .iter()
         .map(|pts| polyline_length(pts))
         .fold(0.0, f64::max);
-    let span_cells = cells(span_longest, size, None, o.max_growth, 2);
+    let span_cells = cells(span_longest, size, [o.first_height; 2], o.max_growth).max(across_cells);
     // the topology: the hub station's vertices, then the shroud's
     let mut topo = BlockTopology::default();
     for k in [0, k_last] {
@@ -1578,7 +1713,22 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
                         Distribution::Uniform
                     }
                 }
-                _ => Distribution::Uniform,
+                // across the ring: layers from the vane
+                Class::Ring => ring_law(polyline_length(&pts)),
+                // from the ring's outer side: on from its last cell
+                _ => match leaving(side_index, e) {
+                    Some((end, first)) => {
+                        let at = |here: usize| (end == here).then_some(first);
+                        grown(
+                            [at(0), at(1)],
+                            count[index(*class)],
+                            polyline_length(&pts),
+                            o.max_growth,
+                            Some(size),
+                        )
+                    }
+                    None => Distribution::Uniform,
+                },
             };
             topo.edges.push(EdgeSpec {
                 vertices: [a, b],
@@ -1605,7 +1755,14 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
             } else {
                 Curve::Spline { through }
             },
-            distribution: Distribution::Uniform,
+            // layers from the hub and from the shroud
+            distribution: grown(
+                [o.first_height; 2],
+                span_cells,
+                polyline_length(pts),
+                o.max_growth,
+                Some(size),
+            ),
         });
     }
     // the blocks, right-handed: the plane's order turned over where the
@@ -1707,6 +1864,7 @@ pub fn stack(p: &Passage, o: &StackOptions) -> Result<Stacked, String> {
         span_cells,
         around_cells,
         ring_cells,
+        across_cells,
     })
 }
 
@@ -1818,6 +1976,22 @@ mod tests {
         cut_points: &[Vec3],
         cut_triangles: &[[usize; 3]],
     ) -> Stacked {
+        stack_with(
+            points,
+            triangles,
+            cut_points,
+            cut_triangles,
+            &StackOptions::default(),
+        )
+    }
+
+    fn stack_with(
+        points: &[Vec3],
+        triangles: &[[usize; 3]],
+        cut_points: &[Vec3],
+        cut_triangles: &[[usize; 3]],
+        options: &StackOptions,
+    ) -> Stacked {
         let passage = Passage {
             origin: Vec3::ZERO,
             axis: Vec3::new(0.0, 0.0, 1.0),
@@ -1830,7 +2004,7 @@ mod tests {
             cut_points,
             cut_triangles,
         };
-        let mut s = stack(&passage, &StackOptions::default()).unwrap();
+        let mut s = stack(&passage, options).unwrap();
         // the hub and the shroud are cylinders: their faces on them
         for (name, radius, faces) in [
             ("hub", 1.0, s.hub_faces.clone()),
@@ -2127,7 +2301,227 @@ mod tests {
         assert!(q.max_boundary_deg < 35.0, "{q:?}");
         assert!(q.max_growth < 3.0, "{q:?}");
         assert!(q.min_scaled_jacobian > 0.7, "{q:?}");
-        assert_eq!(s.span_cells, 6);
+    }
+
+    // Invariant: the span takes at least as many cells as the passage has
+    // from cut face to cut face past the vane (the two gaps and twice the
+    // ring, at the even size): the test passage, 1 high, with cells of
+    // 0.155 from its vane's perimeter, has 12 there and 12 from hub to
+    // shroud. Breaks if the span is counted from the cell size alone: it
+    // then has 6, and the radial test passage 3. No other test holds the
+    // span's count.
+    #[test]
+    fn the_span_has_as_many_cells_as_the_passage_from_cut_face_to_cut_face() {
+        let s = test_stack();
+        assert_eq!((s.across_cells, s.span_cells), (12, 12));
+        assert!(s.topology.blocks.iter().all(|b| b.cells[2] == s.span_cells));
+    }
+
+    /// The heights of the grid's cells on a wall, normal to it, sorted:
+    /// those on the vane (`vane`) or those on the hub and the shroud.
+    fn wall_heights(s: &Stacked, g: &crate::block::grid::BlockGrid, vane: bool) -> Vec<f64> {
+        let wall = s
+            .topology
+            .patches
+            .iter()
+            .position(|p| p.name == WALL)
+            .unwrap();
+        let centre =
+            |ids: &[usize]| ids.iter().fold(Vec3::ZERO, |c, &i| c + g.points[i]) / ids.len() as f64;
+        let mut heights: Vec<f64> = g
+            .boundary
+            .iter()
+            .filter(|b| b.1 == wall)
+            .filter_map(|(quad, _, cell)| {
+                let [a, b, c, d] = quad.map(|v| g.points[v]);
+                let normal = (c - a).cross(d - b);
+                let normal = normal / normal.length();
+                // the hub's and the shroud's faces look along the radius
+                let m = centre(quad);
+                let radial = Vec3::new(m.x, m.y, 0.0);
+                let on_vane = (normal.dot(radial) / radial.length()).abs() < 0.5;
+                let across: Vec<usize> = g.hexes[*cell]
+                    .iter()
+                    .copied()
+                    .filter(|v| !quad.contains(v))
+                    .collect();
+                (on_vane == vane).then(|| (centre(&across) - m).dot(normal).abs())
+            })
+            .collect();
+        heights.sort_by(f64::total_cmp);
+        heights
+    }
+
+    // Invariant (BS-06 in a blade passage): with a first height asked, the
+    // cells on the vane, on the hub and on the shroud are that high and
+    // grow from there by the growth: across the ring from the vane, along
+    // the span from both ends, and the lines that leave the ring start
+    // from its last cell grown once more, so the cells do not jump where
+    // the layers end. The cut faces still match when turned. On the test
+    // passage (ring 0.06 thick, span 1, even cells 0.155) a first height
+    // of 0.01 gives 5 cells across the ring and 26 along the span. Breaks
+    // if the ring's edges or the span's keep even cells (the wall cells
+    // are then 0.06 and 0.08 high), or if the lines from the ring start
+    // even (the cell beyond the ring is then 5 times its last one). No
+    // other test asks a passage for a first height.
+    #[test]
+    fn a_first_height_gives_wall_layers_on_the_vane_the_hub_and_the_shroud() {
+        let (points, triangles) = test_vane();
+        let (h, growth) = (0.01, 1.25);
+        let s = stack_with(
+            &points,
+            &triangles,
+            &[],
+            &[],
+            &StackOptions {
+                first_height: Some(h),
+                max_growth: growth,
+                ..StackOptions::default()
+            },
+        );
+        assert_eq!((s.ring_cells, s.span_cells), (5, 26));
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let (q, _) = crate::block::quality3d::measure(&g);
+        assert_eq!(q.folded_corners, 0);
+        assert!(q.min_scaled_jacobian > 0.6, "{q:?}");
+        for vane in [true, false] {
+            let heights = wall_heights(&s, &g, vane);
+            let (least, median, most) = (
+                heights[0],
+                heights[heights.len() / 2],
+                heights[heights.len() - 1],
+            );
+            // on this grid, before the smoother, the lines across the ring
+            // lean toward its 45° corners: the height normal to the wall
+            // is a little under the first cell there
+            assert!(
+                median > 0.9 * h && most < 1.05 * h,
+                "{vane} {median} {most}"
+            );
+            assert!(least > 0.8 * h, "{vane} {least}");
+        }
+        // the block edges: every one across the ring starts with the first
+        // height at the vane, and the one that leaves the ring at its end
+        // goes on from its last cell
+        let spacing = |a: usize, b: usize| {
+            let e = g
+                .edges
+                .iter()
+                .find(|e| e.vertices == [a, b] || e.vertices == [b, a])
+                .unwrap();
+            if e.vertices == [a, b] {
+                (e.first_spacing, e.last_spacing)
+            } else {
+                (e.last_spacing, e.first_spacing)
+            }
+        };
+        for side in [0, VERTICES] {
+            for (corner, beyond) in [
+                (LE, I_MID),
+                (LOW, I_LO),
+                (LOW, B_F),
+                (TEL, B_B),
+                (TEL, E_LO),
+                (TE, E_MID),
+                (TEU, E_UP),
+                (TEU, T_B),
+                (UP, T_F),
+                (UP, I_UP),
+            ] {
+                let (first, last) = spacing(side + corner, side + O + corner);
+                assert!((first / h - 1.0).abs() < 1e-6, "{corner} {first}");
+                let (next, _) = spacing(side + O + corner, side + beyond);
+                assert!(
+                    next > last && next < 1.01 * growth * last,
+                    "{corner} {beyond}: {last} then {next}"
+                );
+            }
+        }
+        for v in 0..VERTICES {
+            let (first, last) = spacing(v, VERTICES + v);
+            assert!((first / h - 1.0).abs() < 1e-6 && (last / h - 1.0).abs() < 1e-6);
+        }
+        let worst = cut_faces_apart(&s, &g);
+        assert!(worst < 1e-9, "{worst}");
+    }
+
+    // Invariant: a first height no smaller than the ring's even cell
+    // leaves the ring one even cell thick (the hub and the shroud still
+    // get their layers), and one that is not positive is refused. Breaks
+    // if the ring takes a first cell longer than itself (the growth law
+    // has no cells for it and the grid is refused). No other test asks
+    // for a first height the ring cannot hold.
+    #[test]
+    fn a_first_height_as_thick_as_the_ring_leaves_the_ring_even() {
+        let (points, triangles) = test_vane();
+        let with = |h: f64| StackOptions {
+            first_height: Some(h),
+            ..StackOptions::default()
+        };
+        let s = stack_with(&points, &triangles, &[], &[], &with(0.06));
+        assert_eq!(s.ring_cells, 1);
+        let g = crate::block::grid::build(&s.topology).unwrap();
+        let heights = wall_heights(&s, &g, false);
+        let median = heights[heights.len() / 2];
+        assert!((median / 0.06 - 1.0).abs() < 0.05, "{median}");
+        let passage = Passage {
+            origin: Vec3::ZERO,
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            start: Vec3::new(1.0, 0.0, 0.0),
+            pitch: std::f64::consts::FRAC_PI_4,
+            hub: &[[-2.0, 1.0], [2.0, 1.0]],
+            shroud: &[[-2.0, 2.0], [2.0, 2.0]],
+            vane_points: &points,
+            vane_triangles: &triangles,
+            cut_points: &[],
+            cut_triangles: &[],
+        };
+        for h in [0.0, -0.01, f64::NAN] {
+            assert!(stack(&passage, &with(h)).is_err(), "{h}");
+        }
+        // taller than the passage is high: even cells from hub to shroud
+        let s = stack_with(&points, &triangles, &[], &[], &with(5.0));
+        assert_eq!((s.ring_cells, s.span_cells), (1, s.across_cells));
+        assert!(crate::block::grid::build(&s.topology).is_ok());
+        let mut span = s
+            .topology
+            .edges
+            .iter()
+            .filter(|e| e.vertices[1] == e.vertices[0] + VERTICES);
+        assert!(span.all(|e| e.distribution == Distribution::Uniform));
+    }
+
+    // Invariant: the cells of an edge grow from a first cell only where
+    // the edge has room for that cell once per cell; else they are even.
+    // Breaks if the growth law is asked all the same: it shrinks the cells
+    // away from the wall, and it refuses an edge shorter than its first
+    // cell. The edges across the ring and the ones leaving it have room on
+    // every test part (with this rule taken out there no other test fails).
+    #[test]
+    fn an_edge_with_no_room_for_its_first_cell_keeps_even_cells() {
+        let law = |firsts, n| grown(firsts, n, 1.0, 1.25, Some(0.5));
+        let d = law([Some(0.01), None], 10);
+        assert_eq!(
+            d,
+            Distribution::Growth {
+                first: Some(0.01),
+                first_ratio: 1.25,
+                last: None,
+                last_ratio: 1.25,
+                largest: Some(0.5),
+            }
+        );
+        let s = fractions(&d, 10, 1.0).unwrap();
+        assert!((s[1] - 0.01).abs() < 1e-9, "{}", s[1]);
+        for firsts in [
+            [Some(0.1), None],
+            [None, Some(0.1)],
+            [Some(0.01), Some(0.1)],
+            [Some(2.0), None],
+            [None, None],
+        ] {
+            assert_eq!(law(firsts, 10), Distribution::Uniform, "{firsts:?}");
+        }
     }
 
     // Invariant: a vane faceted coarsely at its nose and tail (48 points

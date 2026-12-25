@@ -233,7 +233,9 @@ are interior faces: four walls between the water and a plate, four
 between two plates. The boundary has the patches `water_inlet` (inlet),
 `water_outlet` (outlet) and `<plate>_wall` for the outside of every
 plate. Wall layers grow in the water only. `domains` in report.json lists
-the zones and contacts, the evidence their volumes and areas. Look at a
+the zones and contacts, the evidence their volumes and areas, each zone
+with the volume of its body in the CAD model (`cad_volume`) and the
+difference from it (`volume_error`, within 0.2 %). Look at a
 new file with recipe 249 first; a body that does not join or a cap that
 closes nothing stops the build with its name. Kind and material of a
 region are set as in recipe 254. Reference in
@@ -252,7 +254,12 @@ and seat; the wall layers run into the tip of the wedge. The areas and volumes o
 checked against its exact CAD faces: where a round wall or a small round
 cap misses `advanced.max_relative_geometry_error` (0.2 %), the wall is
 meshed again at a finer tolerance, up to two times, so small ports need
-no looser limit.
+no looser limit. Every zone is held to the volume of its own body the
+same way: `mesh-evidence.json` gives each zone its `cad_volume` and the
+difference `volume_error`, and a small round part asks for the finer
+surface itself (the pin of `round_pin_in_hole.step`, an eighth of the
+model: 0.37 % small on the first surface, 0.19 % on the one that is
+meshed, 4,565 cells in place of 2,225).
 
 
 <a id="flow-space"></a>
@@ -314,7 +321,7 @@ minutes:
 {
   "size": {"min": 0.0015, "max": 0.0055},
   "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-               "max_relative_geometry_error": 0.005},
+               "max_relative_geometry_error": 0.012},
   "domains": {"regions": [
     {"name": "tube_*", "material": "copper"},
     {"name": "tube_sheet_*", "material": "steel"},
@@ -338,7 +345,12 @@ shared by both zones. The boundary has `water_inlet`, `water_outlet`,
 `air_inlet`, `air_outlet` and `housing_wall`. `mesh-hx/settings.json`
 lists all 15 regions with kind and material: edit that list to change
 one (`"kind": "fluid"` makes a body a fluid). The model is in
-millimetres in the file and in metres in the mesh. Finer sizes follow
+millimetres in the file and in metres in the mesh. Every zone is held
+to the volume of its body in the CAD file, and `mesh-evidence.json`
+gives the difference zone by zone (`volume_error`); at these coarse
+sizes the tube walls hold 0.9 % too little, which is why the settings
+allow 1.2 %. With `"max_relative_geometry_error": 0.005` the surface is
+meshed finer twice and the tube walls come out 0.43 % small. Finer sizes follow
 the tubes more closely (the default tolerance is 0.06 mm) and need more
 memory; numbers and what is open are in
 [research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).
@@ -465,7 +477,7 @@ Then mesh each fluid. With these coarse sizes (`hx.json`)
 {
   "size": {"min": 0.0015, "max": 0.0055},
   "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-               "max_relative_geometry_error": 0.005}
+               "max_relative_geometry_error": 0.012}
 }
 ```
 

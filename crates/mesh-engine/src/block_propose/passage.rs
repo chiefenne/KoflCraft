@@ -17,6 +17,13 @@
 //! moved onto the wall as the grid reads it, and the points of the edges
 //! between them with them.
 //!
+//! **Cells.** The cell size comes from `cells_around`; a wall spacing
+//! (`first_height`, `max_growth`) goes to the stack, which lays wall
+//! layers on the vane, the hub and the shroud. The region's `cells` name
+//! the counts along the span, round the vane, across the ring and from
+//! cut face to cut face, and its gate the wall spacing the trial grid
+//! reached.
+//!
 //! Limits: a vane that runs into the hub or the shroud without a sharp
 //! edge (a fillet) is not told apart from them; a part with no such wall is
 //! no blade passage and keeps the region route.
@@ -356,6 +363,7 @@ pub(super) fn propose_passage(
         &StackOptions {
             cells_around: opts.cells_around,
             max_growth: opts.max_growth,
+            first_height: opts.first_height,
             ..StackOptions::default()
         },
     ) {
@@ -520,6 +528,7 @@ pub(super) fn propose_passage(
             "span": stacked.span_cells,
             "around_vane": stacked.around_cells,
             "across_ring": stacked.ring_cells,
+            "cut_to_cut": stacked.across_cells,
         },
         "blocks": {"first": 0, "count": file.blocks.len()},
         "blocked_volume": r6(volume),

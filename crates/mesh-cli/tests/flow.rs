@@ -625,7 +625,7 @@ fn the_open_heat_exchanger_is_meshed_with_its_metal_from_the_flow_file() {
     assert_eq!(proposed["solids"].as_array().unwrap().len(), 13);
     std::fs::write(
         work.0.join("hx.json"),
-        r#"{"size": {"min": 0.0015, "max": 0.0055}, "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006, "max_relative_geometry_error": 0.005}}"#,
+        r#"{"size": {"min": 0.0015, "max": 0.0055}, "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006, "max_relative_geometry_error": 0.012}}"#,
     )
     .unwrap();
     let out = work.run(&["mesh", "part.flow.toml", "mesh", "--settings", "hx.json"]);

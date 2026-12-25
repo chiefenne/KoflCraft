@@ -325,11 +325,14 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
 - **A part that floats** in a space (a ball in a cage) is a region inside
   the fluid when it is switched on, and a hole in the fluid when it is
   not.
-- **Sizes.** The mesh of an assembly is checked against the exact CAD
-  faces of its outer boundary. Where a round wall misses
-  `advanced.max_relative_geometry_error`, the wall is meshed again at a
-  finer tolerance, twice at most; where that is not enough, raise the
-  limit (`"advanced": {"max_relative_geometry_error": 0.005}`), as in
+- **Sizes.** The mesh of an assembly is checked against its exact CAD
+  faces: the volume and the patch areas of its outer boundary, and the
+  volume of every zone against the volume of its body
+  ([below](#every-zone-against-its-cad-volume)). Where a round wall, a
+  small round cap or a small round part misses
+  `advanced.max_relative_geometry_error`, the surface is meshed again at
+  a finer tolerance, twice at most; where that is not enough, raise the
+  limit (`"advanced": {"max_relative_geometry_error": 0.012}`), as in
   [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
 
 Files written before version 1.3 have no `meshed` line: they mesh the
@@ -746,7 +749,32 @@ kofl mesh exchanger.step mesh
   below).
 
 The report's `domains` section and the evidence list the zones, their
-volumes and the contacts as for `domains`. Check a new file with
+volumes and the contacts as for `domains`.
+
+<a id="every-zone-against-its-cad-volume"></a>
+**Every zone against its CAD volume.** Each zone of an assembly is held
+to the volume of its body in the CAD model, within
+`advanced.max_relative_geometry_error` (0.2 %): `mesh-evidence.json`
+gives every zone its `volume` as the solver measures the cells, its
+`cad_volume` and the relative difference `volume_error`. The volume of
+the whole model does not say this: a pin of 5 mm radius in a block is an
+eighth of the two, and what the cells take from the pin on their round
+contact they give to the block. Where a zone would miss the limit at the
+set sizes, the surface of the assembly is meshed again at a finer
+tolerance (divided by √2, twice at most), before any cell is built;
+`scaffold.build.wall_tolerance` in report.json names the zone, by how
+much, and the tolerance used. A zone that still misses ends the run with
+its name and the difference: take a finer level or a smaller
+`advanced.tolerance`, or allow more with
+`advanced.max_relative_geometry_error`. Round parts lose a little and
+the parts round them gain it (the pin of the fixtures −0.19 %, its block
++0.03 %); a thin tube gains from the fluid in its bore. With coarse
+sizes the limit must fit them: the tube walls of the heat exchanger
+recipe hold 0.9 % too little at its sizes, so its settings allow 1.2 %;
+with 0.5 % the surface is meshed finer twice and the tubes come out
+0.43 % small, in five and a half minutes in place of three and a half.
+
+Check a new file with
 `domain.bodies` first: bodies that do not join, a cap that closes
 nothing and a surface body inside a fluid stop the build with the body's
 name. Bodies that touch no other body are meshed all the same, as
@@ -1044,7 +1072,13 @@ passage of a vaned wheel whose two cut faces are a turned periodic pair
 the shroud of the passage may be straight (an axial wheel) or curved from
 along the axis to outward (a radial wheel, whose outlet on the rim
 `patch.propose` offers as an opening); its cut faces are planes through
-the axis.
+the axis or curved faces that follow a swept-back vane. From hub to
+shroud the passage has at least as many cells as from cut face to cut
+face past the vane, and with `layers.first_height` it gets wall layers on
+the vane, the hub and the shroud: the ring round the vane takes the cells
+that grow from the first height through its thickness, the lines that
+leave the ring go on from its last cell, and the edges from hub to shroud
+grow from both ends ([meshing guide](meshing-guide.md)).
 
 A region's section layouts are:
 

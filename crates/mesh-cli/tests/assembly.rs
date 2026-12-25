@@ -872,10 +872,9 @@ fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
 /// Breaks when the surface mesh of a contact on a sphere does not close
 /// (a face of a sphere without a seam, or with its poles inside), or
 /// when the regions on the two sides are swapped; the join's tests cut
-/// the sphere into triangles but build no cells. The balls and the pin
-/// are small beside the default cells: their volumes hold to 0.3 % and
-/// 0.5 %, the check of a mesh against its CAD volume looks at the outer
-/// boundary.
+/// the sphere into triangles but build no cells. The contacts are a
+/// little smaller than the sphere (0.3 % and 0.5 %): the cells' faces on
+/// them are flat between their corners.
 #[test]
 fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
     let pi = std::f64::consts::PI;
@@ -884,7 +883,7 @@ fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
     check_cad_zones(
         &s,
         &[("block", "solid", 9727.669708), ("ball", "solid", ball)],
-        3e-3,
+        2e-3,
     );
     check_cad_contact(&s, "block", "ball", 128.0 * pi, 3e-3);
     let (s, _) = summary("ball_between_sockets");
@@ -895,7 +894,7 @@ fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
             ("high", "solid", 3929.415987),
             ("ball", "solid", ball),
         ],
-        3e-3,
+        2e-3,
     );
     for block in ["low", "high"] {
         check_cad_contact(&s, block, "ball", 96.0 * pi, 3e-3);
@@ -908,9 +907,63 @@ fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
             ("block", "solid", 10472.802449),
             ("pin", "solid", 1518.436449),
         ],
-        5e-3,
+        2e-3,
     );
     check_cad_contact(&s, "block", "pin", 150.0 * pi, 5e-3);
+}
+
+/// Invariant (MD-14): every zone of an assembly holds the volume of its
+/// body in the CAD model within the geometry limit (0.2 %), and the
+/// evidence says so zone by zone (`cad_volume`, `volume_error`). A pin of
+/// 5 mm radius in a block is an eighth of the two; at the default sizes
+/// the cells' faces on its round contact take 0.37 % of the pin and give
+/// them to the block, and the volume inside the outer boundary, a box,
+/// shows nothing of it. So the surface is meshed finer, and the report
+/// names the zone that asked for it. A thin tube through a plate gains
+/// where the pin loses (its bore is the larger share of its surface) and
+/// stays within the limit as it is: no zone asks for a finer surface
+/// there, its small caps do. Breaks
+/// when the surface mesh is held to the outer boundary alone, when a
+/// zone is judged by the flat triangles of its contacts (twice what its
+/// cells miss, with the wrong sign for the tube), or when the finished
+/// mesh is not checked zone by zone. The other tests of round contacts
+/// read volumes this test makes hold, and none reads the evidence's two
+/// keys.
+#[test]
+fn every_zone_of_an_assembly_holds_the_volume_of_its_body() {
+    let (s, report) = summary("round_pin_in_hole");
+    let pin = &s["zones"][1];
+    assert_eq!(pin["name"], "pin");
+    let (volume, cad) = (
+        pin["volume"].as_f64().unwrap(),
+        pin["cad_volume"].as_f64().unwrap(),
+    );
+    assert!((cad / 1518.436449e-9 - 1.0).abs() < 1e-4, "{cad}");
+    let error = pin["volume_error"].as_f64().unwrap();
+    assert!((error - (volume / cad - 1.0)).abs() < 1e-12, "{error}");
+    assert!(error.abs() < 2e-3 && error < -1e-3, "{error}");
+    let block = s["zones"][0]["volume_error"].as_f64().unwrap();
+    assert!(block > 0.0 && block < 5e-4, "{block}");
+    let again = &report["scaffold"]["build"]["wall_tolerance"];
+    let why = again["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("the zone pin at tolerance") && why.contains("the volume of its body"),
+        "{why}"
+    );
+    assert_eq!(again["misses"].as_array().unwrap().len(), 2, "{again}");
+
+    let (s, report) = summary("tube_through_plate");
+    let errors: Vec<f64> = (s["zones"].as_array().unwrap().iter())
+        .map(|z| z["volume_error"].as_f64().unwrap())
+        .collect();
+    // plate, tube, water
+    assert!(errors.iter().all(|e| e.abs() < 2e-3), "{errors:?}");
+    assert!(errors[1] > 1e-3 && errors[2] < -5e-4, "{errors:?}");
+    let why = &report["scaffold"]["build"]["wall_tolerance"]["why"];
+    assert!(
+        why.as_str().unwrap().starts_with("the outer boundary at"),
+        "{why}"
+    );
 }
 
 /// Invariant (MD-06, MD-10, MD-19): a ball valve is meshed open and shut.
@@ -1261,8 +1314,10 @@ fn the_heat_exchanger_takes_swept_prisms_in_its_tube_walls_and_plates() {
 fn heat_exchanger(mesher: Option<&str>) -> Value {
     let mut settings = json!({
         "size": {"min": 0.0015, "max": 0.0055},
+        // at these coarse sizes the cells of a tube wall hold 0.9 % less
+        // than the tube (MD-14); a tighter limit meshes the surface finer
         "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
-            "max_relative_geometry_error": 0.005},
+            "max_relative_geometry_error": 0.012},
         "domains": {"regions": [
             {"name": "tube_*", "material": "copper"},
             {"name": "tube_sheet_*", "material": "steel"},

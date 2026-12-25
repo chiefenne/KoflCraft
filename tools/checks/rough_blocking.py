@@ -9,12 +9,15 @@ For each part it runs `patch.propose`, names the openings it leaves open
 (`patch.set_role`), proposes the blocks (`kofl mesh PART PLAN --mesher
 block --plan`) and writes the mesh (`kofl mesh PLAN/blocks.json MESH
 --confirm`); for the four wheel passages it also writes the whole wheel
-of eight turned copies. It prints one line per step: PASS or FAIL and the
-numbers that matter (the gate's verdict, the smallest scaled Jacobian,
-the worst face angle, the cells). Everything a step wrote and its whole
+of eight turned copies, and proposes and writes the passage a second
+time with wall layers on the vane, the hub and the shroud
+(`layers.first_height`). It prints one line per step: PASS or FAIL and
+the numbers that matter (the gate's verdict, the smallest scaled
+Jacobian, the worst face angle, the cells; with wall layers the wall
+cells the trial grid got beside the height asked). Everything a step wrote and its whole
 output stay in target/rough-blocking-check/<part>/: open the
-`mesh/foehncraft.vtkhdf` files in ParaView, and `plan/blocks.svg` shows
-the proposed blocks. The last line says whether every step passed;
+`mesh/foehncraft.vtkhdf` files in ParaView (`mesh-layers/` with wall
+layers), and `plan/blocks.svg` shows the proposed blocks. The last line says whether every step passed;
 the exit status is 0 only then. Needs Python 3 and cargo.
 
 Your own STL file, in two runs (docs/rough-blocking-test.md):
@@ -41,16 +44,20 @@ REPO = Path(__file__).resolve().parents[2]
 WORK = REPO / "target" / "rough-blocking-check"
 KOFL = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")).resolve() / "release" / "kofl"
 
-# part: the patches to name after patch.propose (name, role), and whether
-# it is one passage of a wheel (its cut faces a periodic pair)
+# part: the patches to name after patch.propose (name, role); for one
+# passage of a wheel (its cut faces a periodic pair) the first cell height
+# of the wall layers of its second proposal, and the gate verdicts that
+# proposal may get. The swept-back vane with layers is kept and flagged:
+# its cells lean with the sweep, and the thin cells at the vane's tail
+# show it (docs/rough-blocking-test.md).
 PARTS = [
-    ("bent-pipe", [("opening_1", "inlet"), ("opening_2", "outlet")], False),
-    ("stepped-chamber", [("opening_1", "inlet"), ("opening_2", "outlet")], False),
-    ("bowl-sector", [("zmax", "wall")], False),
-    ("vaned-passage", [("zmin", "inlet"), ("zmax", "outlet")], True),
-    ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], True),
-    ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], True),
-    ("swept-vane-passage", [("zmin", "inlet"), ("opening_1", "outlet")], True),
+    ("bent-pipe", [("opening_1", "inlet"), ("opening_2", "outlet")], None, ()),
+    ("stepped-chamber", [("opening_1", "inlet"), ("opening_2", "outlet")], None, ()),
+    ("bowl-sector", [("zmax", "wall")], None, ()),
+    ("vaned-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03, ("good",)),
+    ("cambered-vane-passage", [("zmin", "inlet"), ("zmax", "outlet")], 0.03, ("good",)),
+    ("radial-wheel-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.04, ("good",)),
+    ("swept-vane-passage", [("zmin", "inlet"), ("opening_1", "outlet")], 0.08, ("good", "flagged")),
 ]
 
 results = []
@@ -117,6 +124,37 @@ def planned(folder):
     return judge
 
 
+def layered(folder, asked, verdicts):
+    """The proposal with wall layers: blocked whole, the gate's verdict one
+    of `verdicts`, the wall cells no higher than asked (median up to 5 %,
+    the tallest up to 25 % over it), more than one cell across the ring."""
+
+    def judge(status, out):
+        proposal = json.loads((folder / "plan-layers" / "proposal.json").read_text())
+        region = proposal["regions"][0]
+        gate = region.get("gate") or {}
+        wall = gate.get("wall_spacing") or {}
+        cells = region.get("cells") or {}
+        median, largest = wall.get("median", float("nan")), wall.get("largest", float("nan"))
+        ok = (
+            status == 0
+            and proposal.get("complete") is True
+            and gate.get("verdict") in verdicts
+            and median <= 1.05 * asked
+            and largest <= 1.25 * asked
+            and cells.get("across_ring", 0) > 1
+            and cells.get("span", 0) >= cells.get("cut_to_cut", 1)
+        )
+        note = (
+            f"gate {gate.get('verdict')}, scaled Jacobian {gate.get('min_scaled_jacobian', float('nan')):.2f}, "
+            f"wall cells {median:.3f} (tallest {largest:.3f}, asked {asked}), "
+            f"{cells.get('span')} cells hub to shroud, {cells.get('across_ring')} across the ring"
+        )
+        return ok, note
+
+    return judge
+
+
 def meshed(folder, sub, copies):
     def judge(status, out):
         report = json.loads((folder / sub / "report.json").read_text())
@@ -138,7 +176,7 @@ def call(folder, tool, request):
     return [str(KOFL), "call", tool, "--input", path.name]
 
 
-def run_part(part, stl, roles, wheel, propose_only=False):
+def run_part(part, stl, roles, layers=None, verdicts=(), propose_only=False):
     """Patches, roles, --plan, --confirm (and the whole wheel) of one part."""
     folder = WORK / part
     folder.mkdir(parents=True)
@@ -158,7 +196,7 @@ def run_part(part, stl, roles, wheel, propose_only=False):
     if not step(labels[-1], commands[-1], named(folder, roles), cwd=folder):
         return False
     patches = json.loads((folder / "part.patches.json").read_text())["patches"]
-    wheel = wheel or any(p.get("role") == "periodic" for p in patches)
+    wheel = any(p.get("role") == "periodic" for p in patches)
     if not step(f"{part}: --plan", [str(KOFL), "mesh", "part.stl", "plan", "--mesher", "block", "--plan"], planned(folder), cwd=folder):
         return False
     ok = step(f"{part}: --confirm", [str(KOFL), "mesh", "plan/blocks.json", "mesh", "--confirm"], meshed(folder, "mesh", 0), cwd=folder)
@@ -170,6 +208,23 @@ def run_part(part, stl, roles, wheel, propose_only=False):
             meshed(folder, "wheel", 8),
             cwd=folder,
         ) and ok
+    if layers:
+        (folder / "layers.json").write_text(json.dumps({"layers": {"first_height": layers}}))
+        ok = (
+            step(
+                f"{part}: --plan, wall layers",
+                [str(KOFL), "mesh", "part.stl", "plan-layers", "--mesher", "block", "--plan", "--settings", "layers.json"],
+                layered(folder, layers, verdicts),
+                cwd=folder,
+            )
+            and step(
+                f"{part}: --confirm, wall layers",
+                [str(KOFL), "mesh", "plan-layers/blocks.json", "mesh-layers", "--confirm"],
+                meshed(folder, "mesh-layers", 0),
+                cwd=folder,
+            )
+            and ok
+        )
     return ok
 
 
@@ -206,19 +261,19 @@ def main():
         WORK.mkdir(parents=True, exist_ok=True)
         print(f"Rough blocking of {stl.name}. Results and logs: {(WORK / stl.stem).relative_to(REPO)}/.\n")
         if step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built):
-            run_part(stl.stem, stl, roles, wheel=False, propose_only=not roles)
+            run_part(stl.stem, stl, roles, propose_only=not roles)
         return finish()
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
-    print(f"Rough-blocking test kit. Results and logs: {WORK.relative_to(REPO)}/. About a minute after the build.\n")
+    print(f"Rough-blocking test kit. Results and logs: {WORK.relative_to(REPO)}/. About four minutes after the build.\n")
     ok = step("build kofl", ["cargo", "build", "--release", "--locked", "-p", "mesh-cli"], built) and step(
         "write the seven test parts",
         ["cargo", "run", "--release", "--locked", "-q", "-p", "mesh-engine", "--example", "rough_blocking_parts", "--", str(WORK / "parts")],
         wrote,
     )
     if ok:
-        for part, roles, wheel in PARTS:
-            run_part(part, WORK / "parts" / f"{part}.stl", roles, wheel)
+        for part, roles, layers, verdicts in PARTS:
+            run_part(part, WORK / "parts" / f"{part}.stl", roles, layers, verdicts)
     finish()
 
 

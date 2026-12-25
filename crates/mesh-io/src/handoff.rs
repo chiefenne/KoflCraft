@@ -118,6 +118,9 @@ pub struct HandoffMesh {
     /// What each zone is made of, one entry per zone, or empty when nothing
     /// is said (MD-07).
     pub zone_tags: Vec<ZoneTag>,
+    /// The volume of each zone in the CAD model, one entry per zone, or
+    /// empty when the mesh comes from no CAD assembly.
+    pub zone_cad_volumes: Vec<f64>,
     /// Faces of KoflCraft's mesh that were merged into their neighbours
     /// because two cells shared more than one face (see [`merge_shared`]).
     pub merged_faces: usize,
@@ -189,6 +192,12 @@ pub struct ZoneSummary {
     pub name: String,
     pub cells: usize,
     pub volume: f64,
+    /// The volume of the zone's region in the CAD model, and `volume`'s
+    /// relative difference from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cad_volume: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_error: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ZoneKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,6 +421,7 @@ impl HandoffMesh {
             cell_zone: cells.iter().map(|c| c.zone).collect(),
             zones,
             zone_tags: Vec::new(),
+            zone_cad_volumes: Vec::new(),
             merged_faces,
         };
         for (lo, hi, ring) in interior {
@@ -519,6 +529,7 @@ impl HandoffMesh {
             cell_zone,
             zones,
             zone_tags: Vec::new(),
+            zone_cad_volumes: Vec::new(),
             merged_faces: 0,
         };
         if mesh.owner.iter().zip(&mesh.neighbour).any(|(a, b)| a == b) {
@@ -812,6 +823,15 @@ impl HandoffMesh {
             .collect()
     }
 
+    /// The volume of every zone, as the solver measures the cells.
+    pub fn zone_volumes(&self) -> Vec<f64> {
+        let mut out = vec![0.0; self.zones.len()];
+        for (c, (v, _, _, _)) in self.cell_measures().into_iter().enumerate() {
+            out[self.cell_zone[c]] += v;
+        }
+        out
+    }
+
     /// Counts, volumes and areas.
     pub fn summary(&self) -> HandoffSummary {
         let measures = self.cell_measures();
@@ -825,6 +845,8 @@ impl HandoffMesh {
                     name: n.clone(),
                     cells: 0,
                     volume: 0.0,
+                    cad_volume: self.zone_cad_volumes.get(z).copied(),
+                    volume_error: None,
                     kind: tag.kind,
                     material: tag.material,
                 }
@@ -833,6 +855,10 @@ impl HandoffMesh {
         for (c, &(v, _, _, _)) in measures.iter().enumerate() {
             zones[self.cell_zone[c]].cells += 1;
             zones[self.cell_zone[c]].volume += v;
+        }
+        for zone in &mut zones {
+            zone.volume_error =
+                (zone.cad_volume.filter(|c| *c > 0.0)).map(|c| zone.volume / c - 1.0);
         }
         let patches = self
             .patches
