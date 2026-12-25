@@ -308,6 +308,10 @@ pub struct ScaffoldConfig {
     /// its faces and edge curves ([`duct::WallLift`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flat_wall_faces: bool,
+    /// Of a STEP assembly: the chord tolerance of single zones and
+    /// patches, by name, where it is below that of the build.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tolerance_of: std::collections::BTreeMap<String, f64>,
 }
 
 /// How the wall layers meet the Voronoi core.
@@ -1362,6 +1366,7 @@ fn generate_run(
     let whole = step.as_ref().map(|input| ExactWall {
         input,
         patches: &full_patches,
+        names: &names,
         moved: &[],
         exact: &full_aim,
         swept: &swept_solids,
@@ -1420,6 +1425,10 @@ fn generate_run(
     )>;
     let grading_field;
     let mut domain_labels: Option<crate::domains::Labels> = None;
+    // MD-14: the zones of an assembly are checked against the volumes of
+    // their bodies at the end
+    let zones_held =
+        joined_domains.is_some() && plan.zones.is_none() && !full_aim.regions.is_empty();
     let mut voronoi: Option<duct::VoronoiStats> = None;
     let scale = surface.bounds().extent().max_abs_component();
     let aim = if step.is_some() && plan.layers_yield.is_empty() && cut_ids.is_empty() {
@@ -1459,6 +1468,7 @@ fn generate_run(
             step.as_ref().map(|input| ExactWall {
                 input,
                 patches: &full_patches,
+                names: &names,
                 moved: &cut_ids,
                 exact: &full_aim,
                 swept: &swept_solids,
@@ -1737,7 +1747,12 @@ fn generate_run(
         }
         scaffold_volume = Some(shell.volume() + swept_volume);
         let volume_error = (shell.volume() + swept_volume) / aim.volume - 1.;
-        if volume_error.abs() > limit {
+        // of an assembly every zone is held to the volume of its body
+        // once its cells are measured (`check_zone_volumes`), and the
+        // volume inside the outer boundary is their sum: the flat
+        // triangles of the scaffold, which the wall corners of the cells
+        // leave for the exact faces, miss more than the cells do
+        if !zones_held && volume_error.abs() > limit {
             return Err(invalid(&format!(
                 "remeshed volume differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 100. * volume_error,
@@ -2083,6 +2098,10 @@ fn generate_run(
             handoff.zone_cad_volumes.clone_from(&full_aim.regions);
             check_zone_volumes(&s.zones, &handoff.zone_volumes(), &full_aim.regions, limit)?;
         }
+    } else if zones_held {
+        return Err(invalid(
+            "the zones of the assembly were not built, so their volumes cannot be checked against the CAD model",
+        ));
     }
     lap("hand-off mesh, volume, Gmsh and patch files");
     bundle
@@ -2456,6 +2475,7 @@ pub(crate) fn mesh_surface(
         hex_core: None,
         merge_cells_above: None,
         flat_wall_faces: false,
+        tolerance_of: Default::default(),
     };
     let (mut input, built, _, _) = load_scaffold(
         surface,
@@ -2893,6 +2913,7 @@ pub fn setup(
             hex_core: None,
             merge_cells_above: None,
             flat_wall_faces: false,
+            tolerance_of: Default::default(),
         }),
         first_thickness: round(first_thickness),
         growth,
@@ -3270,6 +3291,8 @@ struct ExactWall<'a> {
     input: &'a crate::step_input::StepInput,
     /// The patch of every facet of the start mesh, as tags.
     patches: &'a [usize],
+    /// The name and role of every patch, by its id less one.
+    names: &'a [(String, String)],
     /// The openings that moved in to their slab's cut, by patch id: the
     /// surface to mesh has them inside the model.
     moved: &'a [usize],
@@ -3344,15 +3367,14 @@ impl WallMeasures {
         miss
     }
 
-    /// The relative difference of every measure of `wall` from these, in
-    /// an order that is the same for every wall: the volume, the patch
-    /// areas, the volumes of the regions.
+    /// The relative difference of every measure of an assembly's `wall`
+    /// from these, in an order that is the same for every wall: the patch
+    /// areas, the volumes of the regions. The volume inside the outer
+    /// boundary is the sum of the regions' and has no measure of its own:
+    /// it is within the limit when every region is.
     fn misses(&self, wall: &Self) -> Vec<(Measure, f64)> {
         let of = |a: f64, w: f64| (w / a - 1.0).abs();
         let mut out = Vec::new();
-        if self.volume != 0.0 {
-            out.push((Measure::Volume, of(self.volume, wall.volume)));
-        }
         for (patch, a) in self.areas.iter().filter(|x| *x.1 > 0.0) {
             let w = wall.areas.get(patch).copied().unwrap_or(0.0);
             out.push((Measure::Area(*patch), of(*a, w)));
@@ -3401,15 +3423,35 @@ const REGION_ROOM: f64 = 0.99;
 /// finer one is tried.
 struct TriedWall {
     wall: crate::step_input::JoinedWall,
-    tolerance: f64,
+    finer: crate::step_input::FinerWalls,
     misses: Vec<(Measure, f64)>,
+}
+
+/// The next chord tolerance below `tolerance`: divided by √2, to three
+/// digits.
+fn finer_tolerance(tolerance: f64) -> f64 {
+    let v = tolerance / std::f64::consts::SQRT_2;
+    let digits = 10f64.powi(3 - v.log10().ceil() as i32);
+    (v * digits).round() / digits
+}
+
+/// The parts of the surface the measures in `asking` are made of get the
+/// next finer tolerance (each once, whatever asks for it): the faces of a
+/// region for its volume, the faces of a patch for its area. A part that
+/// had none of its own starts from `set`.
+fn tighten(finer: &mut crate::step_input::FinerWalls, asking: &[Measure], set: f64) {
+    for m in asking {
+        let t = match *m {
+            Measure::Region(r) => finer.regions.entry(r).or_insert(set),
+            Measure::Area(p) => finer.patches.entry(p).or_insert(set),
+        };
+        *t = finer_tolerance(*t);
+    }
 }
 
 /// One of the measures a wall is held to ([`WallMeasures`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Measure {
-    /// The volume inside the outer boundary.
-    Volume,
     /// The area of a patch, by its id.
     Area(usize),
     /// The volume of a region of an assembly, by its number.
@@ -3495,11 +3537,19 @@ fn load_scaffold(
     }
     let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
+    if !spec.tolerance_of.is_empty() && step.is_none_or(|x| x.input.joined.is_none()) {
+        return Err(invalid(
+            "advanced.tolerance_of is for STEP files with several bodies: the tolerance of one body is advanced.tolerance",
+        ));
+    }
     if let Some(x) = step.filter(|x| x.input.joined.is_some()) {
         return load_joined(
-            x.input,
-            surface,
-            patches,
+            JoinedInput {
+                step: x.input,
+                surface,
+                patches,
+                names: x.names,
+            },
             spec,
             field.as_ref(),
             SweptTry {
@@ -3716,6 +3766,7 @@ fn load_scaffold(
                     lines: &mesh_algorithms::exact_source::MovedLines(m),
                     relaxed,
                     stretch: None,
+                    tolerance: None,
                 }),
             ),
             Some((w, followed, relaxed, None)) => remesh::remesh_exact(
@@ -3733,6 +3784,7 @@ fn load_scaffold(
                     lines: &w.curves,
                     relaxed,
                     stretch: None,
+                    tolerance: None,
                 }),
             ),
             None => remesh::remesh_features(
@@ -4059,6 +4111,17 @@ fn load_scaffold(
     Ok((scaffold, report, core, shell_stats))
 }
 
+/// The assembly [`load_joined`] meshes.
+#[derive(Clone, Copy)]
+struct JoinedInput<'a> {
+    step: &'a crate::step_input::StepInput,
+    /// Its start mesh, with the patch of every facet as tags.
+    surface: &'a mesh_geometry::ClosedSurface,
+    patches: &'a [usize],
+    /// The name and role of every patch, by its id less one.
+    names: &'a [(String, String)],
+}
+
 /// The swept solids of one try of [`load_joined`].
 struct SweptTry<'a> {
     /// The solids to sweep.
@@ -4074,9 +4137,7 @@ struct SweptTry<'a> {
 /// surfaces (the faces between two regions), each meshed once on its exact
 /// CAD face. No wall is remeshed from the start mesh.
 fn load_joined(
-    x: &crate::step_input::StepInput,
-    surface: &mesh_geometry::ClosedSurface,
-    patches: &[usize],
+    input: JoinedInput<'_>,
     spec: &ScaffoldConfig,
     field: Option<&mesh_algorithms::sizing::SizeField>,
     sweep: SweptTry,
@@ -4095,6 +4156,12 @@ fn load_joined(
         left: released,
         planned: planned_out,
     } = sweep;
+    let JoinedInput {
+        step: x,
+        surface,
+        patches,
+        names,
+    } = input;
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
     let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
     let b = &spec.build;
@@ -4115,10 +4182,11 @@ fn load_joined(
         thickness: None,
         complex: true,
     };
-    // as for one body: an outer boundary that misses the exact faces'
-    // volume or a patch area by more than the build's limit is meshed
-    // again with a tighter chord tolerance, and so is a surface mesh
-    // whose cells will miss the volume of a region by more
+    // a patch of the outer boundary that misses the area of its exact
+    // faces by more than the build's limit is meshed again with a
+    // tighter chord tolerance on its faces, and so are the faces of a
+    // region whose cells will miss its volume by more; the other faces
+    // keep their triangles
     let aim = WallMeasures::exact(x, patches)?;
     // the volume mesh is checked again, and its walls come out a little
     // different: the exact faces leave it that room. The volume of a
@@ -4130,13 +4198,45 @@ fn load_joined(
         Measure::Region(_) => room * spec.max_relative_geometry_error,
         _ => allowed,
     };
-    let mut tolerance = b.tolerance;
+    let tolerance = b.tolerance;
+    let tags: BTreeSet<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+    let patch_name = |id: usize| {
+        id.checked_sub(1)
+            .and_then(|i| names.get(i))
+            .map(|n| n.0.as_str())
+    };
+    let zone_names: Vec<&str> = (x.joined.iter())
+        .flat_map(|j| j.regions.iter().map(|r| r.name.as_str()))
+        .collect();
+    // what the settings ask for by name: such a zone or patch keeps its
+    // tolerance whatever it misses, so that a build from the settings a
+    // build wrote gives the same surface mesh
+    let mut finer = crate::step_input::FinerWalls::default();
+    let mut stuck: BTreeSet<Measure> = Default::default();
+    for (name, &t) in &spec.tolerance_of {
+        let zone = zone_names.iter().position(|n| n == name);
+        let patch = tags
+            .iter()
+            .copied()
+            .find(|&id| patch_name(id) == Some(name));
+        if zone.is_none() && patch.is_none() {
+            let patches: Vec<&str> = tags.iter().filter_map(|&id| patch_name(id)).collect();
+            return Err(invalid(&format!(
+                "advanced.tolerance_of names {name}, which is no zone ({}) and no patch ({}) of this model",
+                zone_names.join(", "),
+                patches.join(", ")
+            )));
+        }
+        finer.regions.extend(zone.map(|r| (r, t)));
+        finer.patches.extend(patch.map(|p| (p, t)));
+        stuck.extend(zone.map(Measure::Region));
+        stuck.extend(patch.map(Measure::Area));
+    }
     let mut misses = Vec::new();
     let mut first_miss: Option<Measure> = None;
     let mut before: Option<TriedWall> = None;
-    let mut stuck: std::collections::BTreeSet<Measure> = Default::default();
     let wall = loop {
-        let Some(wall) = x.joined_wall(&by_face, options(tolerance), field, swept)? else {
+        let Some(wall) = x.joined_wall(&by_face, options(tolerance), &finer, field, swept)? else {
             return Err(invalid("the STEP file is no assembly"));
         };
         let found = WallMeasures {
@@ -4151,9 +4251,12 @@ fn load_joined(
         if mesh_algorithms::trace_enabled() {
             let miss = parts.iter().map(|x| x.1).fold(0.0, f64::max);
             eprintln!(
-                "kofl trace: joined wall at tolerance {tolerance:.3e} misses its volume, a patch area or the volume of a region by {:.3} % (allowed {:.3} %)",
-                100.0 * miss,
-                100.0 * allowed
+                "kofl trace: joined wall at tolerance {tolerance:.3e} (finer: regions {:?}, patches {:?}; {} boundary and {} inner triangles) misses a patch area or the volume of a region by {:.3} % at most",
+                finer.regions,
+                finer.patches,
+                wall.hull.len(),
+                wall.inner.len(),
+                100.0 * miss
             );
             for (part, miss) in parts.iter().filter(|x| x.1 > allowed_of(x.0)) {
                 eprintln!(
@@ -4179,15 +4282,19 @@ fn load_joined(
             && !finer_wall_gained(&last.misses, &parts, allowed_of, &mut stuck)
         {
             misses.pop();
-            tolerance = last.tolerance;
+            finer = last.finer;
             break last.wall;
         }
-        // the measure that is furthest over what it may miss
+        // the measures over what they may miss, the furthest first: the
+        // parts of the surface they are made of are meshed finer, the
+        // rest keeps its triangles
         let over = |x: &(Measure, f64)| x.1 / allowed_of(x.0);
-        let worst = (parts.iter().filter(|x| !stuck.contains(&x.0)))
-            .max_by(|a, b| over(a).total_cmp(&over(b)))
-            .copied();
-        let Some(worst) = worst.filter(|w| over(w) > 1.0) else {
+        let mut asking: Vec<(Measure, f64)> = (parts.iter())
+            .filter(|x| !stuck.contains(&x.0) && over(x) > 1.0)
+            .copied()
+            .collect();
+        asking.sort_by(|a, b| over(b).total_cmp(&over(a)));
+        let Some(worst) = asking.first().copied() else {
             break wall;
         };
         if misses.len() == WALL_TOLERANCE_RETRIES {
@@ -4197,12 +4304,11 @@ fn load_joined(
         first_miss.get_or_insert(worst.0);
         before = Some(TriedWall {
             wall,
-            tolerance,
+            finer: finer.clone(),
             misses: parts,
         });
-        let v = tolerance / std::f64::consts::SQRT_2;
-        let digits = 10f64.powi(3 - v.log10().ceil() as i32);
-        tolerance = (v * digits).round() / digits;
+        let asking: Vec<Measure> = asking.iter().map(|x| x.0).collect();
+        tighten(&mut finer, &asking, tolerance);
     };
     let remesh_seconds = start.elapsed().as_secs_f64();
     let w = wall.stats;
@@ -4283,9 +4389,7 @@ fn load_joined(
                 "why": format!("{why}, so it is filled with polyhedral cells"),
             }));
             return load_joined(
-                x,
-                surface,
-                patches,
+                input,
                 spec,
                 field,
                 SweptTry {
@@ -4389,28 +4493,43 @@ fn load_joined(
         report["swept_surfaces"] = json!(rows);
     }
     if !misses.is_empty() {
+        // the zones and patches with a tolerance of their own, by name
+        let by_name: std::collections::BTreeMap<&str, f64> = (finer.regions.iter())
+            .filter_map(|(&r, &t)| Some((*zone_names.get(r)?, t)))
+            .chain((finer.patches.iter()).filter_map(|(&p, &t)| Some((patch_name(p)?, t))))
+            .fold(Default::default(), |mut all, (name, t)| {
+                let had = all.entry(name).or_insert(t);
+                *had = had.min(t);
+                all
+            });
+        let (who, what) = match first_miss {
+            Some(Measure::Region(r)) => (
+                format!("the zone {}", zone_names.get(r).unwrap_or(&"?")),
+                "would miss the volume of its body in the STEP file",
+            ),
+            Some(Measure::Area(p)) => (
+                format!("the patch {}", patch_name(p).unwrap_or("?")),
+                "missed the area of its faces in the STEP file",
+            ),
+            None => ("the surface".into(), "missed the STEP file"),
+        };
+        let mut parts: Vec<&str> = by_name.keys().copied().collect();
+        let more = parts.len().saturating_sub(4);
+        parts.truncate(4);
+        let smallest = finer.smallest().unwrap_or(tolerance);
         report["wall_tolerance"] = json!({
-            "set": b.tolerance,
-            "used": tolerance,
+            "set": tolerance,
+            "used": smallest,
+            "finer": by_name,
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "{} at tolerance {} {} by {:.3}% (limit {:.3}%, of which the surface mesh may use {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
-                match (first_miss, &x.joined) {
-                    (Some(Measure::Region(r)), Some(j)) => format!("the zone {}", j.regions[r].name),
-                    _ => "the outer boundary".into(),
-                },
-                b.tolerance,
-                match first_miss {
-                    Some(Measure::Region(_)) => {
-                        "would miss the volume of its body in the STEP file"
-                    }
-                    _ => "missed the exact faces of the STEP file",
-                },
+                "{who} at tolerance {tolerance} {what} by {:.3}% (limit {:.3}%, of which the surface mesh may use {:.3}%), so the faces of {}{} were meshed again, down to tolerance {smallest} (divided by √2 {}); all other faces keep {tolerance}",
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
                 100. * first_miss.map_or(allowed, allowed_of),
-                tolerance,
+                parts.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() },
                 if misses.len() > 1 { "twice" } else { "once" }
             ),
         });
@@ -5098,6 +5217,28 @@ mod zone_volume_tests {
         assert!((10.004f64 + 0.996 - 11.0).abs() < 1e-12);
     }
 
+    /// Invariant (MD-14): a measure that asks tightens the tolerance of
+    /// its own part of the surface, one step of √2 from where that part
+    /// stands, and nothing else: a zone and a patch that ask at the first
+    /// surface go from the tolerance of all to 0.707 of it, the zone that
+    /// asks again goes on to half, and the patch stays. Breaks when a
+    /// second ask starts again from the tolerance of all (the pin would
+    /// never get below 0.707), or when every part in the table is
+    /// tightened with the one that asks. The builds that try twice (the
+    /// pin, the valve) show the end of it, not the steps.
+    #[test]
+    fn what_asks_gets_the_next_finer_tolerance_and_nothing_else_does() {
+        let mut finer = crate::step_input::FinerWalls::default();
+        assert_eq!(finer.smallest(), None);
+        tighten(&mut finer, &[Measure::Region(1), Measure::Area(4)], 4.41e-5);
+        assert_eq!(finer.regions, [(1, 3.12e-5)].into());
+        assert_eq!(finer.patches, [(4, 3.12e-5)].into());
+        tighten(&mut finer, &[Measure::Region(1)], 4.41e-5);
+        assert_eq!(finer.regions, [(1, 2.21e-5)].into());
+        assert_eq!(finer.patches, [(4, 3.12e-5)].into());
+        assert_eq!(finer.smallest(), Some(2.21e-5));
+    }
+
     /// Invariant: the surface of an assembly is meshed finer as long as
     /// that shrinks a miss over its allowance, whatever else stands
     /// still: the area of a small round cap that keeps its rim points at
@@ -5117,12 +5258,12 @@ mod zone_volume_tests {
             }
         };
         let was = [
-            (Measure::Volume, 1e-4),
+            (Measure::Area(1), 1e-4),
             (Measure::Area(2), 5.5e-3),
             (Measure::Region(1), 3.7e-3),
         ];
         let shrank = [
-            (Measure::Volume, 1e-4),
+            (Measure::Area(1), 1e-4),
             (Measure::Area(2), 5.5e-3),
             (Measure::Region(1), 2.1e-3),
         ];

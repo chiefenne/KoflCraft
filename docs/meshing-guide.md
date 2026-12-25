@@ -249,7 +249,10 @@ fluid's side of the walls. A plate or a tube wall with `"mesher": "thin_prisms"`
 the cell size ([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)).
 Every zone holds the volume of its body in the CAD model within 0.2 %
 (`cad_volume` and `volume_error` of each zone in `mesh-evidence.json`);
-where a small round part would miss that, the surface is meshed finer
+where a small round part or cap would miss that, its own faces are
+meshed finer and the others keep their triangles; `settings.json` of the
+run keeps what was used by the name of the zone or patch
+(`advanced.tolerance_of`), where it can be changed by hand
 ([mesh.md](mesh.md#every-zone-against-its-cad-volume)). The
 report lists the swept solids under `swept_cells`. The side a tube wall is swept
 from is meshed with edges a little shorter along the axis, so that the

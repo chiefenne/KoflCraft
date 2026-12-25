@@ -1053,7 +1053,10 @@ mod tests {
         }
         let stretch = start_stretch(&asks, share);
         let mut wall = assembly_wall_of(&joined, &tess, opts, &|f| f, None, &|side| side, &|f| {
-            stretch.get(&f).copied()
+            crate::assembly_wall::FaceAsk {
+                stretch: stretch.get(&f).copied(),
+                tolerance: None,
+            }
         })
         .unwrap();
         let before = wall.check();

@@ -806,7 +806,9 @@ fn flanges_with_a_gasket_are_three_solids_round_one_fluid() {
 /// Invariant (MD-06, MD-10, PRI-02): a valve is meshed with its plug
 /// lifted and with its plug on the seat. Lifted, the water is one zone
 /// round the plug, and plug and body touch only in the stem's guide
-/// (2π · 3 · 15 mm²). Seated, the contact has the band of the seat cone
+/// (2π · 3 · 15 mm²); only the plug's outer wall and the two caps ask
+/// for a finer surface, and the body keeps its triangles. Seated, the
+/// contact has the band of the seat cone
 /// as well (2π · 8.5 · 3√2 mm² more), and the water is two zones, `water`
 /// at the inlet and `water_2` at the outlet, that end in wedges of 45°
 /// between plug and seat. Breaks when the wall layers get no height at
@@ -822,7 +824,13 @@ fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
     let pi = std::f64::consts::PI;
     let guide = 2.0 * pi * 3.0 * 15.0;
     // the plug is small and round (a stem of 3 mm): 0.3 % on its volume
-    let (s, _) = summary("valve");
+    let (s, report) = summary("valve");
+    // three small patches ask for a finer surface; the body, the largest
+    // part by far, keeps its triangles (64,227 cells when all were finer)
+    let finer = &report["scaffold"]["build"]["wall_tolerance"]["finer"];
+    let asked: Vec<&String> = finer.as_object().unwrap().keys().collect();
+    assert_eq!(asked, ["plug_wall", "water_inlet", "water_outlet"]);
+    assert!(s["cells"].as_u64().unwrap() < 55_000, "{}", s["cells"]);
     check_cad_zones(
         &s,
         &[
@@ -921,8 +929,9 @@ fn solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact() {
 /// shows nothing of it. So the surface is meshed finer, and the report
 /// names the zone that asked for it. A thin tube through a plate gains
 /// where the pin loses (its bore is the larger share of its surface) and
-/// stays within the limit as it is: no zone asks for a finer surface
-/// there, its small caps do. Breaks
+/// stays within the limit once its faces and its two small caps, which
+/// ask too, are meshed finer; the report names the cap that was furthest
+/// off. Breaks
 /// when the surface mesh is held to the outer boundary alone, when a
 /// zone is judged by the flat triangles of its contacts (twice what its
 /// cells miss, with the wrong sign for the tube), or when the finished
@@ -961,9 +970,51 @@ fn every_zone_of_an_assembly_holds_the_volume_of_its_body() {
     assert!(errors[1] > 1e-3 && errors[2] < -5e-4, "{errors:?}");
     let why = &report["scaffold"]["build"]["wall_tolerance"]["why"];
     assert!(
-        why.as_str().unwrap().starts_with("the outer boundary at"),
+        why.as_str().unwrap().starts_with("the patch water_"),
         "{why}"
     );
+}
+
+/// Invariant (MD-14): only the faces of the zone or patch that misses its
+/// measure are meshed finer, and the settings a build writes keep those
+/// tolerances by name (`advanced.tolerance_of`), so that a build from
+/// them gives the same mesh without trying again. The pin in its block
+/// asks for its own faces at half the tolerance: the report and the
+/// written settings name the pin alone with it, and the tolerance of the
+/// whole surface stays as chosen. A second build from the written
+/// settings has the same cells and zone volumes, tightens nothing and
+/// writes the same table. Breaks when a retry tightens the tolerance of
+/// all faces again (the table is empty then), when the settings lose the
+/// table (the second build would try again), or when a named zone is
+/// tightened further on every build from its own settings. The surface
+/// tests of the remesh hold where the triangles go; this one holds the
+/// way from a zone's name to its faces and back into the settings.
+#[test]
+fn only_what_asks_is_meshed_finer_and_the_settings_keep_it_by_name() {
+    let (first, report, written) = summary_with("round_pin_in_hole", None);
+    let again = &report["scaffold"]["build"]["wall_tolerance"];
+    let set = again["set"].as_f64().unwrap();
+    let finer = again["finer"].as_object().unwrap();
+    assert_eq!(finer.keys().collect::<Vec<_>>(), ["pin"], "{again}");
+    let own = finer["pin"].as_f64().unwrap();
+    assert!(own > 0.45 * set && own < 0.55 * set, "{again}");
+    assert_eq!(again["used"], own, "{again}");
+    assert!(
+        again["why"].as_str().unwrap().contains("the faces of pin"),
+        "{again}"
+    );
+    let advanced = &written["advanced"];
+    assert_eq!(advanced["tolerance"], set, "{advanced}");
+    assert_eq!(advanced["tolerance_of"], json!({"pin": own}), "{advanced}");
+
+    let (second, report, rewritten) = summary_with("round_pin_in_hole", Some(written.clone()));
+    assert!(
+        report["scaffold"]["build"]["wall_tolerance"].is_null(),
+        "{report:#}"
+    );
+    assert_eq!(second["cells"], first["cells"]);
+    assert_eq!(zones(&second), zones(&first));
+    assert_eq!(rewritten["advanced"], written["advanced"]);
 }
 
 /// Invariant (MD-06, MD-10, MD-19): a ball valve is meshed open and shut.
@@ -1394,8 +1445,10 @@ fn heat_exchanger(mesher: Option<&str>) -> Value {
 /// file are refused with what to do, before anything is meshed: a name in
 /// `domains.regions` that no body has (the answer lists the names there
 /// are), a point or contacts (the bodies and their shared faces are known
-/// from the file), the sweep fill, and a mesher that does not fit the kind
-/// of its region. Breaks when a build quietly ignores
+/// from the file), the sweep fill, a mesher that does not fit the kind
+/// of its region, and a tolerance of its own for a name that is no zone
+/// and no patch, or above that of the whole surface. Breaks when a build
+/// quietly ignores
 /// a misspelt name and meshes the body with the file's kind, or meshes
 /// all bodies as one region with `auto`; no other test gives such
 /// settings with an assembly.
@@ -1430,5 +1483,13 @@ fn settings_that_do_not_fit_an_assembly_are_refused() {
     refused(
         json!({"domains": {"regions": [{"name": "left", "kind": "fluid", "mesher": "thin_prisms"}]}}),
         "domains.regions, left: the mesher does not fit the kind",
+    );
+    refused(
+        json!({"advanced": {"tolerance_of": {"lef": 1e-9}}}),
+        "advanced.tolerance_of names lef, which is no zone (left, right) and no patch (",
+    );
+    refused(
+        json!({"advanced": {"tolerance": 1e-3, "tolerance_of": {"left": 2e-3}}}),
+        "advanced.tolerance_of.left (0.002) is above the tolerance of the whole surface (0.001)",
     );
 }

@@ -328,11 +328,11 @@ kofl mesh exchanger.flow.toml out                               # fluids and met
 - **Sizes.** The mesh of an assembly is checked against its exact CAD
   faces: the volume and the patch areas of its outer boundary, and the
   volume of every zone against the volume of its body
-  ([below](#every-zone-against-its-cad-volume)). Where a round wall, a
-  small round cap or a small round part misses
-  `advanced.max_relative_geometry_error`, the surface is meshed again at
-  a finer tolerance, twice at most; where that is not enough, raise the
-  limit (`"advanced": {"max_relative_geometry_error": 0.012}`), as in
+  ([below](#every-zone-against-its-cad-volume)). Where a small round
+  cap or a small round part misses
+  `advanced.max_relative_geometry_error`, its own faces are meshed again
+  at a finer tolerance, twice at most, and the other faces keep their
+  triangles; where that is not enough, raise the limit (`"advanced": {"max_relative_geometry_error": 0.012}`), as in
   [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
 
 Files written before version 1.3 have no `meshed` line: they mesh the
@@ -383,7 +383,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)) |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
 
 Unknown keys are refused, so a typo never passes silently.
 
@@ -760,19 +760,40 @@ gives every zone its `volume` as the solver measures the cells, its
 the whole model does not say this: a pin of 5 mm radius in a block is an
 eighth of the two, and what the cells take from the pin on their round
 contact they give to the block. Where a zone would miss the limit at the
-set sizes, the surface of the assembly is meshed again at a finer
-tolerance (divided by √2, twice at most), before any cell is built;
-`scaffold.build.wall_tolerance` in report.json names the zone, by how
-much, and the tolerance used. A zone that still misses ends the run with
-its name and the difference: take a finer level or a smaller
-`advanced.tolerance`, or allow more with
+set sizes, the faces of that zone are meshed again at a finer tolerance
+(divided by √2, twice at most), before any cell is built, and so are the
+faces of a patch of the outer boundary whose area misses it. All other
+faces keep their triangles: a valve whose plug and two caps ask comes to
+49,105 cells, against 64,227 with every face that fine.
+`scaffold.build.wall_tolerance` in report.json names the zone or patch
+that was furthest off and by how much, and lists under `finer` every
+zone and patch with the tolerance it got. The volume inside the outer
+boundary asks for nothing of its own: it is the sum of the zones.
+
+The written `settings.json` keeps these tolerances by name, so a build
+from it gives the same mesh without trying again:
+
+```json
+{"advanced": {"tolerance": 4.41e-05, "tolerance_of": {"pin": 2.21e-05}}}
+```
+
+The table is yours to edit. A name is a zone or a patch of the outer
+boundary (a wrong one is refused with the names there are), a value is
+at most `advanced.tolerance`, and a zone or patch named there keeps its
+value: no finer one is tried for it. A zone that still misses ends the
+run with its name and the difference: take a finer level, a smaller
+`advanced.tolerance` or a smaller value for the zone in
+`advanced.tolerance_of`, or allow more with
 `advanced.max_relative_geometry_error`. Round parts lose a little and
 the parts round them gain it (the pin of the fixtures −0.19 %, its block
 +0.03 %); a thin tube gains from the fluid in its bore. With coarse
 sizes the limit must fit them: the tube walls of the heat exchanger
 recipe hold 0.9 % too little at its sizes, so its settings allow 1.2 %;
-with 0.5 % the surface is meshed finer twice and the tubes come out
-0.43 % small, in five and a half minutes in place of three and a half.
+with 0.5 % the faces of the seven tubes are meshed finer twice (and
+those of the four caps once) and the tubes come out 0.43 % small, in
+about six minutes in place of three and a half; the tubes are most of
+the round faces there, so the mesh is nearly as large as with every
+face finer (421,435 cells against 434,753).
 
 Check a new file with
 `domain.bodies` first: bodies that do not join, a cap that closes

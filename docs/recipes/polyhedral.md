@@ -247,19 +247,25 @@ gasket, a finned tube across a duct, a valve open and closed, a T-piece,
 a ball in a socket, a ball valve open and shut) are in
 [test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
 with what each one gives today. The closed valve
-(`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 47,019
+(`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 48,412
 cells in half a minute) has its water in two zones, `water` at the inlet
 and `water_2` at the outlet, each ending in a wedge of 45° between plug
 and seat; the wall layers run into the tip of the wedge. The areas and volumes of an assembly are
 checked against its exact CAD faces: where a round wall or a small round
-cap misses `advanced.max_relative_geometry_error` (0.2 %), the wall is
+cap misses `advanced.max_relative_geometry_error` (0.2 %), its faces are
 meshed again at a finer tolerance, up to two times, so small ports need
 no looser limit. Every zone is held to the volume of its own body the
 same way: `mesh-evidence.json` gives each zone its `cad_volume` and the
 difference `volume_error`, and a small round part asks for the finer
 surface itself (the pin of `round_pin_in_hole.step`, an eighth of the
 model: 0.37 % small on the first surface, 0.19 % on the one that is
-meshed, 4,565 cells in place of 2,225).
+meshed, 4,565 cells in place of 2,225). Only the faces of what asks are
+meshed finer: in the open valve the outside of the plug and the two caps
+ask, the body keeps its triangles, and the mesh has 49,105 cells (64,227
+with every face that fine). `settings.json` of the run keeps the
+tolerances by name, to build the same mesh again or to change one:
+`"advanced": {"tolerance_of": {"plug_wall": 9.97e-06, "water_inlet":
+1.41e-05, "water_outlet": 1.41e-05}}`.
 
 
 <a id="flow-space"></a>
@@ -349,8 +355,8 @@ millimetres in the file and in metres in the mesh. Every zone is held
 to the volume of its body in the CAD file, and `mesh-evidence.json`
 gives the difference zone by zone (`volume_error`); at these coarse
 sizes the tube walls hold 0.9 % too little, which is why the settings
-allow 1.2 %. With `"max_relative_geometry_error": 0.005` the surface is
-meshed finer twice and the tube walls come out 0.43 % small. Finer sizes follow
+allow 1.2 %. With `"max_relative_geometry_error": 0.005` the faces of
+the tubes are meshed finer twice and the tube walls come out 0.43 % small. Finer sizes follow
 the tubes more closely (the default tolerance is 0.06 mm) and need more
 memory; numbers and what is open are in
 [research/assembly-surface-mesh.md](../../research/assembly-surface-mesh.md#the-heat-exchanger-end-to-end-step-3).

@@ -940,8 +940,13 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let mut size_basis = p.resolved.size_basis.clone();
     // a wall remeshed with a tighter tolerance: settings.json keeps the
     // tolerance used, so building with it gives the same mesh
+    // (of an assembly, where only the faces of single zones and patches
+    // were tightened: their tolerances by name)
     if let Some(w) = wall_tolerance(&built.report) {
-        settings.advanced.tolerance = w["used"].as_f64();
+        match serde_json::from_value(w["finer"].clone()) {
+            Ok(Some(finer)) => settings.advanced.tolerance_of = Some(finer),
+            _ => settings.advanced.tolerance = w["used"].as_f64(),
+        }
         size_basis["wall_tolerance"] = w.clone();
     }
     let mut files = Vec::new();
