@@ -423,6 +423,12 @@ pub fn handoff(mesh: &DuctMesh) -> Result<HandoffMesh, HandoffError> {
     handoff_zoned(mesh, None, vec!["fluid".to_string()])
 }
 
+/// [`handoff`] of a mesh that nothing reads afterwards, see
+/// [`into_handoff_zoned`].
+pub fn into_handoff(mesh: DuctMesh) -> Result<HandoffMesh, HandoffError> {
+    into_handoff_zoned(mesh, None, vec!["fluid".to_string()])
+}
+
 /// [`handoff`] with a cell zone per cell (`cell_zone[c]` indexes `zones`);
 /// `None` puts every cell in `zones[0]`.
 pub fn handoff_zoned(
@@ -438,26 +444,75 @@ pub fn handoff_zoned(
         .iter()
         .enumerate()
         .map(|(c, cell)| {
-            let faces: Vec<Vec<usize>> = match &cell.element {
-                Element::Tet(n) => [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
-                    .iter()
-                    .map(|f| f.iter().map(|&i| n[i]).collect())
-                    .collect(),
-                Element::Wedge(n) => {
-                    let tri = [[0, 2, 1], [3, 4, 5]];
-                    let quad = [[0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]];
-                    tri.iter()
-                        .map(|f| f.iter().map(|&i| n[i]).collect())
-                        .chain(quad.iter().map(|f| f.iter().map(|&i| n[i]).collect()))
-                        .collect()
-                }
+            let faces = match &cell.element {
                 Element::Polyhedron(p) => p.faces.clone(),
+                native => native_faces(native),
             };
             let zone = cell_zone.map_or(0, |z| z[c]);
             CellFaces { faces, zone }.outward(&mesh.points)
         })
         .collect();
-    let mut cells: Vec<CellFaces> = cells;
+    from_cell_faces(mesh, cells, zones)
+}
+
+/// [`handoff_zoned`] of a mesh that nothing reads afterwards: the faces of
+/// its polyhedra move into the hand-off. [`handoff_zoned`] works on a copy
+/// of them, which for a large mesh is as much memory again as the mesh.
+pub fn into_handoff_zoned(
+    mut mesh: DuctMesh,
+    cell_zone: Option<&[usize]>,
+    zones: Vec<String>,
+) -> Result<HandoffMesh, HandoffError> {
+    if cell_zone.is_some_and(|z| z.len() != mesh.cells.len()) {
+        return Err(HandoffError("one zone per cell is needed".into()));
+    }
+    let points = &mesh.points;
+    let cells: Vec<CellFaces> = mesh
+        .cells
+        .iter_mut()
+        .enumerate()
+        .map(|(c, cell)| {
+            let faces = match &mut cell.element {
+                Element::Polyhedron(p) => std::mem::take(&mut p.faces),
+                native => native_faces(native),
+            };
+            let zone = cell_zone.map_or(0, |z| z[c]);
+            CellFaces { faces, zone }.outward(points)
+        })
+        .collect();
+    // what is left of the cells (their nodes, the wedges of a layer cell)
+    mesh.cells = Vec::new();
+    from_cell_faces(&mesh, cells, zones)
+}
+
+/// The face rings of a tetrahedron or a wedge (none for a polyhedron,
+/// which lists its own).
+fn native_faces(element: &Element) -> Vec<Vec<usize>> {
+    match element {
+        Element::Tet(n) => [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
+            .iter()
+            .map(|f| f.iter().map(|&i| n[i]).collect())
+            .collect(),
+        Element::Wedge(n) => {
+            let tri = [[0, 2, 1], [3, 4, 5]];
+            let quad = [[0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]];
+            tri.iter()
+                .map(|f| f.iter().map(|&i| n[i]).collect())
+                .chain(quad.iter().map(|f| f.iter().map(|&i| n[i]).collect()))
+                .collect()
+        }
+        Element::Polyhedron(_) => Vec::new(),
+    }
+}
+
+/// The hand-off of `mesh` from the outward face rings of its cells: the
+/// points, boundary faces and patch names are read from `mesh`, its cells
+/// are not.
+fn from_cell_faces(
+    mesh: &DuctMesh,
+    mut cells: Vec<CellFaces>,
+    zones: Vec<String>,
+) -> Result<HandoffMesh, HandoffError> {
     let used = used_patches(mesh);
     let mut boundary = merge_boundary(&mut cells, mesh);
     for face in &mut boundary {

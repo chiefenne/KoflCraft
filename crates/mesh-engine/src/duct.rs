@@ -1134,8 +1134,9 @@ fn generate_run(
         stage_done.set(name);
         if mesh_algorithms::trace_enabled() {
             eprintln!(
-                "kofl trace: stage {name}: {:.1} s",
-                stage.elapsed().as_secs_f64()
+                "kofl trace: stage {name}: {:.1} s{}",
+                stage.elapsed().as_secs_f64(),
+                mesh_algorithms::trace_memory()
             );
         }
         stage = Instant::now();
@@ -2027,52 +2028,73 @@ fn generate_run(
     let mut bundle = dir
         .bundle(name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
-    let mesh_ref = &mesh;
-    let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
-    if extra.paraview {
-        files.push((
-            "volume.vtu",
-            Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(mesh_ref, w)),
-        ));
-    }
-    if extra.gmsh {
-        files.push((
-            "mesh.msh",
-            Box::new(move |w: &mut dyn std::io::Write| {
-                mesh_io::duct::gmsh(mesh_ref, mesh_io::GmshVersion::V4_1, w)
-            }),
-        ));
-    }
-    if extra.paraview {
-        files.push((
-            "mesh.vtm",
-            Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::viewer::MULTIBLOCK)),
-        ));
-        for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
-            .into_iter()
-            .enumerate()
-        {
+    // the layer of every cell, for the run report: the cells themselves
+    // may go into the hand-off below
+    let cell_layers: Vec<usize> = mesh.cells.iter().map(|c| c.layer).collect();
+    let report_bytes = &report_json;
+    let (handoff, written) = if extra.paraview || extra.gmsh {
+        let mesh_ref = &mesh;
+        let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
+        if extra.paraview {
             files.push((
-                file,
+                "volume.vtu",
+                Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(mesh_ref, w)),
+            ));
+        }
+        if extra.gmsh {
+            files.push((
+                "mesh.msh",
                 Box::new(move |w: &mut dyn std::io::Write| {
-                    mesh_io::duct::patch(mesh_ref, i + 1, w)
+                    mesh_io::duct::gmsh(mesh_ref, mesh_io::GmshVersion::V4_1, w)
                 }),
             ));
         }
-    }
-    let report_bytes = &report_json;
-    files.push((
-        "report.json",
-        Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes)),
-    ));
-    let (handoff, written) = std::thread::scope(|scope| {
-        let handoff = scope.spawn(|| match &split {
-            Some(s) => mesh_io::duct::handoff_zoned(mesh_ref, Some(&s.cell_zone), s.zones.clone()),
-            None => mesh_io::duct::handoff(mesh_ref),
-        });
-        let written = bundle.stream_all(files);
-        (handoff.join(), written)
-    });
+        if extra.paraview {
+            files.push((
+                "mesh.vtm",
+                Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::viewer::MULTIBLOCK)),
+            ));
+            for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
+                .into_iter()
+                .enumerate()
+            {
+                files.push((
+                    file,
+                    Box::new(move |w: &mut dyn std::io::Write| {
+                        mesh_io::duct::patch(mesh_ref, i + 1, w)
+                    }),
+                ));
+            }
+        }
+        files.push((
+            "report.json",
+            Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes)),
+        ));
+        std::thread::scope(|scope| {
+            let handoff = scope.spawn(|| match &split {
+                Some(s) => {
+                    mesh_io::duct::handoff_zoned(mesh_ref, Some(&s.cell_zone), s.zones.clone())
+                }
+                None => mesh_io::duct::handoff(mesh_ref),
+            });
+            let written = bundle.stream_all(files);
+            (handoff.join(), written)
+        })
+    } else {
+        // Nothing else reads the mesh: the faces of its cells move into
+        // the hand-off. A copy of them, as the branch above needs, is as
+        // much memory again as the mesh.
+        let written = bundle.stream_all(vec![(
+            "report.json",
+            Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes))
+                as mesh_io::Content<'_>,
+        )]);
+        let handoff = match &split {
+            Some(s) => mesh_io::duct::into_handoff_zoned(mesh, Some(&s.cell_zone), s.zones.clone()),
+            None => mesh_io::duct::into_handoff(mesh),
+        };
+        (Ok(handoff), written)
+    };
     // the mesh's own error first, then the file system's
     let mut handoff = handoff
         .map_err(|_| crate::handoff::export_error("the hand-off worker stopped"))?
@@ -2127,7 +2149,7 @@ fn generate_run(
     };
     // the hand-off keeps the cells' order unless zones renumber them
     let layers: Vec<usize> = if split.is_none() {
-        mesh.cells.iter().map(|c| c.layer).collect()
+        cell_layers
     } else {
         Vec::new()
     };

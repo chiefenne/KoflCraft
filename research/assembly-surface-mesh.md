@@ -166,9 +166,9 @@ The heat exchanger was run once at the default sizes of `kofl mesh`
 (49,414 outer and 263,475 inner triangles, edges 0.28 to 7.7 mm): surface
 mesh 91 s, scaffold 187 s, regions found, layers built in five rounds
 (640 of 126,326 wall points squeezed), then the build ran out of memory
-(15 GB) while the cells were made. The default sizes follow the curvature
-of the tubes and are too fine for a first mesh of this model on such a
-machine.
+(15 GB) while the cells were made. Since 2026-12-25 it is built on such a
+machine (730,441 cells, nine minutes, 9.5 GB): see
+[mesher-memory.md](mesher-memory.md).
 
 ## The heat exchanger end to end (step 3)
 
@@ -262,8 +262,8 @@ the outer boundary, is in
 
 ## Limits
 
-- The heat exchanger is meshed at coarse sizes only; the default sizes
-  need more than 15 GB.
+- The tests mesh the heat exchanger at coarse sizes; the default sizes
+  take nine minutes and 9.5 GB ([mesher-memory.md](mesher-memory.md)).
 - A region cannot be renamed; its kind and material are set by name with
   `domains.regions`.
 - STEP assemblies only (the join works on CAD faces).

@@ -50,6 +50,51 @@ fn read(path: std::path::PathBuf) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
+/// Keep: the hand-off file is the same, byte for byte, whether the build
+/// writes other files of the mesh or not. Without them the faces of the
+/// cells move into the hand-off (half the memory of that step; with a copy
+/// the heat exchanger at default sizes did not fit a 15 GB machine); with
+/// them (`--paraview`) the writers read the cells at the same time and
+/// the hand-off works on a copy. Two ways to one file: a ring taken from
+/// the wrong cell, or a cell freed too early, shows here as another
+/// file. Every other test of an assembly goes one way only.
+#[test]
+fn the_hand_off_file_is_the_same_with_and_without_the_other_files() {
+    let dir = std::env::temp_dir().join(format!("kofl-assembly-two-ways-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = format!(
+        "{}/../../test-fixtures/step-assemblies/duct.step",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file = |out: &str, more: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_kofl"))
+            .current_dir(&dir)
+            .env_remove("KOFL_JOURNAL")
+            .args(["mesh", &model, out])
+            .args(more)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        std::fs::read(dir.join(out).join("foehncraft.vtkhdf")).unwrap()
+    };
+    let alone = file("alone", &[]);
+    let beside = file("beside", &["--paraview"]);
+    assert!(dir.join("beside/volume.vtu").exists());
+    assert!(!dir.join("alone/volume.vtu").exists());
+    assert!(alone.len() > 100_000, "{}", alone.len());
+    assert!(alone == beside, "the two hand-off files differ");
+    // five zones and their contacts are in it
+    let s = &read(dir.join("alone/mesh-evidence.json"))["summary"];
+    assert_eq!(s["zones"].as_array().unwrap().len(), 5, "{s}");
+    assert_eq!(s["inverted_faces"], 0, "{s}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The summary of the hand-off mesh of a finished build, after the checks
 /// every assembly must pass: no inverted face, no tangled cell.
 fn summary(name: &str) -> (Value, Value) {
