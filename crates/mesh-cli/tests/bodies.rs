@@ -444,6 +444,51 @@ fn the_table_of_regions_proposes_a_mesher_for_every_region() {
     );
 }
 
+/// Invariant (MD-23, MD-24): a solid that is thin between its walls but
+/// can only be swept along a long way is proposed with what it will
+/// get: rows of prisms along that way, not three cells across. The block
+/// of the two tubes is 10.8 mm thick between its bores and its outside
+/// (under 4 cells) and is swept along its bores, 40 mm: its reason names
+/// that way and the rows, the notes count it apart from the two thin
+/// tube walls, and the summary has two thin solids and three swept.
+/// Breaks when the reason of a thin plate is given to it ("Swept prisms
+/// with 3 cells across ... A plate: swept from one flat face to the
+/// other"), which is not what the mesher builds. The other proposals
+/// have no solid whose sweep is long.
+#[test]
+fn a_block_swept_along_its_length_is_proposed_with_rows_not_three_cells() {
+    let (ok, e) = call_tool(
+        "domain.propose",
+        &json!({"file": fixture("two_tubes_in_block")}),
+    );
+    assert!(ok, "{e}");
+    let r = &e["result"];
+    let block = row(r, "block");
+    assert_eq!(block["mesher"], "thin_prisms");
+    let way = block["sweep"]["thickness"].as_f64().unwrap();
+    assert!((way - 0.04).abs() < 1e-9, "{block}");
+    let reason = block["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("A solid that is swept along 40.0 mm, 13.9 cells of the largest size")
+            && reason.contains("as many as the edges of its two ends ask for, not 3")
+            && reason.contains("about 10.8 mm thick"),
+        "{reason}"
+    );
+    let tube = row(r, "tube_hot")["reason"].as_str().unwrap();
+    assert!(
+        tube.starts_with("A thin solid: about 2.00 mm thick"),
+        "{tube}"
+    );
+    let notes = r["notes"].to_string();
+    assert!(
+        notes.contains("2 thin tube walls get swept prisms: 3 cells across")
+            && notes.contains("1 solid that is swept along its length gets swept prisms in rows"),
+        "{notes}"
+    );
+    assert_eq!(r["summary"]["thin"], 2, "{r}");
+    assert_eq!(r["summary"]["swept"], 3, "{r}");
+}
+
 /// Invariant (MD-24): thin is the thickness of the solid against the
 /// largest cell and against its own length. A cube that the coarse
 /// sizes give three cells is compact, not thin, and keeps polyhedra; a

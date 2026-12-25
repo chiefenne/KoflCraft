@@ -74,7 +74,7 @@ with the suggested settings.
 | `collar_on_shaft`, collar swept (suggested) | meshed, 5,674 cells |
 | `tube_in_block`, tube swept (suggested) | meshed, 25,670 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
 | `two_tubes_in_block`, tubes swept | meshed, 54,375 cells |
-| `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 80,164 cells, 109 s |
+| `two_tubes_in_block`, block and tubes swept (suggested) | meshed, 49,944 cells, 20 s, 81 faces above 70° in FoehnCraft. The block is swept along its bores in 33 rows; with the three rows of a thin plate it had 80,164 cells, 112 s and 56,005 such faces, from needle faces of 13 mm by 0.8 mm on the sides of the block |
 | `flanges_with_gasket`, default settings | meshed, 21,802 cells, 19 s; with the gasket swept (suggested) 22,415 cells |
 | `finned_tube`, default settings | meshed, 64,880 cells, 28 s |
 | `finned_tube`, tube and fins swept (suggested) | meshed, 68,493 cells, 57 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |

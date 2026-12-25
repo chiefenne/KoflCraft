@@ -637,6 +637,15 @@ The rules are the defaults of the mesher menu:
   when its thickness is under four cells of the largest cell size and
   under a quarter of its longest side. A cube that the sizes give three
   cells is coarse, not thin, and the reason says so.
+- A solid that is thin between its walls but can only be swept along a
+  long way (a block with bores, swept along the bores) gets swept prisms
+  too, in rows along that way: as many as keep a row at most one and a
+  half times as tall as the edges on the rim of its ends are long. Its
+  reason names the way and says so. Three rows along such a solid would
+  put needle faces on its sides, and the cells of its neighbours stand
+  on those: the block of the test file `two_tubes_in_block.step` with
+  its two tube walls had 56,005 faces above 70° that way and has 81 with
+  33 rows.
 - A thin solid gets swept prisms only when it can be swept: it lies
   between two faces that are copies of each other one thickness apart,
   and every other face runs along the sweep. Two shapes are found, on the
@@ -745,8 +754,8 @@ kofl mesh exchanger.step mesh
 - Wall layers grow on the fluid's side of every wall between a fluid and
   a solid, and nowhere in a solid.
 - A solid is filled with polyhedral cells at the local size. A thin
-  plate can be built as swept prisms instead, three cells across (see
-  below).
+  plate can be built as swept prisms instead, three cells across, and
+  more where it is thick beside the edges of its rim (see below).
 
 The report's `domains` section and the evidence list the zones, their
 volumes and the contacts as for `domains`.
