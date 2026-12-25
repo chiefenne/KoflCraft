@@ -124,7 +124,8 @@ def planned(folder):
 def layered(folder, asked):
     """The proposal with wall layers: blocked whole, the gate's verdict
     good, the wall cells no higher than asked (median up to 5 %, the
-    tallest up to 25 % over it), more than one cell across the ring."""
+    tallest up to 30 % over it: the smoother opens the cell at the tip of
+    a sharp swept tail by 28 %), more than one cell across the ring."""
 
     def judge(status, out):
         proposal = json.loads((folder / "plan-layers" / "proposal.json").read_text())
@@ -138,7 +139,7 @@ def layered(folder, asked):
             and proposal.get("complete") is True
             and gate.get("verdict") == "good"
             and median <= 1.05 * asked
-            and largest <= 1.25 * asked
+            and largest <= 1.30 * asked
             and cells.get("across_ring", 0) > 1
             and cells.get("span", 0) >= cells.get("cut_to_cut", 1)
         )

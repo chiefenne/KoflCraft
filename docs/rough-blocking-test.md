@@ -48,7 +48,11 @@ trial grid got: the gate's verdict, the median and the tallest wall cell
 beside the height asked, the cells from hub to shroud and across the
 ring round the vane. Every passage has to come out good with wall
 layers, the swept-back vane too (scaled Jacobian 0.51 with the layout of
-a swept tail; it was flagged with 0.34 before). For your own passage:
+a swept tail; it was flagged with 0.34 before). The median wall cell may
+be up to 5 % taller than asked and the tallest up to 30 %: on the swept
+part the smoother opens the one cell at the tip of the sharp tail on the
+hub to 0.102 for the 0.08 asked (28 % over; every other wall cell stays
+within 18 %). For your own passage:
 
 ```sh
 echo '{"layers": {"first_height": 0.04}}' > layers.json

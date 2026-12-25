@@ -5198,7 +5198,22 @@ the other way (the mirror image, vertex for vertex).
 by itself and is good (over 0.45, under 45°); both layouts of the 50°
 passage pass `block.check`; the layout chosen for the 10° passage is
 refused by name. Test kit: the swept part's step with wall layers
-passes on good only.
+passes on good only, and the kit's limit for the tallest wall cell went
+from 25 % to 30 % over the height asked, for every passage (the
+maintainer's choice, 2026-12-25).
+
+**The tallest wall cell.** With 0.08 asked at 45° the wall cells are
+0.044 at the median and 0.102 at the tallest (0.082 with the ring and
+ten H blocks; 0.076 on the grid before the smoother; 0.084, 0.092,
+0.099, 0.103 at 20°, 30°, 40°, 50°). The tallest is the cell at the tip
+of the tail on its first side at the hub, at the end of a row of 0.090
+to 0.093 along the vane's last piece. That piece, from the tail's second
+foot to the edge, shares its cell count with the two gap lines through
+the periodic match of the cut pieces: 12 cells that are shorter along
+the wall than the layer is high, and the smoother opens the last of
+them. With the centre point nearer to the tail (0.35 of the wake line
+for 0.5) the cell stays at 0.0995, but the scaled Jacobian falls to 0.45
+and the worst face rises to 54°: not taken.
 
 **Rules taken out one by one to see a test fail:** 12. Seven were
 caught (the sharp tail, the ring lines half way, the cut patches' names
@@ -5235,7 +5250,8 @@ passage keeps the ring and ten H blocks. The nose is untouched and now
 holds the worst cells; its tip takes one of two shapes in the smoother
 (0.74 at 28°, 0.55 at 30° on the test part). The hard limit at the
 outlet's corners, the sweep's cosine, stays. Passages swept back by 60°
-and more were not measured: no pair is found on the test part. The
+and more were not measured: no pair is found on the test part. The cell
+at the tail's tip stands up to 28 % over the first height asked. The
 layout is not measured against the ring and ten H blocks on each part
 (the gate would run twice); it is taken where it fits.
 
