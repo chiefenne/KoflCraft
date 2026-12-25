@@ -762,9 +762,16 @@ eighth of the two, and what the cells take from the pin on their round
 contact they give to the block. Where a zone would miss the limit at the
 set sizes, the faces of that zone are meshed again at a finer tolerance
 (divided by √2, twice at most), before any cell is built, and so are the
-faces of a patch of the outer boundary whose area misses it. All other
-faces keep their triangles: a valve whose plug and two caps ask comes to
-49,105 cells, against 64,227 with every face that fine.
+faces of a patch of the outer boundary whose area would miss it. All
+other faces keep their triangles. Volume and area are judged as the
+cells will hold them, not by the triangles of the surface: the faces of
+the cells have the middles of the triangles' edges as corners too, on
+the exact CAD faces and edges, so the rim of a round cap has twice the
+points of its triangles and the cap a quarter of their miss. A cap of
+8 mm radius whose triangles are 0.26 % small is 0.07 % small in the
+mesh and asks for nothing (the valve of the fixtures: 47,822 cells with
+nothing meshed finer, 49,105 when the triangles of its caps decided,
+64,227 when the whole surface was meshed finer for them).
 `scaffold.build.wall_tolerance` in report.json names the zone or patch
 that was furthest off and by how much, and lists under `finer` every
 zone and patch with the tolerance it got. The volume inside the outer

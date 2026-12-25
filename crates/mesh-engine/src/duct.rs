@@ -3413,11 +3413,11 @@ fn finer_wall_gained(
 }
 
 /// The share of the geometry limit that the surface mesh of an assembly
-/// may miss the volume of a region by, as its cells will hold it: the
-/// finished mesh has that volume to a hundredth of the limit. (With
-/// swept solids, whose prisms the forecast does not know, to a
-/// thirtieth: such an assembly gets the room of the outer boundary.)
-const REGION_ROOM: f64 = 0.99;
+/// may miss the volume of a region or the area of a patch by, as its
+/// cells will hold them: the finished mesh has them to a hundredth of
+/// the limit. (With swept solids, whose prisms the forecast does not
+/// know, to a thirtieth: such an assembly gets nine tenths.)
+const FORECAST_ROOM: f64 = 0.99;
 
 /// A surface mesh of an assembly that missed its measures, kept while a
 /// finer one is tried.
@@ -4188,16 +4188,11 @@ fn load_joined(
     // region whose cells will miss its volume by more; the other faces
     // keep their triangles
     let aim = WallMeasures::exact(x, patches)?;
-    // the volume mesh is checked again, and its walls come out a little
-    // different: the exact faces leave it that room. The volume of a
-    // region is the one its cells will hold, so it needs next to none,
-    // unless solids are swept
-    let allowed = 0.9 * spec.max_relative_geometry_error;
-    let room = if swept.is_empty() { REGION_ROOM } else { 0.9 };
-    let allowed_of = |m: Measure| match m {
-        Measure::Region(_) => room * spec.max_relative_geometry_error,
-        _ => allowed,
-    };
+    // the volume mesh is checked again; the areas and volumes judged
+    // here are the ones its cells will hold, so they need next to no
+    // room, unless solids are swept
+    let room = if swept.is_empty() { FORECAST_ROOM } else { 0.9 };
+    let allowed = room * spec.max_relative_geometry_error;
     let tolerance = b.tolerance;
     let tags: BTreeSet<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
     let patch_name = |id: usize| {
@@ -4239,13 +4234,21 @@ fn load_joined(
         let Some(wall) = x.joined_wall(&by_face, options(tolerance), &finer, field, swept)? else {
             return Err(invalid("the STEP file is no assembly"));
         };
-        let found = WallMeasures {
-            regions: if spec.flat_wall_faces {
-                wall.flat_volumes.clone()
-            } else {
-                wall.volumes.clone()
-            },
-            ..WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags)
+        // what the cells will hold: the forecast of the patch areas and
+        // of the volumes of the regions (with flat wall faces, what the
+        // triangles hold)
+        let flat = WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags);
+        let found = if spec.flat_wall_faces {
+            WallMeasures {
+                regions: wall.flat_volumes.clone(),
+                ..flat.clone()
+            }
+        } else {
+            WallMeasures {
+                regions: wall.volumes.clone(),
+                areas: wall.areas.clone(),
+                ..flat.clone()
+            }
         };
         let parts = aim.misses(&found);
         if mesh_algorithms::trace_enabled() {
@@ -4258,11 +4261,19 @@ fn load_joined(
                 wall.inner.len(),
                 100.0 * miss
             );
-            for (part, miss) in parts.iter().filter(|x| x.1 > allowed_of(x.0)) {
+            for (part, miss) in parts.iter().filter(|x| x.1 > allowed) {
                 eprintln!(
                     "kofl trace:   {part:?} misses by {:.3} % (allowed {:.3} %)",
                     100.0 * miss,
-                    100.0 * allowed_of(*part)
+                    100.0 * allowed
+                );
+            }
+            for (id, a) in &aim.areas {
+                eprintln!(
+                    "kofl trace:   patch {}: exact {a:.6e}, flat {:+.3} %, cells {:+.3} %",
+                    patch_name(*id).unwrap_or("?"),
+                    100.0 * (flat.areas.get(id).copied().unwrap_or(0.0) / a - 1.0),
+                    100.0 * (found.areas.get(id).copied().unwrap_or(0.0) / a - 1.0)
                 );
             }
             for (r, (a, w)) in aim.regions.iter().zip(&found.regions).enumerate() {
@@ -4279,7 +4290,7 @@ fn load_joined(
         // here on, and where nothing over the limit shrank the wall
         // before stands
         if let Some(last) = before.take()
-            && !finer_wall_gained(&last.misses, &parts, allowed_of, &mut stuck)
+            && !finer_wall_gained(&last.misses, &parts, |_| allowed, &mut stuck)
         {
             misses.pop();
             finer = last.finer;
@@ -4288,7 +4299,7 @@ fn load_joined(
         // the measures over what they may miss, the furthest first: the
         // parts of the surface they are made of are meshed finer, the
         // rest keeps its triangles
-        let over = |x: &(Measure, f64)| x.1 / allowed_of(x.0);
+        let over = |x: &(Measure, f64)| x.1 / allowed;
         let mut asking: Vec<(Measure, f64)> = (parts.iter())
             .filter(|x| !stuck.contains(&x.0) && over(x) > 1.0)
             .copied()
@@ -4509,7 +4520,7 @@ fn load_joined(
             ),
             Some(Measure::Area(p)) => (
                 format!("the patch {}", patch_name(p).unwrap_or("?")),
-                "missed the area of its faces in the STEP file",
+                "would miss the area of its faces in the STEP file",
             ),
             None => ("the surface".into(), "missed the STEP file"),
         };
@@ -4527,7 +4538,7 @@ fn load_joined(
                 "{who} at tolerance {tolerance} {what} by {:.3}% (limit {:.3}%, of which the surface mesh may use {:.3}%), so the faces of {}{} were meshed again, down to tolerance {smallest} (divided by √2 {}); all other faces keep {tolerance}",
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
-                100. * first_miss.map_or(allowed, allowed_of),
+                100. * allowed,
                 parts.join(", "),
                 if more > 0 { format!(" and {more} more") } else { String::new() },
                 if misses.len() > 1 { "twice" } else { "once" }
