@@ -19,7 +19,7 @@ pub const MOST_POINTS: usize = u32::MAX as usize;
 
 /// A number beyond [`MOST_POINTS`] becomes the largest one: the builders
 /// refuse a mesh with that many points before a cell of it is made.
-fn short(id: usize) -> u32 {
+pub(super) fn short(id: usize) -> u32 {
     u32::try_from(id).unwrap_or(u32::MAX)
 }
 
