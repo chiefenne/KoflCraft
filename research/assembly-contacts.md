@@ -166,6 +166,82 @@ All five mesh with their solids and fluids and are read back by
 FoehnCraft as valid (tests in `crates/mesh-step/tests/assembly.rs` and
 `crates/mesh-cli/tests/assembly.rs`).
 
+## The volume of every zone (2026-12-25)
+
+The mesh of an assembly was held to the exact faces of its outer
+boundary: the volume inside it and the area of every patch. A small part
+inside the others is a small share of that volume, and what its round
+contact loses its neighbour gains, so the pin of `round_pin_in_hole`
+(radius 5 mm, an eighth of the model) came out 0.37 % small in a mesh
+that passed every check. MD-14 asks that the cells of each domain sum to
+the volume of its body.
+
+Where the volume goes. The corners of the cells on a contact are the
+centres of the surface triangles and the middles of their edges, moved
+onto the exact faces. On the outer boundary the pieces round a surface
+vertex stay apart where the wall is curved, so the wall holds the
+vertex, the middles and the centres: four times the points of the
+triangles. Between two cells there is one face, so the pieces round a
+vertex of a contact are one ring that leaves the vertex out, and a
+solver takes a face as a fan from the mean of its corners: on a round
+contact the fan lies under the vertex. A convex part loses there and
+the part round it gains; a thin tube gains from the fluid in its bore
+more than it loses on its outside, where the outside is a free wall.
+
+Candidates for holding every zone to its body (ALG-16):
+
+1. **The flat triangles of the surface mesh**, as for the outer
+   boundary. Tried first. They miss about twice what the cells miss on
+   a round contact, and say a thin tube shrinks where its cells gain.
+2. **A forecast of the cells' faces** (built). From the surface mesh
+   alone: move centres and middles onto the exact faces as the volume
+   mesh will, form the ring round every vertex of a contact (parted at
+   edges sharper than 30°, as the wall layers part; with the vertex as
+   a corner where the contact ends at it), keep the pieces of the outer
+   boundary apart, and sum the fans from the mean of the corners.
+3. **Faces that hold the volume**: keep the pieces between two cells
+   apart, or move the ring's corners beyond the exact face by what the
+   fan loses. The first is against the hand-off's rule of one face per
+   pair of cells, the second against the decision that cell corners lie
+   on the exact faces (2026-12-23) and needs the curvature at every
+   corner. Not built.
+4. **Build, measure, build again.** Exact, at the price of a whole mesh
+   per try.
+
+Measured on the surface that was meshed, default sizes, in per cent of
+the body's exact volume:
+
+| Assembly, zone | flat triangles | forecast | finished mesh |
+|---|---|---|---|
+| `round_pin_in_hole`, pin | −0.354 | −0.185 | −0.185 |
+| `collar_on_shaft`, shaft | −0.285 | −0.126 | −0.126 |
+| `collar_on_shaft`, collar | −0.015 | +0.081 | +0.081 |
+| `tube_through_plate`, tube | −0.037 | +0.170 | +0.170 |
+| `two_pipes`, a pipe | −0.093 | +0.091 | +0.091 |
+| `flanges_with_gasket`, water | −0.149 | −0.088 | −0.088 |
+| `valve`, plug (sharp edges) | −0.320 | −0.195 | −0.195 |
+
+Over the twenty fixture assemblies the forecast and the finished mesh
+agree to 0.001 % in every zone. With plates and tubes swept they agree
+less well, since the forecast does not know the prisms: to 0.007 % on
+the small files, to 0.015 % on the heat exchanger at coarse sizes (a
+tube: forecast −0.446 %, mesh −0.433 %). So the forecast decides, with
+next to no room (99 % of the limit; 90 %, as for the outer boundary,
+where solids are swept): a surface whose zones would miss
+`advanced.max_relative_geometry_error` is meshed again at the tolerance
+divided by √2, twice at most, as for the outer boundary, and the
+finished mesh is checked zone by zone (`cad_volume`, `volume_error` in
+the evidence). With the pin's first surface the forecast is −0.369 %,
+with the third −0.185 % (4,565 cells in place of 2,225).
+
+With it the rule for meshing again changed: a miss that the finer
+surface does not shrink (the area of a small round cap that keeps its
+rim points) is left out from then on, and the surface before stands
+only where nothing over its allowance shrank. Before, the largest miss
+of all decided, so one cap that stood still kept other patches off
+their areas: the valve's outlet cap was 0.35 % small and is now within
+the limit (64,227 cells in place of 47,822).
+
 ## Limits
 
 - Planes, cylinders, cones and spheres. Faces that lie on each other on a
