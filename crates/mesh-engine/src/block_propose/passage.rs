@@ -335,16 +335,45 @@ pub(super) fn propose_passage(
                 ),
             ));
         }
-        if name != passage::LAYOUT {
+        if passage::Kind::named(name).is_none() {
             return Err(bad(
                 ErrorCode::InvalidArguments,
                 format!(
-                    "region 0 has no layout {name}; its layouts are {}",
-                    passage::LAYOUT
+                    "region 0 has no layout {name}; its layouts are {} and {}",
+                    passage::LAYOUT,
+                    passage::LAYOUT_SWEPT
                 ),
             ));
         }
     }
+    let chosen = choice.get(&0).and_then(|name| passage::Kind::named(name));
+    let first = stacked(surface, sha, roles, &pmap, &r, opts, chosen, start)?;
+    // The layout of a swept tail that the stack took by itself and that
+    // did not pass the gate: the ring and ten H blocks, which every
+    // passage had before, instead. (No test part does this.)
+    match &first {
+        Bladed::Not(why) if chosen.is_none() && why["layout"] == passage::LAYOUT_SWEPT => {
+            let ring_h = Some(passage::Kind::RingH);
+            stacked(surface, sha, roles, &pmap, &r, opts, ring_h, start)
+        }
+        _ => Ok(first),
+    }
+}
+
+/// The passage stacked with the layout `chosen` (None: the stack's own),
+/// gated and reported.
+#[allow(clippy::too_many_arguments)]
+fn stacked(
+    surface: &mesh_geometry::ClosedSurface,
+    sha: &str,
+    roles: &[Role],
+    pmap: &PatchMap,
+    r: &Read,
+    opts: &ProposeOptions,
+    chosen: Option<passage::Kind>,
+    start: Instant,
+) -> Result<Bladed, EngineError> {
+    let facets = surface.facets().len();
     let t2 = Instant::now();
     let volume = surface.volume();
     let stacked = match passage::stack(
@@ -364,10 +393,22 @@ pub(super) fn propose_passage(
             cells_around: opts.cells_around,
             max_growth: opts.max_growth,
             first_height: opts.first_height,
+            layout: chosen,
             ..StackOptions::default()
         },
     ) {
         Ok(s) => s,
+        // a layout the engineer chose and the passage cannot have
+        Err(why) if chosen.is_some_and(|k| k != passage::Kind::RingH) => {
+            return Err(bad(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "region 0 cannot have the layout {}: {why}; its layout is {}",
+                    passage::LAYOUT_SWEPT,
+                    passage::LAYOUT
+                ),
+            ));
+        }
         Err(why) => {
             return Ok(Bladed::Not(json!({
                 "route": "not_blocked",
@@ -375,7 +416,9 @@ pub(super) fn propose_passage(
             })));
         }
     };
-    let patches = Patches::of(surface, roles, &pmap);
+    let layout = stacked.layout.name();
+    let alternatives: Vec<&str> = stacked.alternatives.iter().map(|k| k.name()).collect();
+    let patches = Patches::of(surface, roles, pmap);
     let mut file = TopologyFile::from_topology(&stacked.topology, None);
     // the stations of hub and shroud are surfaces of revolution through
     // the meridians, and the vane's sections lie on its flat facets: the
@@ -504,14 +547,14 @@ pub(super) fn propose_passage(
     if verdict == "next_route" {
         return Ok(Bladed::Not(json!({
             "route": "not_blocked",
-            "layout": passage::LAYOUT,
+            "layout": layout,
             "gate": numbers,
             "reason": "the blade passage stacked from hub to shroud did not pass the gate (block.check, no folds, scaled Jacobian of at least 0.2)",
         })));
     }
     let propose_seconds = t2.elapsed().as_secs_f64();
     let mut tried = numbers.clone();
-    tried["layout"] = json!(passage::LAYOUT);
+    tried["layout"] = json!(layout);
     let r6z = |x: f64| r6(x) + 0.0;
     let entry = json!({
         "region": 0,
@@ -519,8 +562,8 @@ pub(super) fn propose_passage(
         "volume": r6(volume),
         "volume_share": 1.0,
         "route": "stack_blocks",
-        "layout": passage::LAYOUT,
-        "alternatives": [passage::LAYOUT],
+        "layout": layout,
+        "alternatives": alternatives,
         "tried": [tried],
         "stations": StackOptions::default().stations,
         "cell_size": r6(stacked.cell_size),
@@ -541,7 +584,7 @@ pub(super) fn propose_passage(
     let topology_json = finish_topology(
         whole.as_mut(),
         sha,
-        vec![json!({"region": 0, "layout": passage::LAYOUT})],
+        vec![json!({"region": 0, "layout": layout})],
         true,
         volume,
         &patches,
@@ -595,7 +638,7 @@ pub(super) fn propose_passage(
     Ok(Bladed::Blocked(Box::new(Proposed {
         report,
         topology: whole,
-        patch_map: pmap,
+        patch_map: pmap.clone(),
         view,
         reached: vec![true; facets],
     })))

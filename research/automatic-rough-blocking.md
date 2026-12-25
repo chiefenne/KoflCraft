@@ -5070,6 +5070,175 @@ layers is flagged until the layout stops leaning at the cut lines; the
 lines across the ring lean toward its 45° corners, so the wall cell is a
 little lower than h there.
 
+### Step 1c, part 14: a layout for a swept tail
+
+Maintainer's card of 2026-12-25 (build the three-block tail layout): the
+triangle left behind a swept tail gets three blocks round a centre
+point, a sharp tail four blocks at its edge; aim: good up to about 60°
+on the kit's swept part. Modules `mesh_algorithms::block::passage` (the
+layout, its choice) and `mesh_engine::block_propose::passage` (the
+choice by name, the fall-back, the report).
+
+**Where it stood.** The ring and ten H blocks (parts 7 to 13) lay their
+lines from the ring to the two cut lines round the axis, so between cut
+lines that lean with a swept vane the cells lean by about the sweep. On
+the made-up vane swept back by 45° the gate was good with 0.43 and
+flagged with wall layers (0.34); at 50° and 55° it was flagged without
+layers too (0.39 and 0.33), and the smoother, squaring the leaning
+cells, took a minute and a half. A first trial the same day (staggered
+feet, three blocks at the tip; not merged) showed where the worst cells
+sit: not in the leaning H blocks but at the tail's tip, where two ring
+blocks stand on a tip much smaller than the ring is thick.
+
+**The geometry.** Two lines that meet the two cut lines at the same m′
+(the periodic match, BS-26) cannot both stand square on cut lines that
+lean: the line square from the trailing edge to the cut line the tail
+leans away from has its foot ahead of the tail, and its twin on the
+other cut line lies opposite the vane's far side. Carried on from the
+edge to the other cut line's end at the outlet, the tail's line cuts a
+triangle off the passage behind the tail: the wake's direction, the
+outlet and that line. One block cannot fill a triangle; three round a
+point of valence 3 can (the tri-center split of this crate, BS-03).
+Where a cut line meets the outlet at a constant radius the corner is
+90° less the sweep for any layout, so no cell there has a scaled
+Jacobian over the sweep's cosine (0.57 at 55°, 0.50 at 60°).
+
+**The layout** (`ring_h_swept_tail`, 21 blocks; in the plane (m′, θ) of
+a station, the cut lines rising along the passage):
+
+- The ring ends at the trailing edge: four blocks meet there, the
+  ring's last block on each side and the two blocks either side of the
+  wake line. Each of the ring's two lines across at the edge stands half
+  way between its side and the wake line, and the ring's normals turn
+  to that over two ring thicknesses.
+- The wake line runs from the edge straight down the passage and meets
+  the outlet square.
+- The tail's line runs from the edge to its foot square on the second
+  cut line. From the twin of that foot on the first cut line a line
+  crosses to the vane's first side, to the point of it nearest to the
+  twin, and through the ring.
+- The centre point lies below the wake line's middle, half way down to
+  the triangle's third side, and no lower than half way down to the
+  ring's corner on the first side. Its line runs from the outlet level
+  through the centre point to the wake line and on to the second cut
+  line, half way from the tail's foot to the outlet; its twin crosses to
+  the first side as well.
+- Three blocks round the centre point fill the triangle; four blocks,
+  two by two, lie between the wake line and the second cut line; the
+  nose and the inlet keep the blocks they had.
+
+Cut lines that fall along the passage get the same layout turned over
+(the station's plane read from the second cut line to the first, the
+two cut patches keeping their names).
+
+**Where it is taken.** At every station: a sharp tail (the two sides,
+read over the ring's thickness, stand at less than 60°), cut lines that
+lean with the vane (the tail's foot lies ahead of the tail), at least
+half a ring thickness of the first side between the lines that cross to
+it, and every block turning the same way round. A passage that fits at
+every station takes the layout; any other keeps the ring and ten H
+blocks. Both are named in the proposal (`alternatives`), and
+`mesher.layouts` chooses either by name; a choice that does not fit is
+refused with the reason. A threshold on the sweep (the layout from 40°
+only) was built first and taken out: side by side the layout is no
+worse wherever it fits (table), and with wall layers at 40° the ring
+and ten H blocks are already flagged.
+
+**Compared** (ALG-16), made-up radial passage `swept_vaned_sector`,
+default level, `--plan` from the bare surface, gate (scaled Jacobian,
+worst face angle, time); ring and ten H blocks against the layout the
+passage now gets by itself:
+
+| Sweep | ring and ten H blocks | now | with wall layers 0.08: ring and ten H | now |
+|---|---|---|---|---|
+| 0°, 10° | 0.66, 0.65 | the same (no room) | | |
+| 15° | 0.63, 31.1° | 0.66, 36.3° | 0.57, 35.4° | 0.57, 40.5° |
+| 20° | 0.61, 34.6° | 0.70, 33.9° | 0.54, 36.6° | 0.56, 39.9° |
+| 30° | 0.55, 40.7° | 0.55, 29.4° | 0.46, 42.9°, 34 s | 0.51, 41.8°, 8 s |
+| 40° | 0.48, 49.5° | 0.49, 34.4° | flagged 0.37, 50.8°, 50 s | 0.50, 44.6°, 18 s |
+| 45° | 0.43, 54.0°, 15 s | 0.47, 37.1°, 7 s | flagged 0.34, 38 s | 0.51, 46.2°, 20 s |
+| 50° | flagged 0.39, 59.2°, 95 s | 0.48, 42.8°, 8 s | flagged 0.31, 58.7°, 41 s | 0.51, 45.7°, 21 s |
+| 55° | flagged 0.33, 64.6°, 106 s | 0.50, 47.2°, 11 s | flagged 0.31, 65.2°, 117 s | 0.50, 58.9°, 13 s |
+
+At 45° the passage has 21 blocks and 3,047 cells (16 and 2,440 before),
+with layers 24,384 (16,672). The worst cells are no longer behind the
+tail: at 30° and above they sit at the nose's tip (0.47 at 45° on both
+sides of the tip, the cells behind the tail 0.52 and more), which the
+layout does not touch. At 60° the patch proposal finds no pair on this
+part (part 12), unchanged.
+
+**Tried and dropped.**
+
+- A wake line level with the cut lines and ring lines square to the
+  vane at the edge: 45° with layers only just good (0.405), one cell at
+  the tail's tip on the shroud. The smoother slides the outlet's nodes
+  until the wake line meets the outlet square, which squeezes the block
+  between the first side and the wake line to 37° at the tip. Hence the
+  wake line straight down the passage and the ring lines half way.
+- The centre point at the centre of the circle that touches the
+  triangle's three sides: the centre point's line then crosses to the
+  first side less than a ring thickness from the tail on the 45° part.
+- The centre point half way down the triangle whatever the ring's
+  thickness: where the triangle is wide (a test vane's shroud station)
+  it lies below the ring's corner and the block from that corner to the
+  first cut line's end turns in.
+- From the first trial (not merged): staggered feet alone (0.33 at
+  45°), three blocks at the tip (0.32), four at the tip without the
+  triangle (0.37).
+
+**Tests.** `mesh_algorithms::block::passage`: both layouts conform
+(edges across a block share a count, every edge between two blocks or on
+the boundary once); a sharp lens swept by 45°: the feet, the wake line,
+the ring lines half way; refused at a round tail and between cut lines
+that do not lean; a sharp swept vane stacked (21 blocks, no folded
+cell, cut faces match when turned, the other layout by name, the ring
+and ten H blocks with the outlet far behind the tail); the same swept
+the other way (the mirror image, vertex for vertex).
+`mesh_engine/tests/block_propose.rs`: the 45° passage takes the layout
+by itself and is good (over 0.45, under 45°); both layouts of the 50°
+passage pass `block.check`; the layout chosen for the 10° passage is
+refused by name. Test kit: the swept part's step with wall layers
+passes on good only.
+
+**Rules taken out one by one to see a test fail:** 12. Seven were
+caught (the sharp tail, the ring lines half way, the cut patches' names
+and the choice of the side when turned over, the centre point above the
+ring's corner, the cut lines that lean, the points of the wall's own
+turn into a sharp edge left out of the two sides: without that the 45°
+passage is not blocked). Three said nothing the later checks do not say
+and were removed: the threshold of 40°, the order of the points behind
+the tail, the triangle's sides in order. One was relaxed: room of a
+whole ring thickness on the first side kept the layout from 15° to 20°,
+where it measures better than the ring and ten H blocks. One is caught
+by the test kit only: with the ring's normals turned to the half-way
+lines at once and not over two ring thicknesses, the ring of the 45°
+part no longer holds the first height (one cell across the ring).
+
+One more rule has no test part: a passage that takes the layout by
+itself and does not pass the gate is proposed again with the ring and
+ten H blocks. With the rule above taken out by hand the 45° passage
+falls back that way (good 0.43, as before); no part as it is does.
+
+**Literature.** Nothing new opened. The H blocks and the ring as in
+part 7; the three blocks round a point of valence 3 are the tri-center
+split (research/block-triangle-split.md).
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none was read back there; the whole wheel of the 45°
+part was written by the test kit only.
+
+Limits: the layout is for a sharp tail; a strongly swept vane with a
+round or a cut-off tail keeps the ring and ten H blocks and their
+leaning cells. With the outlet far behind the tail (the first cut line
+has passed the tail's θ before the outlet) no triangle is left and the
+passage keeps the ring and ten H blocks. The nose is untouched and now
+holds the worst cells; its tip takes one of two shapes in the smoother
+(0.74 at 28°, 0.55 at 30° on the test part). The hard limit at the
+outlet's corners, the sweep's cosine, stays. Passages swept back by 60°
+and more were not measured: no pair is found on the test part. The
+layout is not measured against the ring and ten H blocks on each part
+(the gate would run twice); it is taken where it fits.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

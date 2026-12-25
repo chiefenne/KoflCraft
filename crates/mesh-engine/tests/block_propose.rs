@@ -2601,10 +2601,15 @@ fn a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole() {
 // Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel
 // whose vane is swept back by 45° and whose cut faces are curved and
 // follow the vane, from the bare surface with only its inlet and its
-// outlet named, is blocked whole as the stack of 16 blocks and passes the
-// gate as good; the cut lines of every station are read from the first
-// cut face, so the blocks lie between the curved faces, and the pair
-// keeps its turn about the axis. Breaks if the cut lines stay at the
+// outlet named, is blocked whole and passes the gate as good; the cut
+// lines of every station are read from the first cut face, so the blocks
+// lie between the curved faces, and the pair keeps its turn about the
+// axis. Its sharp tail is swept back between them, so it gets the
+// layout of a swept tail by itself, 21 blocks, whose cells do not
+// lean with the sweep (scaled Jacobian 0.47, 37°; the ring and ten H
+// blocks reach 0.43 and 54°), and the ring and ten H blocks are named as
+// its other layout. Breaks if the passage keeps the ring and ten H
+// blocks (the two bounds below), if the cut lines stay at the
 // angle of the cut face's start (the vane, which wraps 48° across a
 // pitch of 45°, then reaches a cut line: no layout), if the ring's
 // corners are the section's nearest points (they step along the nose
@@ -2634,18 +2639,22 @@ fn a_passage_with_a_swept_back_vane_is_blocked_whole_between_its_curved_cut_face
     let g = &regions[0];
     assert_eq!(g["kind"], "blade_passage");
     assert_eq!(g["route"], "stack_blocks");
-    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["layout"], "ring_h_swept_tail");
+    assert_eq!(
+        g["alternatives"],
+        serde_json::json!(["ring_h", "ring_h_swept_tail"])
+    );
+    assert_eq!(g["blocks"]["count"], 21);
     assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
     assert_eq!(g["gate"]["folded_corners"], 0);
-    // the cells lean with the vane where the lines across the passage
-    // meet the cut faces: no better than the cosine of the sweep
+    // the cells behind the tail stand square on the cut faces
     assert!(
-        num(&g["gate"]["min_scaled_jacobian"]) > 0.4,
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.45,
         "{}",
         g["gate"]
     );
     assert!(
-        num(&g["gate"]["max_non_orthogonality_deg"]) < 60.0,
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 45.0,
         "{}",
         g["gate"]
     );
@@ -2677,11 +2686,14 @@ fn a_passage_with_a_swept_back_vane_is_blocked_whole_between_its_curved_cut_face
 // hexahedron, also the ring's thin block along the side of a vane swept
 // back by 50°, which is bent round the axis with the vane through 55°
 // on a hub that curves from along the axis to outward: `block.check`
-// passes the proposal. Breaks if each block is wound by the turn of its
-// own four corners against the span (that block is then wound inside
-// out and the passage is refused); at 45° the test above does not show
-// it. The gate is left out here: its smoother takes a minute on this
-// part.
+// passes the proposal, with the layout of a swept tail the passage gets
+// by itself and with the ring and ten H blocks chosen by name (BS-25:
+// the engineer's choice is taken). Breaks if each block is wound by the
+// turn of its own four corners against the span (that block is then
+// wound inside out and the passage is refused; at 45° the test above
+// does not show it), or if a layout chosen by name is passed over. The
+// gate is left out here: its smoother takes a minute and a half on this
+// part with the ring and ten H blocks.
 #[test]
 fn the_blocks_of_a_passage_swept_back_by_50_degrees_are_right_handed() {
     use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
@@ -2696,11 +2708,59 @@ fn the_blocks_of_a_passage_swept_back_by_50_degrees_are_right_handed() {
         gate: false,
         ..ProposeOptions::default()
     };
+    for (choice, layout, blocks) in [
+        (BTreeMap::new(), "ring_h_swept_tail", 21),
+        (BTreeMap::from([(0, "ring_h".to_string())]), "ring_h", 16),
+    ] {
+        let p = propose(&stl, &json, &options, &choice).unwrap();
+        assert_eq!(p.report["complete"], true, "{}", p.report["blade_passage"]);
+        assert_eq!(p.report["regions"][0]["layout"], layout);
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks, "{layout}");
+        block::check(t).unwrap();
+    }
+}
+
+// Invariant (BS-25): the layout of a swept tail chosen by name for a
+// passage that cannot have it (the vane swept back by 10°: the lines
+// from its twin feet find no room on the vane's far side) is refused
+// with the reason and the layout the passage has; left alone the same
+// passage keeps the ring and ten H blocks, its only layout. Breaks if a
+// choice that does not fit is passed on as "not a blade passage" (the
+// proposal then tries the sweep and the cross field and answers with
+// their reasons, none of which names the choice); the tests above have
+// the layout fit.
+#[test]
+fn a_swept_tail_layout_chosen_where_it_does_not_fit_is_refused_by_name() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(10.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    let choice = BTreeMap::from([(0, "ring_h_swept_tail".to_string())]);
+    let Err(why) = propose(&stl, &json, &options, &choice) else {
+        panic!("the layout of a swept tail was taken");
+    };
+    assert_eq!(why.code, ErrorCode::InvalidArguments);
+    assert!(
+        why.message
+            .contains("region 0 cannot have the layout ring_h_swept_tail")
+            && why.message.contains("its layout is ring_h"),
+        "{}",
+        why.message
+    );
     let p = propose(&stl, &json, &options, &BTreeMap::new()).unwrap();
-    assert_eq!(p.report["complete"], true, "{}", p.report["blade_passage"]);
-    let t = p.topology.as_ref().unwrap();
-    assert_eq!(t.blocks.len(), 16);
-    block::check(t).unwrap();
+    let g = &p.report["regions"][0];
+    assert_eq!(g["layout"], "ring_h");
+    assert_eq!(g["alternatives"], serde_json::json!(["ring_h"]));
+    assert_eq!(g["blocks"]["count"], 16);
 }
 
 // Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
