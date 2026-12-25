@@ -69,7 +69,7 @@ with the suggested settings.
 | `l_bracket` | meshed, exact: contact 800 mm², block 8,000 mm³. The cell of the bracket round the edge where the two planes of the contact meet is split, one part per plane |
 | `two_pipes`, both pipes swept | meshed; `pipe_a` is swept, `pipe_b` is given back ("one of its side faces is an end of a part that was swept before it") |
 | `tube_through_plate`, tube or plate swept | meshed |
-| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 17,874 cells |
+| `tube_through_plate`, tube and plate swept (what `domain.propose` suggests) | meshed, 23,851 cells. The surface is meshed a second time, finer: the tube would be 0.19 % large, and with swept solids a zone may use 0.18 % of the 0.2 % at the surface. It is 0.10 % large in the mesh |
 | `shaft_in_sleeve`, sleeve swept (suggested) | meshed, 14,062 cells |
 | `collar_on_shaft`, collar swept (suggested) | meshed, 9,844 cells |
 | `tube_in_block`, tube swept (suggested) | meshed, 25,670 cells, no tangled cell: columns of prisms over a polygon with a corner turned in are cut into sectors |
@@ -91,9 +91,8 @@ Every mesh of the ten files from `flanges_with_gasket` on was read back
 by FoehnCraft as valid. Every zone of every file is within 0.2 % of the
 CAD kernel's volume, with the default settings and with the suggested
 ones: `kofl mesh` holds each zone to it and writes the difference into
-the evidence (`volume_error` of the zone; the largest are the shaft of
-`shaft_in_sleeve`, −0.197 %, and the tube of `tube_through_plate` with
-tube and plate swept, +0.191 %). Tried by hand
+the evidence (`volume_error` of the zone; the largest is the shaft of
+`shaft_in_sleeve`, −0.197 %). Tried by hand
 as well, not kept as files: the valve with a lift of 0.7 mm (meshed,
 49,308 cells) and the flanges with a gasket of 0.5 mm (meshed, 21,715
 cells).

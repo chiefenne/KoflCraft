@@ -4395,7 +4395,7 @@ fn load_joined(
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "{} at tolerance {} {} by {:.3}% (limit {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
+                "{} at tolerance {} {} by {:.3}% (limit {:.3}%, of which the surface mesh may use {:.3}%), so the bodies were meshed again at tolerance {} (divided by √2 {})",
                 match (first_miss, &x.joined) {
                     (Some(Measure::Region(r)), Some(j)) => format!("the zone {}", j.regions[r].name),
                     _ => "the outer boundary".into(),
@@ -4409,6 +4409,7 @@ fn load_joined(
                 },
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
+                100. * first_miss.map_or(allowed, allowed_of),
                 tolerance,
                 if misses.len() > 1 { "twice" } else { "once" }
             ),
