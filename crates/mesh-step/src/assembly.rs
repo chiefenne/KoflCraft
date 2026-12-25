@@ -27,8 +27,10 @@
 //! Arrangements of curves in a plane and their overlay are textbook
 //! computational geometry (de Berg, Cheong, van Kreveld, Overmars 2008,
 //! chapter 2); the sorting of faces round a shared edge is the radial edge
-//! idea of Weiler (1988). Faces that lie on each other on a torus or a
-//! free-form surface, and on a sphere that they cover all of, are not joined
+//! idea of Weiler (1988). A sphere has no map to the plane that holds all
+//! of it: its map leaves out one point, which is put where no edge is near,
+//! and the faces that hold that point cover the outside of the map. Faces
+//! that lie on each other on a torus or a free-form surface are not joined
 //! yet; their bodies are named in [`Assembly::problems`] where the result
 //! shows it.
 
@@ -208,6 +210,9 @@ pub fn same_surface(a: &CadSurface, b: &CadSurface, tol: f64, reach: f64) -> boo
 struct Chart {
     surface: CadSurface,
     round: Option<Round>,
+    /// The faces that hold the one point a sphere's map cannot hold (the
+    /// pole opposite its middle): they cover the map's outside.
+    outer: BTreeSet<usize>,
 }
 
 /// How a surface about an axis is put round the middle of its map.
@@ -221,14 +226,15 @@ enum Round {
 
 impl Chart {
     /// The map of `surface` for faces with the points `on` on their edges;
-    /// `far`: a direction in which no face covers it, if it is a sphere.
-    /// `None` where the whole sphere is covered.
+    /// `far`: of a sphere (by its middle and radius) a direction in which
+    /// no edge is near, and the faces that hold the point there.
     fn new(
         surface: &CadSurface,
         on: impl Iterator<Item = Vec3>,
-        far: impl Fn(Vec3, f64) -> Option<Vec3>,
+        far: impl Fn(Vec3, f64) -> Option<(Vec3, BTreeSet<usize>)>,
     ) -> Option<Self> {
         let mut surface = surface.clone();
+        let mut outer = BTreeSet::new();
         let round = match &mut surface {
             CadSurface::Cylinder { frame, radius } => {
                 let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -255,8 +261,10 @@ impl Chart {
             }
             CadSurface::Sphere { frame, radius } => {
                 // the one point the map cannot hold is the pole opposite its
-                // middle
-                let away = far(frame.origin, *radius)?;
+                // middle: it lies off every edge, and the faces that hold it
+                // are those of the map's outside
+                let (away, holding) = far(frame.origin, *radius)?;
+                outer = holding;
                 let side = if away.x.abs() < 0.9 {
                     Vec3::new(1.0, 0.0, 0.0)
                 } else {
@@ -267,7 +275,11 @@ impl Chart {
             }
             _ => None,
         };
-        Some(Self { surface, round })
+        Some(Self {
+            surface,
+            round,
+            outer,
+        })
     }
 
     fn to(&self, p: Vec3) -> Option<P2> {
@@ -286,29 +298,49 @@ impl Chart {
     }
 }
 
-/// The direction from the middle of a sphere in which no face of `faces`
-/// is near; `None` where they cover all of it.
-fn bare(faces: &[TrimmedFace], centre: Vec3, radius: f64) -> Option<Vec3> {
+/// The directions a sphere is searched in for its far pole: spread evenly
+/// (a spiral of the golden angle), the same in every run.
+const FAR_DIRECTIONS: usize = 600;
+
+/// The direction from the middle of a sphere in which the edges of `faces`
+/// are farthest, and the faces (by their numbers `ids`) that hold the
+/// point of the sphere there. `None` where every direction tried lies on
+/// an edge.
+fn far_pole(
+    faces: &[TrimmedFace],
+    ids: &[usize],
+    edges: &[&NurbsCurve],
+    centre: Vec3,
+    radius: f64,
+) -> Option<(Vec3, BTreeSet<usize>)> {
+    let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
     let mut best: Option<(f64, Vec3)> = None;
-    for k in 0..27 {
-        let step = |n: i32| f64::from(n % 3 - 1);
-        let d = Vec3::new(step(k / 9), step(k / 3), step(k));
-        let l = d.length();
-        if l <= 0.0 {
-            continue;
-        }
-        let d = d / l;
+    for k in 0..FAR_DIRECTIONS {
+        let z = 1.0 - (2.0 * k as f64 + 1.0) / FAR_DIRECTIONS as f64;
+        let (r, a) = ((1.0 - z * z).max(0.0).sqrt(), golden * k as f64);
+        let d = Vec3::new(r * a.cos(), r * a.sin(), z);
         let p = centre + d * radius;
-        let near = faces
+        let near = edges
             .iter()
-            .filter_map(|f| f.closest(p))
-            .map(|q| (q.point - p).length())
+            .map(|c| (c.closest(p).point - p).length())
             .fold(f64::INFINITY, f64::min);
-        if near.is_finite() && best.is_none_or(|b| near > b.0) {
+        if best.is_none_or(|b| near > b.0) {
             best = Some((near, d));
         }
     }
-    best.filter(|b| b.0 > 1e-2 * radius).map(|b| b.1)
+    let (near, d) = best.filter(|b| b.0 > 1e-2 * radius)?;
+    // a face holds the point or ends at an edge, which is `near` away
+    let p = centre + d * radius;
+    let holding = faces
+        .iter()
+        .zip(ids)
+        .filter(|(f, _)| {
+            f.closest(p)
+                .is_some_and(|q| (q.point - p).length() < 0.5 * near)
+        })
+        .map(|(_, &id)| id)
+        .collect();
+    Some((d, holding))
 }
 
 /// Whether a curve is a straight line between its ends, to `tol`.
@@ -568,9 +600,11 @@ fn overlay(
             }
         }
     }
+    // (the outside of a sphere's map is the place round its far pole,
+    // which faces may hold)
     let mut cover: Vec<Option<BTreeSet<usize>>> = vec![None; regions];
     if let Some(first) = cover.first_mut() {
-        *first = Some(BTreeSet::new());
+        *first = Some(chart.outer.clone());
     }
     let mut stack = vec![0usize];
     while let Some(r) = stack.pop() {
@@ -756,29 +790,32 @@ pub fn assemble(model: &StepBrep) -> Assembly {
                 .flat_map(|&f| model.faces[f].loops.iter().flatten())
                 .flat_map(|&(e, _)| model.edges[e].curve.points.iter().copied());
             let far = |centre: Vec3, radius: f64| {
-                let faces: Vec<TrimmedFace> = (faces.iter())
+                let trimmed: Vec<TrimmedFace> = (faces.iter())
                     .map(|&f| model.trimmed(&model.faces[f]).0)
                     .collect();
-                bare(&faces, centre, radius)
+                let edges: BTreeSet<usize> = faces
+                    .iter()
+                    .flat_map(|&f| model.faces[f].loops.iter().flatten())
+                    .map(|&(e, _)| e)
+                    .collect();
+                let curves: Vec<&NurbsCurve> =
+                    edges.iter().map(|&e| &model.edges[e].curve).collect();
+                far_pole(&trimmed, faces, &curves, centre, radius)
             };
             Some((g, Chart::new(&model.faces[g].surface, on, far)?))
         })
         .collect();
-    // a sphere that faces of several bodies cover all round has no map:
-    // its contact cannot be cut, so it is named instead of joined wrongly
+    // (a sphere with edges so close all over it that no point is clear of
+    // them has no map: its bodies are named, not joined wrongly)
     for (g, faces) in &groups {
         if charts.contains_key(g) {
             continue;
         }
-        let bodies: BTreeSet<&str> = faces
-            .iter()
-            .map(|&f| model.faces[f].body)
-            .map(|b| model.bodies.get(b).map_or("?", |b| b.name.as_str()))
-            .collect();
-        let names: Vec<&str> = bodies.into_iter().collect();
+        let names: BTreeSet<&str> = faces.iter().map(|&f| body_name(f)).collect();
         problems.push(format!(
-            "the bodies {} lie on one sphere that their faces cover all round: a contact on a whole sphere is not joined yet",
-            names.join(" and ")
+            "the faces of {} on one {} could not be laid over each other: no point of it is clear of their edges",
+            names.into_iter().collect::<Vec<_>>().join(", "),
+            model.faces[*g].surface.kind()
         ));
     }
     groups.retain(|g, _| charts.contains_key(g));

@@ -240,8 +240,8 @@ region are set as in recipe 254. Reference in
 
 Small assemblies with round parts to try it on (a shaft in a sleeve, pipes
 with caps, a tube in a block, a tube through a plate, flanges with a
-gasket, a finned tube across a duct, a valve open and closed, a T-piece)
-are in
+gasket, a finned tube across a duct, a valve open and closed, a T-piece,
+a ball in a socket, a ball valve open and shut) are in
 [test-fixtures/step-assemblies](../../test-fixtures/step-assemblies/README.md),
 with what each one gives today. The closed valve
 (`kofl mesh test-fixtures/step-assemblies/valve_closed.step out`, 47,019

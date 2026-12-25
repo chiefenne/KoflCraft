@@ -205,29 +205,27 @@ fn a_fluid_is_named_after_its_caps_with_several_outlets_and_in_two_spaces() {
     );
 }
 
-/// Invariant (MD-10, MD-15): a contact on a sphere that the faces of two
-/// bodies cover all round is refused, and the two bodies are named: a
-/// whole sphere has no map to the plane in which the faces could be laid
-/// over each other. Before, the ball in its socket was listed as touching
-/// the block over its whole surface (803 mm² instead of the half, 402
-/// mm²) and the refusal named only "the body block is not closed". A
-/// change that drops the sentence, or one that joins the sphere without
-/// cutting it at the socket's rim, breaks this; the file is the only one
-/// with a contact on a sphere.
+/// Invariant (MD-10, MD-15): a ball half in its socket is listed as
+/// touching the block over half its sphere (2π · 8² mm²), with both
+/// bodies closed and no problem. Before, the sphere, which the ball's
+/// face covers all round, was refused by name ("a contact on a whole
+/// sphere is not joined yet"), and before that the ball was listed as
+/// touching over its whole surface (803 mm²) with the block "not
+/// closed". The join's own tests see the areas; only this one sees what
+/// the engineer reads from the tool. Replaces the test of the refusal.
 #[test]
-fn a_contact_on_a_whole_sphere_is_refused_and_names_its_bodies() {
+fn a_ball_in_its_socket_touches_the_block_over_half_its_sphere() {
     let (ok, e) = call(&json!({"file": fixture("ball_in_socket")}));
     assert!(ok, "{e}");
     let r = &e["result"];
-    assert_eq!(r["summary"]["joined"], false, "{r}");
-    let problems = r["problems"].as_array().unwrap();
-    assert!(
-        problems.iter().any(|p| {
-            let p = p.as_str().unwrap();
-            p.contains("ball and block") && p.contains("whole sphere")
-        }),
-        "{problems:?}"
-    );
+    assert_eq!(r["summary"]["joined"], true, "{r}");
+    assert_eq!(r["problems"], json!([]));
+    let contacts = r["contacts"].as_array().unwrap();
+    assert_eq!(contacts.len(), 1, "{contacts:?}");
+    assert_eq!(contacts[0]["bodies"], json!(["block", "ball"]));
+    let area = 1e6 * contacts[0]["area"].as_f64().unwrap();
+    let half = 2.0 * std::f64::consts::PI * 64.0;
+    assert!((area / half - 1.0).abs() < 5e-3, "{area}");
 }
 
 fn row<'a>(table: &'a Value, name: &str) -> &'a Value {

@@ -502,12 +502,22 @@ impl TrimmedFace {
         let Some((li, k, _)) = best else { return };
         let l = &self.loops[li];
         let n = l.len() - 1; // closed: l[n] is l[0] (maybe shifted)
-        let at = |i: usize| l[i.min(n)];
-        let (prev, next) = if k == 0 || k == n {
-            (l[n - 1][b] - (l[n][b] - l[0][b]), l[1][b])
-        } else {
-            (at(k - 1)[b], at(k + 1)[b])
+        // the loop point `j` steps on from the extreme one, round the loop
+        let turn = l[n][b] - l[0][b];
+        let at = |j: i64| {
+            let i = (k % n) as i64 + j;
+            l[i.rem_euclid(n as i64) as usize][b] + turn * i.div_euclid(n as i64) as f64
         };
+        // the extreme point may be the tip of a line the loop runs out and
+        // back on (a seam that ends at a pole inside the face): such a
+        // line has no side, and the loop's direction is that of the first
+        // points off it
+        let (mut prev, mut next) = (at(-1), at(1));
+        let mut j = 1;
+        while (next - prev).abs() <= self.nudge && 2 * j < n as i64 {
+            j += 1;
+            (prev, next) = (at(-j), at(j));
+        }
         let db = (next - prev) * self.sign;
         // the face lies left of a loop (for sign +1): beyond the highest
         // point along v it lies where the loop runs +u there; along u where

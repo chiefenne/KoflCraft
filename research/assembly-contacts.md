@@ -53,9 +53,10 @@ for. 1 is not built: nothing is moved to make bodies touch (MD-10).
 1. **Vertices.** The ends of all edges are welded at the file's own
    uncertainty (the tessellator's tolerance). A closed edge starts at its
    curve's origin.
-2. **Surfaces.** Faces on the same plane (parallel normals, same offset)
-   or the same cylinder (same axis and radius) form a group when more than
-   one body has a face there.
+2. **Surfaces.** Faces on the same plane (parallel normals, same offset),
+   the same cylinder or cone (same axis and radius) or the same sphere
+   (same middle and radius) form a group when more than one body has a
+   face there.
 3. **Crossings.** In each group, edges of different bodies are cut into
    chords (2° of turn) in a map of the surface; where two chords meet and
    the curves are not parallel there, the crossing is refined on the two
@@ -116,11 +117,60 @@ The classical weld (candidate 1) cannot be run on this model as a
 comparison: the tube face is 300 mm long and the hole face 6 mm, so there
 are no matching points to weld. That, not a number, decides against it.
 
+## Spheres (2026-12-25)
+
+A plane, a cylinder and a cone have a map without a seam that holds all
+of a face. A sphere has none: every map of it to the plane leaves out at
+least one point (the map used is the azimuthal one about a middle point,
+radius = angle from it; it leaves out the point opposite). The first
+version put that point where no face lies and gave the sphere up where
+faces cover all of it, which is the usual case: a ball in its socket,
+the ball of a ball valve in its seat. Three ways to hold a covered
+sphere were weighed:
+
+1. **Two maps**, one per half, and the regions joined across the cut.
+   The standard atlas; it needs the cut as a new line through faces and
+   the joining of regions on both sides of it.
+2. **A cap cut out round the left-out point**, as a region of its own
+   whose cover is asked at the point. One map, but a circle that no body
+   has is added to the model's edges and stays in the surface mesh.
+3. **One map whose outside starts covered.** The overlay finds the cover
+   of a region from the pieces crossed on the way in from the outside,
+   which so far started with no face. The left-out point is put where
+   the edges are farthest (600 directions on a spiral of the golden
+   angle, the same in every run), the faces that hold the point there
+   are asked once (the point is far from every edge, so the answer is
+   plain), and the outside of the map starts with those faces. Its loops
+   are walked like those of any region.
+
+Built: 3. It adds no edge and no second map, and it is the same rule as
+before with another start value; with no face at the point it is the
+first version.
+
+The inside test it asks (`TrimmedFace::closest`) was wrong for a sphere
+face whose seam ends at a pole inside the face, as the CAD kernel writes
+a ball with a bore through its seam: the highest point of the loop is
+the tip of the seam, where the loop turns back on itself, and the side
+of the face was read there as "outside". The loop's direction is now
+read at the first points off such a line.
+
+| Assembly | found | exact |
+|---|---|---|
+| ball half in a socket (radius 8) | 401.97 mm² | 2π · 8² = 402.12 mm² |
+| ball between two sockets 4 mm apart | 301.4 mm² each | 2π · 8 · 6 = 301.59 mm² |
+| pin with a round end in a round hole (radius 5, 10 deep) | 470.2 mm² (meshed, default sizes) | 2π · 5 · 10 + 2π · 5² = 471.24 mm² |
+| ball valve open (bore of radius 3) | 745.4 mm² | 256π − 2 caps of 29.35 = 745.56 mm² |
+| ball valve shut | 686.7 mm² | 256π − 4 caps = 686.87 mm² |
+
+All five mesh with their solids and fluids and are read back by
+FoehnCraft as valid (tests in `crates/mesh-step/tests/assembly.rs` and
+`crates/mesh-cli/tests/assembly.rs`).
+
 ## Limits
 
-- Planes and cylinders only. Faces that lie on each other on a cone, a
-  sphere, a torus or a free-form surface are not joined; the bodies then
-  show up as run into each other or the fluid as not closed.
+- Planes, cylinders, cones and spheres. Faces that lie on each other on a
+  torus or a free-form surface are not joined; the bodies then show up
+  as run into each other or the fluid as not closed.
 - Edges that touch without crossing (a circle tangent to a line) between
   vertices are not found; the overlay then refuses the group and names
   the bodies.
