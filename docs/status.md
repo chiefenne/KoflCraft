@@ -210,6 +210,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `bare_elbow_stl_meshes_through_the_automatic_path` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
 - `tjunction_half_model_meshes_from_the_surface_file` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
 - `unit_square_cap_is_meshed_in_its_plane` in [crates/mesh-algorithms/src/cap_mesh.rs](../crates/mesh-algorithms/src/cap_mesh.rs)
+- `the_rim_of_a_cap_is_cut_as_fine_as_the_wall_beyond_asks_in_a_gap` in [crates/mesh-algorithms/src/cap_mesh.rs](../crates/mesh-algorithms/src/cap_mesh.rs)
 - `cargo xtask ladder --set pr` (CI)
 
 ### Named wall patches and flush openings in the polyhedral duct (BC-01, BC-02)
@@ -1173,6 +1174,8 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `a_finned_tube_across_a_duct_has_swept_fins_between_two_fluids` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
 - `a_point_inside_a_cap_moves_by_the_share_it_is_limited_to` in [crates/mesh-algorithms/src/duct/volume_dual.rs](../crates/mesh-algorithms/src/duct/volume_dual.rs)
+- `a_duct_is_meshed_whatever_the_angle_of_its_sharp_edge` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
+- `the_layers_on_an_opening_give_way_with_the_wall_at_a_sharp_corner` in [crates/mesh-algorithms/src/duct/volume_dual.rs](../crates/mesh-algorithms/src/duct/volume_dual.rs)
 - `solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_ball_valve_is_meshed_open_and_shut` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `settings_that_do_not_fit_an_assembly_are_refused` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)

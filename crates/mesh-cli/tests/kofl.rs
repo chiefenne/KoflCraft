@@ -1751,11 +1751,18 @@ fn wedge_duct_stl(apex_deg: f64, length: f64) -> (String, f64) {
 /// other fast test has two walls at less than 45°.
 #[test]
 fn a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge() {
-    let dir = fresh("sharp-edge");
-    let (stl, volume) = wedge_duct_stl(40.0, 0.5);
+    sharp_duct_is_meshed("sharp-edge", 40.0);
+}
+
+/// Mesh a duct whose section is a wedge with the given angle at its apex
+/// and check it: no inverted face, no tangled cell, the volume of the
+/// wedge, and a ring of every wall layer on the inlet.
+fn sharp_duct_is_meshed(name: &str, apex_deg: f64) {
+    let dir = fresh(name);
+    let (stl, volume) = wedge_duct_stl(apex_deg, 0.5);
     std::fs::write(dir.join("wedge.stl"), stl).unwrap();
     let (ok, e) = kofl_in(&dir, &["mesh", "wedge.stl", "out", "--units", "m"]);
-    assert!(ok, "{e}");
+    assert!(ok, "{apex_deg}°: {e}");
     let read = |file: &str| -> Value {
         serde_json::from_slice(&std::fs::read(dir.join("out").join(file)).unwrap()).unwrap()
     };
@@ -1770,6 +1777,26 @@ fn a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge() {
     let rings = report["port_areas_by_layer"]["inlet"].as_array().unwrap();
     assert!(rings.len() > 1, "{rings:?}");
     assert!(rings.iter().all(|a| a.as_f64().unwrap() > 0.0), "{rings:?}");
+}
+
+/// Keep rule (SW-18). Invariant (PRI-02, CORE-09): a duct is meshed
+/// whatever the angle between two of its walls: here 43°, just under the
+/// 45° up to which two walls count as a gap, and 30°. Along such an edge
+/// the wall is meshed down to the gap, and three things must hold at the
+/// inlet and the outlet: their rims are cut as fine as the wall beside
+/// them (an even rim met the fine wall with one long piece, and the wall
+/// recovery of the inner mesh ended with "it needs more than 50000 extra
+/// points"), the layers on the rim give way with the wall (they ran into
+/// each other: "layer 2 front: surface collision ... near the tip on the
+/// inlet"), and the wall beside the rim slides along with it. Every duct
+/// from 40.01° to 45° failed, and the one at 30°, while 40° and 46°
+/// meshed: the test of 40° above passed by the luck of its inner mesh.
+/// The unit tests name each rule on a surface built by hand; only these
+/// two runs take a duct through the whole build.
+#[test]
+fn a_duct_is_meshed_whatever_the_angle_of_its_sharp_edge() {
+    sharp_duct_is_meshed("sharp-edge-43", 43.0);
+    sharp_duct_is_meshed("sharp-edge-30", 30.0);
 }
 
 /// Keep rule (SW-18). Invariant (MOT-09, MOT-11, AG-12, AG-15): the motion

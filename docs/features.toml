@@ -169,6 +169,7 @@ tests = [
   "crates/mesh-cli/tests/workflow.rs::bare_elbow_stl_meshes_through_the_automatic_path",
   "crates/mesh-cli/tests/workflow.rs::tjunction_half_model_meshes_from_the_surface_file",
   "crates/mesh-algorithms/src/cap_mesh.rs::unit_square_cap_is_meshed_in_its_plane",
+  "crates/mesh-algorithms/src/cap_mesh.rs::the_rim_of_a_cap_is_cut_as_fine_as_the_wall_beyond_asks_in_a_gap",
 ]
 commands = ["cargo xtask ladder --set pr"]
 gaps = "Planar openings only (a curved far-field dome fails at its corner with a wall); opening layers do not combine with layers.yield_on or shells; the T-junction test with opening layers takes about 47 s; inlet and outlet are a guess to confirm; setup sizes are fixed fractions of the port radius, not of the wall gaps"
@@ -1617,6 +1618,8 @@ tests = [
   "crates/mesh-cli/tests/assembly.rs::a_finned_tube_across_a_duct_has_swept_fins_between_two_fluids",
   "crates/mesh-cli/tests/kofl.rs::a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge",
   "crates/mesh-algorithms/src/duct/volume_dual.rs::a_point_inside_a_cap_moves_by_the_share_it_is_limited_to",
+  "crates/mesh-cli/tests/kofl.rs::a_duct_is_meshed_whatever_the_angle_of_its_sharp_edge",
+  "crates/mesh-algorithms/src/duct/volume_dual.rs::the_layers_on_an_opening_give_way_with_the_wall_at_a_sharp_corner",
   "crates/mesh-cli/tests/assembly.rs::solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact",
   "crates/mesh-cli/tests/assembly.rs::a_ball_valve_is_meshed_open_and_shut",
   "crates/mesh-cli/tests/assembly.rs::settings_that_do_not_fit_an_assembly_are_refused",

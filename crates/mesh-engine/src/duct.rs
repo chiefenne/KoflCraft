@@ -3661,6 +3661,49 @@ fn load_scaffold(
             .and_then(|(_, _, w)| w.curves.closest(p))
             .map_or(p, |(q, _)| q)
     };
+    // HEAL-09: the smallest cell size in gaps is the smaller of the
+    // settings' and the prepared file's; zones of the file lower it there
+    let gap_sizes = GapMinSize::new(b, stored);
+    let gap_sizing = b.thickness.map(|t| remesh::ThicknessSizing {
+        // FE-06: a gap is resolved with at least 3 cells across
+        across: if b.feature_lines || stored.is_some() {
+            t.across.max(GAP_CELLS)
+        } else {
+            t.across
+        },
+        min_size: gap_sizes.smallest().min(t.min_size),
+        // a wedge of exactly this angle (every 45 degree bevel of a CAD
+        // part) is no gap: the facets of its cone turn a little to both
+        // sides of it, and only some would count
+        wedge_angle: if step.is_some() {
+            (t.wedge_angle - WEDGE_SLACK).max(1.0).to_radians()
+        } else {
+            t.wedge_angle.to_radians()
+        },
+    });
+    // the length the wall asks for in a gap or a thin wall at a point of
+    // an opening's rim: the wall remesh cannot split the rim, so the caps
+    // cut it as fine as the wall will be there
+    let gap_at_rim = gap_sizing.map(|t| {
+        use mesh_algorithms::sizing::surface::SurfaceGeometry;
+        use mesh_algorithms::sizing::thickness::OrientedSet;
+        let set = OrientedSet::new(&SurfaceGeometry::from_triangles(
+            stl_v.to_vec(),
+            triangles.clone(),
+        ));
+        let reach = b.max_size * t.across;
+        move |p: mesh_core::geometry::Vec3, n: mesh_core::geometry::Vec3| {
+            let gap = set.thickness(p, n, n * -1.0, t.wedge_angle, reach);
+            let wall = set.thickness(p, n, n, t.wedge_angle, reach);
+            match gap
+                .unwrap_or(f64::INFINITY)
+                .min(wall.unwrap_or(f64::INFINITY))
+            {
+                thin if thin.is_finite() => (thin / t.across).max(t.min_size),
+                _ => f64::INFINITY,
+            }
+        }
+    });
     // planar port caps meshed in their own plane at the rim size, so
     // a cap of a few large STL triangles does not force wall slivers
     let capped = match b.rim_size {
@@ -3679,16 +3722,18 @@ fn load_scaffold(
                 b.rate,
                 &background,
                 step.is_some().then_some(&on_rim as _),
+                gap_at_rim.as_ref().map(|g| g as _),
             )
             .map_err(|e| invalid(&e))?;
             if mesh_algorithms::trace_enabled() {
                 let c = m.stats;
                 eprintln!(
-                    "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
+                    "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points ({} for gaps), {} inside points, {} triangles, smallest angle {:.1} deg",
                     c.caps,
                     c.fine,
                     c.not_planar,
                     c.rim_points,
+                    c.gap_rim_points,
                     c.interior_points,
                     c.cap_triangles,
                     c.min_angle_degrees
@@ -3741,9 +3786,6 @@ fn load_scaffold(
     // tolerance; the volume mesh's own check stays the judge
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
-    // HEAL-09: the smallest cell size in gaps is the smaller of the
-    // settings' and the prepared file's; zones of the file lower it there
-    let gap_sizes = GapMinSize::new(b, stored);
     let options = |tolerance: f64| remesh::RemeshOptions {
         tolerance,
         min_size: b.min_size,
@@ -3752,23 +3794,7 @@ fn load_scaffold(
         feature_angle: b.feature_angle.to_radians(),
         iterations: b.iterations,
         rim_size: b.rim_size,
-        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-            // FE-06: a gap is resolved with at least 3 cells across
-            across: if b.feature_lines || stored.is_some() {
-                t.across.max(GAP_CELLS)
-            } else {
-                t.across
-            },
-            min_size: gap_sizes.smallest().min(t.min_size),
-            // a wedge of exactly this angle (every 45 degree bevel of a CAD
-            // part) is no gap: the facets of its cone turn a little to both
-            // sides of it, and only some would count
-            wedge_angle: if step.is_some() {
-                (t.wedge_angle - WEDGE_SLACK).max(1.0).to_radians()
-            } else {
-                t.wedge_angle.to_radians()
-            },
-        }),
+        thickness: gap_sizing,
         complex: false,
     };
     // FE-03: only the lines proposed to keep are feature lines

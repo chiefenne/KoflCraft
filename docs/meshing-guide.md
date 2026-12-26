@@ -120,6 +120,11 @@ written out: edit it and run again with `--settings`). `--paraview` and
    wall cells of their width and layers that taper to 5 percent of it, and thin
    gaps get three cells across, are capped when they end blind and are
    narrower than a cell, or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   Two walls that meet at 45° or less (the edge of a wedge, a plug on
+   its seat) are a gap that closes: the wall is meshed down to the
+   smallest size along the edge, and where the edge ends at an inlet or
+   outlet the rim of the opening is cut as fine and its wall layers thin
+   out with the wall. Nothing is to set for it.
    Use it when a surface with facet noise, narrow rings or chamfers stops
    in the wall recovery.
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is

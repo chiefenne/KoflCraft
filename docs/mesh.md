@@ -799,11 +799,17 @@ kofl mesh exchanger.step mesh
 - Where two walls of a fluid meet at 45° or less (a plug that lies on
   its seat, the edge of a wedge), the wall layers along the tip are as
   high as the layers beside it on the wall: thinner than elsewhere, but
-  never flat. Where such a tip ends at an inlet or outlet and the layers
-  on the opening's rim are squeezed, the points inside the opening give
-  way with their rim (each moves by the share it is limited to), so no
-  cell beside the opening is turned over by a point that moved its whole
-  way past squeezed neighbours.
+  never flat. A duct is meshed whatever that angle is (ducts with an
+  edge of 20° to 90° were tried, 26 of them). Where such an edge ends at
+  an inlet or outlet, three things hold on the opening: its rim is cut
+  as fine as the wall beside it asks in the gap, not in even pieces of
+  the rim size; the wall layers on the rim give way with the wall, so
+  that the way of a rim point along the opening is no more than the
+  share of the gap the layers take; and the points inside the opening
+  move with their rim (no more than the mean of the shares around
+  them). The wall beside the rim slides along with it. Before, every
+  duct with an edge of 40.01° to 45° stopped with `MESH006` ("it needs
+  more than 50000 extra points").
 - Contacts are joined on planes, cylinders, cones and spheres. A ball in
   its socket, a pin with a round end in a round hole and the ball of a
   ball valve in its seat share their part of the sphere, also where the
