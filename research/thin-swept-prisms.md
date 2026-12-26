@@ -980,6 +980,26 @@ edge, and the segment rule splits the edge at the foot of that vertex
 outer fifth in which the split goes to the middle. The same strips
 carry the 14 columns of the tubes that are still cut. Not mended here.
 
+**An older weakness the closer points met.** On GitHub's machine the
+duct with two walls at 40° of the command-line tests ended with
+"inverted scaffold tetrahedron after wall offset"; here it meshed.
+With its height moved by 1e-13 to 40e-13 the same duct failed here in
+2 of 40 tries with the closer inner points and in none of 40 before.
+The tetrahedron that stayed turned over stands on the outlet, 0.08
+below the edge: one point inside the cap, one on the cap's rim, one on
+the wall, one inside. The cap shrinks by a similarity about its centre,
+so beside the sharp edge its points move nearly three layer stacks
+along the walls (the stack over the sine of 20°). The rounds of the
+wall offset lowered the share of the three surface points to the least
+(0.02), and the rim point and the wall point then hardly moved; the
+point inside the cap moved its whole way whatever its share
+(`front::advance` gave it the full similarity) and passed them. Mend:
+a point inside a cap moves by the share it is limited to
+(`front::cap_share`). Both failing ducts then mesh in the seven rounds
+the others need, and all 40 mesh. The rule holds for every mesh with
+wall layers at an opening; it changes a mesh only where a round of the
+wall offset reaches a point inside a cap.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra

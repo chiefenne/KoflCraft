@@ -1152,6 +1152,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_finned_tube_across_a_duct_has_swept_fins_between_two_fluids` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge` in [crates/mesh-cli/tests/kofl.rs](../crates/mesh-cli/tests/kofl.rs)
+- `a_point_inside_a_cap_moves_by_the_share_it_is_limited_to` in [crates/mesh-algorithms/src/duct/volume_dual.rs](../crates/mesh-algorithms/src/duct/volume_dual.rs)
 - `solids_that_touch_on_a_sphere_are_zones_with_a_shared_contact` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `a_ball_valve_is_meshed_open_and_shut` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)
 - `settings_that_do_not_fit_an_assembly_are_refused` in [crates/mesh-cli/tests/assembly.rs](../crates/mesh-cli/tests/assembly.rs)

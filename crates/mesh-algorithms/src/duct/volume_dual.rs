@@ -2839,6 +2839,86 @@ mod tests {
         }
     }
 
+    /// Keep rule (SW-18). Invariant: a point inside the cap of an opening
+    /// moves by the share of the cap's similarity it is limited to, as the
+    /// points on the cap's rim do. The rounds of the wall offset lower the
+    /// share of every surface point of a scaffold tetrahedron that turns
+    /// over; a cap point that moves its whole way whatever its share
+    /// passes its squeezed neighbours on the rim, and the tetrahedron
+    /// between them stays turned over: beside the edge of a duct with two
+    /// walls at 40° the similarity is nearly three layer stacks long, and
+    /// the build ended with "inverted scaffold tetrahedron after wall
+    /// offset" for two in forty ducts whose height differed in the last
+    /// digits, and on another machine for the duct of the command-line
+    /// test itself. That test meshes one such duct, which passes or fails
+    /// with the last digit of the scaffold; only this one names the rule.
+    #[test]
+    fn a_point_inside_a_cap_moves_by_the_share_it_is_limited_to() {
+        // unit cube: the top (z = 1) a port fanned about a point off its
+        // centre, the bottom and the sides wall
+        let mut points: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new((i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64))
+            .collect();
+        let centre = Vec3::new(0.5, 0.5, 0.5);
+        let inside = points.len();
+        points.push(Vec3::new(0.25, 0.25, 1.0));
+        let mut faces: Vec<([usize; 3], usize)> = Vec::new();
+        let mut push = |t: [usize; 3], tag: usize| {
+            let [a, b, c] = t.map(|v| points[v]);
+            let outward = (b - a).cross(c - a).dot((a + b + c) / 3.0 - centre) > 0.0;
+            faces.push((if outward { t } else { [t[0], t[2], t[1]] }, tag));
+        };
+        for (a, b) in [(4, 5), (5, 7), (7, 6), (6, 4)] {
+            push([a, b, inside], 1);
+        }
+        push([0, 1, 3], WALL);
+        push([0, 3, 2], WALL);
+        for side in [[0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]] {
+            push([side[0], side[1], side[2]], WALL);
+            push([side[0], side[2], side[3]], WALL);
+        }
+        let patches: Vec<usize> = faces.iter().map(|f| f.1).collect();
+        let triangles = faces
+            .iter()
+            .map(|&(t, tag)| SurfaceTriangle {
+                vertices: t,
+                patch: PatchId(usize::from(tag != 1)),
+            })
+            .collect();
+        let names = ["1", "3"].map(String::from).to_vec();
+        let surface = ClosedSurface::new(points.clone(), triangles, names).unwrap();
+        let mut open = BTreeMap::new();
+        for (f, &tag) in surface.facets().iter().zip(&patches) {
+            if tag == 1 {
+                for (u, v) in edges(f.triangle.vertices) {
+                    if open.remove(&(v, u)).is_none() {
+                        open.insert((u, v), ());
+                    }
+                }
+            }
+        }
+        let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
+        rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
+        let labels = vec![0; patches.len()];
+        let moved = |limit: Option<&[f64]>| {
+            let front =
+                front::advance(&surface, &patches, &labels, &rims, &[0.05], limit, &[], &[])
+                    .unwrap();
+            front.points[front.inner[inside]] - points[inside]
+        };
+        // the similarity about the cap's centre: 0.05 of the way per radius 0.5
+        let whole = moved(None);
+        assert!(
+            (whole - Vec3::new(0.025, 0.025, 0.0)).length() < 1e-12,
+            "{whole:?}"
+        );
+        let mut limit = vec![1.0; points.len()];
+        assert!((moved(Some(&limit)) - whole).length() < 1e-12);
+        limit[inside] = 0.3;
+        let part = moved(Some(&limit));
+        assert!((part - whole * 0.3).length() < 1e-12, "{part:?}");
+    }
+
     /// Keep rule (SW-18). Invariant: a polygon prism takes the corners of a
     /// wall vertex whose triangles lie on one patch and turn by less than
     /// 30°; a crease or a patch border separates them. Joining across a

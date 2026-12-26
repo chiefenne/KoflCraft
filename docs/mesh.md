@@ -766,7 +766,11 @@ kofl mesh exchanger.step mesh
 - Where two walls of a fluid meet at 45° or less (a plug that lies on
   its seat, the edge of a wedge), the wall layers along the tip are as
   high as the layers beside it on the wall: thinner than elsewhere, but
-  never flat.
+  never flat. Where such a tip ends at an inlet or outlet and the layers
+  on the opening's rim are squeezed, the points inside the opening give
+  way with their rim (each moves by the share it is limited to), so no
+  cell beside the opening is turned over by a point that moved its whole
+  way past squeezed neighbours.
 - Contacts are joined on planes, cylinders, cones and spheres. A ball in
   its socket, a pin with a round end in a round hole and the ball of a
   ball valve in its seat share their part of the sphere, also where the
