@@ -15,7 +15,9 @@
 
 use mesh_core::geometry::Vec3;
 use mesh_geometry::resolution::Resolution;
-use mesh_geometry::{ClosedSurface, StlOptions, closed_surface_from_facets, import_closed_stl};
+use mesh_geometry::{
+    ClosedSurface, StlOptions, SurfaceError, closed_surface_from_facets, import_closed_stl,
+};
 use mesh_io::surface_file::{self, SurfaceFile};
 
 use crate::artifact::sha256;
@@ -27,6 +29,9 @@ use crate::{EngineError, ErrorCode};
 pub fn is_surface_file(data: &[u8]) -> bool {
     surface_file::is_hdf5(data)
 }
+
+/// What to do about a surface the reader refuses at its first fault.
+const LIST_ALL: &str = ". `kofl heal SURFACE` lists everything that is wrong with the surface, `kofl heal SURFACE NEW.vtkhdf` repairs it (`--all`: also fills holes, cuts crossings and removes fins)";
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
@@ -106,7 +111,11 @@ pub fn import_closed_at(
                 facet_limit,
             },
         )
-        .map_err(invalid)?;
+        .map_err(|e| match e {
+            // no surface at all, or more of it than is asked for
+            SurfaceError::InvalidStl { .. } | SurfaceError::FacetLimit { .. } => invalid(e),
+            e => invalid(format!("{e}{LIST_ALL}")),
+        })?;
         Ok((surface, sha256(data)))
     }
 }
@@ -129,7 +138,7 @@ pub fn shell_of(
     )
     .map_err(|e| {
         invalid(format!(
-            "the surface in the surface file is not a closed shell: {e}. MurmelCraft shows open, non-manifold or inverted edges as MESH022 to MESH025; repair the STL and define the patches again."
+            "the surface in the surface file is not a closed shell: {e}{LIST_ALL}"
         ))
     })
 }

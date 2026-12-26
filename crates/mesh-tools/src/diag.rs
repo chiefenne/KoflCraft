@@ -192,6 +192,15 @@ pub const CODES: &[Code] = &[
         ),
     ),
     code(
+        "MESH008",
+        "broken_surface",
+        Error,
+        "The input surface is broken (holes, crossings, fins, several pieces) and the safe repairs do not make it one closed shell. Nothing was meshed; the result lists every item.",
+        Some(
+            "Run `kofl heal SURFACE` for the list and `kofl heal SURFACE NEW.vtkhdf --all` to repair it, then mesh the new file.",
+        ),
+    ),
+    code(
         "PATCH001",
         "invalid_patch_map",
         Error,

@@ -136,3 +136,20 @@ edges, fins and self-intersections stop the mesh (each needs a repair or
 a person); near points, zero-area triangles, needles, loose pieces and
 almost planar patches do not (the default repair or the mesher deals with
 them).
+
+## The order of repairs (`Healing`, 2026-12-26)
+
+Both programs repair in one order. **Safe**, what cannot change the shape:
+the weld first, because every later check follows edges; duplicates; then
+triangles without area; the winding last, when the neighbours are known.
+Taking a flat triangle out of a closed surface leaves a slit, so it is not
+removed: its longest edge is flipped, and it and its neighbour become two
+triangles with area in the neighbour's plane (the treatment of caps in
+Botsch and Kobbelt, "A robust procedure to eliminate degenerate faces from
+triangle meshes", VMV 2001; no slicing, so a flat triangle whose
+neighbours are all flat too can stay, and is counted).
+
+**All** goes on with fins, small loose pieces, holes and last the
+crossings, whose cut asks for closed pieces. Between filling holes and
+cutting, the winding is not touched: a piece that dips into another one is
+judged inward by the nesting rule only because of the crossing.

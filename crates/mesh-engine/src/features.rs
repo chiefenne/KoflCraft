@@ -74,6 +74,7 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<SurfaceFile, Engi
             }],
             patch_colors: None,
             features: None,
+            heal_log: None,
         }
     };
     if let Some(map) = patches {

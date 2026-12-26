@@ -129,7 +129,7 @@ open a 1.1 file (checked with VTK 9.7.2).
                             "action", "cell_size" (with action resolve),
                             "by_hand", "cap": {"wall", "area",
                             "removed_area"}, "not_capped": {"why", ...}}]
-    heal_log [1]            JSON (MurmelCraft writes it): {"source",
+    heal_log [1]            JSON (written by whoever healed the surface): {"source",
                             "entries": [{"step", "repair", "item", "kind",
                             "at", "bounds", "points": [before, after],
                             "triangles": [before, after], "by_hand",
