@@ -692,7 +692,8 @@ thinnest wall and the smallest cell are, and where.
 `kofl motion build CONFIG.json BUNDLE` with `case: stl` (an STL, its
 patches, `kofl mesh` settings, the bodies: KoflCraft plans the epochs),
 `case: mesh` (your own mesh files) or the generated `cylinder_piston` and
-`valve_in_pipe`. `kofl motion check BUNDLE` replays it; `kofl motion
+`valve_in_pipe`, whose valve can close for a part of the cycle (`closed`;
+the other cases cannot close a gap yet). `kofl motion check BUNDLE` replays it; `kofl motion
 transfer OLD NEW OUT` writes the exact hand-over between any two meshes of
 one domain.
 

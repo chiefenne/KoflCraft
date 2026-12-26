@@ -411,6 +411,7 @@ pub(crate) fn write_bundle(
                 .iter()
                 .map(|b| (b.name.clone(), weight_array(&b.name)))
                 .collect(),
+            closed_seals: Vec::new(),
         });
         certificate.push(rows);
     }
@@ -526,6 +527,8 @@ pub(crate) fn write_bundle(
         bodies: bodies.clone(),
         sliding_patches: case.sliding_patches.to_vec(),
         fixed_patches: fixed.clone(),
+        seals: Vec::new(),
+        regions: Vec::new(),
         epochs: index_epochs,
         events,
         certificate: Certificate {
@@ -554,7 +557,7 @@ pub(crate) fn write_bundle(
             ),
             "boundary faces have no transfer (/faces is reserved): after an event the solver takes boundary values from its boundary conditions".to_string(),
             "events hand over by overlaps of general polyhedra (kind `polyhedral`): closed to the limit of the certificate, not exact to the last bit".to_string(),
-            "no valve closure: a lift of zero, seals and regions are not part of format 0.3".to_string(),
+            "no valve closure: seals and regions come from the generated case valve_in_pipe only".to_string(),
             "flow accuracy on these meshes is untested".to_string(),
         ],
     };

@@ -1006,6 +1006,8 @@ pub(crate) fn motion_config() -> Value {
             "limits",
         ],
     );
+    let angle = json!({"type": "number", "minimum": 0});
+    let closed = input(json!({"from": angle, "to": angle}), &[]);
     let valve = input(
         json!({"case": {"const": "valve_in_pipe"}, "stem_radius": positive,
                "port_radius": positive, "valve_radius": positive, "pipe_radius": positive,
@@ -1014,7 +1016,8 @@ pub(crate) fn motion_config() -> Value {
                "radial_cells": radial_four,
                "core_fraction": fraction, "port_cells": count, "gap_cells": count,
                "side_cells": count, "below_cells": count, "layers": layers,
-               "transfer": transfer, "alternate": alternate(&radial_four), "motion": law,
+               "transfer": transfer, "alternate": alternate(&radial_four),
+               "closed": closed, "motion": law,
                "period": positive, "overlap": {"type": "number", "minimum": 0},
                "certificate_step": positive, "event_step": positive, "limits": limits}),
         &[
@@ -1037,6 +1040,7 @@ pub(crate) fn motion_config() -> Value {
             "layers",
             "transfer",
             "alternate",
+            "closed",
             "motion",
             "period",
             "overlap",
