@@ -52,12 +52,20 @@ On the Manifold (90,894 triangles), release builds, one thread, 2026-12-26:
 | porous housing, distance | 216,000 points | 0.84 s | 0.42 s | within 1e-13 mm |
 | porous housing, side | 216,000 points | 1.60 s | 0.55 s | the same side everywhere |
 | gap width, rays | one per triangle | 144 ms | 137 ms | the same triangle everywhere, within 3e-11 mm |
-| wall projection, 0.05 mm off the wall | 272,682 points | 0.30 s | 0.19 s | the same point, within 1e-13 mm |
-| wall projection, 3 mm off the wall | 272,682 points | 0.71 s | 0.46 s | the same point, within 1e-13 mm |
 
 The inside test of the shells summed every triangle for each point; it goes
-through the tree now. Meshes change by rounding only, so their cell counts move
-by up to two percent (Manifold 62,267 to 61,092, elbow 15,279 to 15,225).
+through the tree now. The caps tried every wall triangle for each point: the
+test program `shapes` takes 0.7 s instead of 11.8 s. The feature lines and
+small features of the Manifold differ in the last digits only.
+
+**Tried and taken back: the wall projection of the remesher** (272,682 points
+0.05 and 3 mm off the wall). The shared tree takes a third less time and gives
+the same points within 1e-13 mm. But an edge flip decided by the last digit
+starts another mesh: the Manifold went from 62,267 to 61,092 cells, and the
+block proposer no longer found the sweep of the square-to-round duct
+(`square_to_round_is_one_sweep`). That the proposer depends on the last digit
+is a weakness of its own. The closest-point formula of the size field was
+taken back for the same reason (`the_elbow_merges_cells_across_its_poor_faces`).
 
 ## What it does for the checks
 

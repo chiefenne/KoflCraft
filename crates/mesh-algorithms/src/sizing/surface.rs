@@ -16,7 +16,6 @@
 
 use mesh_core::geometry::Vec3;
 use mesh_geometry::ClosedSurface;
-use mesh_geometry::patches::closest_point;
 
 /// A primitive of a geometry-derived source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +28,7 @@ impl Primitive {
     /// The Euclidean distance from `p` to the primitive.
     pub fn distance(&self, p: Vec3) -> f64 {
         match *self {
-            Self::Triangle([a, b, c]) => (p - closest_point(p, [a, b, c])).length(),
+            Self::Triangle([a, b, c]) => (p - closest_on_triangle(p, a, b, c)).length(),
             Self::Segment([a, b]) => {
                 let ab = b - a;
                 let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
@@ -53,6 +52,40 @@ impl Primitive {
                 Self::Segment([a, b]) => (b - a).length() > 0.0,
             }
     }
+}
+
+/// The closest point of triangle `abc` to `p`, by Voronoi regions of the
+/// vertices, edges and face (Ericson 2005, section 5.1.5).
+fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let denominator = 1.0 / (va + vb + vc);
+    a + ab * (vb * denominator) + ac * (vc * denominator)
 }
 
 /// A primitive with the size it asks for and the distance over which that
