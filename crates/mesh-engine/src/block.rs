@@ -20,6 +20,7 @@ use mesh_algorithms::block::{self as algo, BlockGrid};
 use mesh_blocking::{issues_error, role_patches, wall_patches};
 use mesh_core::block::{Exact, Surface};
 use mesh_core::geometry::Vec3;
+use mesh_core::units::Units;
 use mesh_io::handoff::{PatchRole, patches_from_names};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -407,7 +408,7 @@ pub fn generate_with(
     dir: &MeshDirectory,
     name: &OsStr,
 ) -> Result<Value, EngineError> {
-    let (grid, smoothing, tfi) = grid_with_tfi(file, algorithm)?;
+    let (mut grid, smoothing, tfi) = grid_with_tfi(file, algorithm)?;
     let (mut report, mut handoff, mut structure) = validate(file, &grid)?;
     if full_part {
         if !file.interfaces.is_empty() {
@@ -443,6 +444,14 @@ pub fn generate_with(
     report["surface_deviation"] = surface_deviation(file, &grid);
     if !file.revolutions.is_empty() {
         report["revolutions"] = revolution_deviation(file, &grid, &tfi);
+    }
+    if extra.units != Units::Metres {
+        report["units"] = crate::duct::units_report(extra.units);
+        let metres = extra.units.metres();
+        handoff.scale(metres);
+        for p in &mut grid.points {
+            *p = *p * metres;
+        }
     }
     let json_report = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;

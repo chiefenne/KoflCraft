@@ -16,6 +16,7 @@ use mesh_engine::duct::{self, PatchMap};
 use mesh_engine::{ErrorCode, Resolution};
 use std::collections::BTreeMap;
 
+use mesh_engine::Units;
 use mesh_engine::fill::{self, RegionMesher};
 use mesh_engine::handoff::HandoffFormat;
 use mesh_engine::patches::{PatchRole, PatchSurface};
@@ -56,6 +57,10 @@ pub struct BuildInput {
     /// Overrides `size.max`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<f64>,
+    /// Overrides `units`: the unit of an STL's numbers and of the lengths
+    /// of the settings, `min_size` and `max_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
     /// Overrides `output.handoff`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffFormat>,
@@ -207,7 +212,10 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
     if i.gmsh.is_some() {
         s.output.gmsh = i.gmsh;
     }
-    let resolved = settings::resolve_block(&s)?;
+    if i.units.is_some() {
+        s.units = i.units;
+    }
+    let resolved = settings::resolve_block(&s, file.units)?;
     Ok(PreparedBlock { file, resolved })
 }
 
@@ -369,6 +377,7 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
         "output": i.output,
         "mesher": mesher,
         "patches": "the topology",
+        "units": {"geometry": r.units.name(), "from": if p.file.units.is_some() { "the topology" } else { "the settings, else metres" }, "mesh": "m"},
         "size_basis": {"from": "the topology: its cell counts and spacings (block.set_count, block.set_distribution)"},
         "settings": settings_file,
         "report": report,
@@ -622,6 +631,9 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     if i.gmsh.is_some() {
         s.output.gmsh = i.gmsh;
     }
+    if i.units.is_some() {
+        s.units = i.units;
+    }
     let resolved = settings::resolve(&stl, &map, &s)?;
     ctx.limit("layers", resolved.partition.layers, |l| l.max_duct_layers)?;
     Ok(Prepared {
@@ -631,6 +643,37 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         resolved,
         healed,
     })
+}
+
+/// The unit a build took for the geometry and how large the part is with
+/// it, in words: a part that is 1000 times too large shows here.
+fn units_json(p: &Prepared) -> Result<Value, Diagnostic> {
+    let (units, from) = (p.resolved.units, p.resolved.units_from);
+    let (surface, _) = mesh_engine::surface::import_closed_at(&p.stl, p.map.resolution(), None)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in surface.vertices() {
+        for (k, x) in [v.x, v.y, v.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(x);
+            hi[k] = hi[k].max(x);
+        }
+    }
+    let size = [0, 1, 2].map(|k| (hi[k] - lo[k]) * units.metres());
+    let mut json = json!({
+        "geometry": units.name(),
+        "from": from,
+        "mesh": "m",
+        "size": size,
+    });
+    if units != Units::Metres || from != "the file" {
+        json["note"] = json!(format!(
+            "The numbers of the geometry and the lengths of the settings are taken as {} ({from}), so the part is {:.4} x {:.4} x {:.4} m; the mesh for FoehnCraft is in metres. If that is not its size, name the unit: kofl mesh ... --units mm, cm, m or in (units in the settings).",
+            units.name(),
+            size[0],
+            size[1],
+            size[2]
+        ));
+    }
+    Ok(json)
 }
 
 /// What a build made: the mesher's report, which mesher made the mesh
@@ -1055,6 +1098,7 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
         "mesher": built.mesher,
         "patches": p.patches_from,
         "size_basis": size_basis,
+        "units": units_json(&p)?,
         "settings": settings_file,
         "report": built.report,
         "next": next,

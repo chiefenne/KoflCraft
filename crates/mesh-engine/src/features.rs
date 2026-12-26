@@ -60,6 +60,7 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<SurfaceFile, Engi
             stl_sha256: Some(digest),
             stl_name: None,
             stl_format: None,
+            units: crate::step_input::is_step(data).then_some(mesh_core::units::Units::Metres),
             points: surface.vertices().iter().map(|p| [p.x, p.y, p.z]).collect(),
             triangles: surface
                 .facets()

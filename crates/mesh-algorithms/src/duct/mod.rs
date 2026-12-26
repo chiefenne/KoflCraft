@@ -34,6 +34,7 @@ pub use shell::{PlanarShell, ShellStats, imprint_planar_shell};
 pub use verify::{FaceKey, KeyHasher, KeyMap, KeySet, Measurements};
 pub use yield_layers::{YieldPlane, extrude as extrude_yielding, shorten as shorten_yielding};
 
+#[derive(Clone)]
 pub enum Element {
     Tet([usize; 4]),
     Wedge([usize; 6]),
@@ -66,12 +67,14 @@ impl Element {
     }
 }
 
+#[derive(Clone)]
 pub struct Cell {
     pub element: Element,
     pub layer: usize,
     pub region: usize,
 }
 
+#[derive(Clone)]
 pub struct BoundaryFace {
     pub nodes: Vec<usize>,
     /// 1 inlet, 2 outlet (port caps), 3 and above: wall layers (see
@@ -79,6 +82,7 @@ pub struct BoundaryFace {
     pub patch: usize,
     pub owner: usize,
 }
+#[derive(Clone)]
 pub struct DuctMesh {
     pub points: Vec<Vec3>,
     pub cells: Vec<Cell>,

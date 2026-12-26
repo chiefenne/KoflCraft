@@ -327,6 +327,7 @@ fn patch_map_names_and_roles_reach_every_export() {
         ExtraFiles {
             paraview: false,
             gmsh: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -508,7 +509,9 @@ fn two_cut_planes_become_a_periodic_pair_with_the_motion_between_them() {
     assert!(e.message.contains("needs its partner"), "{}", e.message);
     // the case skeleton gives the turn with FoehnCraft's keys, to the
     // last digit, on the first side only
-    let skeleton = s.bc_skeleton(&paired, "mesh.vtkhdf").unwrap();
+    let skeleton = s
+        .bc_skeleton(&paired, "mesh.vtkhdf", mesh_engine::Units::Metres)
+        .unwrap();
     assert!(
         skeleton.text.contains(
             "[boundary.cut_0]\ntype = \"periodic\"\npartner = \"cut_45\"\nrotation_origin = ["

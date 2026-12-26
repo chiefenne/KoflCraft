@@ -70,8 +70,8 @@ pub use file::{
     BlockFile, CurveFile, DistributionFile, EdgeChoices, EdgeFile, InterfaceFile, JunctionFile,
     PatchFile, ProposalState, Reference, RevolutionFile, SurfaceFile, SurfaceShape,
     TOPOLOGY_FORMAT, TOPOLOGY_FORMAT_VERSION, TOPOLOGY_FORMAT_VERSIONS, TOPOLOGY_PAIR_VERSION,
-    TOPOLOGY_PLAIN_VERSION, TOPOLOGY_ZONE_VERSION, TopologyFile, ZoneFile, core_distribution,
-    distribution_file, revolution_nodes,
+    TOPOLOGY_PLAIN_VERSION, TOPOLOGY_RECIPE_VERSION, TOPOLOGY_ZONE_VERSION, TopologyFile, ZoneFile,
+    core_distribution, distribution_file, revolution_nodes,
 };
 pub use recipe::{FixedPoint, Tie, Way, has_recipes};
 pub use template::{

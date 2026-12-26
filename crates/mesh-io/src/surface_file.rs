@@ -12,7 +12,9 @@
 //!
 //! - `/VTKHDF` attributes `Type` (`PolyData`), `murmelcraft_surface`
 //!   (major version 1), and the source STL's `stl_sha256`, `stl_name`,
-//!   `stl_format` when present;
+//!   `stl_format` when present, the unit of the points (`length_unit`: `mm`,
+//!   `cm`, `m` or `in`) and `step_sha256` of a surface cut from a STEP file,
+//!   which is in metres;
 //! - `NumberOfPoints`, `Points [n, 3]`;
 //! - `Polygons`: `NumberOfCells`, `NumberOfConnectivityIds`, `Offsets`,
 //!   `Connectivity`, one partition of triangles in the STL's facet order;
@@ -39,6 +41,8 @@
 
 use std::collections::BTreeSet;
 
+use mesh_core::units::Units;
+
 use crate::handoff::{Patch, PatchRole, handoff_name};
 use crate::hdf5::{Element, H5File};
 use crate::hdf5_read::{H5, H5Error};
@@ -59,6 +63,10 @@ pub struct SurfaceFile {
     pub stl_sha256: Option<String>,
     pub stl_name: Option<String>,
     pub stl_format: Option<String>,
+    /// The unit of the points: `length_unit` where the file says it, metres
+    /// for a surface cut from a STEP file (`step_sha256`), else unsaid: then
+    /// millimetres are taken, as for the STL it came from.
+    pub units: Option<Units>,
     pub points: Vec<[f64; 3]>,
     /// Corner indices of each facet, wound outward, in the STL's order.
     pub triangles: Vec<[usize; 3]>,
@@ -407,12 +415,24 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     } else {
         None
     };
+    let units = match text("length_unit")? {
+        Some(name) => match Units::of(&name) {
+            Some(u) => Some(u),
+            None => {
+                return fail(format!(
+                    "the length unit of the file is {name:?}; KoflCraft knows mm, cm, m and in"
+                ));
+            }
+        },
+        None => text("step_sha256")?.map(|_| Units::Metres),
+    };
     Ok(SurfaceFile {
         format_version,
         writer_version: text("murmelcraft_version")?,
         stl_sha256: text("stl_sha256")?,
         stl_name: text("stl_name")?,
         stl_format: text("stl_format")?,
+        units,
         points,
         triangles,
         facet_patch,
@@ -475,6 +495,9 @@ pub fn write(
         if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
             h.attr_str(vtk, key, v);
         }
+    }
+    if let Some(u) = file.units {
+        h.attr_str(vtk, "length_unit", u.name());
     }
     let number_of_points = h.dataset(vtk, "NumberOfPoints", Element::I64, &[1]);
     let points = h.dataset(vtk, "Points", Element::F64, &[n as u64, 3]);

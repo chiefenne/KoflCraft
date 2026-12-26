@@ -1,5 +1,6 @@
 //! Surface file 1.1 (feature lines, FE-07): written here, read back.
 
+use mesh_core::units::Units;
 use mesh_io::surface_file::{self, FeatureLines};
 
 const FILE: &[u8] = include_bytes!("../../../test-fixtures/tjunction/tjunction.vtkhdf");
@@ -76,4 +77,30 @@ fn broken_feature_lines_are_refused() {
     });
     let mut out = Vec::new();
     assert!(surface_file::write(&bad, "test", &mut out).is_err());
+}
+
+/// Keep rule (GEO-07). Invariant: a surface file says the unit of its
+/// points and gives it back; a file that does not say one leaves it open
+/// (then the default of an STL holds), and a unit KoflCraft does not know
+/// is refused by name instead of being passed over.
+/// Breaks if the attribute is written under another name than it is read,
+/// or an unknown unit is read as none (a mesh of the wrong size).
+#[test]
+fn a_surface_file_says_its_length_unit() {
+    let mut file = surface_file::read(FILE).unwrap();
+    assert_eq!(file.units, None);
+    for unit in [Units::Millimetres, Units::Metres, Units::Inches] {
+        file.units = Some(unit);
+        let again = surface_file::read(&written(&file)).unwrap();
+        assert_eq!(again.units, Some(unit));
+        assert_eq!(again.points, file.points);
+    }
+    file.units = Some(Units::Inches);
+    let mut bytes = written(&file);
+    let name = b"length_unit";
+    let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+    let value = at + bytes[at..].windows(2).position(|w| w == b"in").unwrap();
+    bytes[value..value + 2].copy_from_slice(b"ft");
+    let e = surface_file::read(&bytes).unwrap_err();
+    assert!(e.0.contains("ft"), "{}", e.0);
 }

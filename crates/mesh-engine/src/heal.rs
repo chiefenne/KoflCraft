@@ -90,6 +90,7 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<Broken, EngineErr
             stl_sha256: None,
             stl_name: None,
             stl_format: None,
+            units: None,
             points: points.iter().map(|p| [p.x, p.y, p.z]).collect(),
             facet_patch: triangles.iter().map(|t| t.patch.0).collect(),
             triangles: triangles.iter().map(|t| t.vertices).collect(),
@@ -265,6 +266,7 @@ impl Broken {
             stl_sha256: unchanged.then(|| self.digest.clone()),
             stl_name: self.file.stl_name.clone(),
             stl_format: self.file.stl_format.clone(),
+            units: self.file.units,
             points: h.points.clone(),
             triangles: (h.triangles.iter())
                 .map(|t| t.map(|v| v as usize))

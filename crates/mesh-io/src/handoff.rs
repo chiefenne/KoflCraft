@@ -598,6 +598,17 @@ impl HandoffMesh {
         self.owner.push(owner);
     }
 
+    /// Every length times `scale`: the points, and the volumes the CAD
+    /// model gives its zones.
+    pub fn scale(&mut self, scale: f64) {
+        for p in &mut self.points {
+            *p = *p * scale;
+        }
+        for v in &mut self.zone_cad_volumes {
+            *v *= scale.powi(3);
+        }
+    }
+
     pub fn cell_count(&self) -> usize {
         self.cell_zone.len()
     }

@@ -603,6 +603,16 @@ A weld (`block.weld_vertices`) joins blocks: weld the four corners of one
 block's face onto the four of another's, and the face is shared, leaves its
 patches and surfaces, and the four welded vertices go.
 
+## The unit of a topology (format 1.4)
+
+`"units": "mm"` (also `cm`, `m`, `in`) says the unit of every length in the
+file: corners, curves, spacings, surfaces, pairs. The proposal of an STL
+writes it when the STL is not in metres. The grid is written in metres, the
+report keeps the numbers of the file ([mesh.md](mesh.md#units)). Without
+`units` the topology is in metres and is written at the version it needs
+otherwise, so older builds still read it; a file that says an older version
+but holds `units` is refused.
+
 ## Recipes of the blocking editor (format 1.3)
 
 MurmelCraft's blocking editor builds a blocking on a loaded surface. Besides

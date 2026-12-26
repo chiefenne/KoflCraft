@@ -134,6 +134,7 @@ impl<'a> Face<'a> {
     }
 }
 
+#[derive(Clone)]
 pub struct Polyhedron {
     pub nodes: Vec<usize>,
     pub faces: Faces,

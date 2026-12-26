@@ -278,6 +278,7 @@ kofl motion check valve-plan
  "plan": {"step": 2}}
 ```
 
+- The STL is in metres, as the laws of motion are.
 - The STL shows every body where its law puts it at `rest`. Its patch map
   lies beside it (`flat.patches.json`), or give it as `patches`.
 - `settings` are the `kofl mesh` settings used for every mesh.

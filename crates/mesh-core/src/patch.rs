@@ -128,6 +128,22 @@ impl Motion {
         }
     }
 
+    /// The motion in lengths `scale` times as long.
+    pub fn scaled(&self, scale: f64) -> Self {
+        match *self {
+            Self::Translation(t) => Self::Translation(t.map(|x| x * scale)),
+            Self::Rotation {
+                point,
+                axis,
+                angle_deg,
+            } => Self::Rotation {
+                point: point.map(|x| x * scale),
+                axis,
+                angle_deg,
+            },
+        }
+    }
+
     /// Whether every number is finite and a rotation has an axis.
     pub fn is_valid(&self) -> bool {
         match *self {

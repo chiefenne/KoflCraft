@@ -692,7 +692,7 @@ mesh files (above): certificate, polyhedral hand-overs, index.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `geometry` | – | the closed STL of the domain, every body where its law puts it at `rest`. A relative path is read from the working directory of the command |
+| `geometry` | – | the closed STL of the domain in metres, as the laws of motion are (its numbers are not scaled), every body where its law puts it at `rest`. A relative path is read from the working directory of the command |
 | `patches` | the map beside the STL | its patch map (`koflcraft.patch-map`), as `kofl mesh` finds it |
 | `settings` | all automatic | the settings of `kofl mesh` for every mesh of the cycle |
 | `rest` | 0 | the angle the STL shows; the cycle starts here |

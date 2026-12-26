@@ -380,7 +380,8 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 1,
+  "format_version": 2,
+  "units": "mm",
   "resolution": { "preset": "normal" },
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
@@ -396,9 +397,10 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 
 | Key | What it sets |
 | --- | --- |
+| `units` | the unit of the numbers of the STL or surface file, and with it of every length in this file: `mm`, `cm`, `m` or `in` ([below](#units)) (`--units`) |
 | `resolution` | STEP files only: how finely the exact faces are cut into the start mesh, `{"preset": "coarse"}`, `"normal"` or `"fine"`, with own values `chord`, `angle_deg` and `max_edge` ([above](#step-files)) (`--resolution` for a preset) |
 | `size.level` | `coarse` (default), `medium` or `fine`; each is sqrt(2) finer than the one before |
-| `size.min`, `size.max` | smallest and largest cell size, in model units (`--min-size`, `--max-size`) |
+| `size.min`, `size.max` | smallest and largest cell size, in the unit of the geometry (`--min-size`, `--max-size`) |
 | `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` writes them ([below](#editing-the-settings-with-tools)); `size.frames` names their frames |
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
@@ -420,6 +422,37 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
 
 Unknown keys are refused, so a typo never passes silently.
+
+### Units
+
+The mesh for the solver is always in **metres**. An STL holds numbers
+without a unit, so `kofl mesh` takes the first of these that says one:
+
+1. `units` in the settings, or `--units` on the command line: `mm`, `cm`,
+   `m` or `in`;
+2. the file itself: a STEP file and a flow space say their unit and are
+   read in metres, a surface file may say it (attribute `length_unit`; one
+   made from a STEP file is in metres);
+3. settings with `"format_version": 1` and no `units`: the numbers stay as
+   they are, as they did when these settings were written, so an old case
+   gives its old mesh (and keeps its `scale` in FoehnCraft);
+4. millimetres.
+
+The result names the unit, where it is from and the size of the part in
+metres (`units`), so a part that is 1000 times too large or too small shows
+at once. `--units m` gives the mesh the numbers of the STL.
+
+| In the unit of the geometry | In metres |
+| --- | --- |
+| every length you give: `size`, `layers`, `advanced`, `shells`, `zones`, the points of `domains` | the solver mesh (`foehncraft.vtkhdf` or `.vtu`) |
+| `report.json` and the run report `*.report.toml`, which are shown on the STL; `report.json` says so in `units` | the viewer files (`volume.vtu`, the patch files, `mesh.msh`) |
+| the proposed blocks (`blocks.json`), which say their unit (`"units": "mm"`, format 1.4) | `mesh-evidence.json`, and the grid of the blocks |
+
+A STEP file with another unit than metres in `units` is refused: its
+lengths and those of its settings are metres. A block topology without
+`units` is in metres. The meshes of a motion bundle built from an STL
+(`motion.build`) keep the numbers of the STL, because the laws of motion
+are in metres: give that STL in metres.
 
 ### Where the sizes come from
 

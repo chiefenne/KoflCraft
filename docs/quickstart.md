@@ -221,7 +221,7 @@ which values it changed. The wall layers must be the same as before.
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
 | `IO003` … File exists | KoflCraft never writes over a mesh. Delete the folder or choose another name. |
 | Not enough memory, or it takes very long | The cells are too small. Halving `size` gives up to eight times the cells. Ask `kofl --check mesh …` first. |
-| MurmelCraft shows the length in metres | The mesh is in millimetres like the STL. FoehnCraft scales it with `scale = 0.001` in the case file. |
+| The mesh is 1000 times too small or too large | These settings files say `"format_version": 1`: their mesh keeps the millimetres of the STL, and FoehnCraft scales it with `scale = 0.001` in the case file. Without a settings file, or with your own of version 2, the mesh is in metres already: then leave `scale` out of the case. See [units](mesh.md#units). |
 
 Is it something else? Open an
 [issue](https://github.com/chiefenne/KoflCraft/issues) with the message, your

@@ -565,12 +565,13 @@ cells, in about a minute.
 
 A solver with wall functions needs a first cell of a certain thickness
 (y⁺ of 30 or more). To compare a coarse and a finer mesh, halve `size` and
-leave `layers` alone:
+leave `layers` alone. The lengths are in the unit of the STL (millimetres
+unless `units` says another one, [mesh.md](../mesh.md#units)):
 
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 1,
+  "format_version": 2,
   "size": { "min": 1.2, "max": 2.5 },
   "layers": { "count": 2, "first_height": 1.2, "growth": 1.2 }
 }

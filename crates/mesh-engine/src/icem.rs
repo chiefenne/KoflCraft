@@ -769,6 +769,7 @@ pub fn import(
         reference: None,
         zones: Vec::new(),
         proposal: None,
+        units: None,
         meshes: Vec::new(),
         exact: Vec::new(),
     };

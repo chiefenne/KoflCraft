@@ -19,6 +19,11 @@ files between them and an index. Its format has a page of its own,
 | `export ARTIFACT openfoam DIR` | box meshes | An OpenFOAM `polyMesh` directory (`points`, `faces`, `owner`, `neighbour`, `boundary`, `cellZones`) of the same face-based mesh (FC-03, so far for box meshes only), with `mesh-evidence.json`. FoehnCraft reads the directory as it stands. |
 | `mesh-evidence.json` | every bundle and OpenFOAM export | `koflcraft.mesh-evidence` 1.3: KoflCraft version, generator, the summary below, the patches with their roles and source names, `file_hash` (`blake3`) and the BLAKE3 hash of every other file, and the limitations (FC-05). Version 1.3 added `summary.contacts` and the `kind` and `material` of `summary.zones`, which only a mesh of several zones has ([zones](block-mesher.md#zones-and-materials)); 1.2 added `summary.tangled_cells`. Neither changed anything else. Version 1.0 had no `file_hash` and SHA-256 hashes; readers check either (see [File hashes](#file-hashes)). |
 
+The mesh files are in metres, whatever the unit of the STL
+([mesh.md](mesh.md#units)), so a case needs no `scale`. A mesh made with
+settings of version 1 keeps the numbers of its STL: such a case keeps its
+`scale`.
+
 `foehncraft.vtu` of a box export carries the artifact's
 `koflcraft_mesh_digest`, `koflcraft_topology_digest`,
 `koflcraft_input_digest` and `koflcraft_algorithm` as further field-data

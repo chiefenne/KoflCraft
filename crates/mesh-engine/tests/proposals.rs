@@ -802,7 +802,9 @@ fn skeleton_names_types_and_leaves_values_to_foehncraft() {
     let s = PatchSurface::import(&stl, None).unwrap();
     let p = s.propose_patches(ProposalOptions::default()).unwrap();
     let (map, _) = mesh_engine::patches::set_role(&p.map, "opening_1", PatchRole::Inlet).unwrap();
-    let k = s.bc_skeleton(&map, "foehncraft.vtu").unwrap();
+    let k = s
+        .bc_skeleton(&map, "foehncraft.vtu", mesh_engine::Units::Millimetres)
+        .unwrap();
     assert_eq!(k.needs_role, ["opening_2"]);
     let case: toml::Table = toml::from_str(&k.text).unwrap();
     assert_eq!(case["case_format"].as_str(), Some("0.7"));
@@ -814,5 +816,8 @@ fn skeleton_names_types_and_leaves_values_to_foehncraft() {
     assert!(b["opening_2"].as_table().unwrap().is_empty());
     assert_eq!(b["walls"]["type"].as_str(), Some("wall"));
     assert!(k.text.contains("# TODO normal_velocity"));
-    assert!(s.bc_skeleton(&map, "").is_err());
+    assert!(
+        s.bc_skeleton(&map, "", mesh_engine::Units::Millimetres)
+            .is_err()
+    );
 }

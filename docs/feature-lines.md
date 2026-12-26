@@ -98,6 +98,11 @@ it ([mesh.md](mesh.md#the-run-report)).
 
 ## Surface file 1.1
 
+Every version may say the unit of its points in the attribute `length_unit`
+of `/VTKHDF` (`mm`, `cm`, `m` or `in`); a file with `step_sha256`, cut from
+a STEP file, is in metres; any other is taken as the STL it came from, in
+millimetres ([mesh.md](mesh.md#units)).
+
 Format 1.0 is MurmelCraft's surface file (its `docs/surface-file.md`): a
 VTKHDF PolyData with the points, the triangles as `Polygons`, the patch
 of each triangle and the patch names, roles, source names and colours.
