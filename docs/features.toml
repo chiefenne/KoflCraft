@@ -1858,6 +1858,7 @@ tests = [
   "crates/mesh-query/tests/trees.rs::the_nearest_point_is_that_of_every_triangle",
   "crates/mesh-query/tests/trees.rs::rays_never_leak_through_a_closed_surface",
   "crates/mesh-query/tests/trees.rs::the_box_tree_names_what_testing_every_box_names",
+  "crates/mesh-query/tests/trees.rs::a_fitted_tree_answers_as_a_new_one",
   "crates/mesh-query/tests/surface.rs::fast_winding_numbers_match_the_exact_sum",
   "crates/mesh-query/tests/surface.rs::winding_numbers_tolerate_dirty_surfaces",
   "crates/mesh-query/tests/surface.rs::signed_distance_converges_to_the_sphere",
@@ -1866,7 +1867,7 @@ tests = [
   "crates/mesh-query/tests/stl.rs::broken_files_are_refused",
 ]
 commands = ["cargo test --release -p mesh-query"]
-gaps = "No tool of its own: `heal.check`, `heal.repair` and the STL import use it. FoehnCraft and MurmelCraft still run their own copies, and so do the other search trees of this repository"
+gaps = "No tool of its own: `heal.check`, `heal.repair`, the STL import, the wall remesher, the gap finder, the shells and the porous housings use it. The size field, the wall thickness and the block wall keep trees of their own, because they search by more than the distance"
 
 [[feature]]
 id = "heal-checks"

@@ -195,44 +195,12 @@ fn cos_limit(angle: f64) -> f64 {
     angle.clamp(0.0, std::f64::consts::PI).cos() - 64.0 * f64::EPSILON
 }
 
-/// The closest point to `p` on the triangle `[a, b, c]`, by the Voronoi
-/// regions of its vertices, edges and face (Ericson, *Real-Time Collision
-/// Detection*, 2005, section 5.1.5).
-pub fn closest_point(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return a + ab * (d1 / (d1 - d3));
-    }
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return a + ac * (d2 / (d2 - d6));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
-    }
-    let denom = 1.0 / (va + vb + vc);
-    a + ab * (vb * denom) + ac * (vc * denom)
+/// The closest point to `p` on the triangle `[a, b, c]`.
+#[inline]
+pub fn closest_point(p: Vec3, corners: [Vec3; 3]) -> Vec3 {
+    let xyz = |v: Vec3| [v.x, v.y, v.z];
+    let [x, y, z] = mesh_query::closest_on_triangle(xyz(p), &corners.map(xyz));
+    Vec3::new(x, y, z)
 }
 
 #[cfg(test)]

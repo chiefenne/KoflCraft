@@ -31,7 +31,6 @@ use crate::sizing::surface::{
     Primitive, SurfaceGeometry, Weighted, WeightedSet, normal_cycle_curvature,
 };
 use mesh_core::geometry::Vec3;
-use mesh_geometry::patches::closest_point;
 
 /// Turn (degrees) of a source feature line below which its vertex is still
 /// kept as a corner: the chords of a tube's polygonal rim.
@@ -202,149 +201,32 @@ impl Stretch {
     }
 }
 
-/// Closest-point queries on triangles or segments.
-pub struct ClosestSet {
-    items: Vec<Primitive>,
-    nodes: Vec<Node>,
-}
-
-#[derive(Clone, Copy)]
-struct Node {
-    min: Vec3,
-    max: Vec3,
-    start: usize,
-    end: usize,
-    children: Option<(usize, usize)>,
-}
-
-fn corners(p: &Primitive) -> &[Vec3] {
-    match p {
-        Primitive::Triangle(v) => v,
-        Primitive::Segment(v) => v,
-    }
-}
-
-fn closest_on(p: Vec3, primitive: &Primitive) -> Vec3 {
-    match *primitive {
-        Primitive::Triangle(t) => closest_point(p, t),
-        Primitive::Segment([a, b]) => {
-            let ab = b - a;
-            let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
-            a + ab * t
-        }
-    }
-}
+/// Closest-point queries on triangles or segments, by the tree of
+/// `mesh-query`.
+pub struct ClosestSet(mesh_query::Bvh);
 
 impl ClosestSet {
-    pub fn new(mut items: Vec<Primitive>) -> Self {
-        let mut nodes = Vec::new();
-        if !items.is_empty() {
-            let n = items.len();
-            build_closest(&mut items, &mut nodes, 0, n);
-        }
-        Self { items, nodes }
+    pub fn new(items: Vec<Primitive>) -> Self {
+        let xyz = |v: Vec3| [v.x, v.y, v.z];
+        Self(mesh_query::Bvh::build(
+            mesh_query::SurfaceFaces::of_triangles(items.into_iter().map(|p| match p {
+                Primitive::Triangle(t) => t.map(xyz),
+                // a segment is the triangle with two corners at its end
+                Primitive::Segment([a, b]) => [a, b, b].map(xyz),
+            })),
+        ))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.0.faces().is_empty()
     }
 
     /// The closest point of the set to `p` and its distance.
     pub fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
-        let mut best: Option<(Vec3, f64)> = None;
-        let mut best_sq = f64::INFINITY;
-        if self.nodes.is_empty() {
-            return None;
-        }
-        // the halves of a tree over n items lie at most log2(n) deep, and
-        // one box waits per level: no heap in the innermost loop
-        let mut stack = [0usize; usize::BITS as usize + 1];
-        let mut waiting = 1;
-        while waiting > 0 {
-            waiting -= 1;
-            let node = self.nodes[stack[waiting]];
-            if box_sq(p, node.min, node.max) >= best_sq {
-                continue;
-            }
-            match node.children {
-                None => {
-                    for item in &self.items[node.start..node.end] {
-                        let q = closest_on(p, item);
-                        let d = (p - q).dot(p - q);
-                        if d < best_sq {
-                            best_sq = d;
-                            best = Some((q, d.sqrt()));
-                        }
-                    }
-                }
-                Some((l, r)) => {
-                    let (dl, dr) = (
-                        box_sq(p, self.nodes[l].min, self.nodes[l].max),
-                        box_sq(p, self.nodes[r].min, self.nodes[r].max),
-                    );
-                    let (near, far) = if dl <= dr { (l, r) } else { (r, l) };
-                    stack[waiting] = far;
-                    stack[waiting + 1] = near;
-                    waiting += 2;
-                }
-            }
-        }
-        best
+        let c = self.0.closest([p.x, p.y, p.z])?;
+        let [x, y, z] = c.point;
+        Some((Vec3::new(x, y, z), c.distance))
     }
-}
-
-fn build_closest(
-    items: &mut [Primitive],
-    nodes: &mut Vec<Node>,
-    start: usize,
-    end: usize,
-) -> usize {
-    let mut min = corners(&items[start])[0];
-    let mut max = min;
-    for item in &items[start..end] {
-        for &v in corners(item) {
-            min = Vec3::new(min.x.min(v.x), min.y.min(v.y), min.z.min(v.z));
-            max = Vec3::new(max.x.max(v.x), max.y.max(v.y), max.z.max(v.z));
-        }
-    }
-    let id = nodes.len();
-    nodes.push(Node {
-        min,
-        max,
-        start,
-        end,
-        children: None,
-    });
-    if end - start > 4 {
-        let e = max - min;
-        let axis = if e.x >= e.y && e.x >= e.z {
-            0
-        } else if e.y >= e.z {
-            1
-        } else {
-            2
-        };
-        let key = |p: &Primitive| {
-            let s = corners(p).iter().fold(Vec3::ZERO, |s, &v| s + v);
-            [s.x, s.y, s.z][axis]
-        };
-        let mid = start + (end - start) / 2;
-        items[start..end].select_nth_unstable_by(mid - start, |a, b| key(a).total_cmp(&key(b)));
-        let l = build_closest(items, nodes, start, mid);
-        let r = build_closest(items, nodes, mid, end);
-        nodes[id].children = Some((l, r));
-    }
-    id
-}
-
-fn box_sq(q: Vec3, min: Vec3, max: Vec3) -> f64 {
-    let d = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
-    let (x, y, z) = (
-        d(q.x, min.x, max.x),
-        d(q.y, min.y, max.y),
-        d(q.z, min.z, max.z),
-    );
-    x * x + y * y + z * z
 }
 
 /// Edge length at which an equilateral triangle on a sphere of curvature

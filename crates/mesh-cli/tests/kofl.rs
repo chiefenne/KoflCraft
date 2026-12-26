@@ -273,10 +273,11 @@ fn estimates_match_the_built_cell_counts() {
             // more since the scaffold refuses interior points inside the
             // smallest sphere through a wall triangle, and 10 fewer since
             // the interior beside the wall stands closer to the wall's
-            // own points and fewer cells are tangled); the basis must
-            // say so.
+            // own points and fewer cells are tangled, and 6 more since the
+            // wall is projected by mesh-query, whose other last digits turn
+            // some edge flips); the basis must say so.
             assert!(basis.contains("solver rules"), "{basis}");
-            assert_eq!(actual, predicted + 29, "{args:?}");
+            assert_eq!(actual, predicted + 35, "{args:?}");
         }
     }
     let (ok, _) = kofl_in(&dir, &["--check", "check", "m.json"]);

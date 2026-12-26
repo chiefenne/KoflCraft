@@ -43,6 +43,22 @@ release builds on the four cores of the cloud machine.
 | made-up, clean | 95,400 | 0 | 72 / 81 ms |
 | made-up, clean | 1,006,200 | 0 | 1.00 / 0.96 s |
 
+## The copies it took the place of
+
+On the Manifold (90,894 triangles), release builds, one thread, 2026-12-26:
+
+| Where | Asked | Old | Shared | Results |
+|---|---|---|---|---|
+| porous housing, distance | 216,000 points | 0.84 s | 0.42 s | within 1e-13 mm |
+| porous housing, side | 216,000 points | 1.60 s | 0.55 s | the same side everywhere |
+| gap width, rays | one per triangle | 144 ms | 137 ms | the same triangle everywhere, within 3e-11 mm |
+| wall projection, 0.05 mm off the wall | 272,682 points | 0.30 s | 0.19 s | the same point, within 1e-13 mm |
+| wall projection, 3 mm off the wall | 272,682 points | 0.71 s | 0.46 s | the same point, within 1e-13 mm |
+
+The inside test of the shells summed every triangle for each point; it goes
+through the tree now. Meshes change by rounding only, so their cell counts move
+by up to two percent (Manifold 62,267 to 61,092, elbow 15,279 to 15,225).
+
 ## What it does for the checks
 
 - The eleven made-up broken files give the same report and the same repaired

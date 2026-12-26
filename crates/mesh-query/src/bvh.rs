@@ -624,6 +624,7 @@ fn chunked<A: Send>(
 }
 
 /// The closest point of triangle `t` to `x` (Ericson 2005, 5.1.5).
+#[inline]
 pub fn closest_on_triangle(x: [f64; 3], t: &[[f64; 3]; 3]) -> [f64; 3] {
     let (a, b, c) = (t[0], t[1], t[2]);
     let ab = sub(b, a);
