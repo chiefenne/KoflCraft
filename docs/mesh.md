@@ -949,8 +949,16 @@ the mesher of a solid:
   itself and was split, and the pieces had steep faces: on the heat
   exchanger at default sizes 166 and 297 water cells inside the two
   swept tube sheets, 9 inside a sheet that is not swept. Now they are
-  77 and 182; what is left sits over the few strips that are a
-  fifth to a third as wide as their neighbours.
+  70 and 52. The narrowest strips are gone as well: where a rim edge
+  of a plate's hole has to be split beside a close point of the tube,
+  it is split as near to its middle as that point allows, not right
+  beside it, which left pieces a fifth to a third as long as their
+  neighbours.
+- A plate with two free ends that is refused from one of them is tried
+  from the other. The faces beside the far end of a plate take the
+  points of the sweep, and where one of them folds over that on one
+  side of the plate, the other side may do. `from` in the row of the
+  plate in `swept_surfaces` says which end it started from.
 - The fluid in a swept tube pays for it. Its wall is no longer meshed
   for itself: the bore has the triangles of the outside, narrower
   around the axis than along it, and the cells over such triangles have
@@ -1002,8 +1010,8 @@ the mesher of a solid:
 **Sizes of a large assembly.** Sizes follow `size` and the curvature as
 for one body, so a model with many small tubes gives a large mesh at the
 default level. The shell and tube heat exchanger of the fixtures has
-about 310,000 surface triangles there and 730,000 cells; the build takes
-about ten minutes and holds 4.1 GB at the peak, and
+about 310,000 surface triangles there and 777,000 cells; the build takes
+about ten minutes and holds 4.7 GB at the peak, and
 with these sizes every zone is within 0.2 % of its CAD volume with no
 setting ([note](../research/mesher-memory.md)). For a
 first look, raise `size.min`, `size.max` and `advanced.tolerance`

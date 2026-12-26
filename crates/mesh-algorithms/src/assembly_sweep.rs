@@ -532,18 +532,24 @@ pub fn sweep_walls(wall: &mut AssemblyWall, asks: &[SweepAsk]) -> Vec<Result<Swe
         asks.iter().map(|_| Err("not tried".to_string())).collect();
     for i in order {
         let ask = &asks[i];
-        let mut trial = wall.clone();
-        out[i] = sweep_one(&mut trial, ask, &frozen).and_then(|swept| {
+        let attempt = |turned: bool| {
+            let mut trial = wall.clone();
+            let swept = sweep_one(&mut trial, ask, &frozen, turned)?;
             let now = trial.check();
             sound(&before, &now)
                 .map_err(|why| format!("the surface with its sweep is not sound: {why}"))?;
-            before = now;
-            Ok(swept)
-        });
-        if out[i].is_ok() {
+            Ok((trial, swept, now))
+        };
+        // a plate that is refused from one of its two free ends is tried
+        // from the other; where that is refused too, the first reason
+        // stands
+        let tried: Result<_, String> = attempt(false).or_else(|why| attempt(true).map_err(|_| why));
+        out[i] = tried.map(|(trial, swept, now)| {
             *wall = trial;
+            before = now;
             frozen.extend(ask.ends.iter().flatten().chain(&ask.sides).copied());
-        }
+            swept
+        });
     }
     // drop the points nothing uses any more
     let mut number = vec![usize::MAX; wall.vertices.len()];
@@ -674,6 +680,7 @@ fn sweep_one(
     wall: &mut AssemblyWall,
     ask: &SweepAsk,
     frozen: &HashSet<usize>,
+    turned: bool,
 ) -> Result<Swept, String> {
     if ask.layers == 0 {
         return Err("no layers asked".to_string());
@@ -685,9 +692,21 @@ fn sweep_one(
     // end follow the sweep, and they follow a finer rim point by point,
     // a coarser one only by giving up points of their own
     let free = !(ask.ends.iter().flatten()).any(|f| frozen.contains(f));
-    if free && ask.ends[0].len() == ask.ends[1].len() && matches!(ask.motion, Motion::Plate { .. })
-    {
+    let either = free
+        && ask.ends[0].len() == ask.ends[1].len()
+        && matches!(ask.motion, Motion::Plate { .. });
+    if either {
         master = finer_end([0, 1].map(|e| rim_points(wall, &role, e)), master);
+    }
+    // the second try of such a plate starts from its other end: the free
+    // faces beside the far end have to take the points of the sweep, and
+    // where one of them folds over that on one side of the plate, the
+    // faces of the other side may take them
+    if turned {
+        if !either {
+            return Err("it has one end to start from".to_string());
+        }
+        master = 1 - master;
     }
     let far = 1 - master;
     // +1 where the normals of a class point out of this solid
@@ -1530,6 +1549,51 @@ mod tests {
         }
         assert!(!within_reach(1.001 * reach, reach));
         assert!(!within_reach(f64::NAN, reach));
+    }
+
+    /// Invariant (MD-24): a plate with two free ends that are cut into as
+    /// many faces can be swept from either, and the second try of a
+    /// refused sweep starts from the other end than the first; a solid
+    /// with one end to start from has no second try. The south wall of
+    /// the duct (one face on each end) swept from each of its ends gives
+    /// a surface as sound as the free one, with the other end's triangles
+    /// kept; its floor (three faces on one end, where the walls stand on
+    /// it) and a wall whose end is held by a part swept before start from
+    /// one end only. At default sizes the inlet tube sheet of the heat
+    /// exchanger is refused from its first end ("a triangle beside its
+    /// far rim folds when it takes the points of the sweep") and swept
+    /// from its second. Breaks when the second try starts from the same
+    /// end as the first, when a turned sweep leaves the surface open, or
+    /// when an end that holds the lines of contacts is given up. The
+    /// other tests sweep every plate from one end.
+    #[test]
+    fn a_free_plate_can_be_swept_from_its_other_end() {
+        let free = swept_wall("step-assemblies/duct.step", 0.15, 3, &["none"]);
+        let good = swept_wall("step-assemblies/duct.step", 0.15, 3, &["south", "floor"]);
+        let ask_of = |name: &str| {
+            let at = good.out.iter().position(|(n, _)| n == name).unwrap();
+            &good.asks[at]
+        };
+        let frozen = HashSet::new();
+        let south = ask_of("south");
+        let mut masters = Vec::new();
+        for turned in [false, true] {
+            let mut wall = free.wall.clone();
+            let swept = sweep_one(&mut wall, south, &frozen, turned).unwrap();
+            let now = wall.check();
+            assert_eq!(sound(&free.before, &now), Ok(()), "turned {turned}");
+            masters.push(swept.master);
+        }
+        assert_eq!(masters[1], 1 - masters[0]);
+        // an end that carries a face of a part swept before holds the start
+        let held: HashSet<usize> = south.ends[0].iter().copied().collect();
+        let mut wall = free.wall.clone();
+        let why = sweep_one(&mut wall, south, &held, true).unwrap_err();
+        assert_eq!(why, "it has one end to start from");
+        // and so does the end that is cut into more faces
+        let mut wall = free.wall.clone();
+        let why = sweep_one(&mut wall, ask_of("floor"), &frozen, true).unwrap_err();
+        assert_eq!(why, "it has one end to start from");
     }
 
     /// Invariant: a solid that cannot be given its sweep is left exactly

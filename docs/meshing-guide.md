@@ -269,8 +269,9 @@ squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). A tube
 through a swept plate stands on the strips of the plate's hole; its cells
 there are bricks with faces square to their neighbours, also where a
 strip is much narrower than its row is high. The fluid inside the tube
-pays for a swept plate with some more steep cells where the tube passes
-through it (260 of 450,000 on the heat exchanger), so sweep a
+pays for a swept plate with a few more steep cells where the tube passes
+through it (120 of 445,000 on the heat exchanger, about 20 without the
+sweep), so sweep a
 tube sheet for the cells in the sheet, not for those in the tubes. The corners of the cells on walls and
 contacts lie on the exact CAD faces
 ([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
@@ -293,7 +294,7 @@ What an entry leaves out, and every region no entry names, keeps what
 the file says. `settings.json` of a run lists every region with its kind
 and material, ready to edit and pass back. A model with many small tubes
 is large at the default sizes: the heat exchanger of the fixtures gives
-730,000 cells in about ten minutes and needs 4.1 GB. For a first look
+777,000 cells in about ten minutes and needs 4.7 GB. For a first look
 start with larger `size.min`, `size.max` and `advanced.tolerance`, as
 recipe 254 does (under three minutes, 1.3 GB). `KOFL_TRACE=1` prints
 every stage of a build with its seconds and the memory the process

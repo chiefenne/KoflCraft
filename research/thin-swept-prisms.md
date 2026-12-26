@@ -978,7 +978,8 @@ sheet one. They come from the surface: a vertex of the tube's outside
 edge, and the segment rule splits the edge at the foot of that vertex
 (`remesh::ball_split`), here at 0.34 and 0.22 of the edge, outside the
 outer fifth in which the split goes to the middle. The same strips
-carry the 14 columns of the tubes that are still cut. Not mended here.
+carry the 14 columns of the tubes that are still cut. Mended in the
+next section.
 
 **An older weakness the closer points met.** On GitHub's machine the
 duct with two walls at 40° of the command-line tests ended with
@@ -999,6 +1000,92 @@ a point inside a cap moves by the share it is limited to
 the others need, and all 40 mesh. The rule holds for every mesh with
 wall layers at an opening; it changes a mesh only where a round of the
 wall offset reaches a point inside a cap.
+
+### Rim edges split near their middle, and a plate tried from its other end (2026-12-26)
+
+**The split of a rim edge.** The segment rule (Ruppert 1995, Chew 1993)
+splits a feature edge whose ball holds the apex of a triangle beside
+it. Any split point that leaves the apex in the ball of neither piece
+will do. With the apex at the share f along the edge and h edge lengths
+off it, those points run from f - h²/(1 - f) to f + h²/f; the foot of
+the apex (f) is always among them, the middle of the edge only where
+the apex is far enough off. The rule of 2026-12-25 (candidate 3 above)
+took the middle where the foot was in an outer fifth and the middle
+freed both halves, and the foot otherwise. The two rim edges that made
+the narrow strips of the tube sheets had their feet at 0.34 and 0.22 of
+the edge: outside the outer fifth, so the foot was kept, though for the
+first the middle frees both halves.
+
+Built: `remesh::even_split` returns the point of that range nearest to
+the middle of the edge, nine tenths of the way to its end at most
+(`FREE_SHARE`, so that the apex stays out of both balls after the new
+point is put on its curve). Where the middle frees, it is the middle;
+where it does not, the split still goes from the foot towards the
+middle as far as the apex allows. It is used for the walls of
+assemblies (`RemeshOptions::complex`), where the strips are: a hole of
+one body with the points of another body close beside its rim. The
+wall of a single part keeps the rule of 2026-12-25 (`ball_split`).
+Used for every surface the new split moved three tests of single
+ducts from STL that stand at an edge of their own: a forked duct
+shifted by 0.096 of its width ended with "inverted scaffold
+tetrahedron after wall offset", the proposal for a furnace chamber
+lost its obstacle, and the merges on the elbow moved. None of them has
+a strip to mend, so they keep the split they were built on.
+
+Candidate 2 above (always the middle where it frees) was put aside the
+day before for the 22 default meshes of the fixtures: 1,044 to 1,184
+faces above 70° in sum, the finned tube 507 to 640. Measured again with
+the interior spaced as in the last section, 24 fixtures at default
+settings, the new split against the old: 1,270 to 1,153 faces above
+70° in sum, 16 meshes change, the finned tube 595 to 488, the tee 29 to
+48, the block with two tubes 0 to 7. The differences of single meshes
+are of the size of their scatter in both measurements, and the sum
+does not speak against the split any more (measured with the split
+on every surface; the fixtures are assemblies, so the narrowed rule
+gives the same meshes). The six assemblies with
+swept solids: 560 to 575 in sum. The coarse heat exchanger, which has
+no such strip: 1,214 to 1,280 faces, water 1,054 to 1,096, air 829 to
+917, tubes and plates as before; within the scatter of the last
+section.
+
+**A plate refused from one end.** With the rim edges split anew the
+inlet tube sheet of the heat exchanger was refused at default sizes: "a
+triangle beside its far rim folds when it takes the points of the
+sweep". The free faces beside the far end of a plate have to take the
+points of the sweep, and one of them folded over that. The sheet then
+got polyhedral cells, 18 of them with a face above 70°. A plate whose
+two ends are free and cut into as many faces can start from either end
+(that is what `finer_end` chooses between), so `sweep_walls` now tries
+a refused sweep a second time from the other end, on a fresh copy of
+the surface, and keeps the first reason where both are refused. The
+inlet sheet is swept on its second try, from the end with fewer points
+on its rim (433 rim edges, three rows).
+
+Heat exchanger at default sizes, all twelve solids swept, read back by
+FoehnCraft:
+
+| | spacing alone (last section) | with the split, one try | with the split and the second try |
+|---|---|---|---|
+| solids swept | 12 | 11 (inlet sheet refused) | 12 |
+| columns cut in the tubes | 14 | 1 | 2 |
+| tube cells with a face above 70° | 28 | 6 | 0 |
+| the same in the sheets and baffles | 13 | 32 | 14 |
+| housing | 57 | 70 | 61 |
+| water | 2,218 | 1,489 | 1,641 |
+| air | 1,925 | 1,943 | 1,777 |
+| faces above 70° in the whole mesh | 3,038 | 2,484 | 2,453 |
+| cells | 1,232,130 | 1,229,536 | 1,219,742 |
+| water inside the inlet sheet | 77 | 8 (sheet not swept) | 70 |
+| water inside the outlet sheet | 182 | 11 | 52 |
+| time | 954 s | 938 s | 899 s |
+
+No tube has a cell with a face above 70° any more (worst 65.9°), and
+the swept solids have none between their own cells (worst 65.8°). The
+water inside the two sheets had 166 and 297 such cells before both
+mends, 9 inside an unswept sheet. What is left there lies in single
+sectors of single tubes, 10 to 17 cells each, where a rim edge could
+not be split in its middle; the outlet sheet, the same sweep in the
+last two runs, has 11 and 52, which is the scatter of that count.
 
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
