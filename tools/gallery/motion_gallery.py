@@ -907,10 +907,10 @@ def draw_regions(entry, spec, folder):
     rs, rp, rv = config["stem_radius"], config["port_radius"], config["valve_radius"]
     radius, length = config["pipe_radius"], config["pipe_length"]
 
-    fig = plt.figure(figsize=(14, 9.6), dpi=120, facecolor="white")
+    fig = plt.figure(figsize=(14, 8.8), dpi=120, facecolor="white")
     n = len(how["angles"])
-    grid = fig.add_gridspec(2, n, height_ratios=[6.2, 1.5], hspace=0.24, wspace=0.12,
-                            left=0.055, right=0.985, top=0.885, bottom=0.065)
+    grid = fig.add_gridspec(2, n, height_ratios=[6.2, 1.5], hspace=0.26, wspace=0.12,
+                            left=0.055, right=0.985, top=0.9, bottom=0.07)
     fig.text(0.055, 0.962, spec["title"], ha="left", fontsize=15, color=INK, weight="bold")
     fig.text(0.055, 0.932, "Cut through the axis near the seat. Cells are coloured by the connected part of the mesh "
              "they belong to, found from the faces they share. Grey: solid. Orange line: the seal.",

@@ -18,7 +18,7 @@ rename the old one).
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
 | 140 | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
 | 144 | [Let KoflCraft choose the meshes of a cycle](#motion-plan) |
-| @@N@@ | [Close a valve](#motion-close) |
+| 307 | [Close a valve](#motion-close) |
 
 ---
 
@@ -296,7 +296,7 @@ kofl motion check valve-plan
   `plan.epochs`.
 
 <a id="motion-close"></a>
-## @@N@@. Close a valve
+## 307. Close a valve
 
 A valve that only comes near its seat leaks. `closed` shuts it from one
 angle to another, here over the end of a 720° cycle:

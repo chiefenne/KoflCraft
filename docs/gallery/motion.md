@@ -20,12 +20,12 @@ motion laws and colours the cut through the axis by the weight. The cells
 around the axis are not shown; they are the O-grid of the pipe template
 ([gallery 37b](block.md#pipe-ogrid)).
 
-The last two entries are about the hand-over between two meshes that share
+Entries 136 and 136b are about the hand-over between two meshes that share
 no cell (stage KE1, the tool `motion.transfer`); their pictures show a
-field carried from the old mesh to the new one. The last entry builds a
+field carried from the old mesh to the new one. Entry 140 builds a
 bundle from a mesh file of `kofl mesh` (stage KE2a, `"case": "mesh"`),
-and the last lets KoflCraft choose the meshes of a cycle from an STL
-(stage KE2b, `"case": "stl"`).
+one lets KoflCraft choose the meshes of a cycle from an STL (stage KE2b,
+`"case": "stl"`), and the last closes a valve (stage KE3, `closed`).
 
 | # | Example | Body and law | Meshes, cells |
 |---|---|---|---|
@@ -35,6 +35,7 @@ and the last lets KoflCraft choose the meshes of a cycle from an STL
 | 136b | [A hand-over between two meshes of an elbow](#elbow-handover) | none: two mesh files | 5,319 and 8,959 polyhedra |
 | 140 | [A valve that moves in a mesh of kofl mesh](#engine-chamber-valve) | valve, harmonic | 1 mesh file, 29,297 polyhedra |
 | 144 | [KoflCraft chooses the meshes of a valve cycle](#engine-planner) | valve, harmonic | 7 meshes from the STL, 33,135 to 35,826 polyhedra |
+| 307 | [A valve that closes](#valve-closing) | valve, lift table with a flat part | 9 meshes, 3,456 to 4,416 |
 
 Every bundle below was replayed by `kofl motion check` from its files:
 all digests, the motion law against its check values, the weights of
@@ -282,3 +283,30 @@ take most of it. Stored at the start of every epoch instead
 (`"placement": "start"`, the classic sequence), the same cycle needs 9
 epochs from 10 meshes in 15.5 minutes: [research/motion-epoch-planner.md](../../research/motion-epoch-planner.md).
 
+<a id="valve-closing"></a>
+## 307. A valve that closes
+
+<img src="../figures/gallery/motion-valve-closing.png" alt="Top: three cuts beside the axis near the valve seat at 0, 345 and 450 degrees. At 0 degrees the valve is closed at a lift of 0.5 mm: the cells of the port and of the gap inside the port edge are blue, the cells of the rest of the gap and of the pipe are green, and a short orange line at the port edge marks the seal between them. At 345 degrees (lift 1 mm) and 450 degrees (lift 9 mm) the valve is open and all cells are blue: one connected part. Bottom: the lift over 720 degrees, flat at 0.5 mm in the two shaded parts marked closed, 0 to 330 and 570 to 720 degrees, with a rise to 9 mm between them and grey lines where the mesh changes." width="100%">
+
+The valve of entry 134b with the lift table over 720°, and one key more:
+`"closed": {"from": 570.0, "to": 330.0}`, over the end of the cycle. In
+that part the valve rests at its smallest lift, 0.5 mm, and the mesh is
+cut along the edge of the port.
+
+```
+kofl motion build valve-closing.json valve-closing
+kofl motion check valve-closing
+```
+
+A gap of 0.5 mm would leak. Here the 32 faces between the two sides of the
+gap are cut into the walls `seat_port` and `seat_pipe`, and no face joins
+the port to the pipe any more. The picture takes nothing from the index
+for this: its colours are the connected parts of the mesh, found from the
+faces the cells share. The gap keeps its cells, so the events at 330° and
+570° hand over all 3,456 cells as they are, and no gas moves when the
+valve closes or opens.
+
+Check: 9 meshes, 9 hand-overs that close to 8.3e-15 or better; smallest
+cell volume against the stored mesh 0.26, largest non-orthogonality 13.8°,
+clearance 0.5 mm. The rules for the seals and regions of such a bundle are
+in [motion-bundle.md, section 6a](../motion-bundle.md#6a-seals-and-regions-valves-that-close-04).

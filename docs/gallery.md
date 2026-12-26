@@ -52,6 +52,7 @@ number.
 | 140 | [A valve that moves in a mesh of kofl mesh](gallery/motion.md#engine-chamber-valve) | [Meshes that move](gallery/motion.md) |
 | 143 | [A round T-junction: TFI against the variational grid](gallery/block.md#tee-variational) | [Block-structured meshes](gallery/block.md) |
 | 144 | [KoflCraft chooses the meshes of a valve cycle](gallery/motion.md#engine-planner) | [Meshes that move](gallery/motion.md) |
+| 307 | [A valve that closes](gallery/motion.md#valve-closing) | [Meshes that move](gallery/motion.md) |
 | 154 | [A chamber under a barrel roof, on the faces of a STEP file](gallery/block.md#barrel-step) | [Block-structured meshes](gallery/block.md) |
 | 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](gallery/block.md#finned-pipe) | [Block-structured meshes](gallery/block.md) |
 | 290 | [The T-junction of the quick start, coarse and finer](gallery/polyhedral.md#quickstart-t-junction) | [Polyhedral and layered meshes](gallery/polyhedral.md) |

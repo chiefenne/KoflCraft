@@ -1426,7 +1426,7 @@ tests = [
   "crates/mesh-cli/tests/kofl.rs::motion_tools_build_and_check_a_bundle",
 ]
 commands = ["python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery (builds and replays the five gallery bundles, holds an independent evaluation of the motion laws against the index)"]
-gaps = "The tests above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds), after his first macOS run had found two exact comparisons of the motion laws that missed by one rounding step (the laws are now exactly 0 at top dead centre and exactly flat on a flat part of a monotone table). FoehnCraft's reader (its stage EN0, not merged) replayed the five gallery bundles on 2026-12-04, as that work reported: the largest difference to the certificate was 3.7e-14 relative (domain volume); no flow has run on a bundle. motion.check reads only what motion.build writes: it refuses mesh files written with the HDF5 library (links in dense storage) and cells that are not polyhedra, so it cannot replay FoehnCraft's own example fixture. Two generated geometries only, one body per bundle, straight motion along x; transfers are layer overlaps of one zone unless asked otherwise (general polyhedra: the feature motion-overlap); no boundary-face transfers; no valve closure; the mesh files are read whole into memory by motion.check"
+gaps = "The tests above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds), after his first macOS run had found two exact comparisons of the motion laws that missed by one rounding step (the laws are now exactly 0 at top dead centre and exactly flat on a flat part of a monotone table). FoehnCraft's reader (its stage EN0, not merged) replayed the five gallery bundles on 2026-12-04, as that work reported: the largest difference to the certificate was 3.7e-14 relative (domain volume); no flow has run on a bundle. motion.check reads only what motion.build writes: it refuses mesh files written with the HDF5 library (links in dense storage) and cells that are not polyhedra, so it cannot replay FoehnCraft's own example fixture. Two generated geometries only, one body per bundle, straight motion along x; transfers are layer overlaps of one zone unless asked otherwise (general polyhedra: the feature motion-overlap); no boundary-face transfers; the mesh files are read whole into memory by motion.check"
 
 [[feature]]
 id = "motion-overlap"
@@ -1463,6 +1463,24 @@ commands = [
   "python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery cylinder-alternate elbow-handover (builds both gallery cases and carries a field across with the transfer files alone)",
 ]
 gaps = "The check command above passed on Linux x86_64 and, as the maintainer reported, on his macOS machine on 2026-12-04 (release builds, all 16 steps; the same numbers but the worst closure of the cylinder events, 2.1e-14 there against 1.9e-14). No solver has applied a polyhedral transfer yet: FoehnCraft's stage EN1 and its validation V2 (a smooth field and a vortex sent from mesh A to B and back many times) are the test of this operator in use. Speed: about 1,400 to 5,000 new cells per second on four threads, so a mesh of a million cells takes minutes to a quarter of an hour; both meshes, their tetrahedra and the operator are held in memory. The two meshes must bound the same polyhedral domain: two triangulations of a curved wall, or a swept mesh that cuts a sharp corner edge of the wall against a mesh that keeps it, are refused, not repaired. No transfer of boundary faces (`/faces` is reserved and needs format 0.3). The `moments` measure grows with the distance of the mesh from the origin against the cell size (2.8e-13 on the elbow). The generated cases keep their walls polygon for polygon; no engine geometry. The SU2 reader takes the native ASCII format with one zone and the element types of the format (triangle, quadrilateral, tetrahedron, hexahedron, prism, pyramid); no binary SU2, no several zones; it was used on the two jet meshes only. A partly covered transfer is left to the solver to judge (FoehnCraft `[initial.from] closure`)"
+
+[[feature]]
+id = "motion-valve-closure"
+title = "Valves that close: seals and regions of a motion bundle (first part of KE3)"
+requirements = ["MOT-25"]
+grade = "partial"
+how = "While a valve is closed it rests at its smallest lift and the epoch mesh is cut along the edge of the port: every face there becomes two walls, the nodes between the two sides are doubled where the cut parts the cells around them, and every cell keeps its number and its volume. Tests on four cubes (a cut all the way parts the mesh, one that ends inside does not) and on the generated valve with layer overlaps, polyhedral overlaps and another cross-section in every second mesh: closed epochs only between the two angles, the events there hand over identity cells only, the bundle replays from its files. Ten changed indexes (seals under format 0.3, seals and events that do not fit, a region the meshes do not part) are refused. The gallery bundle (9 meshes, 720 degrees) passes motion.check, the parts drawn in the picture are found by a separate script from the faces of the mesh files, and FoehnCraft's motion replay (its stage EN2) passes it with all of its checks"
+tests = [
+  "crates/mesh-engine/src/motion/seal.rs::a_cut_parts_the_cells_and_doubles_the_nodes_between_them",
+  "crates/mesh-engine/tests/motion.rs::a_valve_closes_and_parts_the_pipe",
+  "crates/mesh-engine/tests/motion.rs::seals_that_do_not_fit_are_refused",
+  "crates/mesh-engine/tests/motion.rs::impossible_configurations_are_refused",
+]
+commands = [
+  "python3 tools/checks/valve_closing.py (one command for a machine check: builds kofl, runs the tests of the feature and builds and replays closing valves, one PASS or FAIL line per step)",
+  "python3 tools/gallery/motion_gallery.py target/release/kofl target/gallery valve-closing",
+]
+gaps = "The generated case valve_in_pipe only: one valve, one seal, along the edge of the port. Bundles from mesh files or an STL (cases mesh and stl) cannot close a gap yet; the block templates of an engine cylinder with valves (the rest of KE3) are not built. The gap at the smallest lift stays in the domain, so its volume is dead volume of the port and the pipe"
 
 [[feature]]
 id = "motion-weights"
