@@ -418,8 +418,12 @@ pub fn prism_sectors(
 /// keeps its sub-wedges as its exact prism decomposition (`prism`), so a
 /// merged cell that fails the solver rules can be split back. Returns the
 /// sub-wedges of every cell, in cell order, and its column (the sector of
-/// wall triangles it stands on, the same in every layer).
-fn merge_layer_prisms(front: &mut front::Front) -> Vec<(usize, usize)> {
+/// wall triangles it stands on, the same in every layer). `contact` tells
+/// the patches behind which the cells of another zone lie.
+fn merge_layer_prisms(
+    front: &mut front::Front,
+    contact: impl Fn(usize) -> bool,
+) -> Vec<(usize, usize)> {
     let wedges: Option<Vec<[usize; 6]>> = front
         .cells
         .iter()
@@ -487,7 +491,10 @@ fn merge_layer_prisms(front: &mut front::Front) -> Vec<(usize, usize)> {
     // triangles (a curved wall under a thin first layer), the merged cells
     // would fail the solver rules as exported: that column starts as the
     // prisms of each wall-triangle corner (see the split in
-    // `build_volume_dual`, which still checks every cell).
+    // `build_volume_dual`, which still checks every cell). Not so at a
+    // contact with another zone: there the triangles of a column are no
+    // faces of the mesh, the hand-off joins them into the one face the two
+    // cells share, and the check judges that face.
     let behind = |group: &[usize]| {
         let (mut volume, mut moment) = (0.0, Vec3::ZERO);
         for &s in group {
@@ -506,7 +513,11 @@ fn merge_layer_prisms(front: &mut front::Front) -> Vec<(usize, usize)> {
     let cornered: std::collections::BTreeSet<usize> = groups
         .iter()
         .zip(&sectors)
-        .filter(|(group, _)| front.cells[group[0]].layer == 1 && behind(group))
+        .filter(|(group, _)| {
+            front.cells[group[0]].layer == 1
+                && !patch[group[0] / 6].is_some_and(&contact)
+                && behind(group)
+        })
         .map(|(_, &sector)| sector)
         .collect();
     let mut new_id = vec![0; wedges.len()];
@@ -2341,7 +2352,9 @@ fn build_dual_once(
         });
         lap("wall corners settled");
     }
-    let layer_parts = merge_layer_prisms(&mut front);
+    let layer_parts = merge_layer_prisms(&mut front, |patch| {
+        scaffold.joined.contains(&patch) || scaffold.weld_sides.contains(&patch)
+    });
     lap("polygon prisms");
     let p = &mut front.points;
     // A piece with a corner moved onto the exact wall is no quarter of
@@ -3217,16 +3230,22 @@ mod tests {
             ..Default::default()
         };
         let (mut s, _) = crate::scaffold::build(&r.vertices, &r.triangles, &tags, opts).unwrap();
-        let onto = |x: Vec3| (x * (10.0 / x.length()) - x) * factor;
+        lift_onto_spheres(&mut s, factor);
+        s
+    }
+
+    /// Moves the wall corners of every boundary triangle, whose points lie
+    /// on a sphere about the origin, onto that sphere, times `factor`.
+    fn lift_onto_spheres(s: &mut Scaffold, factor: f64) {
         for (t, _) in &s.boundary {
             let [a, b, c] = t.map(|v| s.points[v]);
+            let onto = |x: Vec3| (x * (a.length() / x.length()) - x) * factor;
             s.lift.faces.insert(sorted(*t), onto((a + b + c) / 3.0));
             for (u, v) in edges(*t) {
                 let mid = (s.points[u] + s.points[v]) / 2.0;
                 s.lift.edges.insert(sorted([u, v]), onto(mid));
             }
         }
-        s
     }
 
     /// Keep rule (SW-18). Invariant: with the moves of the wall corners
@@ -3304,6 +3323,74 @@ mod tests {
         p[4].z = 5.0 * flat;
         let (moved, _) = out(&p);
         assert_eq!(moved, plain);
+    }
+
+    /// The space between a ball of radius 10 (wall [`WALL`]) and a sphere
+    /// of twice its size (wall `WALL + 1`): one prism per triangle, cut
+    /// into three tetrahedra, with its wall corners on the spheres.
+    fn round_a_ball() -> Scaffold {
+        let ball = crate::remesh::tests::sphere(0.02);
+        let n = ball.vertices.len();
+        let mut s = Scaffold {
+            points: ball.vertices.clone(),
+            ..Scaffold::default()
+        };
+        s.points.extend(ball.vertices.iter().map(|&x| x * 2.0));
+        for &[a, b, c] in &ball.triangles {
+            // out of the fluid: into the ball, and away from it
+            s.boundary.push(([a, c, b], WALL));
+            s.boundary.push(([a + n, b + n, c + n], WALL + 1));
+            // the diagonals of the sides leave the lower number, the same
+            // from both sides
+            let [u, v, w] = sorted([a, b, c]);
+            for t in [
+                [u, v, w, w + n],
+                [u, v, v + n, w + n],
+                [u, u + n, v + n, w + n],
+            ] {
+                let [x, y, z, h] = t.map(|i| s.points[i]);
+                let up = (y - x).cross(z - x).dot(h - x) > 0.0;
+                s.tetrahedra
+                    .push(if up { t } else { [t[1], t[0], t[2], t[3]] });
+            }
+        }
+        lift_onto_spheres(&mut s, 1.0);
+        s
+    }
+
+    /// Keep rule (SW-18). Invariant (MD-24): on a round contact with
+    /// another zone every wall column is one polygon prism per layer,
+    /// however thin the first layer is, because the pieces of its wall
+    /// face are joined into the one face the two cells share; on an outer
+    /// wall, where the pieces stay faces, a column whose first centre lies
+    /// behind one of them is cut into a prism per triangle corner. Breaks
+    /// when the test for that cut looks at a contact again (on the coarse
+    /// heat exchanger with swept tubes it cut 11,361 columns and made
+    /// 165,000 of 434,000 cells), or when it is dropped on outer walls. No
+    /// other test counts the cells over a contact that bulges into the
+    /// fluid: the small assemblies have layers thick enough for both.
+    #[test]
+    fn a_column_on_a_round_contact_is_not_cut_for_its_wall_triangles() {
+        let columns = |joined: bool| {
+            let mut s = round_a_ball();
+            if joined {
+                s.joined.insert(WALL);
+            }
+            let vertices = s.points.len() / 2;
+            let (mesh, _) = build_volume_dual(s, &[0.01, 0.012]).unwrap();
+            assert_eq!(mesh.measurements.solver_rules.failing_cells, 0);
+            let mut owners: Vec<usize> = (mesh.boundary.iter())
+                .filter(|f| f.patch == WALL)
+                .map(|f| f.owner)
+                .collect();
+            owners.sort_unstable();
+            owners.dedup();
+            (owners.len(), vertices)
+        };
+        let (at_contact, vertices) = columns(true);
+        assert_eq!(at_contact, vertices);
+        let (at_wall, _) = columns(false);
+        assert!(at_wall > 4 * vertices, "{at_wall} of {vertices}");
     }
 
     /// Four tetrahedra round the edge ab; the shell triangle abc ends at

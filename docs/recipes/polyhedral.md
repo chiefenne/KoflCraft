@@ -345,7 +345,7 @@ zone within 0.2 % of its CAD volume, in about ten minutes and 4.7 GB:
 kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings hx.json --paraview
 ```
 
-The mesh has 367,768 cells in 15 zones: `water` (the tube side with both
+The mesh has 216,808 cells in 15 zones: `water` (the tube side with both
 headers) and `air` (the shell side) as fluids with three wall layers,
 and every solid as its own zone. The corners of the cells on walls and
 contacts lie on the exact cylinders and planes of the CAD file. The 63 contacts are interior faces
@@ -421,15 +421,15 @@ The report of that build lists the swept solids under `swept_cells`
 (the seven tube walls with about 7,100 to 7,500 cells each, the two tube
 sheets about 1,700, the three baffles 1,200 to 1,280) and, under
 `scaffold.build.swept_surfaces`, every solid asked with what became of
-it. The mesh has about 434,000 cells (368,000 with polyhedral cells in
-all solids) and takes about three and a half minutes.
+it. The mesh has about 269,000 cells (217,000 with polyhedral cells in
+all solids) and takes about two minutes.
 The swept tube walls cost quality in the water: the bore of a swept
 tube carries the triangles of its outside, narrower around the axis
 than along it. The outside is therefore meshed with edges a little
 shorter along the axis (`start_edges` in the row of a tube: `along_axis`
-0.9), which shares the squeeze between the two sides: 2,146 of 99,901
-water cells have a face above 70 degrees, against 1,122 of 79,297 (and
-3,630 of 98,791 before the outside was meshed so). To keep
+0.9), which shares the squeeze between the two sides: 1,094 of 100,591
+water cells have a face above 70 degrees, against 838 of 80,379 with
+polyhedral cells in all solids. To keep
 the plates swept and fill the tube walls with polyhedral cells, add
 `{"name": "tube_*", "mesher": "polyhedral"}` to `regions` (a longer
 pattern wins, so `tube_sheet_*` stays as it is).
@@ -539,7 +539,7 @@ kofl mesh exchanger.flow.toml mesh-all --settings hx.json
 
 with the `hx.json` of recipe 256. No `--space`: every space of the file
 is meshed. The mesh has 15 cell zones, the 13
-parts and `fluid_1` and `fluid_2`, and 434,309 cells in about four
+parts and `fluid_1` and `fluid_2`, and 268,553 cells in about three
 minutes. The seven tube walls and five plates are swept prisms,
 three cells across, as their rows say (`mesher = "thin_prisms"`), and the
 housing has polyhedral cells. Inlets and outlets carry the names and

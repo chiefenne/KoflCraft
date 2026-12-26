@@ -170,6 +170,39 @@ about 6 s, of a build of about two minutes; both run on one core and test
 every piece with a moved corner once. The elbow builds in the same time
 with A and B (9 s). A mesh of an STL takes none of these steps.
 
+**Contacts count apart** (2026-12-26). The test above is one of the outer
+wall: there the triangles of a column stay faces of the mesh, and the
+centre of the cell must lie in front of each. At a contact with another
+zone they are no faces: the hand-off joins them into the one polygon the
+two cells share, and the check of the cells as exported judges that
+polygon. The test looked at the triangles there too, and on a wall that
+bulges into the fluid (the air round a tube) it fails as soon as the
+centre, half the first layer up, lies below the top of the bulge: round a
+ball of radius 10 with 1,604 surface points a first layer of 0.04 cut no
+column, 0.03 made 2,119 cells per layer, 0.02 made 8,615 and 0.01 made
+9,609. With the test on outer walls only, the check keeps what is sound
+and cuts the rest:
+
+| Heat exchanger, coarse sizes | cells before | now | air before | now | air cells with a face above 70° before | now |
+|---|---|---|---|---|---|---|
+| polyhedra in all solids | 367,804 | 216,808 | 237,124 | 86,188 | 608 | 304 |
+| tubes and plates swept | 433,737 | 268,748 | 259,290 | 94,391 | 917 | 389 |
+
+11,361 of 43,245 columns were cut before the check in the swept mesh, none
+now; the check then cuts the columns of 718 cells that fold (275 before).
+The volume of the mesh is the same, and so is the time.
+At the default sizes the triangles are small enough for the first layer:
+777,104 cells before and 776,632 now, 1,219,742 and 1,219,711 with swept
+solids. Of the 23 small assemblies that mesh at default settings one
+changes (the open valve, 51,535 and 51,526 cells).
+Dropping the test on outer walls as well, so that the check alone
+decides, gives the same cells on five assemblies and 31 more on the shell
+side of the heat exchanger (189,197 against 189,166), in the same time;
+it was not taken, since it only moves the cells of a cut column to the
+end of the mesh. On an outer wall the columns can only stay whole when
+the solver takes the pieces of a wall face as one, for the distance to
+the wall as well as in its quality count.
+
 ## Limits and open points
 
 - **Joined faces on curved contacts** cut the cap over each surface vertex
