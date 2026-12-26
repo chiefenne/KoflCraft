@@ -203,13 +203,15 @@ combination matrices) is in the
   `foehncraft.vtu`, Gmsh MSH 4.1, OpenFOAM `polyMesh`, with
   `mesh-evidence.json` and a BLAKE3 hash of every file. FoehnCraft reads
   every acceptance mesh back in CI; MurmelCraft shows them.
-- **Motion bundles (KE0, first stage, partial).** `kofl motion build`
+- **Motion bundles (partial).** `kofl motion build`
   writes the meshes of one cycle for a body on a prescribed periodic path
   (a piston on a crank-slider, a valve on a lift table): node weights, mesh
   changes with exact conservative transfer files, and a certificate of
   every mesh over its range; `kofl motion check` replays a bundle from its
-  files alone. Two generated test geometries so far, no valve closure
-  ([docs/motion-bundle.md](docs/motion-bundle.md),
+  files alone. A valve can close and open again (format 0.4): at the seat
+  the mesh is cut along one line and the gap cells stay, so the closed
+  valve leaks nothing. So far for generated geometries, not yet for a mesh
+  or STL file ([docs/motion-bundle.md](docs/motion-bundle.md),
   [gallery](docs/gallery/motion.md)). `kofl motion transfer` (KE1) writes
   the same conservative hand-over between any two polyhedral meshes of one
   domain: overlap volume and centroid of every pair of cells, by clipping
