@@ -71,3 +71,4 @@ its gallery entry.
 | 271 | [Let walls and cells change across the part](recipes/porous.md#porous-grading) | [Porous structures](recipes/porous.md) |
 | 290 | [Keep the wall layers when you refine the inside](recipes/polyhedral.md#same-layers) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 293 | [Block a round T-junction from its STL](recipes/block.md#tee-proposed) | [Block-structured meshes](recipes/block.md) |
+| 302 | [Repair a broken STL and mesh it](recipes/polyhedral.md#heal) | [Polyhedral and layered meshes](recipes/polyhedral.md) |

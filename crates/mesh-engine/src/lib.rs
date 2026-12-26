@@ -13,6 +13,7 @@ pub mod features;
 pub mod fill;
 pub mod flow_space;
 pub mod handoff;
+pub mod heal;
 pub mod icem;
 mod icem_curves;
 mod join;

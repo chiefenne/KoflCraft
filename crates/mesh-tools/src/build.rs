@@ -88,6 +88,9 @@ pub(crate) struct Prepared {
     /// Where the patch map came from.
     pub patches_from: String,
     pub resolved: Resolved,
+    /// The repairs without which the surface could not be meshed; `stl` is
+    /// then the healed surface file.
+    pub healed: Option<Value>,
 }
 
 pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
@@ -515,19 +518,62 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         )
         .with_path(&i.geometry));
     }
-    let stl = crate::flow::read_geometry(ctx, &i.geometry, i.space.as_deref())?;
+    let mut stl = crate::flow::read_geometry(ctx, &i.geometry, i.space.as_deref())?;
+    // a broken surface: healed with its patches, or refused with the list
+    let mut healed = None;
+    if mesh_engine::heal::takes(&stl) {
+        let named = match &i.patches {
+            Some(path) => Some((path.clone(), json_file::<PatchMap>(ctx, path)?)),
+            None => sibling_map(ctx, &i.geometry, &settings::source_digest(&stl)?),
+        };
+        let map = match &named {
+            Some((_, PatchMap::Map(m))) => Some(m),
+            _ => None,
+        };
+        if let Some(h) = crate::heal::before_meshing(&i.geometry, &stl, map)? {
+            if let Some((path, PatchMap::Ports(_))) = &named {
+                return Err(Diagnostic::new(
+                    "invalid_patch_map",
+                    format!(
+                        "{} had to be repaired, and the port file {path} counts the triangles it had before: repair it first (kofl heal {} NEW.vtkhdf) and find the ports of the new file",
+                        i.geometry, i.geometry
+                    ),
+                )
+                .with_path(path));
+            }
+            stl = h.file;
+            healed = Some((h.log, named.map(|(path, _)| path)));
+        }
+    }
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
     };
-    let (patches_from, map) = find_map(
+    let (mut patches_from, map) = find_map(
         ctx,
         &i.geometry,
-        i.patches.as_deref(),
+        // the healed surface has the patches of its map in it
+        i.patches.as_deref().filter(|_| healed.is_none()),
         &stl,
         false,
         i.resolution.or(s.resolution),
-    )?;
+    )
+    .map_err(|e| match &healed {
+        // the patch tools refuse the broken file, so the way to a role
+        // goes through the healed one
+        Some(_) if e.name == "invalid_patch_map" => Diagnostic::new(
+            e.name,
+            format!(
+                "{} needed the safe repairs, and {}. Save the repaired surface first: kofl heal {} NEW.vtkhdf; then set the roles on NEW.vtkhdf and mesh it",
+                i.geometry, e.message, i.geometry
+            ),
+        ),
+        _ => e,
+    })?;
+    let healed = healed.map(|(log, path)| {
+        patches_from = path.unwrap_or_else(|| "the patches of the surface".to_string());
+        log
+    });
     // written out: a STEP file has one, whoever chose it
     s.resolution =
         mesh_engine::step_input::is_step(&stl).then(|| map.resolution().unwrap_or_default());
@@ -583,6 +629,7 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         map,
         patches_from,
         resolved,
+        healed,
     })
 }
 
@@ -906,6 +953,21 @@ pub(crate) fn proposes(i: &BuildInput, ctx: &Context) -> Result<bool, Diagnostic
     Ok(block)
 }
 
+/// A failed mesh of a surface that crosses itself says so, with the
+/// repair: that is the likely reason.
+fn crossed(e: Diagnostic, p: &Prepared, geometry: &str) -> Diagnostic {
+    match mesh_engine::heal::crossings(&p.stl) {
+        Some(where_) => {
+            let message = format!(
+                "{}. One reason can be that {where_}: kofl heal {geometry} NEW.vtkhdf --all cuts it there",
+                e.message.trim_end_matches('.')
+            );
+            Diagnostic { message, ..e }
+        }
+        None => e,
+    }
+}
+
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
     if is_topology(&i.geometry) {
@@ -929,9 +991,11 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
                 plan,
             }
         }
-        Some(opts) => auto(&p, opts, &i.geometry, &dir, &name)?,
+        Some(opts) => {
+            auto(&p, opts, &i.geometry, &dir, &name).map_err(|e| crossed(e, &p, &i.geometry))?
+        }
         None => Built {
-            report: polyhedral(&p, &dir, &name)?,
+            report: polyhedral(&p, &dir, &name).map_err(|e| crossed(e, &p, &i.geometry))?,
             mesher: json!({"default": "polyhedral", "made": "polyhedral everywhere"}),
             plan: None,
         },
@@ -995,6 +1059,21 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
         "report": built.report,
         "next": next,
     });
+    if let Some(where_) = mesh_engine::heal::crossings(&p.stl) {
+        result["surface_note"] = json!(format!(
+            "{where_}. The mesh was made and passed its checks; kofl heal {} lists the places, and with NEW.vtkhdf --all cuts them.",
+            i.geometry
+        ));
+    }
+    // a surface that had to be healed: what was done, and the surface that
+    // was meshed beside its mesh
+    if let Some(repairs) = p.healed {
+        result["healed"] = json!({
+            "repairs": repairs,
+            "surface": write_into(ctx, &i.output, "healed.vtkhdf", &p.stl)?,
+            "note": format!("{} was not one closed shell; the safe repairs made it one and the mesh is of healed.vtkhdf. The file itself is as it was.", i.geometry),
+        });
+    }
     if let Some(plan) = built.plan {
         result["plan"] = json!({ "regions": plan.rows, "files": files });
     }

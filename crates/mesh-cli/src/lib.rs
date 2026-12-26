@@ -26,6 +26,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
+  kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
+            [--weld-tol X] [--cell-size X]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl check ARTIFACT.json
@@ -79,6 +81,12 @@ proposal), blocks.svg (the block edges on the part, a line per region)
 and proposal.json, and no mesh. Look at the picture; then
 `kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` confirms the
 proposal and grids it. Without --confirm a proposal is refused.
+`kofl heal SURFACE` lists what is wrong with a surface: holes, crossing
+or duplicate triangles, wrong winding, loose pieces. With a new file it
+does the safe repairs there (near points joined, duplicates out, wound
+outward), with `--all` every default repair (fins and small loose pieces
+removed, holes filled, crossings cut). `kofl mesh` does the safe repairs
+itself when a surface needs them, and says so.
 `inspect`, `generate`, `check`, `report` and `export` are the M1 box
 reference of the acceptance run.
 A bundle hands its mesh to FoehnCraft as the blocked binary
@@ -265,6 +273,10 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("mesh", [geometry, output, flags @ ..]) => {
             C("mesh.build", mesh_input(geometry, output, flags)?)
         }
+        ("heal", [surface, rest @ ..]) => {
+            let (id, input) = heal_input(surface, rest)?;
+            C(id, input)
+        }
         ("inspect", [config]) => C("domain.inspect", json!({ "config": read_json(config)? })),
         ("generate", [config, artifact]) => C(
             "mesh.generate",
@@ -325,6 +337,38 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         _ => return Err(usage()),
     };
     Ok(request)
+}
+
+/// `heal.check` for `kofl heal SURFACE`, `heal.repair` with a new file.
+fn heal_input(surface: &OsString, rest: &[OsString]) -> Result<(&'static str, Value), Diagnostic> {
+    let mut input = json!({ "surface": text(surface)? });
+    let mut id = "heal.check";
+    let mut rest = rest;
+    if let [output, tail @ ..] = rest
+        && !text(output)?.starts_with("--")
+    {
+        id = "heal.repair";
+        input["output"] = json!(text(output)?);
+        rest = tail;
+    }
+    while let [flag, tail @ ..] = rest {
+        match (text(flag)?, tail) {
+            ("--all", _) if id == "heal.repair" => {
+                input["repairs"] = json!("all");
+                rest = tail;
+            }
+            ("--patches", [value, tail @ ..]) => {
+                input["patches"] = json!(text(value)?);
+                rest = tail;
+            }
+            (key @ ("--weld-tol" | "--cell-size"), [value, tail @ ..]) => {
+                input[key[2..].replace('-', "_")] = json!(length(text(value)?)?);
+                rest = tail;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok((id, input))
 }
 
 /// A flag `kofl flow find` and `kofl flow propose` share: the parts, and

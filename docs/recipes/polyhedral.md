@@ -585,6 +585,26 @@ kofl mesh part.stl mesh_fine --settings mesh_fine.json
 settings leave open. The [quick start](../quickstart.md) does this for a pipe
 junction and solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
 
+<a id="heal"></a>
+## Repair a broken STL and mesh it
+
+```
+kofl heal part.stl                       # what is wrong, and where
+kofl heal part.stl healed.vtkhdf --all   # repaired into a new file
+```
+
+`mesher_takes_it` in the answer says whether the new file is one closed
+shell. Look at it in MurmelCraft, where a flat hole is now the patch
+`opening`; give it a role there or with `patch.set_role`, and mesh it:
+
+```
+kofl mesh healed.vtkhdf mesh-part
+```
+
+A file that only has duplicate triangles, points almost on each other or
+wrong winding needs no such step: `kofl mesh part.stl mesh-part` repairs
+that itself and says so. Details in [mesh.md](../mesh.md#broken-surfaces).
+
 <a id="step"></a>
 ## Mesh a STEP part on its exact faces
 

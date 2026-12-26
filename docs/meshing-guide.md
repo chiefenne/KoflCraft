@@ -62,6 +62,7 @@ route yet. **helper**: prepares input or checks.
 | Flow spaces of an assembly | the same for several parts together: cut along their contact, every gap listed to close or to keep, several fluids by name (air side, water side), parts kept with kind and material | STEP | as above, with `--part` for some of the parts, `--gaps`, and `kofl mesh …` for all fluids in one mesh or `--space NAME` for one | helper |
 | STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
 | Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
+| Heal tools | what is wrong with an STL or surface file (holes, crossings, duplicates, winding, loose pieces) and its repair into a new file; `kofl mesh` does the safe repairs itself | STL or surface file, broken or not | `kofl heal`, `heal.check`, `heal.repair` | helper; safe repairs auto in `kofl mesh` |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
 | Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids; walls and cells that change across the part, cells round an axis, one type turning into another (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/grade/body` | experimental |
 | Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
@@ -636,6 +637,19 @@ patches ([periodic pairs](m2-stl.md#periodic-pairs)); a block topology carries a
 1.1) and its grid matches the two sides node for node, checked in the
 written mesh as FoehnCraft pairs it ([block
 pairs](block-mesher.md#periodic-pairs)).
+
+### Heal tools ([mesh.md](mesh.md#broken-surfaces))
+
+`heal.check` lists everything that is wrong with a surface, with place,
+number and the repairs to choose from; `heal.repair` writes a repaired
+copy: `safe` (points joined, duplicates out, wound outward), `all` (also
+fins and small loose pieces out, holes filled, crossings cut), or one
+repair for chosen `items`. `kofl heal` is the short form of both. They
+come before every other tool, because the patch, line and proposal tools
+take a closed surface only. The chain for a broken file: `kofl heal
+part.stl healed.vtkhdf --all`, then `patch.propose` or MurmelCraft for
+the roles, then `kofl mesh`. They read an STL or a surface file; a STEP
+file is not checked by them.
 
 ### Feature line tools ([reference](feature-lines.md))
 
