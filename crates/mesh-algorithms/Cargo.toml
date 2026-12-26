@@ -8,4 +8,5 @@ license.workspace = true
 block-smoother.workspace = true
 mesh-core.workspace = true
 mesh-geometry.workspace = true
+mesh-query.workspace = true
 mesh-step.workspace = true

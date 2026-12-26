@@ -25,7 +25,6 @@
 #![forbid(unsafe_code)]
 
 mod arrange;
-mod bvh;
 mod cap;
 mod detect;
 pub mod fixtures;
@@ -36,6 +35,7 @@ pub mod heal_step;
 mod healing;
 mod intersect;
 mod propose;
+mod rays;
 pub mod repair;
 mod small;
 pub mod stored;

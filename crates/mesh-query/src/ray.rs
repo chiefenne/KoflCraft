@@ -47,6 +47,9 @@ const MARGIN: f64 = 4.0 * (3.0 * U / (1.0 - 3.0 * U));
 /// hits at the same true parameter in the comparison by global id.
 const SLACK: f64 = 1e-9;
 
+/// No triangle to skip.
+const NONE: usize = usize::MAX;
+
 /// The end point of a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
@@ -174,7 +177,15 @@ impl Bvh {
     /// excluded, `q` included), or `None`. Among faces met at the same
     /// parameter the one with the smallest global id.
     pub fn first_hit(&self, p: [f64; 3], q: [f64; 3]) -> Option<Hit> {
-        let best = self.trace(p, q, End::Closed, false)?;
+        let best = self.trace(p, q, End::Closed, false, NONE)?;
+        Some(self.hit(p, q, best, best.0))
+    }
+
+    /// [`first_hit`](Self::first_hit) as if triangle `skip` were not there:
+    /// what lies across from a point of that triangle, which rounding may
+    /// have put on either side of it.
+    pub fn first_hit_except(&self, p: [f64; 3], q: [f64; 3], skip: usize) -> Option<Hit> {
+        let best = self.trace(p, q, End::Closed, false, skip)?;
         Some(self.hit(p, q, best, best.0))
     }
 
@@ -195,14 +206,14 @@ impl Bvh {
         }
         let scale = 2.0 * r2.sqrt() / len + 1.0;
         let q = std::array::from_fn(|k| o[k] + d[k] * scale);
-        let best = self.trace(o, q, End::Closed, false)?;
+        let best = self.trace(o, q, End::Closed, false, NONE)?;
         Some(self.hit(o, q, best, best.0 * scale))
     }
 
     /// Whether any face lies strictly between `p` and `q` (both end points
     /// excluded): the visibility test between two surface points.
     pub fn occluded(&self, p: [f64; 3], q: [f64; 3]) -> bool {
-        self.trace(p, q, End::Open, true).is_some()
+        self.trace(p, q, End::Open, true, NONE).is_some()
     }
 
     /// Every face the segment from `p` to `q` meets, in (0, 1], ordered
@@ -270,8 +281,9 @@ impl Bvh {
     }
 
     /// The traversal: nearer child first, boxes entered after the best hit
-    /// (plus [`SLACK`]) skipped; with `any` the first hit found ends it.
-    fn trace(&self, p: [f64; 3], q: [f64; 3], end: End, any: bool) -> Option<Best> {
+    /// (plus [`SLACK`]) skipped; with `any` the first hit found ends it. Triangle `skip`
+    /// is not there.
+    fn trace(&self, p: [f64; 3], q: [f64; 3], end: End, any: bool, skip: usize) -> Option<Best> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -290,6 +302,9 @@ impl Bvh {
                 let s = nd.first as usize;
                 for &t in &self.order[s..s + nd.count as usize] {
                     let t = t as usize;
+                    if t == skip {
+                        continue;
+                    }
                     let Some(h) = segment_triangle(p, q, &self.faces.tris[t], end) else {
                         continue;
                     };
