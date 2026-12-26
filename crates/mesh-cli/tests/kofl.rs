@@ -69,10 +69,12 @@ fn kofl_in(dir: &std::path::Path, args: &[&str]) -> (bool, Value) {
         .args(args)
         .output()
         .unwrap();
-    (
-        out.status.success(),
-        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
-    )
+    // a call that fails writes its error to the other stream: a test
+    // that expected success then shows why it did not get it
+    let value = serde_json::from_slice(&out.stdout)
+        .or_else(|_| serde_json::from_slice(&out.stderr))
+        .unwrap_or(Value::Null);
+    (out.status.success(), value)
 }
 
 fn fresh(name: &str) -> std::path::PathBuf {
