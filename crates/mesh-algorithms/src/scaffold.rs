@@ -30,7 +30,9 @@
 //!    tetrahedron that is larger than the size field, or whose
 //!    radius-to-shortest-edge ratio exceeds the bound, is inserted when it
 //!    lies inside the domain and not too close to the wall. Insertions never
-//!    cross a surface triangle, so the boundary stays recovered.
+//!    cross a surface triangle, so the boundary stays recovered. The size
+//!    field grows from the wall, where each wall triangle asks for a share
+//!    of its own edge length (`wall_spacing`).
 
 #![allow(clippy::needless_range_loop)] // parallel per-vertex and per-face arrays
 
@@ -145,6 +147,54 @@ const NEAR_VERTEX: f64 = 1e-3;
 
 /// Centre and radius of the circle through the corners of a triangle
 /// (`None` for a triangle without area).
+/// Share of a wall triangle's mean edge that the interior beside it is
+/// spaced at.
+///
+/// A tetrahedron of the refinement passes when its circumradius is no more
+/// than the spacing, so with the mean edge itself the inner points stood up
+/// to 1.6 times as far apart as the wall's points: one inner point faced 11
+/// to 13 wall points, the merged faces of its dual cell bent, the cell
+/// passed through itself and was split (CORE-09), and the split-off pieces
+/// held the steep faces. On the coarse heat exchanger with swept solids the
+/// shares 1.0 / 0.9 / 0.8 / 0.7 left 2,187 / 1,442 / 1,148 / 942 water
+/// cells and 863 / 683 / 775 / 1,269 air cells with a face above 70 degrees
+/// (research/thin-swept-prisms.md, "The spacing of the interior beside the
+/// wall").
+const INNER_SHARE: f64 = 0.8;
+
+/// A wall triangle counts as narrow where this many of its shortest edges
+/// are less than [`INNER_SHARE`] of its mean edge; the interior beside it is
+/// then spaced by the shortest edge.
+///
+/// The strips a swept plate leaves on a tube's bore are right triangles of
+/// 0.78 by 1.5 mm. The shortest edge of every triangle (factor 1.0 and no
+/// share) made the spacing jump between neighbouring wall triangles of an
+/// ordinary surface and cost the air of the heat exchanger 300 to 400 cells;
+/// 1.2 touches only the clearly narrow ones (shortest edge under two thirds
+/// of the mean) and mended a block with two tubes from 88 steep faces to 7.
+const NARROW_SHARE: f64 = 1.2;
+
+/// The spacing beside a wall triangle is never less than this share of its
+/// mean edge, so a needle of the wall does not fill the interior with
+/// points.
+const NARROW_FLOOR: f64 = 0.5;
+
+/// The spacing of the interior beside one wall triangle: [`INNER_SHARE`] of
+/// its mean edge, [`NARROW_SHARE`] of its shortest edge where that is less,
+/// and at least [`NARROW_FLOOR`] of the mean edge.
+fn wall_spacing(p: [Vec3; 3]) -> f64 {
+    let edges = [
+        (p[0] - p[1]).length(),
+        (p[1] - p[2]).length(),
+        (p[2] - p[0]).length(),
+    ];
+    let mean = (edges[0] + edges[1] + edges[2]) / 3.0;
+    let shortest = edges[0].min(edges[1]).min(edges[2]);
+    (INNER_SHARE * mean)
+        .min(NARROW_SHARE * shortest)
+        .max(NARROW_FLOOR * mean)
+}
+
 fn circumcircle(p: [Vec3; 3]) -> Option<(Vec3, f64)> {
     let (a, b) = (p[1] - p[0], p[2] - p[0]);
     let n = a.cross(b);
@@ -969,11 +1019,9 @@ pub fn build_with_mirrors(
         .iter()
         .map(|(t, _, _)| {
             let p = t.map(|v| dt.points[v]);
-            let l =
-                ((p[0] - p[1]).length() + (p[1] - p[2]).length() + (p[2] - p[0]).length()) / 3.0;
             Weighted {
                 primitive: Primitive::Triangle(p),
-                size: l.min(opts.max_size),
+                size: wall_spacing(p).min(opts.max_size),
                 reach: 0.0,
             }
         })
@@ -1649,6 +1697,124 @@ mod tests {
         // `check` holds the tetrahedra to the volume between the two
         let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
         assert!(s.points.iter().all(|p| p.length() > 3.9));
+    }
+
+    // Keep rule (SW-18). Invariant: the interior beside a wall triangle is
+    // spaced at 0.8 of the triangle's mean edge, at 1.2 times its shortest
+    // edge where that is less, and never below half its mean edge. Breaks
+    // when the spacing goes back to the mean edge (2,187 water cells of
+    // the coarse swept heat exchanger with a face above 70 degrees, not
+    // 1,054), when every triangle is taken by its shortest edge (the air
+    // lost 300 to 400 cells to the jumps in spacing), or when a needle is
+    // followed down to its width. The scaffold tests see only the sum of
+    // this rule and the refinement.
+    #[test]
+    fn the_interior_beside_a_wall_triangle_is_spaced_by_its_edges() {
+        let tri = |w: f64, h: f64| {
+            [
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(w, 0.0, 0.0),
+                Vec3::new(0.0, h, 0.0),
+            ]
+        };
+        let mean = |w: f64, h: f64| (w + h + w.hypot(h)) / 3.0;
+        // half a square: not narrow, a share of its mean edge
+        assert!((wall_spacing(tri(1.0, 1.0)) - 0.8 * mean(1.0, 1.0)).abs() < 1e-12);
+        // a strip of one by two, as a swept plate leaves on a bore
+        assert!((wall_spacing(tri(1.0, 2.0)) - 1.2).abs() < 1e-12);
+        // a needle of one by thirty
+        assert!((wall_spacing(tri(0.1, 3.0)) - 0.5 * mean(0.1, 3.0)).abs() < 1e-12);
+        // the size of the triangle scales the spacing and nothing else
+        assert!((wall_spacing(tri(3.0, 6.0)) - 3.0 * wall_spacing(tri(1.0, 2.0))).abs() < 1e-12);
+    }
+
+    // Keep rule (SW-18). Invariant: an inner point of the scaffold beside
+    // a wall of narrow strips (the rings a swept plate leaves on the bore
+    // of a tube: 64 points round a bore of 8, rows of 1.5) is joined to
+    // few wall points. With the interior spaced by the mean edge of a wall
+    // triangle the inner points beside this wall were joined to 9.3 wall
+    // points each on average (now 7.2, with 98 inner points beside the
+    // wall where there were 73), the merged faces of their dual cells
+    // bent, the cells passed through themselves and were split, and the
+    // pieces held the steep faces (13 steep water cells inside a swept
+    // plate, none inside the same plate left unswept). Breaks when the
+    // spacing beside a narrow wall triangle follows its mean edge again.
+    // The other scaffold tests have walls of near-equilateral triangles.
+    #[test]
+    fn an_inner_point_beside_narrow_wall_strips_faces_few_wall_points() {
+        let (round, rows, radius, height) = (64, 8, 8.0, 1.5);
+        let mut v = Vec::new();
+        for row in 0..=rows {
+            for k in 0..round {
+                let a = std::f64::consts::TAU * k as f64 / round as f64;
+                v.push(Vec3::new(
+                    radius * a.cos(),
+                    radius * a.sin(),
+                    height * row as f64,
+                ));
+            }
+        }
+        let mut t = Vec::new();
+        for row in 0..rows {
+            for k in 0..round {
+                let (a, b) = (row * round + k, row * round + (k + 1) % round);
+                t.push([a, b, b + round]);
+                t.push([a, b + round, a + round]);
+            }
+        }
+        // the two ends, as fans of rings that grow towards the axis
+        for (first, z, up) in [(0, 0.0, false), (rows * round, height * rows as f64, true)] {
+            let mut outer: Vec<usize> = (first..first + round).collect();
+            let mut r = radius;
+            while outer.len() > 8 {
+                r *= 0.5;
+                let n = outer.len() / 2;
+                let inner: Vec<usize> = (0..n)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * (2 * k) as f64 / outer.len() as f64;
+                        v.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+                        v.len() - 1
+                    })
+                    .collect();
+                for k in 0..n {
+                    let (a, b, c) = (outer[2 * k], outer[2 * k + 1], outer[(2 * k + 2) % (2 * n)]);
+                    let (i, j) = (inner[k], inner[(k + 1) % n]);
+                    for f in [[a, b, i], [b, j, i], [b, c, j]] {
+                        t.push(if up { f } else { [f[0], f[2], f[1]] });
+                    }
+                }
+                outer = inner;
+            }
+            v.push(Vec3::new(0.0, 0.0, z));
+            let centre = v.len() - 1;
+            for k in 0..outer.len() {
+                let f = [outer[k], outer[(k + 1) % outer.len()], centre];
+                t.push(if up { f } else { [f[0], f[2], f[1]] });
+            }
+        }
+        let opts = ScaffoldOptions {
+            max_size: 6.0,
+            ..Default::default()
+        };
+        let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
+        let wall: HashSet<usize> = s.boundary.iter().flat_map(|(t, _)| *t).collect();
+        let mut faced: HashMap<usize, HashSet<usize>> = HashMap::default();
+        for tet in &s.tetrahedra {
+            for &a in tet {
+                // the middle of the tube, away from the ends
+                let z = s.points[a].z;
+                if wall.contains(&a) || !(3.0..=9.0).contains(&z) {
+                    continue;
+                }
+                let at = faced.entry(a).or_default();
+                at.extend(tet.iter().filter(|b| wall.contains(*b)));
+            }
+        }
+        let beside = faced.values().filter(|f| !f.is_empty()).count();
+        let joined: usize = faced.values().map(HashSet::len).sum();
+        assert!(beside > 85, "{beside} inner points beside the wall");
+        let each = joined as f64 / beside as f64;
+        assert!(each < 8.2, "{each} wall points to an inner point");
     }
 
     // Keep rule (SW-18). Invariant: the refinement of the interior ends

@@ -849,6 +849,137 @@ Between two runs that differ by the start end of one baffle alone the
 water's count moved by 190 (2,938 and 3,129), which is the size of the
 scatter to read these numbers with.
 
+### The spacing of the interior beside the wall (2026-12-26)
+
+The cause of those water cells is found, and it is not in the swept
+solids. It is in the tetrahedral scaffold of the fluid, and it holds for
+every wall.
+
+**What happens.** The steep water cells are core cells, in the first
+ring of inner points above the wall layers. They are the small pieces
+(five or six faces) that the mesher splits off a core cell that passes
+through itself or fails the face pyramids as exported (CORE-09,
+`volume_dual::split_invalid`), and the neighbours of those pieces. The
+plain median dual of the same scaffold has no face above 53° there, and
+the tetrahedra are well shaped. Traced on a test bed (the heat
+exchanger's tube through a sheet of 6 mm, at the heat exchanger's
+default sizes, 7 s a run): 25 core cells split, 10 of them inside the
+swept plate, 13 steep water cells inside the plate, none with the plate
+left unswept.
+
+**Why there.** The refinement of the interior (step 4 of
+`scaffold.rs`, Shewchuk 1998) inserts the circumcentre of a tetrahedron
+whose circumradius is above the local size, and the size grows from the
+wall, where each wall triangle asked for its mean edge length. A
+tetrahedron with a circumradius of one edge length has edges up to 1.63
+times that length, so the inner points stood well wider apart than the
+wall's points. Inside a swept plate the bore carries the plate's rings:
+64 points round, 0.78 mm apart, in rows of 1.5 mm, which are narrow
+right-angled triangles with a mean edge of 1.3 mm. One inner point then
+faced 11 to 13 wall points. Its dual cell has that many merged faces
+towards the wall, each bent over several triangles, and a bent face
+that is fanned from its centre cuts a neighbouring face: the cell is
+tangled and is split. More rows made it worse, not better (rows 3 /
+1.5 / 1.2 / 1.0 times the rim edge: 24 / 35 / 58 / 105 steep water
+cells on the test bed), which rules out the height of the rows as the
+cause.
+
+The size at the wall is the local feature size of the sizing fields of
+the graphics literature (Alliez, Cohen-Steiner, Yvinec & Desbrun 2005,
+*Variational tetrahedral meshing*: the size at x is the least of K
+times the distance to a boundary point plus the feature size there;
+Tournois, Wormser, Alliez & Desbrun 2009, *Interleaving Delaunay
+refinement and optimization for practical isotropic tetrahedron mesh
+generation*). The envelope here is the same form; what was wrong is the
+value taken at the wall.
+
+**Candidates (ALG-16).** The spacing a wall triangle asks for, tried on
+the coarse heat exchanger with all twelve solids swept (2.4 minutes a
+run, read back by FoehnCraft; cells with a face above 70° by zone,
+faces above 70° in the whole mesh):
+
+| spacing beside a wall triangle | water | air | housing | faces | cells |
+|---|---|---|---|---|---|
+| mean edge (before) | 2,187 | 863 | 42 | 1,956 | 428,914 |
+| 0.9 of the mean edge | 1,442 | 683 | 64 | 1,377 | 429,189 |
+| 0.81 | 1,147 | 684 | 41 | 1,152 | 431,983 |
+| 0.8 | 1,148 | 775 | 33 | 1,237 | 432,534 |
+| 0.79 | 1,145 | 850 | 71 | 1,311 | 433,367 |
+| 0.7 | 942 | 1,269 | 65 | 1,440 | 440,275 |
+| shortest edge | 1,061 | 1,233 | 50 | 1,503 | 435,726 |
+| shortest edge, at least half the mean | 1,079 | 1,175 | 60 | 1,486 | 435,029 |
+| 0.8 of the mean, the shortest edge where less | 1,088 | 1,137 | 51 | 1,456 | 436,663 |
+| **0.8 of the mean, 1.2 times the shortest where less** | **1,054** | **829** | **71** | **1,214** | **434,178** |
+
+Three things show. A share of the mean edge mends most of the water
+(inner points nearer to the spacing of the wall, everywhere), and the
+air does not pay down to 0.8; at 0.7 it does. The shortest edge of
+every triangle is as good for the water and costs the air 300 to 400
+cells: on an ordinary surface the shortest edges of neighbouring
+triangles differ by a third, and the spacing of the interior jumps with
+them. And the three runs at 0.79, 0.8 and 0.81 differ by 170 air cells
+and 3 water cells, which is the scatter of these counts: the water's
+gain is far above it, the differences in the air between the rules that
+do not use the shortest edge are within it.
+
+A share alone leaves the narrow strips, though. A block with two swept
+tubes has 81 faces above 70° with the mean edge, 88 with 0.8 of it, and
+0, 9, 7 and 30 where the shortest edge is taken at 1.0, 1.1, 1.2 and
+1.3 times its length whenever that is less than 0.8 of the mean. At 1.2
+the rule touches a triangle whose shortest edge is under two thirds of
+its mean edge: the strips, not the half squares of an ordinary surface
+(shortest edge 0.88 of the mean).
+
+Ten small meshes (six assemblies with their solids swept as proposed,
+four at defaults), faces above 70° in sum: mean edge 882, shortest edge
+735, shortest edge with the floor 716, 0.8 of the mean 994. They move
+by 20 between rules that are nearly the same and were not used to
+choose between them. One of them is worse with every rule that looks at
+the shortest edge (a shaft in a swept sleeve: 17, then 38 to 54): all
+its steep cells sit at one end of the shaft, where 33 cells are split
+with the old spacing already and 2 at the other end, with a surface
+that is alike at both. The cause is not found.
+
+**Built.** `scaffold::wall_spacing`: 0.8 of the mean edge
+(`INNER_SHARE`), 1.2 times the shortest edge where that is less
+(`NARROW_SHARE`), never below half the mean edge (`NARROW_FLOOR`, so a
+needle does not fill the interior with points). Most meshes have 1 to 8
+per cent more cells.
+
+Heat exchanger at default sizes, all twelve solids swept, read back by
+FoehnCraft:
+
+| | before | now |
+|---|---|---|
+| water cells with a face above 70° | 3,129 of 432,885 | 2,218 of 451,944 |
+| air cells | 2,245 | 1,925 |
+| housing cells | 144 | 57 |
+| tube, sheet and baffle cells | 28 and 12 | 28 and 13 |
+| faces above 70° in the whole mesh | 3,939 | 3,038 |
+| cells | 1,183,050 | 1,232,130 |
+| water inside the inlet tube sheet | 166 | 77 |
+| water inside the outlet tube sheet | 297 | 182 |
+| time | 1,155 s | 954 s |
+
+An earlier run with the shortest edge and the floor alone left 24 and
+263 inside the two sheets (2,432 water cells in all), so the counts
+inside one sheet move by 50 to 80 between rules that are nearly alike,
+and their sum does not: 463 before, 287 and 259 with the two rules.
+
+**What is left inside the sheets** has a second cause. The steep
+water cells there sit over a few very narrow strips: round the centre
+tube the rings of the outlet sheet have 66 points, not 64, and two of
+the edges between them are 0.21 and 0.32 mm long among edges of 0.96 mm
+(0.15 and 0.23 mm on the bore). Each such strip has 30 to 120 steep
+water cells in its sector of the bore, with the old spacing and the new
+alike; the outlet sheet has six of them on its seven tubes, the inlet
+sheet one. They come from the surface: a vertex of the tube's outside
+0.33 mm from the rim of the plate's hole lies in the ball of a rim
+edge, and the segment rule splits the edge at the foot of that vertex
+(`remesh::ball_split`), here at 0.34 and 0.22 of the edge, outside the
+outer fifth in which the split goes to the middle. The same strips
+carry the 14 columns of the tubes that are still cut. Not mended here.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra

@@ -882,11 +882,13 @@ fn a_valve_is_meshed_with_its_plug_lifted_and_on_the_seat() {
     let (s, report) = summary("valve");
     // nothing asks for a finer surface: the end of the stem (a disc of
     // 3 mm) and the two caps are judged by the faces of their cells
-    // (49,105 cells when their triangles decided, 64,227 when the whole
-    // surface was meshed finer for them)
+    // (1,283 cells more when their triangles decided, 49,105 against
+    // 47,822, and 64,227 when the whole surface was meshed finer for
+    // them; the mesh has 51,722 cells since the inner points stand
+    // closer to the wall)
     let again = &report["scaffold"]["build"]["wall_tolerance"];
     assert!(again.is_null(), "{again}");
-    assert!(s["cells"].as_u64().unwrap() < 48_500, "{}", s["cells"]);
+    assert!(s["cells"].as_u64().unwrap() < 52_500, "{}", s["cells"]);
     let stem = 1e6 * patch(&s, "plug_wall")["area"].as_f64().unwrap();
     assert!((stem / (9.0 * pi) - 1.0).abs() < 2e-3, "{stem}");
     check_cad_zones(
@@ -1040,7 +1042,9 @@ fn every_zone_of_an_assembly_holds_the_volume_of_its_body() {
 /// the middles of the rim's edges on the circle too: nothing is meshed
 /// finer, the report names no finer faces, and the caps of the finished
 /// mesh are within the limit. Breaks when the triangles decide again
-/// (22,055 cells for the same areas within the limit), or when the
+/// (935 cells more for the same areas within the limit when this test
+/// was written, 22,055 against 21,120; the mesh has 22,433 cells since
+/// the inner points stand closer to the wall), or when the
 /// forecast is off the finished mesh (the build then ends with "remeshed
 /// area of patch ... differs"). The unit test of the forecast holds its
 /// sum on a flat fan; this one holds it against the cells of a build.
@@ -1054,7 +1058,7 @@ fn a_cap_is_judged_by_the_faces_its_cells_will_have() {
         let error = area / (64.0 * PI) - 1.0;
         assert!(error < -2e-4 && error > -1.2e-3, "{cap}: {error}");
     }
-    assert!(s["cells"].as_u64().unwrap() < 21_600, "{}", s["cells"]);
+    assert!(s["cells"].as_u64().unwrap() < 22_900, "{}", s["cells"]);
 }
 
 /// Invariant (MD-14): only the faces of the zone or patch that misses its

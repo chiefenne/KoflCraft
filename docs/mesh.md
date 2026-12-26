@@ -780,7 +780,8 @@ points of its triangles and the cap a quarter of their miss. A cap of
 8 mm radius whose triangles are 0.26 % small is 0.07 % small in the
 mesh and asks for nothing (the valve of the fixtures: 47,822 cells with
 nothing meshed finer, 49,105 when the triangles of its caps decided,
-64,227 when the whole surface was meshed finer for them).
+64,227 when the whole surface was meshed finer for them; the same mesh
+has 51,722 cells since the points inside stand closer to the wall).
 `scaffold.build.wall_tolerance` in report.json names the zone or patch
 that was furthest off and by how much, and lists under `finer` every
 zone and patch with the tolerance it got. The volume inside the outer
@@ -901,10 +902,17 @@ the mesher of a solid:
   square to their neighbours, also where the strip is much narrower
   than its row is high (over the very narrowest a column is still cut
   into sectors, `columns_cut`). The bore of the tube carries the image
-  of the strips, rings of right-angled triangles, and the fluid inside
-  has more cells with a steep face there, one to two cells off the
-  wall: on the heat exchanger at default sizes 166 and 297 of them
-  inside the two swept tube sheets, 9 inside a sheet that is not swept.
+  of the strips, rings of right-angled triangles narrower than they
+  are high, and the points inside the fluid follow them: beside a wall
+  triangle the interior is spaced at 0.8 of the triangle's mean edge,
+  and at 1.2 times its shortest edge where that is less (never below
+  half the mean edge). Spaced by the mean edge alone, one inner point
+  faced a dozen wall points over such rings, its cell passed through
+  itself and was split, and the pieces had steep faces: on the heat
+  exchanger at default sizes 166 and 297 water cells inside the two
+  swept tube sheets, 9 inside a sheet that is not swept. Now they are
+  77 and 182; what is left sits over the few strips that are a
+  fifth to a third as wide as their neighbours.
 - The fluid in a swept tube pays for it. Its wall is no longer meshed
   for itself: the bore has the triangles of the outside, narrower
   around the axis than along it, and the cells over such triangles have
