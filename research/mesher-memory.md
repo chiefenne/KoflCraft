@@ -209,7 +209,7 @@ swept mesh was not compared (tests ran beside it).
 - The hand-off still works on a list per ring. At default sizes it is
   the second peak (3.8 GB held, below the 4.1 GB of the build) and the
   slower stage named above. A hand-off that pairs the faces in their
-  blocks is the next candidate.
+  blocks is the next candidate (built, see the third round below).
 - A mesh can have 4,294,967,295 points at most, since a cell numbers
   its points with 32 bits; `kofl mesh` refuses more. Such a mesh would
   need some hundred gigabytes for its points alone.
@@ -217,3 +217,71 @@ swept mesh was not compared (tests ran beside it).
   interface renumbers the
   points of a polygon prism but not the sub-wedges it keeps for the
   Gmsh file.
+
+## Third round: the hand-off in one block (2026-12-26)
+
+The hand-off gives FoehnCraft one face between two cells. It is made from
+the face rings of the cells, each ring listed by both its cells and
+several rings between the same two cells (the dual has some seventy
+quadrilaterals a core cell, the hand-off about ten polygons). Until now
+every ring became a list of its own, went through one hash table of open
+faces, and each set of rings between two cells through two more hash
+tables that cancel its inner edges, all on one processor.
+
+What is built (`mesh-io/src/rings.rs`):
+
+11. **One block of rings.** The rings of all cells one after the other as
+    32 bit numbers, with the end of every ring and of every cell: 20
+    bytes a quadrilateral, 72 before. A cell of the mesh goes as soon as
+    its rings are in the block.
+12. **Matching by the lowest vertex.** A counting sort puts the rings in
+    the order of their lowest vertices; the two rings of a face are then
+    in one group of a few rings. The groups are matched in parallel, by
+    a number that does not depend on the order of the vertices, and then
+    by the vertices themselves. Array-based mesh structures find the
+    opposite half of an edge or face the same way, by sorting on its
+    vertices (the corner table, Rossignac et al. 2001) or by a list per
+    vertex (half-facet arrays, Dyedov et al. 2015); it takes no hash
+    table and reads memory that lies together.
+13. **One polygon from several rings by a sort.** The edges of the rings
+    between two cells are sorted by their two ends, edges run through
+    both ways cancel, and the rest is walked from the lowest vertex: the
+    same polygon as before, from the same vertex. The cells are shared
+    out among the processors in pieces, and the pieces come out in the
+    order of the cells, so the file does not depend on their number.
+14. **The cells measured once.** The quality numbers of the evidence file
+    took the volumes and centroids of all cells four times, on one
+    processor, and the search for tangled cells gave each processor an
+    equal run of cells: the layer cells come first and are quick, so one
+    processor had most of the core. Both now take pieces as they come
+    free.
+
+### Result of the third round
+
+The mesh file is the same, bit for bit, on the coarse mesh and at default
+sizes. Four processors:
+
+| heat exchanger | coarse, before | coarse, now | default sizes, before | default sizes, now |
+|---|---|---|---|---|
+| cells | 367,804 | the same | 777,104 | the same |
+| hand-off mesh | 10.0 s | 1.8 s | 37.9 s | 7.3 s |
+| most held while it is made | not taken | not taken | 4.1 GB | 3.4 GB |
+| evidence (volumes, tangled cells) | 5.8 s | 1.8 s | 19.6 s | 6.4 s |
+
+Of the 7.3 s, 2.1 s match the faces, 1.0 s join the shared ones and
+0.9 s check the cells. The runs at default sizes were made one after the
+other; tests ran beside other stages of the second and were held while
+its hand-off was made, so the times of the whole runs do not compare.
+
+The peak of the whole build is where it was, 4.7 GB while the core cells
+are made and checked: the hand-off was the second peak and is now well
+below the first.
+
+### Limits after the third round
+
+- All cells of a mesh together can have 4,294,967,294 face corners and as
+  many face rings; a larger mesh is refused by name.
+- With `--paraview` or `--gmsh` the mesh stays while its hand-off is made,
+  so both are held, as before.
+- Writing the file is the slowest part of the hand-off now (15 s at
+  default sizes, one processor).
