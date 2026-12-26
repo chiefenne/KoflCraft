@@ -527,6 +527,7 @@ pub fn size_items(
             reach: 0.0,
         })
         .collect();
+    let wall = Wall::new(wall_vertices, wall_triangles);
     // the outline in pieces of at most four edge sizes (64 per side at
     // most); runs of pieces inside the fluid are the free edges
     for i in 0..polygon.len() {
@@ -535,14 +536,7 @@ pub fn size_items(
         let point = |j: usize| a + (b - a) * (j as f64 / n as f64);
         let mut run: Option<usize> = None;
         for j in 0..=n {
-            let inside = j < n
-                && winding(
-                    (point(j) + point(j + 1)) * 0.5,
-                    wall_vertices,
-                    wall_triangles,
-                )
-                .abs()
-                    > 0.5;
+            let inside = j < n && wall.holds((point(j) + point(j + 1)) * 0.5);
             match (inside, run) {
                 (true, None) => run = Some(j),
                 (false, Some(start)) => {
@@ -560,17 +554,23 @@ pub fn size_items(
     Ok(items)
 }
 
-/// The generalized winding number of a closed, outward triangle mesh at p.
-pub fn winding(p: Vec3, vertices: &[Vec3], triangles: &[[usize; 3]]) -> f64 {
-    let mut sum = 0.0;
-    for t in triangles {
-        let [a, b, c] = t.map(|v| vertices[v] - p);
-        let (la, lb, lc) = (a.length(), b.length(), c.length());
-        let num = a.dot(b.cross(c));
-        let den = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
-        sum += 2.0 * num.atan2(den);
+/// The closed wall round the fluid, asked which points lie in it.
+struct Wall(mesh_query::Surface);
+
+impl Wall {
+    fn new(vertices: &[Vec3], triangles: &[[usize; 3]]) -> Self {
+        Self(mesh_query::Surface::indexed(
+            vertices.iter().map(|v| [v.x, v.y, v.z]).collect(),
+            triangles.iter().map(|t| t.map(|v| v as u32)).collect(),
+            0,
+        ))
     }
-    sum / (4.0 * std::f64::consts::PI)
+
+    /// Whether `p` lies in the fluid: the generalized winding number,
+    /// whichever way the wall is wound.
+    fn holds(&self, p: Vec3) -> bool {
+        self.0.winding_number([p.x, p.y, p.z]).abs() > 0.5
+    }
 }
 
 /// A meshed shell.
@@ -800,6 +800,7 @@ pub fn mesh_shell(
     let regions = cdt.label_regions();
     // a region is fluid when the winding number of the wall at its largest
     // triangle's centroid says so
+    let wall = Wall::new(wall_vertices, wall_triangles);
     let mut fluid = vec![false; regions];
     for r in 1..regions {
         let best = (0..cdt.tris.len())
@@ -808,7 +809,7 @@ pub fn mesh_shell(
         if let Some(t) = best {
             let [a, b, c] = cdt.tris[t].map(|v| cdt.points[v]);
             let g = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
-            fluid[r] = winding(frame.point(g), wall_vertices, wall_triangles).abs() > 0.5;
+            fluid[r] = wall.holds(frame.point(g));
         }
     }
     if !fluid.iter().any(|&f| f) {

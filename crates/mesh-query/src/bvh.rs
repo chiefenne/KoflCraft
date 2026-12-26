@@ -352,6 +352,32 @@ impl Bvh {
         }
     }
 
+    /// Fits the hierarchy to its triangles after their corners moved: the
+    /// boxes and normals are made again, the tree keeps its shape. For
+    /// small moves only; [`build`](Self::build) is better after large ones.
+    /// `tris` are all the triangles, in the order they were given, each a
+    /// face of its own ([`SurfaceFaces::of_triangles`]).
+    pub fn refit(&mut self, tris: impl IntoIterator<Item = Triangle>) {
+        self.faces = SurfaceFaces::of_triangles(tris);
+        // the children of a node come after it
+        for i in (0..self.nodes.len()).rev() {
+            let Node { first, count, .. } = self.nodes[i];
+            let first = first as usize;
+            let mut bx = Aabb::EMPTY;
+            if count > 0 {
+                for &t in &self.order[first..first + count as usize] {
+                    for &p in &self.faces.tris[t as usize] {
+                        bx.grow(p);
+                    }
+                }
+            } else {
+                bx.merge(&self.nodes[first].bx);
+                bx.merge(&self.nodes[first + 1].bx);
+            }
+            self.nodes[i].bx = bx;
+        }
+    }
+
     /// The faces of the hierarchy.
     pub fn faces(&self) -> &SurfaceFaces {
         &self.faces

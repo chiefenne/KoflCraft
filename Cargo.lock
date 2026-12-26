@@ -400,6 +400,7 @@ dependencies = [
  "block-smoother",
  "mesh-core",
  "mesh-geometry",
+ "mesh-query",
  "mesh-step",
 ]
 

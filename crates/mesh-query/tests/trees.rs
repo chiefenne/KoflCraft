@@ -142,3 +142,29 @@ fn the_box_tree_names_what_testing_every_box_names() {
         }
     }
 }
+
+/// A tree fitted to moved triangles answers as one built on them, and a
+/// ray goes past the triangle it is told to. Breaks if a box above a leaf
+/// is not made again, or the skipped triangle still ends the ray.
+#[test]
+fn a_fitted_tree_answers_as_a_new_one() {
+    let first = turned(&torus(1.0, 0.4, 48, 24));
+    let moved: Vec<_> = first
+        .iter()
+        .map(|t| t.map(|p| [p[0] + 0.2 * (3.0 * p[1]).sin(), p[1], 1.3 * p[2]]))
+        .collect();
+    let mut fitted = Bvh::build(SurfaceFaces::of_triangles(first));
+    fitted.refit(moved.iter().copied());
+    let new = Bvh::build(SurfaceFaces::of_triangles(moved.iter().copied()));
+    let at = points(400, -1.5, 1.5);
+    for p in at.as_chunks::<2>().0 {
+        assert_eq!(fitted.closest(p[0]), new.closest(p[0]));
+        assert_eq!(fitted.first_hit(p[0], p[1]), new.first_hit(p[0], p[1]));
+        let Some(h) = new.first_hit(p[0], p[1]) else {
+            continue;
+        };
+        let next = new.first_hit_except(p[0], p[1], h.face);
+        assert!(next.is_none_or(|n| n.face != h.face && n.t >= h.t));
+        assert_eq!(new.first_hit_except(p[0], p[1], usize::MAX), Some(h));
+    }
+}

@@ -18,8 +18,8 @@
 //! ring round a stem; the long side of a flat slot), as the cap finds a
 //! groove's axis.
 
-use crate::bvh::Bvh;
 use crate::heal::{Control, HealError, bounds_of};
+use crate::rays::Rays;
 use crate::surface::{CellSize, NONE, Point, Surface, add, cross, dot, norm, scale, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,7 +59,7 @@ pub struct GapWidth {
     pub options: GapOptions,
     /// 1 when the surface's normals point out of the body, -1 when in.
     pub outward: f64,
-    bvh: Bvh,
+    rays: Rays,
 }
 
 impl GapWidth {
@@ -80,7 +80,7 @@ impl GapWidth {
             across: vec![NONE; n],
             options: *options,
             outward,
-            bvh: Bvh::new(surface),
+            rays: Rays::new(surface),
         };
         for start in (0..n).step_by(1 << 16) {
             control.step(start as f64 / n.max(1) as f64)?;
@@ -99,7 +99,7 @@ impl GapWidth {
         if moved.is_empty() {
             return;
         }
-        self.bvh.refit(&surface.points, &surface.triangles);
+        self.rays.refit(surface);
         let mut is_moved = vec![false; surface.points.len()];
         for &p in moved {
             if let Some(m) = is_moved.get_mut(p as usize) {
@@ -139,8 +139,8 @@ impl GapWidth {
         let n = scale(surface.normals[t], -self.outward);
         let c = surface.centroid(t);
         let hit = |dir: Point| {
-            self.bvh
-                .nearest(surface, c, dir, o.reach, t as u32)
+            self.rays
+                .nearest(c, dir, o.reach, t as u32)
                 .filter(|&(_, s)| {
                     dot(surface.normals[t], surface.normals[s as usize]) <= cos_facing
                 })
