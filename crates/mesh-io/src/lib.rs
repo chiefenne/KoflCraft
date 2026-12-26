@@ -11,6 +11,7 @@ pub mod hdf5_read;
 pub mod motion;
 mod msh;
 pub mod picture;
+mod rings;
 pub mod su2;
 pub mod surface_file;
 pub mod viewer;

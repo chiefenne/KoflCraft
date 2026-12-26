@@ -18,6 +18,8 @@ use mesh_core::geometry::Vec3;
 use mesh_core::mesh::{FaceAdjacency, Mesh};
 use serde::Serialize;
 
+use crate::rings::{Rings, parallel};
+
 pub use mesh_core::patch::{Motion, Pairing, PatchRole, ZoneKind, ZoneTag, handoff_name};
 
 /// A named boundary patch.
@@ -67,7 +69,7 @@ impl fmt::Display for HandoffError {
 
 impl std::error::Error for HandoffError {}
 
-fn fail<T>(message: impl Into<String>) -> Result<T, HandoffError> {
+pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T, HandoffError> {
     Err(HandoffError(message.into()))
 }
 
@@ -123,7 +125,7 @@ pub struct HandoffMesh {
     /// empty when the mesh comes from no CAD assembly.
     pub zone_cad_volumes: Vec<f64>,
     /// Faces of KoflCraft's mesh that were merged into their neighbours
-    /// because two cells shared more than one face (see [`merge_shared`]).
+    /// because two cells shared more than one face.
     pub merged_faces: usize,
 }
 
@@ -150,6 +152,9 @@ impl CellFaceList {
         self.start[c + 1] - self.start[c]
     }
 }
+
+/// Volume, |Σ n dS|, Σ |dS| and centroid of a cell.
+type Measures = (f64, f64, f64, Vec3);
 
 /// Counts and conserved sums FoehnCraft must reproduce (FC-06).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -225,7 +230,7 @@ pub(crate) fn ring_area(points: &[Vec3], ring: &[usize]) -> Vec3 {
 
 /// Six times the signed volume a ring contributes, by the fan of triangles
 /// from the ring's vertex average, relative to `origin`.
-fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
+pub(crate) fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
     let mut c = Vec3::ZERO;
     for &v in ring {
         c = c + points[v];
@@ -239,79 +244,6 @@ fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
     v6
 }
 
-/// FoehnCraft (like most finite-volume solvers) allows one face between two
-/// cells. Where KoflCraft's mesh has several (the pieces of a non-planar
-/// interface of the polyhedral dual), their union becomes one polygon: the
-/// edges shared by two pieces cancel and the rest must form one loop.
-/// Anything else (a ring with a hole, two separate patches) is an error.
-/// Input sorted by cell pair; returns the faces and how many were merged
-/// away.
-#[allow(clippy::type_complexity)]
-fn merge_shared(
-    interior: Vec<(usize, usize, Vec<usize>)>,
-) -> Result<(Vec<(usize, usize, Vec<usize>)>, usize), HandoffError> {
-    let mut out: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(interior.len());
-    let mut merged = 0;
-    let mut i = 0;
-    while i < interior.len() {
-        let mut j = i + 1;
-        while j < interior.len() && (interior[j].0, interior[j].1) == (interior[i].0, interior[i].1)
-        {
-            j += 1;
-        }
-        if j == i + 1 {
-            out.push(interior[i].clone());
-        } else {
-            let (lo, hi) = (interior[i].0, interior[i].1);
-            let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
-            for (_, _, ring) in &interior[i..j] {
-                for (k, &a) in ring.iter().enumerate() {
-                    let b = ring[(k + 1) % ring.len()];
-                    if let Some(n) = edges.get_mut(&(b, a)) {
-                        *n -= 1;
-                        if *n == 0 {
-                            edges.remove(&(b, a));
-                        }
-                    } else {
-                        *edges.entry((a, b)).or_insert(0) += 1;
-                    }
-                }
-            }
-            let mut next: HashMap<usize, usize> = HashMap::new();
-            for (&(a, b), &n) in &edges {
-                if n != 1 || next.insert(a, b).is_some() {
-                    return fail(format!(
-                        "cells {lo} and {hi} share {} faces that do not merge into one polygon",
-                        j - i
-                    ));
-                }
-            }
-            let Some(&start) = next.keys().min() else {
-                return fail(format!("cells {lo} and {hi} share faces that cancel out"));
-            };
-            let mut ring = vec![start];
-            let mut at = next[&start];
-            while at != start {
-                if ring.len() > next.len() {
-                    break;
-                }
-                ring.push(at);
-                at = next[&at];
-            }
-            if ring.len() != next.len() {
-                return fail(format!(
-                    "cells {lo} and {hi} share {} faces whose union is not one polygon",
-                    j - i
-                ));
-            }
-            merged += j - i - 1;
-            out.push((lo, hi, ring));
-        }
-        i = j;
-    }
-    Ok((out, merged))
-}
-
 impl HandoffMesh {
     /// Build from cells given as outward face rings. Two cells that share a
     /// face must list the same vertices (in opposite winding); a face of one
@@ -320,13 +252,60 @@ impl HandoffMesh {
     /// error: the result is always conforming and fully classified.
     pub fn from_cells(
         points: Vec<Vec3>,
-        mut cells: Vec<CellFaces>,
+        cells: Vec<CellFaces>,
         zones: Vec<String>,
         boundary: &[(Vec<usize>, usize)],
         patches: Vec<Patch>,
     ) -> Result<Self, HandoffError> {
-        // keys without allocation for triangles and quadrilaterals; maps
-        // sized up front (growing them cost more than the lookups)
+        let mut rings = Rings::with_capacity(
+            cells.len(),
+            cells.iter().map(|c| c.faces.len()).sum(),
+            cells.iter().flat_map(|c| &c.faces).map(Vec::len).sum(),
+        );
+        let mut cell_zone = Vec::with_capacity(cells.len());
+        // the lists of a cell go as soon as they are read
+        for cell in cells {
+            for ring in cell.faces {
+                rings.push(ring)?;
+            }
+            rings.end_cell()?;
+            cell_zone.push(cell.zone);
+        }
+        Self::from_rings(
+            points,
+            rings,
+            cell_zone,
+            zones,
+            boundary,
+            Vec::new(),
+            patches,
+        )
+    }
+
+    /// [`Self::from_cells`] of rings in one block. `merged` are further
+    /// boundary faces, which stand in for rings that `rings` leaves out:
+    /// (patch, cell, ring wound outward).
+    pub(crate) fn from_rings(
+        points: Vec<Vec3>,
+        rings: Rings,
+        cell_zone: Vec<usize>,
+        zones: Vec<String>,
+        boundary: &[(Vec<usize>, usize)],
+        merged: Vec<(usize, usize, Vec<usize>)>,
+        patches: Vec<Patch>,
+    ) -> Result<Self, HandoffError> {
+        let start = std::time::Instant::now();
+        let lap = |what: &str| {
+            if mesh_algorithms::trace_enabled() {
+                let (t, held) = (start.elapsed(), mesh_algorithms::trace_memory());
+                eprintln!(
+                    "kofl trace: hand-off {what}: {:.2} s{held}",
+                    t.as_secs_f64()
+                );
+            }
+        };
+        // keys without allocation for triangles and quadrilaterals; a map
+        // sized up front (growing it cost more than the lookups)
         let mut boundary_patch: KeyMap<usize> =
             KeyMap::with_capacity_and_hasher(boundary.len(), Default::default());
         for (ring, patch) in boundary {
@@ -355,52 +334,27 @@ impl HandoffMesh {
                 ));
             }
         }
-        let faces: usize = cells.iter().map(|c| c.faces.len()).sum();
-        let mut open: KeyMap<(usize, usize)> =
-            KeyMap::with_capacity_and_hasher(faces / 8 + boundary.len() + 16, Default::default());
-        let mut interior: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(faces / 2);
-        // A ring moves out of its cell into the list of faces (the ring of
-        // the second cell goes): a copy of every face beside the cells was
-        // as much memory again as the cells.
-        for c in 0..cells.len() {
-            if cells[c].zone >= zones.len() {
-                return fail(format!("cell {c} has the unknown zone {}", cells[c].zone));
-            }
-            if cells[c].faces.len() < 4 {
-                return fail(format!("cell {c} has {} faces", cells[c].faces.len()));
-            }
-            for f in 0..cells[c].faces.len() {
-                let ring = &cells[c].faces[f];
-                if ring.len() < 3 || ring.iter().any(|&v| v >= points.len()) {
-                    return fail(format!("cell {c} face {f} is not a polygon of the points"));
-                }
-                let key = FaceKey::new(ring);
-                match open.remove(&key) {
-                    None => {
-                        open.insert(key, (c, f));
-                    }
-                    Some((o, of)) => {
-                        // a cell before this one has the face: its ring stays
-                        if o == c {
-                            return fail(format!("cell {c} has a face twice"));
-                        }
-                        let ring = std::mem::take(&mut cells[o].faces[of]);
-                        cells[c].faces[f] = Vec::new();
-                        interior.push((o, c, ring));
-                    }
-                }
-            }
+        if let Some(c) = cell_zone.iter().position(|&z| z >= zones.len()) {
+            return fail(format!("cell {c} has the unknown zone {}", cell_zone[c]));
         }
-        // A face seen a third time reopens; it is caught here as an
+        let mut further: Vec<usize> = merged.iter().map(|m| m.1).collect();
+        further.sort_unstable();
+        rings.check(points.len(), &further)?;
+        lap("rings checked");
+        let partners = rings.partners(points.len())?;
+        lap("faces matched");
+        // A face seen a third time has no partner; it is caught here as an
         // unmatched face that is no boundary face.
-        let mut bfaces: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(open.len());
-        for (k, (c, f)) in open {
-            let Some(patch) = boundary_patch.remove(&k) else {
+        let mut bfaces = merged;
+        for (c, r) in rings.unmatched(&partners) {
+            let ring: Vec<usize> = rings.ring(r).iter().map(|&v| v as usize).collect();
+            let Some(patch) = boundary_patch.remove(&FaceKey::new(&ring)) else {
                 return fail(format!(
-                    "cell {c} face {f} has no neighbour and is no boundary face"
+                    "cell {c} face {} has no neighbour and is no boundary face",
+                    r - rings.cell(c).start
                 ));
             };
-            bfaces.push((patch, c, std::mem::take(&mut cells[c].faces[f])));
+            bfaces.push((patch, c, ring));
         }
         if !boundary_patch.is_empty() {
             return fail(format!(
@@ -408,30 +362,28 @@ impl HandoffMesh {
                 boundary_patch.len()
             ));
         }
-        let cell_zone: Vec<usize> = cells.iter().map(|c| c.zone).collect();
-        drop(cells);
-        interior.sort_by_key(|a| (a.0, a.1));
-        let (interior, merged_faces) = merge_shared(interior)?;
+        drop(boundary_patch);
         bfaces.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        let interior = rings.interior(&partners)?;
+        drop((rings, partners));
+        lap("shared faces joined");
 
+        let mut face_offsets = interior.ends;
+        face_offsets.insert(0, 0);
         let mut mesh = Self {
             points,
-            face_offsets: vec![0],
-            face_nodes: Vec::new(),
-            owner: Vec::new(),
-            neighbour: Vec::new(),
+            face_offsets,
+            face_nodes: interior.nodes,
+            owner: interior.owner,
+            neighbour: interior.neighbour,
             patch_starts: Vec::new(),
             patches,
             cell_zone,
             zones,
             zone_tags: Vec::new(),
             zone_cad_volumes: Vec::new(),
-            merged_faces,
+            merged_faces: interior.merged,
         };
-        for (lo, hi, ring) in interior {
-            mesh.push_face(&ring, lo);
-            mesh.neighbour.push(hi);
-        }
         let mut next = 0;
         for (patch, c, ring) in bfaces {
             while next <= patch {
@@ -445,6 +397,7 @@ impl HandoffMesh {
             next += 1;
         }
         mesh.check_cells()?;
+        lap("cells checked");
         Ok(mesh)
     }
 
@@ -662,39 +615,46 @@ impl HandoffMesh {
     /// Per cell: volume, |Σ n dS|, Σ |dS| and centroid, all from the
     /// tetrahedra (cell origin, face node average, edge), the decomposition
     /// FoehnCraft uses too (its `geometry` module).
-    fn cell_measures(&self) -> Vec<(f64, f64, f64, Vec3)> {
+    fn cell_measures(&self) -> Vec<Measures> {
         let cells = self.cell_face_list();
-        (0..self.cell_count())
-            .map(|c| {
-                let first = cells.cell(c).next().map_or(0, |(f, _)| f);
-                let origin = self.points[self.face(first)[0]];
-                let mut v6 = 0.0;
-                let mut moment = Vec3::ZERO;
-                let mut sum = Vec3::ZERO;
-                let mut total = 0.0;
-                for (f, out) in cells.cell(c) {
-                    let s = if out { 1.0 } else { -1.0 };
-                    let ring = self.face(f);
-                    let mut c = Vec3::ZERO;
-                    for &v in ring {
-                        c = c + self.points[v];
+        let measure = |range: std::ops::Range<usize>| -> Vec<_> {
+            range
+                .map(|c| {
+                    let first = cells.cell(c).next().map_or(0, |(f, _)| f);
+                    let origin = self.points[self.face(first)[0]];
+                    let mut v6 = 0.0;
+                    let mut moment = Vec3::ZERO;
+                    let mut sum = Vec3::ZERO;
+                    let mut total = 0.0;
+                    for (f, out) in cells.cell(c) {
+                        let s = if out { 1.0 } else { -1.0 };
+                        let ring = self.face(f);
+                        let mut c = Vec3::ZERO;
+                        for &v in ring {
+                            c = c + self.points[v];
+                        }
+                        let c = c * (1.0 / ring.len() as f64) - origin;
+                        for (k, &a) in ring.iter().enumerate() {
+                            let b = ring[(k + 1) % ring.len()];
+                            let (pa, pb) = (self.points[a] - origin, self.points[b] - origin);
+                            let t6 = s * c.dot(pa.cross(pb));
+                            v6 += t6;
+                            moment = moment + (c + pa + pb) * (t6 / 4.0);
+                        }
+                        let a = ring_area(&self.points, ring);
+                        sum = sum + a * s;
+                        total += a.length();
                     }
-                    let c = c * (1.0 / ring.len() as f64) - origin;
-                    for (k, &a) in ring.iter().enumerate() {
-                        let b = ring[(k + 1) % ring.len()];
-                        let (pa, pb) = (self.points[a] - origin, self.points[b] - origin);
-                        let t6 = s * c.dot(pa.cross(pb));
-                        v6 += t6;
-                        moment = moment + (c + pa + pb) * (t6 / 4.0);
-                    }
-                    let a = ring_area(&self.points, ring);
-                    sum = sum + a * s;
-                    total += a.length();
-                }
-                let centroid = origin + moment * (1.0 / v6);
-                (v6 / 6.0, sum.length(), total, centroid)
-            })
-            .collect()
+                    let centroid = origin + moment * (1.0 / v6);
+                    (v6 / 6.0, sum.length(), total, centroid)
+                })
+                .collect()
+        };
+        match parallel(self.cell_count(), |range| Ok(measure(range))) {
+            Ok(parts) => parts.into_iter().flatten().collect(),
+            // a thread stopped: every cell on this one
+            Err(_) => measure(0..self.cell_count()),
+        }
     }
 
     /// Volume and centroid of every cell (the decomposition of
@@ -710,7 +670,11 @@ impl HandoffMesh {
     /// centroid towards the neighbour's (S·d ≤ 0). FoehnCraft counts them
     /// as inverted and calls the mesh invalid.
     pub fn inverted_faces(&self) -> usize {
-        let m = self.cell_measures();
+        self.inverted_by(&self.cell_measures())
+    }
+
+    /// [`Self::inverted_faces`] by measures already taken.
+    fn inverted_by(&self, m: &[Measures]) -> usize {
         (0..self.neighbour.len())
             .filter(|&f| {
                 let d = m[self.neighbour[f]].3 - m[self.owner[f]].3;
@@ -725,16 +689,13 @@ impl HandoffMesh {
     /// a positive volume, but it counts some space twice: the overlap of
     /// two meshes no longer adds up cell by cell (`motion.transfer`).
     pub fn tangled_cells(&self) -> Vec<usize> {
+        self.tangled_by(&self.cell_measures())
+    }
+
+    /// [`Self::tangled_cells`] by measures already taken.
+    fn tangled_by(&self, measures: &[Measures]) -> Vec<usize> {
         let cells = self.cell_face_list();
-        let measures = self.cell_measures();
-        let count = self.cell_count();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .clamp(1, 64)
-            .min(count.div_ceil(4096).max(1));
-        let chunk = count.div_ceil(workers).max(1);
-        let (cells, measures) = (&cells, &measures);
-        let scan = move |range: std::ops::Range<usize>| {
+        let scan = |range: std::ops::Range<usize>| {
             let mut shell = mesh_algorithms::tangle::Shell::default();
             let mut rings: Vec<Vec<usize>> = Vec::new();
             let mut found = Vec::new();
@@ -758,27 +719,11 @@ impl HandoffMesh {
             }
             found
         };
-        if workers == 1 {
-            return scan(0..count);
+        match parallel(self.cell_count(), |range| Ok(scan(range))) {
+            Ok(parts) => parts.into_iter().flatten().collect(),
+            // a thread stopped: every cell on this one
+            Err(_) => scan(0..self.cell_count()),
         }
-        let scan = &scan;
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|w| {
-                    scope.spawn(move || scan((w * chunk).min(count)..((w + 1) * chunk).min(count)))
-                })
-                .collect();
-            // a worker that panicked leaves its cells unreported: scan them here
-            handles
-                .into_iter()
-                .enumerate()
-                .flat_map(|(w, h)| {
-                    h.join().unwrap_or_else(|_| {
-                        scan((w * chunk).min(count)..((w + 1) * chunk).min(count))
-                    })
-                })
-                .collect()
-        })
     }
 
     fn check_cells(&self) -> Result<(), HandoffError> {
@@ -900,8 +845,8 @@ impl HandoffMesh {
             min_volume: measures.iter().map(|m| m.0).fold(f64::INFINITY, f64::min),
             max_relative_closure: measures.iter().map(|m| m.1 / m.2).fold(0.0, f64::max),
             merged_faces: self.merged_faces,
-            inverted_faces: self.inverted_faces(),
-            tangled_cells: self.tangled_cells().len(),
+            inverted_faces: self.inverted_by(&measures),
+            tangled_cells: self.tangled_by(&measures).len(),
             patches,
             zones,
             contacts: self.contacts(),

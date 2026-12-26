@@ -1,7 +1,8 @@
-use crate::handoff::{CellFaces, HandoffError, HandoffMesh, patches_from_names};
+use crate::handoff::{HandoffError, HandoffMesh, patches_from_names};
 use crate::msh::{GmshVersion, Model};
+use crate::rings::Rings;
 use crate::{end_array, end_vtu, start_array, vtu_points, write_array, write_ids};
-use mesh_algorithms::duct::{DuctMesh, Element, FaceKey, KeyMap, KeySet};
+use mesh_algorithms::duct::{BoundaryFace, Cell, DuctMesh, Element, FaceKey, KeyMap, KeySet};
 use mesh_core::geometry::Vec3;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -444,25 +445,13 @@ pub fn handoff_zoned(
     if cell_zone.is_some_and(|z| z.len() != mesh.cells.len()) {
         return Err(HandoffError("one zone per cell is needed".into()));
     }
-    let cells: Vec<CellFaces> = mesh
-        .cells
-        .iter()
-        .enumerate()
-        .map(|(c, cell)| {
-            let faces = match &cell.element {
-                Element::Polyhedron(p) => p.faces.to_vecs(),
-                native => native_faces(native),
-            };
-            let zone = cell_zone.map_or(0, |z| z[c]);
-            CellFaces { faces, zone }.outward(&mesh.points)
-        })
-        .collect();
-    from_cell_faces(mesh, cells, zones)
+    let rings = cell_rings(&mesh.cells, corner_counts(&mesh.cells))?;
+    from_rings(mesh, mesh.points.clone(), rings, cell_zone, zones)
 }
 
-/// [`handoff_zoned`] of a mesh that nothing reads afterwards: the faces of
-/// its polyhedra move into the hand-off. [`handoff_zoned`] works on a copy
-/// of them, which for a large mesh is as much memory again as the mesh.
+/// [`handoff_zoned`] of a mesh that nothing reads afterwards: a cell goes
+/// as soon as its faces are in the hand-off. [`handoff_zoned`] has the mesh
+/// and a copy of all its faces at once.
 pub fn into_handoff_zoned(
     mut mesh: DuctMesh,
     cell_zone: Option<&[usize]>,
@@ -471,21 +460,46 @@ pub fn into_handoff_zoned(
     if cell_zone.is_some_and(|z| z.len() != mesh.cells.len()) {
         return Err(HandoffError("one zone per cell is needed".into()));
     }
-    let points = &mesh.points;
-    // every cell goes as soon as its faces are read
-    let cells: Vec<CellFaces> = std::mem::take(&mut mesh.cells)
-        .into_iter()
-        .enumerate()
-        .map(|(c, cell)| {
-            let faces = match &cell.element {
-                Element::Polyhedron(p) => p.faces.to_vecs(),
-                native => native_faces(native),
-            };
-            let zone = cell_zone.map_or(0, |z| z[c]);
-            CellFaces { faces, zone }.outward(points)
-        })
-        .collect();
-    from_cell_faces(&mesh, cells, zones)
+    let cells = std::mem::take(&mut mesh.cells);
+    let counts = corner_counts(&cells);
+    let rings = cell_rings(cells, counts)?;
+    let points = std::mem::take(&mut mesh.points);
+    from_rings(&mesh, points, rings, cell_zone, zones)
+}
+
+/// The numbers of cells, of face rings and of their corners.
+fn corner_counts(cells: &[Cell]) -> [usize; 3] {
+    let mut counts = [cells.len(), 0, 0];
+    for cell in cells {
+        let (rings, corners) = match &cell.element {
+            Element::Polyhedron(p) => (p.faces.len(), p.faces.corners().len()),
+            Element::Tet(_) => (4, 12),
+            Element::Wedge(_) => (5, 18),
+        };
+        counts[1] += rings;
+        counts[2] += corners;
+    }
+    counts
+}
+
+/// The face rings of all cells in one block, with room for `counts`.
+fn cell_rings(
+    cells: impl IntoIterator<Item = impl std::borrow::Borrow<Cell>>,
+    counts: [usize; 3],
+) -> Result<Rings, HandoffError> {
+    let mut rings = Rings::with_capacity(counts[0], counts[1], counts[2]);
+    for cell in cells {
+        match &cell.borrow().element {
+            Element::Polyhedron(p) => rings.push_faces(&p.faces)?,
+            native => {
+                for ring in native_faces(native) {
+                    rings.push(ring)?;
+                }
+            }
+        }
+        rings.end_cell()?;
+    }
+    Ok(rings)
 }
 
 /// The face rings of a tetrahedron or a wedge (none for a polyhedron,
@@ -508,22 +522,32 @@ fn native_faces(element: &Element) -> Vec<Vec<usize>> {
     }
 }
 
-/// The hand-off of `mesh` from the outward face rings of its cells: the
-/// points, boundary faces and patch names are read from `mesh`, its cells
-/// are not.
-fn from_cell_faces(
+/// The hand-off of `mesh` from its points and the face rings of its cells:
+/// the boundary faces and patch names are read from `mesh`, its points and
+/// cells are not.
+fn from_rings(
     mesh: &DuctMesh,
-    mut cells: Vec<CellFaces>,
+    points: Vec<Vec3>,
+    mut rings: Rings,
+    cell_zone: Option<&[usize]>,
     zones: Vec<String>,
 ) -> Result<HandoffMesh, HandoffError> {
+    rings.outward(&points)?;
     let used = used_patches(mesh);
-    let mut boundary = merge_boundary(&mut cells, mesh);
-    for face in &mut boundary {
-        // patch id - 1 to the index among the patches in use
-        face.1 = used
-            .binary_search(&(face.1 + 1))
-            .map_err(|_| HandoffError(format!("boundary face on unknown patch {}", face.1 + 1)))?;
-    }
+    // patch id to the index among the patches in use
+    let index = |id: usize| {
+        used.binary_search(&id)
+            .map_err(|_| HandoffError(format!("boundary face on unknown patch {id}")))
+    };
+    let Boundary { pieces, merged } = merge_boundary(&mut rings, &points, &mesh.boundary);
+    let boundary = pieces
+        .into_iter()
+        .map(|(ring, id)| Ok((ring, index(id)?)))
+        .collect::<Result<Vec<_>, HandoffError>>()?;
+    let merged = merged
+        .into_iter()
+        .map(|(id, cell, ring)| Ok((index(id)?, cell, ring)))
+        .collect::<Result<Vec<_>, HandoffError>>()?;
     let names: Vec<&str> = used
         .iter()
         .map(|&t| mesh.patches[t - 1].0.as_str())
@@ -532,7 +556,8 @@ fn from_cell_faces(
     for (patch, &t) in patches.iter_mut().zip(&used) {
         patch.role = crate::handoff::PatchRole::from_name(&mesh.patches[t - 1].1);
     }
-    HandoffMesh::from_cells(mesh.points.clone(), cells, zones, &boundary, patches)
+    let cell_zone = cell_zone.map_or_else(|| vec![0; rings.cell_count()], <[usize]>::to_vec);
+    HandoffMesh::from_rings(points, rings, cell_zone, zones, &boundary, merged, patches)
 }
 
 /// The patch ids that have boundary faces, ascending; every one must be
@@ -554,13 +579,15 @@ fn used_patches(mesh: &DuctMesh) -> Vec<usize> {
 /// cells share. A wide wall-layer cell then has one wall face whose centroid
 /// lies over the cell's, instead of many small ones beside it. A cell at
 /// an edge of the wall has faces on both sides of the edge: they merge
-/// into one polygon per flat side.
-fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, usize)> {
+/// into one polygon per flat side. The rings of the pieces of a merged face
+/// are left out of `rings`.
+fn merge_boundary(rings: &mut Rings, points: &[Vec3], boundary: &[BoundaryFace]) -> Boundary {
+    let block = rings;
     type Key = (usize, usize);
     type Rings<'a> = Vec<&'a Vec<usize>>;
     let mut by_cell: std::collections::BTreeMap<(usize, usize), Vec<&Vec<usize>>> =
         std::collections::BTreeMap::new();
-    for f in &mesh.boundary {
+    for f in boundary {
         by_cell
             .entry((f.owner, f.patch))
             .or_default()
@@ -570,15 +597,11 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
     let mut groups: Vec<(Key, Rings)> = Vec::with_capacity(by_cell.len());
     for (key, rings) in by_cell {
         let whole = rings.len() < 2
-            || single_loop(&rings).is_some_and(|ring| planar(&mesh.points, &ring, &rings));
+            || single_loop(&rings).is_some_and(|ring| planar(points, &ring, &rings));
         if whole {
             groups.push((key, rings));
         } else {
-            groups.extend(
-                flat_sets(&mesh.points, &rings)
-                    .into_iter()
-                    .map(|set| (key, set)),
-            );
+            groups.extend(flat_sets(points, &rings).into_iter().map(|set| (key, set)));
         }
     }
     // the merged loop of each group, where there is one
@@ -588,7 +611,7 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
             (rings.len() > 1)
                 .then(|| single_loop(rings))
                 .flatten()
-                .filter(|ring| planar(&mesh.points, ring, rings))
+                .filter(|ring| planar(points, ring, rings))
         })
         .collect();
     // A merged loop drops the inner points of its pieces. On a
@@ -606,30 +629,43 @@ fn merge_boundary(cells: &mut [CellFaces], mesh: &DuctMesh) -> Vec<(Vec<usize>, 
             }
         }
     }
-    let mut out = Vec::with_capacity(mesh.boundary.len());
+    let mut out = Boundary::default();
+    let mut dropped = Vec::new();
+    let mut face = Vec::new();
     for (((owner, patch), rings), m) in groups.into_iter().zip(merged) {
-        let tag = patch.saturating_sub(1);
-        let Some(ring) = m.filter(|ring| count[&sorted(ring)] == 1) else {
-            out.extend(rings.into_iter().map(|r| (r.clone(), tag)));
+        let Some(mut ring) = m.filter(|ring| count[&sorted(ring)] == 1) else {
+            (out.pieces).extend(rings.into_iter().map(|r| (r.clone(), patch)));
             continue;
         };
         let keys: Vec<Vec<usize>> = rings.iter().map(|r| sorted(r)).collect();
-        let cell = &mut cells[owner];
         // the cell lists the same faces, possibly reversed by `outward`
-        let reversed = cell
-            .faces
-            .iter()
-            .find(|f| sorted(f) == keys[0])
-            .is_some_and(|f| !same_cycle(f, rings[0]));
-        cell.faces.retain(|f| !keys.contains(&sorted(f)));
-        let mut face = ring.clone();
-        if reversed {
-            face.reverse();
+        let mut reversed = None;
+        for r in block.cell(owner) {
+            let face = block.read_into(r, &mut face);
+            let key = sorted(face);
+            if key == keys[0] && reversed.is_none() {
+                reversed = Some(!same_cycle(face, rings[0]));
+            }
+            if keys.contains(&key) {
+                dropped.push(r);
+            }
         }
-        cell.faces.push(face.clone());
-        out.push((face, tag));
+        if reversed == Some(true) {
+            ring.reverse();
+        }
+        out.merged.push((patch, owner, ring));
     }
+    block.drop_rings(dropped);
     out
+}
+
+/// The boundary faces of a mesh, with the ids of their patches.
+#[derive(Default)]
+struct Boundary {
+    /// The faces as the mesh lists them.
+    pieces: Vec<(Vec<usize>, usize)>,
+    /// Those made from several: patch, cell, ring wound outward.
+    merged: Vec<(usize, usize, Vec<usize>)>,
 }
 
 /// The pieces one cell has on one patch as the sets that lie in one plane
@@ -798,38 +834,41 @@ mod tests {
             vec![0, 4, 7, 3],
             vec![1, 2, 6, 5],
         ];
-        let mesh = DuctMesh {
-            points,
-            cells: Vec::new(),
-            boundary: (pieces.iter())
-                .map(|nodes| mesh_algorithms::duct::BoundaryFace {
-                    nodes: nodes.clone(),
-                    patch: 3,
-                    owner: 0,
-                })
-                .collect(),
-            measurements: Default::default(),
-            patches: Vec::new(),
-        };
-        let mut cells = vec![CellFaces {
-            faces: pieces.iter().chain(&inner).cloned().collect(),
-            zone: 0,
-        }];
-        let merged = merge_boundary(&mut cells, &mesh);
-        assert_eq!(merged.len(), 2, "{merged:?}");
-        assert!(merged.iter().all(|(_, tag)| *tag == 2), "{merged:?}");
+        let boundary: Vec<BoundaryFace> = (pieces.iter())
+            .map(|nodes| BoundaryFace {
+                nodes: nodes.clone(),
+                patch: 3,
+                owner: 0,
+            })
+            .collect();
+        let mut rings = Rings::default();
+        for ring in pieces.iter().chain(&inner) {
+            rings.push(ring.iter().copied()).unwrap();
+        }
+        rings.end_cell().unwrap();
+        let found = merge_boundary(&mut rings, &points, &boundary);
+        assert!(found.pieces.is_empty(), "{:?}", found.pieces);
+        assert_eq!(found.merged.len(), 2, "{:?}", found.merged);
         for whole in [[0, 3, 2, 1], [0, 1, 5, 4]] {
             assert!(
-                merged.iter().any(|(ring, _)| same_cycle(ring, &whole)),
-                "{merged:?}"
-            );
-            assert!(
-                cells[0].faces.iter().any(|f| same_cycle(f, &whole)),
+                (found.merged.iter())
+                    .any(|(id, cell, ring)| (*id, *cell) == (3, 0) && same_cycle(ring, &whole)),
                 "{:?}",
-                cells[0].faces
+                found.merged
             );
         }
-        assert_eq!(cells[0].faces.len(), 6);
+        // the cell keeps its four other faces, and is closed with the two
+        let partners = rings.partners(points.len()).unwrap();
+        let left: Vec<usize> = rings.unmatched(&partners).map(|(_, r)| r).collect();
+        assert_eq!(left, vec![4, 5, 6, 7]);
+        let rest: Vec<_> = inner.iter().map(|r| (r.clone(), 0)).collect();
+        let merged = (found.merged.into_iter())
+            .map(|(_, cell, ring)| (1, cell, ring))
+            .collect();
+        let patches = patches_from_names(&["rest", "wall"]);
+        let zones = vec!["fluid".into()];
+        let mesh = HandoffMesh::from_rings(points, rings, vec![0], zones, &rest, merged, patches);
+        assert_eq!(mesh.unwrap().patch_faces(1).len(), 2);
     }
 
     /// Keep: two quadrilateral faces of one polyhedron that share the edges
