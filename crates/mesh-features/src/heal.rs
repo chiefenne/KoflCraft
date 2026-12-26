@@ -22,7 +22,6 @@
 //! around it (Jacobson, Kavan and Sorkine-Hornung 2013 use the same
 //! nesting rule in the generalized winding number).
 
-use crate::bvh::Bvh;
 use crate::surface::{NONE, Point, add, cross, dot, norm, scale, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1401,52 +1400,40 @@ pub fn check(
                 })
                 .sum()
         };
-        let in_closed: Vec<u32> = {
-            let mut m = vec![NONE; sheets.len()];
-            for (i, &s) in closed.iter().enumerate() {
-                m[s] = i as u32;
+        // each shell as a body of its own, wound one way: what lies inside
+        // it comes from its winding number, which no edge or corner fools
+        let corners = |t: u32| -> mesh_query::Triangle {
+            let mut c = triangles[t as usize].map(|v| points[v as usize]);
+            if flip[t as usize] {
+                c.swap(1, 2);
             }
-            m
+            c
         };
-        let closed_tris: Vec<u32> = closed
+        let body = |s: usize| {
+            let soup: Vec<_> = sheets[s].iter().map(|&t| corners(t)).collect();
+            mesh_query::Surface::new(&soup)
+        };
+        // built only for a shell whose box holds a point of another
+        let mut bodies: Vec<Option<mesh_query::Surface>> = vec![None; closed.len()];
+        let boxes = closed
             .iter()
-            .flat_map(|&s| sheets[s].iter().copied())
+            .map(|&s| mesh_query::Aabb::of(sheets[s].iter().flat_map(|&t| corners(t))))
             .collect();
-        let sub_tris: Vec<[u32; 3]> = closed_tris.iter().map(|&t| triangles[t as usize]).collect();
-        let bvh = if closed.len() > 1 {
-            Bvh::build(points, &sub_tris)
-        } else {
-            Bvh::build(points, &[])
-        };
-        let direction = {
-            // a skewed ray direction, not Euler's constant
-            #[allow(clippy::approx_constant)]
-            let d = [0.5772, 0.5774, 0.5776];
-            scale(d, 1.0 / norm(d))
-        };
-        let single = closed.len() == 1;
+        let boxes = mesh_query::BoxTree::build(boxes, 0);
         for (ci, &s) in closed.iter().enumerate() {
             let v = volume(s);
-            // the shells around it: odd crossings of a ray from a point on it
-            let t0 = sheets[s][0];
-            let origin = {
-                let [a, bb, c] = triangles[t0 as usize].map(|v| points[v as usize]);
+            // the shells around a point on it
+            let at = {
+                let [a, bb, c] = triangles[sheets[s][0] as usize].map(|v| points[v as usize]);
                 scale(add(add(a, bb), c), 1.0 / 3.0)
             };
-            let hits = if single {
-                Vec::new()
-            } else {
-                bvh.hits(points, &sub_tris, origin, direction, |k| {
-                    in_closed[sheet[closed_tris[k as usize] as usize] as usize] as usize == ci
-                })
-            };
-            let mut crossings: HashMap<u32, usize> = HashMap::new();
-            for (_, k) in hits {
-                *crossings
-                    .entry(sheet[closed_tris[k as usize] as usize])
-                    .or_default() += 1;
-            }
-            let depth = crossings.values().filter(|&&c| c % 2 == 1).count();
+            let mut depth = 0;
+            boxes.for_each_candidate(at, |k| {
+                if k != ci {
+                    let around = bodies[k].get_or_insert_with(|| body(closed[k]));
+                    depth += usize::from(around.winding_number(at).abs() > 0.5);
+                }
+            });
             let outward = v > 0.0;
             let should = depth % 2 == 0;
             if outward != should && v != 0.0 {

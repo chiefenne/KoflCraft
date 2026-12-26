@@ -19,7 +19,6 @@
 //! check after it fails) loses its crossing triangles and its holes are
 //! filled smoothly instead; the report says so for each place.
 
-use crate::bvh::Bvh;
 use crate::heal::{Fill, HealOptions, bounds_of, check, topology};
 use crate::intersect::{Crossing, crossing_pairs, places};
 use crate::repair::{RepairError, Repaired, fill_hole, weld};
@@ -530,28 +529,10 @@ fn cut(
             involved.insert(piece[pairs[i].b as usize]);
         }
     }
-    let bvh = Bvh::build(&all_points, &tris);
-    let dir = {
-        // a skewed ray direction, not Euler's constant
-        #[allow(clippy::approx_constant)]
-        let d = [0.5772, 0.5774, 0.5776];
-        scale(d, 1.0 / norm(d))
-    };
+    let soup = mesh_query::Surface::indexed(all_points, tris, 0);
+    let (all_points, tris) = (&soup.vertices, &soup.triangles);
     let delta = 1e-7 * diagonal;
-    // the ray may cross the triangle itself: it is counted like any other
-    let winding = |o: Point| -> i32 {
-        bvh.hits(&all_points, &tris, o, dir, |_| false)
-            .iter()
-            .map(|&(_, s)| {
-                let [a, b, c] = tris[s as usize].map(|v| all_points[v as usize]);
-                if dot(cross(sub(b, a), sub(c, a)), dir) > 0.0 {
-                    1
-                } else {
-                    -1
-                }
-            })
-            .sum()
-    };
+    let winding = |o: Point| soup.winding_number(o).round() as i32;
     let mut keep_t = Vec::with_capacity(tris.len());
     let mut keep_f = Vec::with_capacity(tris.len());
     for (s, tri) in tris.iter().enumerate() {
@@ -586,7 +567,7 @@ fn cut(
         }
     }
     let r = Repaired {
-        points: all_points,
+        points: soup.vertices,
         triangles: keep_t,
         point_from: (0..wp.len() as u32)
             .chain(std::iter::repeat_n(NONE, new_points.len()))

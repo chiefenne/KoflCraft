@@ -455,6 +455,7 @@ dependencies = [
 name = "mesh-features"
 version = "1.0.0"
 dependencies = [
+ "mesh-query",
  "mesh-step",
  "serde",
  "serde_json",
@@ -475,6 +476,7 @@ name = "mesh-geometry"
 version = "1.0.0"
 dependencies = [
  "mesh-core",
+ "mesh-query",
  "mesh-step",
  "serde",
  "serde_json",
@@ -519,6 +521,10 @@ version = "1.0.0"
 dependencies = [
  "mesh-core",
 ]
+
+[[package]]
+name = "mesh-query"
+version = "1.0.0"
 
 [[package]]
 name = "mesh-step"

@@ -155,6 +155,6 @@ The JSON of these strings is defined once, in `mesh-features`
 older files read unchanged.
 
 Detection, the proposal and the small-feature finder are the crate
-`mesh-features` of this repository, which depends on nothing but `serde`
+`mesh-features` of this repository, which depends on nothing but `serde` and `mesh-query`
 so that MurmelCraft can use the same code. The HDF5 layer stays with each
 program.
