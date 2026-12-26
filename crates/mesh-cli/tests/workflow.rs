@@ -1110,7 +1110,8 @@ fn a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching() {
     let plan = work.run(&["mesh", "pie.stl", "plan", "--mesher", "block", "--plan"]);
     assert_eq!(plan["plan"]["complete"], true, "{}", plan["plan"]);
     let blocks = read_json(&work.path().join("plan/blocks.json"));
-    assert_eq!(blocks["format_version"], "1.1");
+    assert_eq!(blocks["format_version"], "1.4");
+    assert_eq!(blocks["units"], "mm");
     for (name, partner) in [("symmetry_1", "symmetry_2"), ("symmetry_2", "symmetry_1")] {
         let patch = blocks["patches"]
             .as_array()
@@ -1798,7 +1799,11 @@ fn nonconvex_duct_preserves_volume_and_exposes_each_port_layer(only: &str) {
         // bent wall face was merged into one polygon. Wall columns merged
         // over curved Manifold walls lost 0.14% this way. The checks
         // above integrate KoflCraft's own faces and cannot see it.
-        let handoff_volume = evidence["summary"]["total_volume"].as_f64().unwrap();
+        // The hand-off is in metres (GEO-07): the elbow, without a unit in
+        // its settings, counts as millimetres; the Manifold's settings are
+        // of version 1, whose meshes keep the numbers of the STL.
+        let metres: f64 = if dir == "elbow" { 1e-3 } else { 1.0 };
+        let handoff_volume = evidence["summary"]["total_volume"].as_f64().unwrap() / metres.powi(3);
         assert!((handoff_volume / mesh_volume - 1.).abs() < 1e-10, "{name}");
         for (patch, area) in ["inlet", "outlet"].into_iter().zip(port_areas) {
             assert!((report["patch_areas"][patch].as_f64().unwrap() / area - 1.).abs() < 1e-10);

@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Measurements {
     pub volume: f64,
     /// Minimum, fifth percentile and median over core polyhedra.

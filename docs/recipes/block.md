@@ -1033,7 +1033,7 @@ kofl mesh plan/blocks.json tee-mesh --confirm
 ```
 
 ```json
-{"format": "koflcraft.mesh-settings", "format_version": 1,
+{"format": "koflcraft.mesh-settings", "format_version": 2,
  "mesher": {"sweep": {"cells_around": 32}},
  "layers": {"first_height": 1.2, "growth": 1.2}}
 ```

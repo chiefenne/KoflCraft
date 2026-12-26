@@ -44,6 +44,7 @@ pub use artifact::{
 };
 pub use assembly::{GeneratedMesh, GenerationError, RELATIVE_WELD_TOLERANCE, generate_mesh};
 pub use export::{Export, ExportData, ExportFormat, Written, export_mesh, prepare_export};
+pub use mesh_core::units::Units;
 // The edits of a block topology and the splits behind them live in
 // `mesh-blocking`, the crate MurmelCraft uses too (SW-21); they keep the
 // names they had as modules of the engine.

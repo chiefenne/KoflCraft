@@ -305,7 +305,7 @@ fn run_case(case: &Case, root: &Path, work: &Path, path: &str) -> Outcome {
             Some(v) if ((v - want) / want).abs() <= tol => {}
             Some(v) => o
                 .problems
-                .push(format!("volume {v}, expected {want} within {tol}")),
+                .push(format!("volume {v}, expected {want} within {tol} of it")),
             None => o.problems.push("the evidence has no volume".into()),
         }
     }

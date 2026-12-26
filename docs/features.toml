@@ -71,6 +71,22 @@ commands = ["cargo run --release -p mesh-engine --example clipping_benchmark"]
 gaps = "Serial; the CPU cost per cell grows with the number of neighbours within twice its radius, so cells next to large empty regions are slow; a cell inside a large STL starts from all facets"
 
 [[feature]]
+id = "stl-units"
+title = "The unit of an STL: millimetres by default, the mesh in metres"
+requirements = ["GEO-07", "STP-02"]
+grade = "partial"
+how = "`units` in the settings or `--units` (mm, cm, m, in), else what the file says (STEP and flow spaces metres, a surface file its `length_unit` or metres when cut from a STEP file), else the numbers as they are for settings of version 1, else millimetres. A bar of 2 x 1 x 1 has 2e-9 m3 by itself, 2 x 0.0254^3 m3 in inches and 2 m3 in metres or with settings of version 1; report.json keeps 2 and says both units; the settings a build writes give the same mesh again. A STEP file with another unit is refused by name. Blocks proposed on an STL say its unit (topology 1.4) and their grid is in metres. The result names the unit, where it is from and the size of the part in metres"
+tests = [
+  "crates/mesh-cli/tests/units.rs::an_stl_is_in_millimetres_and_its_mesh_in_metres",
+  "crates/mesh-cli/tests/units.rs::a_step_file_keeps_its_own_unit",
+  "crates/mesh-cli/tests/units.rs::proposed_blocks_say_the_unit_of_their_stl",
+  "crates/mesh-io/tests/surface_file_1_1.rs::a_surface_file_says_its_length_unit",
+  "crates/mesh-blocking/src/file.rs::every_entry_has_its_version",
+]
+commands = []
+gaps = "The meshes of a motion bundle built from an STL keep the numbers of the STL (the laws of motion are in metres); `bc.skeleton` takes the unit of the surface and does not know the settings a mesh was made with"
+
+[[feature]]
 id = "m2-stl"
 title = "M2 STL import: closed shells, ASCII and binary, patch names"
 requirements = ["M2", "GEO-02"]

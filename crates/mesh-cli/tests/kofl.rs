@@ -1207,7 +1207,7 @@ fn a_periodic_pair_is_set_written_to_the_case_and_refused_by_the_mesher() {
     );
     let block = case.split("[boundary.zmin]\n").nth(1).unwrap();
     assert!(
-        block.starts_with("type = \"periodic\"\npartner = \"zmax\"\ntranslation = [0.000000e0, 0.000000e0, 1.000000e0]"),
+        block.starts_with("type = \"periodic\"\npartner = \"zmax\"\ntranslation = [0.000000e0, 0.000000e0, 1.000000e-3]"),
         "{case}"
     );
     let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
@@ -1754,7 +1754,7 @@ fn a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge() {
     let dir = fresh("sharp-edge");
     let (stl, volume) = wedge_duct_stl(40.0, 0.5);
     std::fs::write(dir.join("wedge.stl"), stl).unwrap();
-    let (ok, e) = kofl_in(&dir, &["mesh", "wedge.stl", "out"]);
+    let (ok, e) = kofl_in(&dir, &["mesh", "wedge.stl", "out", "--units", "m"]);
     assert!(ok, "{e}");
     let read = |file: &str| -> Value {
         serde_json::from_slice(&std::fs::read(dir.join("out").join(file)).unwrap()).unwrap()

@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use mesh_engine::Units;
 use mesh_engine::block_propose::{self, Proposed};
 use mesh_engine::settings::{
     self, AxisSettings, Level, MeshSettings, MesherKind, ProposalResolved,
@@ -49,6 +50,10 @@ pub struct ProposeInput {
     /// Overrides `size.level`: 16, 24 or 32 cells around a section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
+    /// Overrides `units` of the settings: the unit of the surface, which
+    /// the topology says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
     /// Sets the layout of regions over `mesher.layouts` of the settings:
     /// region number, one of its `alternatives` (BS-30: one call switches
     /// a region to another layout).
@@ -72,15 +77,8 @@ pub(crate) struct Prepared {
 
 /// Read and check the input of a proposal: the surface, its patch map and
 /// the settings.
-pub(crate) fn prepare(
-    ctx: &Context,
-    surface: &str,
-    patches: Option<&str>,
-    settings_path: Option<&str>,
-    level: Option<Level>,
-    layouts: &BTreeMap<usize, String>,
-    axis: Option<AxisSettings>,
-) -> Result<Prepared, Diagnostic> {
+pub(crate) fn prepare(ctx: &Context, i: &ProposeInput) -> Result<Prepared, Diagnostic> {
+    let surface = i.surface.as_str();
     if !(build::has_extension(surface, "stl") || build::has_extension(surface, "vtkhdf")) {
         let why = if build::is_surface(surface) {
             "a STEP file is not proposed yet: export its surface as STL first"
@@ -114,23 +112,28 @@ pub(crate) fn prepare(
         .with_path(surface));
     }
     let stl = crate::flow::read_geometry(ctx, surface, None)?;
-    let mut s: MeshSettings = match settings_path {
+    let mut s: MeshSettings = match i.settings.as_deref() {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
     };
-    let (patches_from, map) = build::find_map(ctx, surface, patches, &stl, true, s.resolution)?;
+    let (patches_from, map) =
+        build::find_map(ctx, surface, i.patches.as_deref(), &stl, true, s.resolution)?;
     let map = serde_json::to_value(&map).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    if level.is_some() {
-        s.size.level = level;
+    if i.level.is_some() {
+        s.size.level = i.level;
+    }
+    if i.units.is_some() {
+        s.units = i.units;
     }
     s.mesher.default = Some(MesherKind::Block);
     s.mesher
         .layouts
-        .extend(layouts.iter().map(|(r, l)| (*r, l.clone())));
-    if axis.is_some() {
-        s.mesher.axis = axis;
+        .extend(i.layouts.iter().map(|(r, l)| (*r, l.clone())));
+    if i.axis.is_some() {
+        s.mesher.axis = i.axis;
     }
-    let mut resolved = settings::resolve_proposal(&s)?;
+    let (units, _) = settings::units_of(&stl, &s)?;
+    let mut resolved = settings::resolve_proposal(&s, units)?;
     resolved.options.surface_file = surface_file.clone();
     resolved.options.patch_map_file = PATCH_MAP_FILE.into();
     resolved.options.picture_file = PICTURE_FILE.into();
@@ -182,8 +185,15 @@ fn write_plan(
     p: Prepared,
 ) -> Result<Planned, Diagnostic> {
     let (dir, name) = ctx.target(output)?;
-    let proposed: Proposed =
+    let mut proposed: Proposed =
         block_propose::propose(&p.stl, &p.map, &p.resolved.options, &p.resolved.layouts)?;
+    // the blocks have the numbers of the surface; metres need no word
+    if let Some(topology) = proposed.topology.as_mut()
+        && p.resolved.units != Units::Metres
+    {
+        topology.units = Some(p.resolved.units);
+        topology.settle_version();
+    }
     let mut report = proposed.report.clone();
     let topology = &proposed.topology;
     let out = output.trim_end_matches('/');
@@ -295,15 +305,7 @@ fn write_plan(
 /// `block.propose`.
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     let i: ProposeInput = decode(input)?;
-    let p = prepare(
-        ctx,
-        &i.surface,
-        i.patches.as_deref(),
-        i.settings.as_deref(),
-        i.level,
-        &i.layouts,
-        i.axis,
-    )?;
+    let p = prepare(ctx, &i)?;
     let planned = write_plan(ctx, &i.surface, &i.output, p)?;
     let mut result = planned.report;
     files_last(&mut result, &i.output, planned.files, planned.settings_file);
@@ -350,12 +352,16 @@ pub(crate) fn prepare_build(i: &BuildInput, ctx: &Context) -> Result<Prepared, D
     only_proposal(i)?;
     prepare(
         ctx,
-        &i.geometry,
-        i.patches.as_deref(),
-        i.settings.as_deref(),
-        i.level,
-        &BTreeMap::new(),
-        None,
+        &ProposeInput {
+            surface: i.geometry.clone(),
+            output: i.output.clone(),
+            patches: i.patches.clone(),
+            settings: i.settings.clone(),
+            level: i.level,
+            units: i.units,
+            layouts: BTreeMap::new(),
+            axis: None,
+        },
     )
 }
 

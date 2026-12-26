@@ -569,6 +569,10 @@ pub struct SkeletonInput {
     /// The mesh file the case reads (default `foehncraft.vtu`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<String>,
+    /// The unit of the surface and of the motions of its periodic patches;
+    /// default: what the file says, else millimetres, as `mesh.build`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<mesh_engine::Units>,
 }
 
 /// Write the FoehnCraft boundary-condition skeleton of a patch map (BC-05).
@@ -585,16 +589,22 @@ pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
                 None => embedded(&bytes, path)?,
             };
             let s = import(ctx, &bytes, map.resolution)?;
-            s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"))?
+            let units = match i.units {
+                Some(u) => u,
+                None => mesh_engine::surface::units_in(&bytes)?.unwrap_or_default(),
+            };
+            s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"), units)?
         }
-        (None, Some(path)) if i.patches.is_none() && i.space.is_none() => topology_skeleton(
-            &crate::block::topology(ctx, path)?,
-            i.mesh.as_deref().unwrap_or(BLOCK_MESH),
-        )?,
+        (None, Some(path)) if i.patches.is_none() && i.space.is_none() && i.units.is_none() => {
+            topology_skeleton(
+                &crate::block::topology(ctx, path)?,
+                i.mesh.as_deref().unwrap_or(BLOCK_MESH),
+            )?
+        }
         _ => {
             return Err(Diagnostic::new(
                 "invalid_arguments",
-                "give either a surface (with its patch map, `patches`) or a block topology, whose patches are in the file",
+                "give either a surface (with its patch map, `patches`, and its `units`) or a block topology, whose patches and unit are in the file",
             ));
         }
     };

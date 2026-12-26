@@ -8,6 +8,7 @@ use mesh_core::block::{
 };
 use mesh_core::geometry::Vec3;
 use mesh_core::patch::{Pairing, PatchRole, ZoneKind, ZoneTag, handoff_name};
+use mesh_core::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,18 +25,21 @@ pub const TOPOLOGY_PAIR_VERSION: &str = "1.1";
 /// The version of a topology that says what its zones are (MD-07); it may
 /// have periodic pairs too.
 pub const TOPOLOGY_ZONE_VERSION: &str = "1.2";
-/// The newest version read and written: 1.3 adds the recipes of the
-/// blocking editor ([`crate::recipe`], BS-42); it may have periodic pairs
-/// and zones too. A file is written at the lowest version that holds it
+/// The version that adds the recipes of the blocking editor
+/// ([`crate::recipe`], BS-42); it may have periodic pairs and zones too. A file is written at the lowest version that holds it
 /// ([`TopologyFile::settle_version`]). Builds of the editor before the
 /// recipes and the pairs came together wrote recipes as 1.1; those files
 /// are read as they are and written as 1.3.
-pub const TOPOLOGY_FORMAT_VERSION: &str = "1.3";
+pub const TOPOLOGY_RECIPE_VERSION: &str = "1.3";
+/// The newest version read and written: 1.4 adds the unit of the lengths
+/// (`units`); it may have all the others too.
+pub const TOPOLOGY_FORMAT_VERSION: &str = "1.4";
 /// Every version this crate reads.
-pub const TOPOLOGY_FORMAT_VERSIONS: [&str; 4] = [
+pub const TOPOLOGY_FORMAT_VERSIONS: [&str; 5] = [
     TOPOLOGY_PLAIN_VERSION,
     TOPOLOGY_PAIR_VERSION,
     TOPOLOGY_ZONE_VERSION,
+    TOPOLOGY_RECIPE_VERSION,
     TOPOLOGY_FORMAT_VERSION,
 ];
 
@@ -372,6 +376,10 @@ pub struct ProposalState {
 pub struct TopologyFile {
     pub format: String,
     pub format_version: String,
+    /// The unit of the lengths of the file (1.4); metres when absent. The
+    /// mesh of the blocks is written in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
     pub vertices: Vec<[f64; 3]>,
     /// The tie of each tied corner, by vertex index (1.3); a corner
     /// without one is free.
@@ -571,12 +579,15 @@ impl TopologyFile {
             .collect()
     }
 
-    /// The lowest version that holds the file: 1.3 with a recipe, else 1.2
-    /// with a zone, else 1.1 with a periodic pair, else 1.0, so a file stays
-    /// readable by every build that knows its entries.
+    /// The lowest version that holds the file: 1.4 with a unit, else 1.3
+    /// with a recipe, else 1.2 with a zone, else 1.1 with a periodic pair,
+    /// else 1.0, so a file stays readable by every build that knows its
+    /// entries.
     pub fn needed_version(&self) -> &'static str {
-        if recipe::has_recipes(self) {
+        if self.units.is_some() {
             TOPOLOGY_FORMAT_VERSION
+        } else if recipe::has_recipes(self) {
+            TOPOLOGY_RECIPE_VERSION
         } else if !self.zones.is_empty() {
             TOPOLOGY_ZONE_VERSION
         } else if self.patches.iter().any(|p| p.periodic.is_some()) {
@@ -655,8 +666,11 @@ impl TopologyFile {
         {
             return Err(has(
                 "ties, edge ways, must-pass points or block names",
-                TOPOLOGY_FORMAT_VERSION,
+                TOPOLOGY_RECIPE_VERSION,
             ));
+        }
+        if self.units.is_some() && says != TOPOLOGY_FORMAT_VERSION {
+            return Err(has("units", TOPOLOGY_FORMAT_VERSION));
         }
         Ok(())
     }
@@ -814,6 +828,7 @@ impl TopologyFile {
             revolutions: Vec::new(),
             zones: Vec::new(),
             proposal: None,
+            units: None,
             format: TOPOLOGY_FORMAT.into(),
             format_version: TOPOLOGY_PLAIN_VERSION.into(),
             vertices: t.vertices.iter().copied().map(a3).collect(),
@@ -1052,14 +1067,16 @@ mod tests {
         };
         let name = |f: &mut TopologyFile| f.blocks[0].name = Some("duct".into());
         for (bits, needs, reads) in [
-            (0, "1.0", "1.0 1.1 1.2 1.3"),
-            (1, "1.1", "1.1 1.2 1.3"),
-            (2, "1.2", "1.2 1.3"),
-            (3, "1.2", "1.2 1.3"),
-            (4, "1.3", "1.1 1.3"),
-            (5, "1.3", "1.1 1.3"),
-            (6, "1.3", "1.3"),
-            (7, "1.3", "1.3"),
+            (0, "1.0", "1.0 1.1 1.2 1.3 1.4"),
+            (1, "1.1", "1.1 1.2 1.3 1.4"),
+            (2, "1.2", "1.2 1.3 1.4"),
+            (3, "1.2", "1.2 1.3 1.4"),
+            (4, "1.3", "1.1 1.3 1.4"),
+            (5, "1.3", "1.1 1.3 1.4"),
+            (6, "1.3", "1.3 1.4"),
+            (7, "1.3", "1.3 1.4"),
+            (8, "1.4", "1.4"),
+            (15, "1.4", "1.4"),
         ] {
             let mut f = plain.clone();
             if bits & 1 != 0 {
@@ -1070,6 +1087,9 @@ mod tests {
             }
             if bits & 4 != 0 {
                 name(&mut f);
+            }
+            if bits & 8 != 0 {
+                f.units = Some(Units::Millimetres);
             }
             assert_eq!(f.needed_version(), needs, "{bits}");
             let back: TopologyFile = serde_json::from_str(&f.to_text().unwrap()).unwrap();

@@ -24,7 +24,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl info
   kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
-            [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
+            [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
   kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
             [--weld-tol X] [--cell-size X]
@@ -676,6 +676,7 @@ fn mesh_input(
                     "--resolution" => ("resolution", json!({ "preset": value })),
                     "--min-size" => ("min_size", number()?),
                     "--max-size" => ("max_size", number()?),
+                    "--units" => ("units", json!(value)),
                     "--handoff" => ("handoff", json!(value)),
                     _ => return Err(usage()),
                 };

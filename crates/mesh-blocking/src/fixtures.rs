@@ -97,6 +97,7 @@ pub fn wedge() -> TopologyFile {
         meshes: Vec::new(),
         exact: Vec::new(),
         proposal: None,
+        units: None,
     }
 }
 
@@ -217,6 +218,7 @@ pub fn tet() -> TopologyFile {
         meshes: Vec::new(),
         exact: Vec::new(),
         proposal: None,
+        units: None,
     }
 }
 

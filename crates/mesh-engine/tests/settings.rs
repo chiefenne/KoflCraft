@@ -91,7 +91,7 @@ fn written_settings_resolve_to_the_same_partition() {
 #[test]
 fn settings_that_cannot_build_are_refused_with_their_key() {
     assert!(refused(json!({"format": "koflcraft.partition"})).contains("koflcraft.mesh-settings"));
-    assert!(refused(json!({"format_version": 2})).contains("format_version"));
+    assert!(refused(json!({"format_version": 3})).contains("format_version"));
     assert!(refused(json!({"size": {"min": 0.5, "max": 0.1}})).contains("size.min"));
     assert!(refused(json!({"size": {"max": -1.0}})).contains("size.max"));
     assert!(refused(json!({"layers": {"count": 0}})).contains("none_on"));
@@ -218,7 +218,7 @@ fn auto_takes_the_layer_stack_and_cells_around_by_level() {
 #[test]
 fn block_settings_keep_the_counts_in_the_topology() {
     use mesh_engine::block::VolumeAlgorithm;
-    let r = settings::resolve_block(&MeshSettings::default()).unwrap();
+    let r = settings::resolve_block(&MeshSettings::default(), None).unwrap();
     assert_eq!(
         r.algorithm,
         VolumeAlgorithm::Variational {
@@ -230,15 +230,18 @@ fn block_settings_keep_the_counts_in_the_topology() {
         }
     );
     assert!(!r.extra.paraview && !r.extra.gmsh);
-    let again = settings::resolve_block(&r.settings).unwrap();
+    let again = settings::resolve_block(&r.settings, None).unwrap();
     assert_eq!(again.settings, r.settings);
     let written = serde_json::to_value(&r.settings).unwrap();
     assert_eq!(written["mesher"]["default"], "block");
     assert!(written.get("size").is_none(), "{written}");
-    let tfi =
-        settings::resolve_block(&settings(json!({"mesher": {"block": {"kind": "tfi"}}}))).unwrap();
+    let tfi = settings::resolve_block(
+        &settings(json!({"mesher": {"block": {"kind": "tfi"}}})),
+        None,
+    )
+    .unwrap();
     assert_eq!(tfi.algorithm, VolumeAlgorithm::Tfi);
-    let block = |v: Value| match settings::resolve_block(&settings(v)) {
+    let block = |v: Value| match settings::resolve_block(&settings(v), None) {
         Ok(_) => panic!("accepted"),
         Err(e) => e.message,
     };
@@ -257,7 +260,7 @@ fn block_settings_keep_the_counts_in_the_topology() {
         assert!(message.contains("block.set_count"), "{message}");
     }
     assert!(block(json!({"mesher": {"default": "auto"}})).contains("mesher.default block"));
-    assert!(block(json!({"format_version": 2})).contains("format_version"));
+    assert!(block(json!({"format_version": 3})).contains("format_version"));
     assert!(refused(json!({"mesher": {"default": "block"}})).contains("block topology"));
     assert!(refused(json!({"mesher": {"block": {"kind": "tfi"}}})).contains("block topology"));
 }

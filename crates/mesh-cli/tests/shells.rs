@@ -53,7 +53,7 @@ fn two_plates_across_a_box() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("box.stl"), box_stl()).unwrap();
     let plate = |x: f64| json!([[x, -1, -1], [x, 2, -1], [x, 2, 2], [x, -1, 2]]);
-    let settings = json!({"shells": [
+    let settings = json!({"units": "m", "shells": [
         {"name": "first", "polygon": plate(0.7)},
         {"name": "second", "polygon": plate(1.4)},
     ]});

@@ -10,6 +10,7 @@ use mesh_algorithms::duct;
 use mesh_algorithms::hexcore::{self, HexCore};
 use mesh_algorithms::sizing::surface::SurfaceGeometry;
 use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
+use mesh_core::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -1010,11 +1011,30 @@ struct Port {
 }
 /// The viewer files a bundle holds beside the solver mesh and the JSON
 /// files: the ParaView files (`volume.vtu`, one VTU per patch group and
-/// `mesh.vtm`) and the Gmsh `mesh.msh`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `mesh.vtm`) and the Gmsh `mesh.msh`; and the unit of the geometry, from
+/// which every mesh file is written in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtraFiles {
     pub paraview: bool,
     pub gmsh: bool,
+    /// What one of the geometry's lengths is; the report keeps its numbers.
+    pub units: Units,
+}
+
+impl Default for ExtraFiles {
+    /// No viewer file, a geometry in metres.
+    fn default() -> Self {
+        Self {
+            paraview: false,
+            gmsh: false,
+            units: Units::Metres,
+        }
+    }
+}
+
+/// The unit the lengths of a report are in, beside that of the mesh files.
+pub(crate) fn units_report(units: Units) -> Value {
+    json!({"report": units.name(), "mesh": "m", "factor": units.metres()})
 }
 
 impl ExtraFiles {
@@ -1022,6 +1042,7 @@ impl ExtraFiles {
     pub const ALL: Self = Self {
         paraview: true,
         gmsh: true,
+        units: Units::Metres,
     };
 }
 
@@ -2018,6 +2039,9 @@ fn generate_run(
         "generation_seconds": start.elapsed().as_secs_f64()
     });
     let mut report = report;
+    if extra.units != Units::Metres {
+        report["units"] = units_report(extra.units);
+    }
     let line_points = report["scaffold"]["build"]["feature_lines"]
         .as_object_mut()
         .and_then(|o| o.remove("line_points"));
@@ -2043,20 +2067,30 @@ fn generate_run(
     // may go into the hand-off below
     let cell_layers: Vec<usize> = mesh.cells.iter().map(|c| c.layer).collect();
     let report_bytes = &report_json;
+    let metres = extra.units.metres();
     let (handoff, written) = if extra.paraview || extra.gmsh {
         let mesh_ref = &mesh;
+        // the viewer files are in metres too
+        let in_metres = (extra.units != Units::Metres).then(|| {
+            let mut m = mesh.clone();
+            for p in &mut m.points {
+                *p = *p * metres;
+            }
+            m
+        });
+        let viewed = in_metres.as_ref().unwrap_or(&mesh);
         let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
         if extra.paraview {
             files.push((
                 "volume.vtu",
-                Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(mesh_ref, w)),
+                Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(viewed, w)),
             ));
         }
         if extra.gmsh {
             files.push((
                 "mesh.msh",
                 Box::new(move |w: &mut dyn std::io::Write| {
-                    mesh_io::duct::gmsh(mesh_ref, mesh_io::GmshVersion::V4_1, w)
+                    mesh_io::duct::gmsh(viewed, mesh_io::GmshVersion::V4_1, w)
                 }),
             ));
         }
@@ -2072,7 +2106,7 @@ fn generate_run(
                 files.push((
                     file,
                     Box::new(move |w: &mut dyn std::io::Write| {
-                        mesh_io::duct::patch(mesh_ref, i + 1, w)
+                        mesh_io::duct::patch(viewed, i + 1, w)
                     }),
                 ));
             }
@@ -2137,12 +2171,6 @@ fn generate_run(
         ));
     }
     lap("hand-off mesh, volume, Gmsh and patch files");
-    bundle
-        .stream(handoff_format.file_name(), |w| {
-            handoff_format.write(&handoff, &[], w)
-        })
-        .map_err(fail)?;
-    lap("hand-off file");
     // FE-10: the run report beside the solver mesh
     let places: Vec<crate::run_report::Place> = match &stored_marks {
         Some(m) => m
@@ -2181,6 +2209,17 @@ fn generate_run(
         line_reach.unwrap_or(0.0),
     )
     .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
+    // the run report above is read beside the geometry, so it has its
+    // numbers; the mesh for the solver is in metres
+    if extra.units != Units::Metres {
+        handoff.scale(metres);
+    }
+    bundle
+        .stream(handoff_format.file_name(), |w| {
+            handoff_format.write(&handoff, &[], w)
+        })
+        .map_err(fail)?;
+    lap("hand-off file");
     let report_name = format!(
         "{}.report.toml",
         handoff_format

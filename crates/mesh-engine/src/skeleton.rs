@@ -10,6 +10,7 @@
 
 use std::fmt::Write;
 
+use mesh_core::units::Units;
 use mesh_io::handoff::Pairing;
 use serde::Serialize;
 
@@ -129,12 +130,14 @@ fn header(mesh: &str, source: &str) -> String {
 }
 
 /// The table of one patch: its type, the partner and motion of a periodic
-/// one (the motion on the `first` of the two), and the values left open.
+/// one (the motion on the `first` of the two, in metres as the mesh is),
+/// and the values left open.
 fn boundary(
     t: &mut String,
     name: &str,
     role: PatchRole,
     periodic: Option<&Pairing>,
+    units: Units,
     first: bool,
 ) -> (Option<&'static str>, Vec<&'static str>) {
     // patch names are bare TOML keys (letters, digits, `_`, `-`; FC-04)
@@ -156,7 +159,7 @@ fn boundary(
     // translation, or a turn (FC-13; FoehnCraft's keys since its PR 425)
     if let Some(pairing) = periodic {
         let _ = writeln!(t, "partner = {}", quoted(&pairing.partner));
-        match pairing.motion {
+        match pairing.motion.scaled(units.metres()) {
             _ if !first => {
                 let _ = writeln!(
                     t,
@@ -322,7 +325,14 @@ pub fn topology_skeleton(file: &TopologyFile, mesh: &str) -> Result<Skeleton, En
                 .is_none_or(|o| o > i)
         });
         t.push('\n');
-        let (kind, mut open) = boundary(&mut t, &p.name, r, p.periodic.as_ref(), first);
+        let (kind, mut open) = boundary(
+            &mut t,
+            &p.name,
+            r,
+            p.periodic.as_ref(),
+            file.units.unwrap_or(Units::Metres),
+            first,
+        );
         if kind.is_none() {
             needs_role.push(p.name.clone());
         }
@@ -371,8 +381,14 @@ pub fn topology_skeleton(file: &TopologyFile, mesh: &str) -> Result<Skeleton, En
 
 impl PatchSurface {
     /// The skeleton of the boundary conditions of `map`, for a mesh file
-    /// `mesh` (the path written into `[mesh] file`).
-    pub fn bc_skeleton(&self, map: &PatchMap, mesh: &str) -> Result<Skeleton, EngineError> {
+    /// `mesh` (the path written into `[mesh] file`). `units` is the unit of
+    /// the surface and of the motions of the map; the case is in metres.
+    pub fn bc_skeleton(
+        &self,
+        map: &PatchMap,
+        mesh: &str,
+        units: Units,
+    ) -> Result<Skeleton, EngineError> {
         named(mesh)?;
         let summary = self.summary(map)?;
         let mut t = header(mesh, &format!("Surface sha256: {}", summary.source_sha256));
@@ -381,7 +397,13 @@ impl PatchSurface {
         let mut needs_role = Vec::new();
         for (i, p) in summary.patches.iter().enumerate() {
             let _ = writeln!(t);
-            let mut evidence = format!("# {}: {} facets, area {:.6e}", p.name, p.facets, p.area);
+            let mut evidence = format!(
+                "# {}: {} facets, area {:.6e} {}²",
+                p.name,
+                p.facets,
+                p.area,
+                units.name()
+            );
             if let Some(n) = p.normal
                 && p.max_normal_deviation_deg < 1.0
             {
@@ -389,7 +411,12 @@ impl PatchSurface {
             }
             if let Some([lo, hi]) = p.bounds {
                 let mid = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
-                let _ = write!(evidence, ", centre of bounds {}", fmt3(mid));
+                let _ = write!(
+                    evidence,
+                    ", centre of bounds {} {}",
+                    fmt3(mid),
+                    units.name()
+                );
             }
             let _ = writeln!(t, "{evidence}");
             let first = p.periodic.as_ref().is_none_or(|pairing| {
@@ -399,7 +426,7 @@ impl PatchSurface {
                     .position(|q| q.name == pairing.partner)
                     .is_none_or(|o| o > i)
             });
-            let (kind, open) = boundary(&mut t, &p.name, p.role, p.periodic.as_ref(), first);
+            let (kind, open) = boundary(&mut t, &p.name, p.role, p.periodic.as_ref(), units, first);
             if kind.is_none() {
                 needs_role.push(p.name.clone());
             }

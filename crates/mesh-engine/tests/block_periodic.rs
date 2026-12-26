@@ -558,6 +558,7 @@ fn try_full_part(
         mesh_engine::duct::ExtraFiles {
             paraview: true,
             gmsh,
+            ..Default::default()
         },
         true,
         &d,

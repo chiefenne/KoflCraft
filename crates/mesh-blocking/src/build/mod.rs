@@ -125,6 +125,7 @@ pub(crate) fn without_walls(file: &TopologyFile) -> TopologyFile {
         zones: file.zones.clone(),
         reference: file.reference.clone(),
         proposal: file.proposal.clone(),
+        units: file.units,
         meshes: Vec::new(),
         exact: Vec::new(),
     }

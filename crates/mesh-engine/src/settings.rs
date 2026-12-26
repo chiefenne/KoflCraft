@@ -25,10 +25,13 @@ use crate::handoff::HandoffFormat;
 use crate::sizing::{FrameConfig, SourceConfig};
 use crate::{EngineError, ErrorCode};
 use mesh_core::geometry::Vec3;
+use mesh_core::units::Units;
 use mesh_geometry::resolution::Resolution;
 
 pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
-pub const SETTINGS_VERSION: u32 = 1;
+/// 2 (2026-12-26): `units`, millimetres for an STL that does not say them.
+/// A file of version 1 without `units` keeps the numbers of the STL.
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// The settings of a mesh build.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -38,6 +41,11 @@ pub struct MeshSettings {
     pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_version: Option<u32>,
+    /// The unit of the numbers of an STL or a surface file, and with it of
+    /// every length in these settings (GEO-07); millimetres when absent.
+    /// The mesh is written in metres. A STEP file is in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
     /// How finely the faces of a STEP file are cut into the start mesh the
     /// patches are named on (FS-06); the normal resolution when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,10 +277,11 @@ pub struct OutputSettings {
 }
 
 impl OutputSettings {
-    pub fn extra_files(&self) -> duct::ExtraFiles {
+    pub fn extra_files(&self, units: Units) -> duct::ExtraFiles {
         duct::ExtraFiles {
             paraview: self.paraview.unwrap_or(false),
             gmsh: self.gmsh.unwrap_or(false),
+            units,
         }
     }
 }
@@ -345,6 +354,10 @@ pub struct Resolved {
     pub fill: Option<FillOptions>,
     /// `auto`: the regions the engineer gave a mesher (`mesher.regions`).
     pub regions: BTreeMap<usize, RegionMesher>,
+    /// The unit of the surface and of every length of the settings, and
+    /// where it is from.
+    pub units: Units,
+    pub units_from: &'static str,
     /// `{length, from}`: the length every derived size is a fraction of.
     pub size_basis: Value,
 }
@@ -507,14 +520,41 @@ fn check_format(settings: &MeshSettings) -> Result<(), EngineError> {
         )));
     }
     if let Some(v) = settings.format_version
-        && v != SETTINGS_VERSION
+        && !(1..=SETTINGS_VERSION).contains(&v)
     {
         return Err(EngineError::new(
             ErrorCode::UnsupportedSchema,
-            format!("settings format_version {v}: this build reads {SETTINGS_VERSION}"),
+            format!("settings format_version {v}: this build reads 1 to {SETTINGS_VERSION}"),
         ));
     }
     Ok(())
+}
+
+/// The unit of a surface and where it is from: what the settings say, else
+/// what the file says, else metres for settings of version 1 (their meshes
+/// had the numbers of the STL), else millimetres.
+pub fn units_of(
+    data: &[u8],
+    settings: &MeshSettings,
+) -> Result<(Units, &'static str), EngineError> {
+    let own = crate::surface::units_in(data)?;
+    if let Some(u) = settings.units {
+        if crate::step_input::is_step(data) && u != Units::Metres {
+            return Err(invalid(format!(
+                "units {}: a STEP file says its unit itself and is read in metres, and so are the lengths of the settings; leave units out",
+                u.name()
+            )));
+        }
+        return Ok((u, "the settings"));
+    }
+    Ok(match own {
+        Some(u) => (u, "the file"),
+        None if settings.format_version == Some(1) => (
+            Units::Metres,
+            "settings of version 1, which keep the numbers of the STL",
+        ),
+        None => (Units::default(), "the default for an STL"),
+    })
 }
 
 fn resolve_surface(
@@ -715,8 +755,10 @@ fn resolve_surface(
     }
     let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
-    let extra = s.output.extra_files();
-    let written = written_out(&partition, level, s, fill.as_ref(), handoff, extra)?;
+    let (units, units_from) = units_of(data, s)?;
+    let extra = s.output.extra_files(units);
+    let mut written = written_out(&partition, level, s, fill.as_ref(), handoff, extra)?;
+    written.units = Some(units);
     let from = if has_opening(patch_map) {
         "the equivalent radius of the smallest opening, sqrt(A / pi)"
     } else {
@@ -729,6 +771,8 @@ fn resolve_surface(
         extra,
         fill,
         regions: s.mesher.regions.clone(),
+        units,
+        units_from,
         size_basis: json!({"length": length, "from": from, "level": level, "factor": level.factor()}),
     })
 }
@@ -743,6 +787,8 @@ pub struct BlockResolved {
     pub extra: duct::ExtraFiles,
     /// `output.full_part`.
     pub full_part: bool,
+    /// The unit of the lengths of the topology.
+    pub units: Units,
     pub settings: MeshSettings,
 }
 
@@ -763,7 +809,13 @@ pub fn default_block_algorithm() -> VolumeAlgorithm {
 /// cell counts and spacings, so the keys of the surface meshers (`size`,
 /// `layers`, `shells`, `advanced`, `mesher.core`, `sweep`, `regions`) are
 /// refused, naming the tool that sets the counts.
-pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineError> {
+///
+/// `units` is the unit the topology says; `units` of the settings goes
+/// before it, and metres are taken where neither says one.
+pub fn resolve_block(
+    settings: &MeshSettings,
+    units: Option<Units>,
+) -> Result<BlockResolved, EngineError> {
     check_format(settings)?;
     let s = settings;
     let not_here = |key: &str| {
@@ -826,10 +878,12 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
         .clone()
         .unwrap_or_else(default_block_algorithm);
     let handoff = s.output.handoff.unwrap_or_default();
-    let extra = s.output.extra_files();
+    let units = s.units.or(units).unwrap_or(Units::Metres);
+    let extra = s.output.extra_files(units);
     let written = MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
         format_version: Some(SETTINGS_VERSION),
+        units: Some(units),
         mesher: MesherSettings {
             default: Some(MesherKind::Block),
             block: Some(algorithm.clone()),
@@ -849,6 +903,7 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
         handoff,
         extra,
         full_part: s.output.full_part == Some(true),
+        units,
         settings: written,
     })
 }
@@ -860,6 +915,8 @@ pub fn resolve_block(settings: &MeshSettings) -> Result<BlockResolved, EngineErr
 pub struct ProposalResolved {
     pub options: crate::block_propose::ProposeOptions,
     pub layouts: BTreeMap<usize, String>,
+    /// The unit of the surface, which the topology says.
+    pub units: Units,
     pub settings: MeshSettings,
 }
 
@@ -870,7 +927,12 @@ pub struct ProposalResolved {
 /// without), `mesher.layouts` and `mesher.axis` (the axis of a half model or a
 /// whole part of revolution, named by hand). Every other key belongs to a mesh, which a proposal
 /// does not write, and is refused by name.
-pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, EngineError> {
+///
+/// `units` is the unit of the surface ([`units_of`]): the topology says it.
+pub fn resolve_proposal(
+    settings: &MeshSettings,
+    units: Units,
+) -> Result<ProposalResolved, EngineError> {
     check_format(settings)?;
     let s = settings;
     let not_here = |key: &str, instead: &str| {
@@ -997,6 +1059,7 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
     let written = MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
         format_version: Some(SETTINGS_VERSION),
+        units: Some(units),
         size: SizeSettings {
             level: s.size.level,
             ..SizeSettings::default()
@@ -1029,6 +1092,7 @@ pub fn resolve_proposal(settings: &MeshSettings) -> Result<ProposalResolved, Eng
             ..d
         },
         layouts: s.mesher.layouts.clone(),
+        units,
         settings: written,
     })
 }
@@ -1133,6 +1197,7 @@ fn written_out(
     Ok(MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
         format_version: Some(SETTINGS_VERSION),
+        units: s.units,
         resolution: s.resolution,
         size: SizeSettings {
             level: Some(level),
@@ -1225,7 +1290,7 @@ mod tests {
     // settings file only.
     #[test]
     fn proposal_settings_are_resolved_and_foreign_keys_refused() {
-        let r = resolve_proposal(&MeshSettings::default()).unwrap();
+        let r = resolve_proposal(&MeshSettings::default(), Units::Metres).unwrap();
         assert_eq!(r.options.cells_around, 16);
         assert_eq!(r.options.first_height, None);
         assert!(r.layouts.is_empty());
@@ -1235,11 +1300,14 @@ mod tests {
         assert_eq!(w["mesher"]["sweep"]["core_fraction"], 0.5);
         assert!(w.get("layers").is_none(), "{w}");
 
-        let r = resolve_proposal(&settings(serde_json::json!({
-            "size": {"level": "fine"},
-            "layers": {"first_height": 0.01, "growth": 1.2},
-            "mesher": {"sweep": {"core_fraction": 0.6}, "layouts": {"0": "ogrid"}},
-        })))
+        let r = resolve_proposal(
+            &settings(serde_json::json!({
+                "size": {"level": "fine"},
+                "layers": {"first_height": 0.01, "growth": 1.2},
+                "mesher": {"sweep": {"core_fraction": 0.6}, "layouts": {"0": "ogrid"}},
+            })),
+            Units::Metres,
+        )
         .unwrap();
         assert_eq!(r.options.cells_around, 32);
         assert_eq!(r.options.first_height, Some(0.01));
@@ -1247,13 +1315,16 @@ mod tests {
         assert_eq!(r.options.core_fraction, 0.6);
         assert_eq!(r.layouts.get(&0).map(String::as_str), Some("ogrid"));
         // what it wrote resolves to the same
-        let again = resolve_proposal(&r.settings).unwrap();
+        let again = resolve_proposal(&r.settings, Units::Metres).unwrap();
         assert_eq!(again.options, r.options);
         assert_eq!(again.layouts, r.layouts);
         // cells around wins over the level
-        let r = resolve_proposal(&settings(serde_json::json!({
-            "size": {"level": "fine"}, "mesher": {"sweep": {"cells_around": 20}},
-        })))
+        let r = resolve_proposal(
+            &settings(serde_json::json!({
+                "size": {"level": "fine"}, "mesher": {"sweep": {"cells_around": 20}},
+            })),
+            Units::Metres,
+        )
         .unwrap();
         assert_eq!(r.options.cells_around, 20);
 
@@ -1280,7 +1351,7 @@ mod tests {
             ),
             (serde_json::json!({"mesher": {"default": "auto"}}), "block"),
         ] {
-            let e = resolve_proposal(&settings(bad.clone())).err();
+            let e = resolve_proposal(&settings(bad.clone()), Units::Metres).err();
             assert!(
                 e.as_ref().is_some_and(|e| e.message.contains(names)),
                 "{bad}: {e:?}"
@@ -1288,7 +1359,7 @@ mod tests {
         }
         // the layouts belong to a proposal only
         let layouts = settings(serde_json::json!({"mesher": {"layouts": {"0": "ogrid"}}}));
-        let e = resolve_block(&layouts).err().unwrap();
+        let e = resolve_block(&layouts, None).err().unwrap();
         assert!(e.message.contains("mesher.layouts"), "{e:?}");
     }
 
@@ -1304,9 +1375,12 @@ mod tests {
     // engine tests pass the line in the options, not in the settings.
     #[test]
     fn the_axis_of_a_half_model_is_a_setting_of_the_proposal_alone() {
-        let r = resolve_proposal(&settings(serde_json::json!({
-            "mesher": {"axis": {"point": [1.0, 0.0, 2.0], "direction": [0.0, 0.0, -2.0]}},
-        })))
+        let r = resolve_proposal(
+            &settings(serde_json::json!({
+                "mesher": {"axis": {"point": [1.0, 0.0, 2.0], "direction": [0.0, 0.0, -2.0]}},
+            })),
+            Units::Metres,
+        )
         .unwrap();
         let axis = r.options.axis.expect("the axis");
         assert_eq!(axis.point, Vec3::new(1.0, 0.0, 2.0));
@@ -1316,19 +1390,22 @@ mod tests {
             w["mesher"]["axis"],
             serde_json::json!({"point": [1.0, 0.0, 2.0], "direction": [0.0, 0.0, -2.0]})
         );
-        let again = resolve_proposal(&r.settings).unwrap();
+        let again = resolve_proposal(&r.settings, Units::Metres).unwrap();
         assert_eq!(again.options, r.options);
         // none without the key
         assert_eq!(
-            resolve_proposal(&MeshSettings::default())
+            resolve_proposal(&MeshSettings::default(), Units::Metres)
                 .unwrap()
                 .options
                 .axis,
             None
         );
-        let e = resolve_proposal(&settings(serde_json::json!({
-            "mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 0.0]}},
-        })))
+        let e = resolve_proposal(
+            &settings(serde_json::json!({
+                "mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 0.0]}},
+            })),
+            Units::Metres,
+        )
         .err()
         .unwrap();
         assert!(
@@ -1349,7 +1426,7 @@ mod tests {
         let axis = settings(serde_json::json!({
             "mesher": {"axis": {"point": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]}},
         }));
-        let e = resolve_block(&axis).err().unwrap();
+        let e = resolve_block(&axis, None).err().unwrap();
         assert!(
             e.message
                 .contains("mesher.axis does not apply to a block topology"),

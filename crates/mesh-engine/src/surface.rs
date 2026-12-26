@@ -14,6 +14,7 @@
 //! without it is named by the SHA-256 of its points and facets.
 
 use mesh_core::geometry::Vec3;
+use mesh_core::units::Units;
 use mesh_geometry::resolution::Resolution;
 use mesh_geometry::{
     ClosedSurface, StlOptions, SurfaceError, closed_surface_from_facets, import_closed_stl,
@@ -64,6 +65,16 @@ pub fn file_digest(file: &SurfaceFile) -> String {
 
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The unit a surface says it is in: metres for a STEP file and the flow
+/// space of CAD parts, what a surface file says, `None` for an STL.
+pub fn units_in(data: &[u8]) -> Result<Option<Units>, EngineError> {
+    if is_surface_file(data) {
+        Ok(read_surface_file(data)?.units)
+    } else {
+        Ok(crate::step_input::is_step(data).then_some(Units::Metres))
+    }
 }
 
 /// The digest that names the geometry of an STL or a surface file.

@@ -122,7 +122,13 @@ fn mesh(name: &str, domains: Value, stl: String) -> (bool, Value, std::path::Pat
     mesh_settings(name, json!({"domains": domains}), stl)
 }
 
-fn mesh_settings(name: &str, settings: Value, stl: String) -> (bool, Value, std::path::PathBuf) {
+fn mesh_settings(
+    name: &str,
+    mut settings: Value,
+    stl: String,
+) -> (bool, Value, std::path::PathBuf) {
+    // the numbers of these models are metres
+    settings["units"] = json!("m");
     let dir = std::env::temp_dir().join(format!("kofl-domains-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

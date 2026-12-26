@@ -164,8 +164,8 @@ create the folder above an output, so `out/` is made first):
 
 ```
 mkdir -p out
-kofl mesh test-fixtures/elbow/elbow.stl out/elbow-coarse --level coarse
-kofl mesh test-fixtures/elbow/elbow.stl out/elbow-medium --level medium
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-coarse --level coarse --units m
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-medium --level medium --units m
 kofl --check motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover
 kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-medium/foehncraft.vtkhdf out/elbow-handover --back
 ```
@@ -190,7 +190,7 @@ cells) has no node on the two corner edges of the bend, so its cells cut
 the corners: a volume of 4.99981 against 5.
 
 ```
-kofl mesh test-fixtures/elbow/elbow.stl out/elbow-hex --mesher auto
+kofl mesh test-fixtures/elbow/elbow.stl out/elbow-hex --mesher auto --units m
 kofl motion transfer out/elbow-coarse/foehncraft.vtkhdf out/elbow-hex/foehncraft.vtkhdf out/elbow-refused
 ```
 
