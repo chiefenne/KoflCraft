@@ -879,7 +879,10 @@ the mesher of a solid:
   the mesher it suggests for every thin solid.
 - A plate with `thin_prisms` gets three cells through its thickness,
   whatever the cell size: a column of prisms over every point of one of
-  its two flat faces. The other flat face carries the same triangles,
+  its two flat faces (the one with clearly more points on its rim,
+  where they differ, so that the cells beside the other can follow it
+  point by point). The other flat
+  face carries the same triangles,
   the rim and the walls of its holes one strip per layer. The cells
   around it (a fluid with its layers, a solid, a tube through a hole,
   another swept plate) share its faces and points as at every contact.
@@ -889,6 +892,19 @@ the mesher of a solid:
   carries the triangles of the outside pressed together around the axis
   (by bore radius over outside radius), the two end rings one strip per
   layer.
+- Where a tube passes through a swept plate, the strips of the plate's
+  hole are part of the tube's outside, and the tube's cells stand on
+  them. A strip is as wide as the edge of the hole it stands on, and
+  such an edge can be a fifth of its neighbours. The corners the cells
+  share on a strip lie close to the middle of each of its
+  quadrilaterals, so the tube's cells there are bricks with faces
+  square to their neighbours, also where the strip is much narrower
+  than its row is high (over the very narrowest a column is still cut
+  into sectors, `columns_cut`). The bore of the tube carries the image
+  of the strips, rings of right-angled triangles, and the fluid inside
+  has more cells with a steep face there, one to two cells off the
+  wall: on the heat exchanger at default sizes 166 and 297 of them
+  inside the two swept tube sheets, 9 inside a sheet that is not swept.
 - The fluid in a swept tube pays for it. Its wall is no longer meshed
   for itself: the bore has the triangles of the outside, narrower
   around the axis than along it, and the cells over such triangles have
@@ -918,7 +934,8 @@ the mesher of a solid:
   is built: `region`, `cells`, `volume`,
   `maximum_inner_non_orthogonality` (degrees, at the faces between its
   own cells), `inner_faces_above_70` (how many of those faces are above
-  70 degrees), `corners_left_flat` (corners of its faces that stay on
+  70 degrees; a face is all the pieces two cells share, as in the
+  solver file), `corners_left_flat` (corners of its faces that stay on
   the flat triangle because the neighbour's cells could not follow the
   exact CAD face there), and `columns_cut` with `cells_from_cuts`: a
   column of prisms is cut from its point into sectors, each a column of

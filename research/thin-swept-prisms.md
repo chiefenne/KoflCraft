@@ -706,6 +706,149 @@ twelve swept solids, their worst inner angle is 68.1 degrees (a baffle;
 59.4 in the tubes), and 22 of the 23 default meshes have the cells and
 the steep faces they had.
 
+### The cells on a narrow strip, and the end a plate starts from (2026-12-26)
+
+At default sizes (rim edges of about 1.1 mm, the tubes' faces meshed
+finer once for their volume) the report of the heat exchanger with all
+solids swept showed 18 columns cut and 98 inner faces above 70 degrees
+(worst 82.4) in four of its seven tubes, and its outlet tube sheet was
+not swept.
+
+**The count.** `inner_faces_above_70` judged every ring two cells of a
+block share on its own. The solver file has one face per pair of cells
+(the hand-off joins the rings), and a face of two rings at an angle to
+each other can be square to the line between its cells where each ring
+alone is not. The count now sums the rings per pair of cells
+(`swept::Block::inner_non_orthogonality`), and the numbers below are
+FoehnCraft's, by zone, from the file. Read so, the old mesh has
+92 cells with a face above 70 degrees in its tubes, in all seven and
+not in four.
+
+**The cells on a narrow strip.** A trace of every cut column and steep
+ring put all of them on strips of a plate on a tube whose rim edge is
+0.21 to 0.5 mm long, under rows of 2 mm (tube sheets) or 1.5 mm
+(baffles). Such edges are still made: the segment rule splits at the
+foot from a fifth of the edge on (above), and the recovery of the
+scaffold splits a rim edge between a quarter and three quarters. The
+cause is not the edge but where the cells meet on its strip.
+
+The tube has the strip in its start end, so it has a cell at every
+corner of a strip quadrilateral (a, b below, a', b' above, diagonal a to
+b'), and the cells are told by the centres of the two triangles: the
+cells at a and b' share the face between the two centres, the cells at a
+and a' the face from the middle of their edge to the upper centre. The
+centres were put a third and two thirds up the middle line of the
+quadrilateral, so that the face between the plate's two columns is
+flat. On a strip of width w under a row of height h the face between a
+and b' then stands along the middle line, at atan(h / w) to the line
+between its cells (63 degrees at h = 2 w, above 70 from h = 2.75 w on,
+84 at 0.2 by 2 mm), and the half of the face between a and a' that lies
+in the strip leans by atan(h / 3 w).
+
+The Voronoi cells of the four corners of a rectangle meet in its
+middle: the face between a and b' has no area there, and every other
+face is square to the line between its cells. That is the dual the
+centres should be near (the circumcentric dual; Mullen, Memari, de Goes
+and Desbrun, HOT: Hodge-optimized triangulations, SIGGRAPH 2011, treat
+the choice of dual points for such orthogonality in general). The two
+centres cannot be one point without faces of no area, so they are put
+on the line through the middle that is square to the diagonal, each
+t w h / sqrt(w² + h²) from the middle on its own side of the diagonal
+(t times the width of a narrow strip).
+Candidates, measured with the settings `domain.propose` suggests, the
+whole mesh read back by FoehnCraft (cells with a face above 70 degrees
+by zone; the worst angle of a tube is the report's, between two of its
+cells):
+
+| centres | tube through plate: tube / water | columns cut in the tube | two tubes in block: worst in a tube | finned tube, faces above 70° |
+|---|---|---|---|---|
+| a third up the middle line (before) | 4 / 26 | 4 | 56° | 480 |
+| square to the diagonal, t = 1/3 | 0 / 26 | 0 | 46° | 484 |
+| t = 0.2 | 0 / 26 | 0 | not run | not run |
+| t = 0.1 (built) | 0 / 26 | 0 | 40° | 471 |
+| t = 0.1 on the strip and on its image on the bore | 0 / 38 | 0 | 10° | not run |
+
+Collar and sleeve (no strip in a start end) keep their cells and steep
+faces at every t. Built: t = 0.1 on the strip
+(`swept_cells::straighten_strips`, `STRIP_CENTRE`). The face between the
+plate's two columns now has a step of a tenth of the strip's width at
+most; at a third up the middle line it had none, with the centroids
+(before the centres were moved at all) a sixth.
+
+The image of the strip on the bore keeps its centres at the centroids,
+so the tube's faces lean more from row to row towards the bore. The
+last candidate mends that too (the tube's own worst angle on the two
+tubes in a block goes to 10 degrees), but the bore is the wall of a
+fluid whose layers stand over the centroids of its triangles: the lean
+moves from the tube's innermost row into the water's first layer, and
+the water of the tube through a plate has 38 cells with a steep face in
+place of 26. A tube wall conducts; the layer beside it carries the
+gradient the mesh is made for. Not built.
+
+**The end a plate starts from.** The outlet tube sheet was refused with
+"a neighbour's point on its far rim is far from every point of the
+sweep". Its two ends are one face each, both free, and the first was
+taken: the header side, with 436 points on its rim against 521 on the
+shell side. The free faces beside the far end are zipped to the image of
+the start rim, each old point to the nearest new one within the longest
+of its edges on the line; 314 old points had no twin, and where the two
+rims are alike but for one point that point lies exactly one edge from
+the twin of its neighbour, so rounding decided. The inlet sheet
+happened to start from its finer side (516 against 431) and was swept.
+Built: a point one edge from the sweep is within reach to rounding
+(`assembly_sweep::within_reach`, `REACH_ROOM`), and a plate with two
+free ends of as many faces starts from its second end where that has
+more than a tenth more points on its rim (`finer_end`, `rim_points`).
+With "more points" alone a baffle with 424 points on one end and 420 on
+the other turned round as well, for nothing. A tube keeps its start
+end: its start faces are meshed for the sweep before the surface exists
+(step 3c).
+
+Heat exchanger at default sizes, all twelve solids asked swept, read
+back by FoehnCraft:
+
+| | before | now |
+|---|---|---|
+| solids swept | 11 of 12 | 12 of 12 |
+| columns cut in the tubes | 18 | 14 |
+| tube cells with a face above 70° (of 253,000) | 92 | 28 |
+| the same in the two tube sheets and three baffles | 42 | 12 |
+| in the housing (polyhedral cells) | 83 | 144 |
+| in the water (of 432,000) | 2,474 | 3,129 |
+| in the air (of 423,000) | 2,132 | 2,245 |
+| cells | 1,180,464 | 1,183,050 |
+| faces above 70° in the whole mesh | 3,344 | 3,939 |
+| time, memory held at most | 1,085 s, 5.5 GB | 1,155 s, 5.5 GB |
+
+Four tubes have no cell with a steep face, three keep 7, 8 and 13 on
+the columns that are still cut (the narrowest strips). The solids are
+better and the mesh as a whole is not: the water has 655 more cells
+with a steep face, and they lie in the bore of the tubes inside the
+outlet tube sheet, the sheet that is swept now. Counted in the water of
+the bores within the thickness of a sheet, more than 1 mm from the tube
+mouth:
+
+| sheet | swept | water cells with a face above 70° there |
+|---|---|---|
+| outlet, before | no | 9 |
+| inlet, before | yes | 106 |
+| inlet, now | yes | 166 |
+| outlet, now | yes | 297 |
+
+They are not at the wall but one to two cells off it (1 to 3 mm from a
+bore of 8 mm radius), where the wall layers end. The tube takes the
+strips of a swept plate into its start end, so its bore carries their
+image: four rings of right-angled triangles in place of a free mesh.
+Why the cells above the layers answer that with steep faces is not
+found; the coarse mesh of the recipe, where both sheets were swept
+before, is the same before and now in every zone (water 2,195 and 2,187
+of 99,900, air 859 and 863), so the centres of the strips are not the
+cause. At the tube mouths themselves (the 2 mm of the header beside the
+sheet) the water has 450 to 560 such cells per sheet, swept or not.
+Between two runs that differ by the start end of one baffle alone the
+water's count moved by 190 (2,938 and 3,129), which is the size of the
+scatter to read these numbers with.
+
 The commercial thin meshers (the thin mesher of STAR-CCM+, the thin-volume
 option of Fluent Meshing) are known here only from their public manuals:
 prismatic layers through the thickness of thin solids, polyhedra

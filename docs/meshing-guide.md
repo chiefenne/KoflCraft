@@ -260,7 +260,13 @@ run keeps what was used by the name of the zone or patch
 report lists the swept solids under `swept_cells`. The side a tube wall is swept
 from is meshed with edges a little shorter along the axis, so that the
 other side, which carries the same triangles on another radius, is not
-squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). The corners of the cells on walls and
+squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). A tube
+through a swept plate stands on the strips of the plate's hole; its cells
+there are bricks with faces square to their neighbours, also where a
+strip is much narrower than its row is high. The fluid inside the tube
+pays for a swept plate with some more steep cells where the tube passes
+through it (a few hundred of 430,000 on the heat exchanger), so sweep a
+tube sheet for the cells in the sheet, not for those in the tubes. The corners of the cells on walls and
 contacts lie on the exact CAD faces
 ([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
 described in

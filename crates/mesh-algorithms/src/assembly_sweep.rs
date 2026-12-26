@@ -595,15 +595,16 @@ pub fn sweep_walls(wall: &mut AssemblyWall, asks: &[SweepAsk]) -> Vec<Result<Swe
     out
 }
 
-fn sweep_one(
-    wall: &mut AssemblyWall,
-    ask: &SweepAsk,
-    frozen: &HashSet<usize>,
-) -> Result<Swept, String> {
-    if ask.layers == 0 {
-        return Err("no layers asked".to_string());
-    }
-    // the role of every class: all its faces in one role, or none
+/// How far beyond the longest edge that ends on it a point of a
+/// neighbour may lie from the nearest point of the sweep, as a share of
+/// that edge. Where the two rims of a plate are meshed alike but for one
+/// point, that point lies exactly one edge from the twin of its
+/// neighbour, and rounding decides which of the two is longer.
+const REACH_ROOM: f64 = 1e-6;
+
+/// The role of every class of the wall in the sweep of `ask`: all its
+/// faces in one role, or none.
+fn roles(wall: &AssemblyWall, ask: &SweepAsk) -> Result<Vec<Option<Role>>, String> {
     let mut role_of_face: HashMap<usize, Role> = HashMap::new();
     for (e, faces) in ask.ends.iter().enumerate() {
         for &f in faces {
@@ -628,7 +629,66 @@ fn sweep_one(
         }
         role.push(found.flatten());
     }
-    let master = start_end(ask, frozen)?;
+    Ok(role)
+}
+
+/// Whether a point of a neighbour `distance` from the nearest point of
+/// the sweep can be moved onto it, `reach` being the longest of its edges
+/// that end on the replaced face.
+fn within_reach(distance: f64, reach: f64) -> bool {
+    distance <= reach * (1.0 + REACH_ROOM)
+}
+
+/// The end a free plate starts from, given the points on the rims of its
+/// two ends: `first`, or the other end where that has more than a tenth
+/// more points. Two ends meshed alike differ by a few points, and then
+/// nothing is gained by a change.
+fn finer_end(points: [usize; 2], first: usize) -> usize {
+    let other = 1 - first;
+    if 10 * points[other] > 11 * points[first] {
+        other
+    } else {
+        first
+    }
+}
+
+/// The number of points on the rim of the end `end` of a solid whose
+/// classes have the roles `role`.
+fn rim_points(wall: &AssemblyWall, role: &[Option<Role>], end: usize) -> usize {
+    let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
+    for (tri, &c) in wall.triangles.iter().zip(&wall.class) {
+        if role.get(c).copied().flatten() == Some(Role::End(end)) {
+            for k in 0..3 {
+                *uses.entry(key(tri[k], tri[(k + 1) % 3])).or_default() += 1;
+            }
+        }
+    }
+    let points: BTreeSet<usize> = (uses.iter())
+        .filter(|&(_, &n)| n == 1)
+        .flat_map(|(&(a, b), _)| [a, b])
+        .collect();
+    points.len()
+}
+
+fn sweep_one(
+    wall: &mut AssemblyWall,
+    ask: &SweepAsk,
+    frozen: &HashSet<usize>,
+) -> Result<Swept, String> {
+    if ask.layers == 0 {
+        return Err("no layers asked".to_string());
+    }
+    let role = roles(wall, ask)?;
+    let mut master = start_end(ask, frozen)?;
+    // a plate whose two ends are free and alike is swept from the end
+    // with clearly more points on its rim: the free faces beside the far
+    // end follow the sweep, and they follow a finer rim point by point,
+    // a coarser one only by giving up points of their own
+    let free = !(ask.ends.iter().flatten()).any(|f| frozen.contains(f));
+    if free && ask.ends[0].len() == ask.ends[1].len() && matches!(ask.motion, Motion::Plate { .. })
+    {
+        master = finer_end([0, 1].map(|e| rim_points(wall, &role, e)), master);
+    }
     let far = 1 - master;
     // +1 where the normals of a class point out of this solid
     let me = Side::Body(ask.body);
@@ -876,7 +936,9 @@ fn sweep_one(
         let Some(&(d2, i)) = target_tree.nearest_to(wall.vertices[v], 1).first() else {
             return Err("a neighbour ends on its far rim, which has no points".to_string());
         };
-        if d2.sqrt() > reach {
+        // a point one edge from the twin of its neighbour is as far as its
+        // reach, to rounding
+        if !within_reach(d2.sqrt(), reach) {
             return Err(
                 "a neighbour's point on its far rim is far from every point of the sweep"
                     .to_string(),
@@ -929,12 +991,8 @@ fn sweep_one(
         }
         None
     };
-    let closed = |c: usize| {
-        wall.classes[c]
-            .faces
-            .iter()
-            .any(|f| frozen.contains(f) || role_of_face.contains_key(f))
-    };
+    let closed =
+        |c: usize| role[c].is_some() || wall.classes[c].faces.iter().any(|f| frozen.contains(f));
     let mut moved_points: HashSet<usize> = HashSet::new();
     let mut fanned = 0usize;
     let mut zipped: Vec<([usize; 3], usize)> = Vec::new();
@@ -1053,6 +1111,9 @@ mod tests {
         wall: AssemblyWall,
         before: WallCheck,
         asks: Vec<SweepAsk>,
+        /// The points on the rims of the two ends of every ask before
+        /// the sweep.
+        rims: Vec<[usize; 2]>,
         out: Vec<(String, Result<Swept, String>)>,
     }
 
@@ -1106,11 +1167,18 @@ mod tests {
         })
         .unwrap();
         let before = wall.check();
+        let rims = (asks.iter())
+            .map(|ask| {
+                let role = roles(&wall, ask).unwrap();
+                [0, 1].map(|end| rim_points(&wall, &role, end))
+            })
+            .collect();
         let out = sweep_walls(&mut wall, &asks);
         Case {
             wall,
             before,
             asks,
+            rims,
             out: names.into_iter().zip(out).collect(),
         }
     }
@@ -1201,10 +1269,13 @@ mod tests {
         assert_eq!(case.out.len(), 12);
         assert_swept(&case);
         let mut moved = 0;
-        for (ask, (name, built)) in case.asks.iter().zip(&case.out) {
+        for ((ask, (name, built)), rims) in case.asks.iter().zip(&case.out).zip(&case.rims) {
             let s = built.as_ref().unwrap();
             let tube = name.starts_with("tube_") && !name.starts_with("tube_sheet");
+            // a plate starts from its first end: none has a tenth more
+            // points on the rim of its second at these sizes
             assert_eq!(s.master, usize::from(tube), "{name}");
+            assert!(tube || 10 * rims[1] <= 11 * rims[0], "{name}: {rims:?}");
             if let Motion::Tube {
                 origin,
                 axis,
@@ -1412,6 +1483,53 @@ mod tests {
 
         let thin = swept_wall("step-assemblies/duct.step", 0.15, 2, &["floor"]);
         assert_eq!(thin.out[0].1.as_ref().unwrap().layers, 2);
+    }
+
+    /// Invariant (MD-24): a free plate starts from its first end, and from
+    /// its second where that has more than a tenth more points on its
+    /// rim (the outlet tube sheet of the heat exchanger at default sizes:
+    /// 436 points on the header side, 521 on the shell side). The free
+    /// faces beside the far end are zipped to the image of the start rim:
+    /// to a finer rim point by point, to a coarser one only by giving up
+    /// points. Two ends meshed alike differ by a few points (a baffle:
+    /// 420 and 424) and keep the first end. Breaks when the first end is
+    /// taken whatever the rims hold, or when a few points more turn a
+    /// plate round. The test on the heat exchanger's surface is too
+    /// coarse to have such a plate (300 and 312 points).
+    #[test]
+    fn a_free_plate_starts_from_the_end_with_clearly_more_rim_points() {
+        assert_eq!(finer_end([436, 521], 0), 1);
+        assert_eq!(finer_end([516, 431], 0), 0);
+        assert_eq!(finer_end([420, 424], 0), 0);
+        assert_eq!(finer_end([300, 312], 0), 0);
+        assert_eq!(finer_end([521, 436], 1), 0);
+        assert_eq!(finer_end([100, 110], 0), 0);
+        assert_eq!(finer_end([100, 111], 0), 1);
+    }
+
+    /// Invariant (MD-24): a point of a neighbour that lies exactly one
+    /// edge from the nearest point of the sweep is within reach, however
+    /// the two lengths round, and a point clearly beyond its longest edge
+    /// is not. Where the two rims of a plate are meshed alike but for one
+    /// point, that point's nearest point of the sweep is the twin of its
+    /// neighbour, as far away as the edge between the two is long. Breaks
+    /// when the two lengths are compared bare: at default sizes the outlet
+    /// tube sheet of the heat exchanger was then refused ("a neighbour's
+    /// point on its far rim is far from every point of the sweep") and
+    /// built of polyhedra. No other test has such a tie: the unit test on
+    /// the heat exchanger's surface is too coarse for one.
+    #[test]
+    fn a_point_one_edge_from_the_sweep_is_within_reach() {
+        let reach = 9.603e-4_f64;
+        assert!(within_reach(reach, reach));
+        // the distance through a square root, the edge as measured
+        let (dx, dz) = (4.1e-4_f64, 8.683_788e-4_f64);
+        let edge = (dx * dx + dz * dz).sqrt();
+        for bits in [edge.to_bits() - 1, edge.to_bits(), edge.to_bits() + 1] {
+            assert!(within_reach(f64::from_bits(bits), edge));
+        }
+        assert!(!within_reach(1.001 * reach, reach));
+        assert!(!within_reach(f64::NAN, reach));
     }
 
     /// Invariant: a solid that cannot be given its sweep is left exactly

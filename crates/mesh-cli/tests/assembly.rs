@@ -656,12 +656,15 @@ fn swept_row(report: &Value, body: &str) -> (bool, String) {
 /// of the plate has none. Of two pipes end to end only the first is swept:
 /// the second is given back with the reason and built of polyhedra, and
 /// the mesh is still whole. Breaks when the two ends of a tube's sweep
-/// lose their likeness in the scaffold, or when a solid that is given
-/// back takes the build down with it, or when the volume of the cells
-/// beside swept solids is compared with the surface after their curved
-/// faces are joined (tube and plate swept at once are then refused,
-/// "mesh volume differs"); before these fixtures only the
-/// full run of the heat exchanger swept a tube or gave a solid back.
+/// lose their likeness in the scaffold, when a solid that is given back
+/// takes the build down with it, when the corners of the cells on a
+/// strip go back onto the strip's middle line a third of a row apart
+/// (the tube swept with the plate then has 4 cut columns and 4 faces
+/// above 70 degrees on the plate's narrow strips), or when the volume of
+/// the cells beside swept solids is compared with the surface after
+/// their curved faces are joined (tube and plate swept at once are then
+/// refused, "mesh volume differs"); before these fixtures only the full
+/// run of the heat exchanger swept a tube or gave a solid back.
 #[test]
 fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
     let zones_wanted = [
@@ -704,6 +707,13 @@ fn a_thin_tube_wall_is_swept_prisms_in_a_small_assembly() {
     check_round_contact(&s, "tube", "water", 560.0 * PI);
     for body in ["plate", "tube"] {
         assert_eq!(swept_row(&report, body), (true, String::new()));
+    }
+    // the plate's strips lie in the start end of the tube, some of them
+    // a third as wide as a row is high: the tube's cells on them are
+    // whole and none of their faces is steep
+    for row in report["swept_cells"].as_array().unwrap() {
+        assert_eq!(row["columns_cut"], 0, "{row}");
+        assert_eq!(row["inner_faces_above_70"], 0, "{row}");
     }
     let settings = with_swept(json!({}), &["pipe_a", "pipe_b"]);
     let (s, report, _) = summary_with("two_pipes", Some(settings));
