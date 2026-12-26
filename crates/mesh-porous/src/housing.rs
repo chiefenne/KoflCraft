@@ -838,7 +838,7 @@ impl Shell {
             values: Vec::new(),
         };
         let walls = match housing.kind {
-            Kind::Solid => Tree::new(Vec::new()),
+            Kind::Solid => Tree::new(&[]),
             Kind::Flow => flow_walls(&housing, &body)?,
         };
         let distance = baked.distances(&body.tree, f64::INFINITY);
@@ -979,7 +979,7 @@ fn flow_walls(housing: &Housing, body: &Body) -> Result<Tree, HousingError> {
     if walls.is_empty() {
         return Err(HousingError("the ports leave no wall".into()));
     }
-    Ok(Tree::new(walls))
+    Ok(Tree::new(&walls))
 }
 
 /// The sample of a flow space from the distance to its surface, the side
@@ -1035,7 +1035,7 @@ fn solid_room(
             "no wall of the housing faces its inside; check the ports".into(),
         ));
     }
-    let (within, without) = (Tree::new(within), Tree::new(without));
+    let (within, without) = (Tree::new(&within), Tree::new(&without));
     let far = grid.step * grid.nodes.iter().max().copied().unwrap_or(1) as f64;
     let (a, b) = (grid.distances(&within, far), grid.distances(&without, far));
     Ok((0..wall.len())
@@ -1094,7 +1094,7 @@ fn flood(
                     let q = grid.point(m);
                     // Metal thinner than the grid lies between two free
                     // nodes.
-                    let clear = wall[n] + wall[m] > grid.step || !body.tree.hit(p, sub(q, p), 1.0);
+                    let clear = wall[n] + wall[m] > grid.step || !body.tree.between(p, q);
                     if clear && !passes_port(p, q) {
                         side[m] = mark;
                         stack.push(m);
@@ -1232,7 +1232,7 @@ impl Baked {
     fn vote(&self, p: Point, body: &Body, side: &[u8]) -> i32 {
         self.cell(p)
             .iter()
-            .filter(|(n, _)| side[*n] != 0 && !body.tree.hit(p, sub(self.point(*n), p), 1.0))
+            .filter(|(n, _)| side[*n] != 0 && !body.tree.between(p, self.point(*n)))
             .map(|(n, _)| match side[*n] {
                 INSIDE => 1,
                 OUTSIDE => -1,

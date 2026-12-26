@@ -17,8 +17,8 @@
 //! centroid along its normal (inward for a gap, outward for a wall) to
 //! the first triangle that faces it within `facing_deg`.
 
-use crate::bvh::Bvh;
 use crate::propose::{Proposal, Reason};
+use crate::rays::Rays;
 use crate::surface::{CellSize, NONE, Point, Surface, add, dot, scale};
 use serde::{Deserialize, Serialize};
 
@@ -207,7 +207,7 @@ pub fn small_features(
         });
     }
 
-    let bvh = Bvh::new(surface);
+    let rays = Rays::new(surface);
     let outward = if surface.signed_volume() < 0.0 {
         -1.0
     } else {
@@ -232,7 +232,7 @@ pub fn small_features(
             let h = size.at_triangle(surface.triangles[t]);
             let direction = scale(surface.normals[t], side * outward);
             let reach = options.gap_cells * h;
-            if let Some((d, hit)) = bvh.nearest(surface, c, direction, reach, t as u32)
+            if let Some((d, hit)) = rays.nearest(c, direction, reach, t as u32)
                 && dot(surface.normals[t], surface.normals[hit as usize]) <= cos_facing
             {
                 thickness[t] = d;

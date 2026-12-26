@@ -400,6 +400,7 @@ dependencies = [
  "block-smoother",
  "mesh-core",
  "mesh-geometry",
+ "mesh-query",
  "mesh-step",
 ]
 
@@ -510,6 +511,7 @@ dependencies = [
 name = "mesh-porous"
 version = "1.0.0"
 dependencies = [
+ "mesh-query",
  "naga",
  "serde",
  "toml",

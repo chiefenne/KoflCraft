@@ -415,17 +415,14 @@ fn cap_one(
         }
     }
     let inside_box = |q: Point| (0..3).all(|k| q[k] >= lo[k] && q[k] <= hi[k]);
+    let wall_tree = mesh_query::Bvh::build(mesh_query::SurfaceFaces::of_triangles(
+        (wall_list.iter()).map(|&w| surface.triangles[w].map(|v| surface.points[v as usize])),
+    ));
     let between = |q: Point| {
-        let mut best = (f64::INFINITY, 0.0);
-        for &w in &wall_list {
-            let [a, b, c] = surface.triangles[w].map(|v| surface.points[v as usize]);
-            let foot = closest_on_triangle(q, a, b, c);
-            let d = norm(sub(q, foot));
-            if d < best.0 {
-                best = (d, dot(sub(q, foot), surface.normals[w]) * outward);
-            }
-        }
-        best.0 <= limit && best.1 <= 1e-9 * limit.max(1.0)
+        wall_tree.closest_within(q, limit).is_some_and(|c| {
+            let above = dot(sub(q, c.point), surface.normals[wall_list[c.face]]) * outward;
+            above <= 1e-9 * limit.max(1.0)
+        })
     };
     let mut piece = walls.clone();
     for (t, in_piece) in piece.iter_mut().enumerate().take(n) {
@@ -1103,38 +1100,4 @@ pub fn apply_caps(capping: &Capping) -> Capped {
         origin: kept.iter().map(|k| k.1).collect(),
         cap_of: kept.iter().map(|k| k.2).collect(),
     }
-}
-
-/// The point of triangle a, b, c closest to q (Ericson, Real-Time
-/// Collision Detection, 5.1.5).
-fn closest_on_triangle(q: Point, a: Point, b: Point, c: Point) -> Point {
-    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(q, a));
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-    let bp = sub(q, b);
-    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return add(a, scale(ab, d1 / (d1 - d3)));
-    }
-    let cp = sub(q, c);
-    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return add(a, scale(ac, d2 / (d2 - d6)));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
-    }
-    let denom = 1.0 / (va + vb + vc);
-    add(a, add(scale(ab, vb * denom), scale(ac, vc * denom)))
 }
