@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mesh-query.workspace = true
 serde.workspace = true
 toml.workspace = true
 

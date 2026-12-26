@@ -61,6 +61,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "optional feature `step`: STEP problems as heal items in the one heal report (maintainer card 2026-12-11)",
     ),
     (
+        "mesh-porous",
+        "mesh-query",
+        "a housing is asked for distance, side and sight lines with the queries all three programs share",
+    ),
+    (
         "mesh-flow",
         "mesh-step",
         "the flow space is found on the faces and edges the STEP reader gives (FS-01)",
