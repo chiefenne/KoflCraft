@@ -144,7 +144,8 @@ impl Block {
     }
 
     /// The largest angle at a face two cells of the block share, and
-    /// how many such faces are above [`STEEP`] degrees.
+    /// how many such faces are above [`STEEP`] degrees. A face is all
+    /// the rings the two cells share, as the solver file has it.
     fn inner_non_orthogonality(&self) -> (f64, usize) {
         let p = &self.points;
         let area = |ring: &[usize]| {
@@ -173,8 +174,11 @@ impl Block {
                 if volume > 0.0 { moment / volume } else { o }
             })
             .collect();
+        // the rings two cells share are one face in the solver file (the
+        // hand-off joins them), so their areas are summed per pair of
+        // cells: wound out of the later cell, the earlier lies behind
         let mut first: HashMap<Vec<usize>, usize> = HashMap::new();
-        let (mut worst, mut steep) = (0.0f64, 0usize);
+        let mut shared: BTreeMap<(usize, usize), Vec3> = BTreeMap::new();
         for (id, cell) in self.cells.iter().enumerate() {
             let Element::Polyhedron(poly) = &cell.element else {
                 continue;
@@ -186,15 +190,19 @@ impl Block {
                 let Some(other) = first.insert(key, id) else {
                     continue;
                 };
-                // wound out of this cell: the other lies behind it
-                let (n, d) = (area(ring), centres[other] - centres[id]);
-                let (ln, ld) = (n.length(), d.length());
-                if ln > 0.0 && ld > 0.0 {
-                    let cosine = (n.dot(d) / (ln * ld)).clamp(-1.0, 1.0);
-                    let angle = cosine.acos().to_degrees();
-                    worst = worst.max(angle);
-                    steep += usize::from(angle > STEEP);
-                }
+                let sum = shared.entry((other, id)).or_insert(Vec3::ZERO);
+                *sum = *sum + area(ring);
+            }
+        }
+        let (mut worst, mut steep) = (0.0f64, 0usize);
+        for (&(other, id), &n) in &shared {
+            let d = centres[other] - centres[id];
+            let (ln, ld) = (n.length(), d.length());
+            if ln > 0.0 && ld > 0.0 {
+                let cosine = (n.dot(d) / (ln * ld)).clamp(-1.0, 1.0);
+                let angle = cosine.acos().to_degrees();
+                worst = worst.max(angle);
+                steep += usize::from(angle > STEEP);
             }
         }
         (worst, steep)
@@ -1416,6 +1424,81 @@ mod tests {
             .err()
             .unwrap();
         assert!(why.contains("no strip over all layers"), "{why}");
+    }
+
+    /// Invariant (MD-24): the angle at a face between two cells of a
+    /// block is taken with all the rings the two cells share as one face,
+    /// as the solver file has it (the hand-off joins them). Two cells one
+    /// above the other, parted by a roof of two slopes at 75 degrees: each
+    /// slope alone stands at 75 degrees to the line between the cells,
+    /// the roof as one face is square to it. Breaks when every ring is
+    /// judged alone: the report then counted 98 faces above 70 degrees in
+    /// the swept tubes of the heat exchanger where FoehnCraft, reading
+    /// the file, found fewer, and 12 in a tube sheet where it found none.
+    /// The other tests of the block have cells that share one ring.
+    #[test]
+    fn two_rings_between_two_cells_are_judged_as_the_one_face_they_become() {
+        let rise = 75f64.to_radians().tan();
+        let v = Vec3::new;
+        let points = vec![
+            // bottom
+            v(0.0, 0.0, 0.0),
+            v(0.0, 1.0, 0.0),
+            v(2.0, 0.0, 0.0),
+            v(2.0, 1.0, 0.0),
+            // eaves
+            v(0.0, 0.0, 1.0),
+            v(0.0, 1.0, 1.0),
+            v(2.0, 0.0, 1.0),
+            v(2.0, 1.0, 1.0),
+            // ridge
+            v(1.0, 0.0, 1.0 + rise),
+            v(1.0, 1.0, 1.0 + rise),
+            // top
+            v(0.0, 0.0, 10.0),
+            v(0.0, 1.0, 10.0),
+            v(2.0, 0.0, 10.0),
+            v(2.0, 1.0, 10.0),
+        ];
+        let lower = vec![
+            vec![0, 1, 3, 2],
+            vec![0, 4, 5, 1],
+            vec![2, 3, 7, 6],
+            vec![0, 2, 6, 8, 4],
+            vec![1, 5, 9, 7, 3],
+            vec![4, 8, 9, 5],
+            vec![8, 6, 7, 9],
+        ];
+        let upper = vec![
+            vec![5, 9, 8, 4],
+            vec![9, 7, 6, 8],
+            vec![10, 12, 13, 11],
+            vec![4, 10, 11, 5],
+            vec![6, 7, 13, 12],
+            vec![4, 8, 6, 12, 10],
+            vec![5, 11, 13, 7, 9],
+        ];
+        let cell = |faces: Vec<Vec<usize>>, inside: Vec3, volume: f64| Cell {
+            element: Element::Polyhedron(Box::new(Polyhedron::new(faces, inside, None, volume))),
+            layer: 0,
+            region: 0,
+        };
+        let block = Block {
+            points,
+            cells: vec![
+                cell(lower, v(1.0, 0.5, 0.5), 2.0 + rise),
+                cell(upper, v(1.0, 0.5, 8.0), 18.0 - rise),
+            ],
+            boundary: Vec::new(),
+            pieces: Vec::new(),
+            across: Vec::new(),
+            volume: 20.0,
+            columns_cut: 0,
+            cells_from_cuts: 0,
+        };
+        let (worst, steep) = block.inner_non_orthogonality();
+        assert!(worst < 1e-9, "{worst}");
+        assert_eq!(steep, 0);
     }
 
     /// Invariant (MD-24): the cells of a swept solid are judged as the

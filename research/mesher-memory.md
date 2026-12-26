@@ -104,7 +104,9 @@ finer once (219,290 surface points in place of 154,604).
   columns cut into sectors again (18 columns, 98 inner faces above 70
   degrees, worst 82 degrees), and one tube sheet is not swept. With the
   recipe sizes and a limit of 0.5 % there are none (see
-  [thin-swept-prisms.md](thin-swept-prisms.md)).
+  [thin-swept-prisms.md](thin-swept-prisms.md), where both are taken up
+  under "The cells on a narrow strip, and the end a plate starts
+  from").
 - FoehnCraft reads the mesh of 730,441 cells with 1.1 GB. The mesher
   needs nine times that to make it: the lists of lists of candidate 6.
 

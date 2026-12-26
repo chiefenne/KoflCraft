@@ -172,11 +172,40 @@ pub(crate) fn plan(
         .collect()
 }
 
-/// Put the centres of the strip triangles of `solids` on the line between
-/// the middles of the strip's lower and upper edge, as moves in the
-/// scaffold's table of wall corners: the face between the two prism
-/// columns at a rim edge runs along that line, and is flat when the
-/// centres lie on it.
+/// How far from the middle of its quadrilateral the centre of a strip
+/// triangle is put, as a share of the way from the middle line of the
+/// quadrilateral to its diagonal and back ([`straighten_strips`]).
+const STRIP_CENTRE: f64 = 0.1;
+
+/// Put the centres of the two triangles of every strip quadrilateral of
+/// `solids` close to the middle of the quadrilateral, on the line through
+/// it that is square to the diagonal, as moves in the scaffold's table of
+/// wall corners.
+///
+/// The cells on a strip are told by these centres. The solid the strip
+/// belongs to has one column of cells per rim point, and the face between
+/// two columns runs edge middle, centre, middle of the diagonal, centre,
+/// edge middle: with both centres near the middle of the quadrilateral
+/// that face is flat but for a small step. A solid that has the strip in
+/// its start end (the tube through a plate) has a cell at every corner of
+/// the quadrilateral, and the two at the ends of the diagonal share the
+/// face between the two centres. Centres a third and two thirds up the
+/// middle line (as they were until 2026-12-25) make that face stand along
+/// the diagonal: at atan(height / width) to the line between its two
+/// cells, above 70 degrees for every strip narrower than its row is high
+/// by 2.75, and the faces between the cells above each other lean as
+/// much. Square to the diagonal and close together, the centres are near
+/// where the Voronoi cells of the four corners meet (in the middle, for a
+/// rectangle), and every face of the four cells is nearly square to the
+/// line between its cells, whatever the shape of the strip.
+///
+/// The image of the strip on the far end of such a solid (the bore of the
+/// tube) keeps its centres at the centroids, so the faces of the tube's
+/// cells lean more from row to row towards the bore. The same rule there
+/// was tried: the tube's own faces are then square all through, but the
+/// bore is the wall of a fluid whose layers stand on the centroids, and
+/// the lean moves into its first layer (tube through a plate, read back
+/// by FoehnCraft: 26 to 38 water cells with a face above 70 degrees).
 pub(crate) fn straighten_strips(scaffold: &mut Scaffold, solids: &[Planned]) {
     let p = &scaffold.points;
     let mut moves: Vec<([usize; 3], Vec3)> = Vec::new();
@@ -188,18 +217,56 @@ pub(crate) fn straighten_strips(scaffold: &mut Scaffold, solids: &[Planned]) {
                 let lift = scaffold.lift.edges.get(&e).copied().unwrap_or(Vec3::ZERO);
                 (p[e[0]] + p[e[1]]) * 0.5 + lift
             };
-            let (low, high) = (middle(q.layer), middle(q.layer + 1));
-            for t in q.triangles {
-                let on_low = t.contains(&ca[q.layer]) && t.contains(&cb[q.layer]);
-                let share = if on_low { 1.0 / 3.0 } else { 2.0 / 3.0 };
+            // the diagonal: the two corners both triangles have; the apex
+            // of a triangle is its corner off the diagonal
+            let [t0, t1] = q.triangles;
+            let mut ends = t0.into_iter().filter(|v| t1.contains(v));
+            let (Some(a), Some(b)) = (ends.next(), ends.next()) else {
+                continue;
+            };
+            let apex = |t: [usize; 3]| t.into_iter().find(|&v| v != a && v != b);
+            let (Some(x), Some(y)) = (apex(t0), apex(t1)) else {
+                continue;
+            };
+            let centres = strip_centres(
+                middle(q.layer),
+                middle(q.layer + 1),
+                p[b] - p[a],
+                [p[x], p[y]],
+            );
+            for (t, centre) in q.triangles.into_iter().zip(centres) {
                 let centroid = (p[t[0]] + p[t[1]] + p[t[2]]) / 3.0;
-                moves.push((sorted3(t), low + (high - low) * share - centroid));
+                moves.push((sorted3(t), centre - centroid));
             }
         }
     }
     for (key, d) in moves {
         scaffold.lift.faces.insert(key, d);
     }
+}
+
+/// The centres of the two triangles of a strip quadrilateral
+/// ([`straighten_strips`]): `low` and `high` are the middles of its lower
+/// and upper edge, `diagonal` runs from one end of its diagonal to the
+/// other, and `apexes` are the corners of the two triangles off the
+/// diagonal. Each centre lies on its apex's side of the diagonal.
+fn strip_centres(low: Vec3, high: Vec3, diagonal: Vec3, apexes: [Vec3; 2]) -> [Vec3; 2] {
+    let up = high - low;
+    let centre = low + up * 0.5;
+    let dd = diagonal.dot(diagonal);
+    let step = if dd > 0.0 {
+        (up - diagonal * (up.dot(diagonal) / dd)) * STRIP_CENTRE
+    } else {
+        Vec3::ZERO
+    };
+    apexes.map(|apex| {
+        let side = if step.dot(apex - centre) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        centre + step * side
+    })
 }
 
 /// Take the tetrahedra of the regions `swept` out of the cracked
@@ -653,6 +720,48 @@ pub(crate) fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Invariant (MD-24): the centres of the two triangles of a strip
+    /// quadrilateral lie close to its middle, each on its own side of the
+    /// diagonal, on a line square to the diagonal, for a strip as wide as
+    /// its row is high and for one a tenth as wide. The face between the
+    /// cells at the two ends of the diagonal runs from one centre to the
+    /// other, so it is then square to the line between its cells, and the
+    /// faces to the cells beside and above start at the middles of the
+    /// edges and end near the middle of the quadrilateral. Breaks when
+    /// the centres go back to a third and two thirds up the middle line:
+    /// the face between them then stands along the diagonal, at 84 degrees
+    /// for the narrow strip, and the tube through a plate has steep faces
+    /// and cut columns on every narrow strip (98 faces and 18 columns in
+    /// the heat exchanger at default sizes). The fast test on the tube
+    /// through a plate sees the effect on one mesh; this one holds the
+    /// geometry for any strip.
+    #[test]
+    fn the_centres_of_a_strip_meet_near_its_middle_square_to_the_diagonal() {
+        for (w, h) in [(2.0, 2.0), (0.2, 2.0), (3.0, 1.0)] {
+            // corners a, b below and a2, b2 above; the diagonal a to b2
+            let v = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+            let (a, b, a2, b2) = (v(0.0, 0.0), v(w, 0.0), v(0.0, h), v(w, h));
+            let (low, high) = ((a + b) * 0.5, (a2 + b2) * 0.5);
+            let diagonal = b2 - a;
+            let [lower, upper] = strip_centres(low, high, diagonal, [b, a2]);
+            let middle = v(w / 2.0, h / 2.0);
+            let between = upper - lower;
+            assert!(between.dot(diagonal).abs() < 1e-12, "{w} x {h}");
+            assert!(((lower + upper) * 0.5 - middle).length() < 1e-12);
+            // each on the side of its own apex
+            let side = |p: Vec3| diagonal.cross(p - a).z;
+            assert!(side(lower) * side(b) > 0.0 && side(upper) * side(a2) > 0.0);
+            // close to the middle: a tenth of the way to the diagonal's
+            // foot and back, never beyond a tenth of the shorter side
+            let off = (lower - middle).length();
+            assert!(off > 0.0 && off <= 0.1 * w.min(h) + 1e-12, "{off}");
+            // the face between the cells at a and b2 is square to the
+            // line between them; before, it stood at atan(h / w) to it
+            let cosine = between.dot(diagonal) / (between.length() * diagonal.length());
+            assert!(cosine.abs() < 1e-9);
+        }
+    }
 
     /// One prism as a swept solid (region 1): its start triangle is the
     /// contact with region 0 below it, two of its sides and its far end
