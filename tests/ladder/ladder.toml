@@ -18,6 +18,10 @@
 # interior beside the wall stands closer to the wall's own points
 # (`scaffold::wall_spacing`), which adds 1 to 6 % of cells and took the
 # Manifold from a bare STL and the heat exchanger over their old bands.
+# 2026-12-26: the band of the heat exchanger is around 173,838: a wall
+# column on a tube is cut into the fewest slices that keep the solver's
+# wall distances, no longer into one cell per triangle corner
+# (research/wall-column-slices.md).
 
 [[case]]
 name = "elbow-bare-stl"
@@ -87,7 +91,7 @@ sets = ["pr", "full"]
 seconds = 240
 memory_mib = 6000
 output = "mesh"
-cells = [179708, 198624]
+cells = [165152, 182536]
 script = """
 A=$ROOT/examples/gallery/applications/heat-exchanger
 python3 $A/make_shell_side.py $ROOT/test-fixtures/heat-exchanger/SHELL_TUBE_HX.step shell_side.stl > /dev/null

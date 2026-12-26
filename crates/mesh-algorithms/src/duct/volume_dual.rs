@@ -410,6 +410,142 @@ pub fn prism_sectors(
     (0..parent.len()).map(|x| find(&mut parent, x)).collect()
 }
 
+/// The least distance of the centre of a wall cell to each of its wall
+/// triangles, in shares of the height of the cell (a flat cell has 0.5).
+/// The solver takes each triangle of an outer wall as a face of its own
+/// and divides by that distance: near zero it gives a single triangle the
+/// friction and the heat of many (`research/wall-column-slices.md`).
+const LEAST_WALL_DISTANCE: f64 = 0.1;
+
+/// The widest slice of a cut wall column, in degrees at the wall vertex: a
+/// wider one turns its corner on the vertex inwards.
+const WIDEST_SLICE: f64 = 200.0;
+
+/// How the first cell of a wall column is cut into slices round its wall
+/// vertex, so that every slice has its centre in front of each of its wall
+/// triangles by [`LEAST_WALL_DISTANCE`]: the fewest slices that do, and of
+/// those the cut that keeps the largest distance (a shortest path round
+/// the ring of pieces, for every place it can begin at). `pieces` are the
+/// sub-wedges of the cell, each with the wall vertex first. Returns the
+/// places in `pieces` of each slice, side by side; `None` where the cell
+/// can stay whole. Where no cut helps, every triangle corner is a slice.
+fn slices(p: &[Vec3], pieces: &[[usize; 6]]) -> Option<Vec<Vec<usize>>> {
+    struct Piece {
+        volume: f64,
+        /// Volume times centre.
+        moment: Vec3,
+        /// The wall triangle: its first corner, normal into the cell and
+        /// area, and its angle at the wall vertex in degrees.
+        wall: (Vec3, Vec3, f64),
+        angle: f64,
+    }
+    let n = pieces.len();
+    let pieces_of = |order: &[usize]| -> Vec<Piece> {
+        let piece = |&k: &usize| {
+            let x = pieces[k].map(|v| p[v]);
+            let volume = verify::wedge(x).1;
+            let (u, v) = (x[1] - x[0], x[2] - x[0]);
+            let (normal, length) = (u.cross(v), u.cross(v).length());
+            Piece {
+                volume,
+                moment: x.iter().fold(Vec3::ZERO, |m, &y| m + y) * (volume / 6.0),
+                wall: (x[0], normal / length, length / 2.0),
+                angle: length.atan2(u.dot(v)).to_degrees(),
+            }
+        };
+        order.iter().map(piece).collect()
+    };
+    // the least distance of the centre of `len` pieces from `from` on
+    let distance = |ring: &[Piece], from: usize, len: usize| {
+        let run = || ring.iter().cycle().skip(from).take(len);
+        let volume: f64 = run().map(|q| q.volume).sum();
+        let centre = run().fold(Vec3::ZERO, |m, q| m + q.moment) / volume;
+        let height = volume / run().map(|q| q.wall.2).sum::<f64>();
+        run()
+            .map(|q| (centre - q.wall.0).dot(q.wall.1) / height)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let all: Vec<usize> = (0..n).collect();
+    if distance(&pieces_of(&all), 0, n) >= LEAST_WALL_DISTANCE {
+        return None;
+    }
+    let corners = || Some(all.chunks(2).map(<[_]>::to_vec).collect());
+    // the pieces in their order round the vertex: each begins at the wall
+    // point where the one before it ends
+    let begins: HashMap<usize, usize> = (pieces.iter().enumerate())
+        .map(|(k, w)| (w[1], k))
+        .collect();
+    let ends: std::collections::HashSet<usize> = pieces.iter().map(|w| w[2]).collect();
+    let open = (0..n).find(|&k| !ends.contains(&pieces[k][1]));
+    let mut order = vec![open.unwrap_or(0)];
+    let mut at = order[0];
+    while let Some(&next) = begins.get(&pieces[at][2])
+        && next != order[0]
+        && order.len() < n
+    {
+        order.push(next);
+        at = next;
+    }
+    if order.len() < n {
+        return corners();
+    }
+    let ring = pieces_of(&order);
+    // the distance of every run of pieces that can be a slice
+    let run: Vec<Vec<f64>> = (0..n)
+        .map(|from| {
+            let mut angle = 0.0;
+            (1..n)
+                .map(|len| {
+                    angle += ring[(from + len - 1) % n].angle;
+                    if angle > WIDEST_SLICE {
+                        return f64::NEG_INFINITY;
+                    }
+                    distance(&ring, from, len)
+                })
+                .collect()
+        })
+        .collect();
+    // `best[count][end]`: the largest least distance with the pieces up to
+    // `end` in `count` slices, and where the last of them begins
+    let most = n / 2;
+    let mut found: Option<(usize, f64, Vec<usize>)> = None;
+    for first in 0..if open.is_some() { 1 } else { n } {
+        let mut best = vec![vec![(f64::NEG_INFINITY, 0); n + 1]; most];
+        best[0][0].0 = f64::INFINITY;
+        for count in 1..most {
+            for end in count..=n {
+                for begin in count - 1..end {
+                    let Some(&own) = run[(first + begin) % n].get(end - begin - 1) else {
+                        continue;
+                    };
+                    let least = best[count - 1][begin].0.min(own);
+                    if least > best[count][end].0 {
+                        best[count][end] = (least, begin);
+                    }
+                }
+            }
+            let least = best[count][n].0;
+            if least < LEAST_WALL_DISTANCE {
+                continue;
+            }
+            if (found.as_ref()).is_none_or(|f| count < f.0 || (count == f.0 && least > f.1)) {
+                let mut cuts = vec![n];
+                for c in (1..=count).rev() {
+                    cuts.push(best[c][cuts[cuts.len() - 1]].1);
+                }
+                cuts.reverse();
+                found = Some((count, least, cuts.iter().map(|x| x + first).collect()));
+            }
+            break;
+        }
+    }
+    let Some((_, _, cuts)) = found else {
+        return corners();
+    };
+    let slice = |w: &[usize]| (w[0]..w[1]).map(|k| order[k % n]).collect();
+    Some(cuts.windows(2).map(slice).collect())
+}
+
 /// Polygon prisms, as the prism layers of production dual meshers: the
 /// sub-wedges of one layer around one wall vertex (two per wall triangle,
 /// see `split_layers`) become one cell, one per smooth sector of the
@@ -489,50 +625,42 @@ fn merge_layer_prisms(
     }
     // Where the first-layer prism's centre lies behind one of its wall
     // triangles (a curved wall under a thin first layer), the merged cells
-    // would fail the solver rules as exported: that column starts as the
-    // prisms of each wall-triangle corner (see the split in
-    // `build_volume_dual`, which still checks every cell). Not so at a
-    // contact with another zone: there the triangles of a column are no
-    // faces of the mesh, the hand-off joins them into the one face the two
-    // cells share, and the check judges that face.
-    let behind = |group: &[usize]| {
-        let (mut volume, mut moment) = (0.0, Vec3::ZERO);
-        for &s in group {
-            let w = wedges[s].map(|v| p[v]);
-            let v = verify::wedge(w).1;
-            volume += v;
-            moment = moment + w.iter().fold(Vec3::ZERO, |m, &x| m + x) * (v / 6.0);
-        }
-        let centre = moment / volume;
-        group.iter().any(|&s| {
-            let [a, b, c] = [0, 1, 2].map(|i| p[wedges[s][i]]);
-            // outward normal of the wall face [a, c, b]
-            (centre - a).dot((c - a).cross(b - a)) >= 0.0
-        })
-    };
-    let cornered: std::collections::BTreeSet<usize> = groups
+    // would fail the solver rules as exported: that column starts as few
+    // slices round its wall vertex as have their centres in front of their
+    // own triangles (see the split in `build_volume_dual`, which still
+    // checks every cell). Not so at a contact with another zone: there the
+    // triangles of a column are no faces of the mesh, the hand-off joins
+    // them into the one face the two cells share, and the check judges
+    // that face.
+    let sliced: HashMap<usize, Vec<Vec<usize>>> = groups
         .iter()
         .zip(&sectors)
         .filter(|(group, _)| {
-            front.cells[group[0]].layer == 1
-                && !patch[group[0] / 6].is_some_and(&contact)
-                && behind(group)
+            front.cells[group[0]].layer == 1 && !patch[group[0] / 6].is_some_and(&contact)
         })
-        .map(|(_, &sector)| sector)
+        .filter_map(|(group, &sector)| {
+            let pieces: Vec<[usize; 6]> = group.iter().map(|&s| wedges[s]).collect();
+            Some((sector, slices(p, &pieces)?))
+        })
         .collect();
+    if crate::trace_enabled() {
+        let slices: usize = sliced.values().map(Vec::len).sum();
+        eprintln!(
+            "kofl trace: polygon prisms: {} wall columns cut into {slices} slices",
+            sliced.len()
+        );
+    }
     let mut new_id = vec![0; wedges.len()];
     let mut cells = Vec::with_capacity(groups.len());
     let mut parts = Vec::with_capacity(groups.len());
     for (group, sector) in groups.iter().zip(&sectors) {
         let layer = front.cells[group[0]].layer;
-        let size = if cornered.contains(sector) {
-            2
-        } else {
-            group.len()
-        };
-        for part in group.chunks(size) {
+        let whole = [(0..group.len()).collect()];
+        let slices = sliced.get(sector).map_or(&whole[..], Vec::as_slice);
+        for slice in slices {
+            let part: Vec<usize> = slice.iter().map(|&k| group[k]).collect();
             let pieces: Vec<[usize; 6]> = part.iter().map(|&s| wedges[s]).collect();
-            for &s in part {
+            for &s in &part {
                 new_id[s] = cells.len();
             }
             parts.push((pieces.len(), *sector));
@@ -3358,12 +3486,96 @@ mod tests {
         s
     }
 
+    /// The two sub-wedges per triangle corner of a wall cell of height `h`
+    /// on the tip of a cone of slope `slope`: `corners` of the six
+    /// triangles round the tip, in this order.
+    fn cone(slope: f64, h: f64, corners: &[usize]) -> (Vec<Vec3>, Vec<[usize; 6]>) {
+        let at = |k: usize| {
+            let a = std::f64::consts::FRAC_PI_3 * k as f64;
+            Vec3::new(a.cos(), a.sin(), -slope)
+        };
+        let (mut p, mut pieces) = (Vec::new(), Vec::new());
+        // 0 the tip; per triangle the edge middles and the centre
+        p.push(Vec3::ZERO);
+        for k in 0..6 {
+            p.push(at(k) * 0.5);
+            p.push((at(k) + at(k + 1)) * (1.0 / 3.0));
+        }
+        let below = p.len();
+        for i in 0..below {
+            p.push(p[i] + Vec3::new(0.0, 0.0, h));
+        }
+        for &k in corners {
+            let (from, centre, to) = (1 + 2 * k, 2 + 2 * k, 1 + 2 * ((k + 1) % 6));
+            for [b, c] in [[from, centre], [centre, to]] {
+                pieces.push([0, b, c, below, below + b, below + c]);
+            }
+        }
+        (p, pieces)
+    }
+
+    /// Keep rule (SW-18). Invariant (MD-24): a wall cell whose centre is
+    /// not clearly in front of each of its wall triangles is cut into as
+    /// few slices as bring it there, never more than one per triangle
+    /// corner; every piece is in one slice, and a slice is one run round
+    /// the wall vertex, over the end of the list where the ring is closed
+    /// and not where it is open. Breaks when a slice is taken in the order
+    /// of the list, which is that of the tetrahedra (its pieces then do not
+    /// touch), or when the cut asks only that the centre is not behind (the
+    /// solver then divides by a distance near zero). No other test sees the
+    /// choice of the slices; the meshes only show a count of cells.
+    #[test]
+    fn a_wall_cell_is_cut_into_the_fewest_slices_that_keep_their_distance() {
+        let least = |p: &[Vec3], pieces: &[[usize; 6]], slice: &[usize]| {
+            let (mut volume, mut moment, mut area) = (0.0, Vec3::ZERO, 0.0);
+            let normal = |w: &[usize; 6]| (p[w[1]] - p[w[0]]).cross(p[w[2]] - p[w[0]]);
+            for &k in slice {
+                let x = pieces[k].map(|v| p[v]);
+                let v = verify::wedge(x).1;
+                volume += v;
+                moment = moment + x.iter().fold(Vec3::ZERO, |m, &y| m + y) * (v / 6.0);
+                area += normal(&pieces[k]).length() / 2.0;
+            }
+            let centre = moment / volume;
+            (slice.iter())
+                .map(|&k| {
+                    let n = normal(&pieces[k]);
+                    (centre - p[pieces[k][0]]).dot(n) / n.length() * area / volume
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let count = |h: f64, corners: &[usize]| {
+            let (p, pieces) = cone(0.3, h, corners);
+            let Some(cut) = slices(&p, &pieces) else {
+                return 1;
+            };
+            let mut seen: Vec<usize> = cut.iter().flatten().copied().collect();
+            seen.sort_unstable();
+            assert_eq!(seen, (0..pieces.len()).collect::<Vec<_>>());
+            for slice in &cut {
+                assert!(least(&p, &pieces, slice) >= LEAST_WALL_DISTANCE);
+                for w in slice.windows(2) {
+                    assert_eq!(pieces[w[0]][2], pieces[w[1]][1], "one run");
+                }
+            }
+            cut.len()
+        };
+        // the six triangles as the tetrahedra may list them
+        let ring = [3, 0, 5, 1, 4, 2];
+        let counts = [1.0, 0.25, 0.15, 0.001].map(|h| count(h, &ring));
+        assert_eq!(counts, [1, 2, 3, 6]);
+        // half a ring, as at the border of a patch
+        let counts = [1.0, 0.15, 0.001].map(|h| count(h, &[1, 0, 2]));
+        assert_eq!(counts, [1, 2, 3]);
+    }
+
     /// Keep rule (SW-18). Invariant (MD-24): on a round contact with
     /// another zone every wall column is one polygon prism per layer,
     /// however thin the first layer is, because the pieces of its wall
     /// face are joined into the one face the two cells share; on an outer
     /// wall, where the pieces stay faces, a column whose first centre lies
-    /// behind one of them is cut into a prism per triangle corner. Breaks
+    /// behind one of them is cut, but into fewer prisms than it has
+    /// triangle corners (six to a vertex here). Breaks
     /// when the test for that cut looks at a contact again (on the coarse
     /// heat exchanger with swept tubes it cut 11,361 columns and made
     /// 165,000 of 434,000 cells), or when it is dropped on outer walls. No
@@ -3390,7 +3602,8 @@ mod tests {
         let (at_contact, vertices) = columns(true);
         assert_eq!(at_contact, vertices);
         let (at_wall, _) = columns(false);
-        assert!(at_wall > 4 * vertices, "{at_wall} of {vertices}");
+        assert!(at_wall > vertices, "{at_wall} of {vertices}");
+        assert!(at_wall < 5 * vertices, "{at_wall} of {vertices}");
     }
 
     /// Four tetrahedra round the edge ab; the shell triangle abc ends at

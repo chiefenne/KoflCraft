@@ -65,11 +65,11 @@ Check:
   centres, (−100, 28, 23) and (100, 266, −23), are those of the STEP
   file's `air_inlet` and `air_outlet`. Which is inlet and which outlet is
   a guess the maintainer's file settles.
-- The mesh has 179,946 cells, 136,826 of them in the wall layers (the
+- The mesh has 173,838 cells, 123,021 of them in the wall layers (the
   baffles and tubes leave 6 and 9 mm gaps, so most of the fluid is within
-  a few layers of a wall). No inverted face, no tangled cell, 0 of 179,946 cells fail the
+  a few layers of a wall). No inverted face, no tangled cell, 0 of 173,838 cells fail the
   solver rules, and the wall stays within 0.12 mm of the STL both ways.
-  The mesh volume is 1,169,648 mm³, 0.14 % above the STL's.
+  The mesh volume is 1,169,682 mm³, 0.15 % above the STL's.
 - The cell sizes were not tuned: this is the coarse first mesh.
 
 What this entry is not: the tube side (water) and the solid parts are not

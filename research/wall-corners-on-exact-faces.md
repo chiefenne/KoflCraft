@@ -201,7 +201,8 @@ side of the heat exchanger (189,197 against 189,166), in the same time;
 it was not taken, since it only moves the cells of a cut column to the
 end of the mesh. On an outer wall the columns can only stay whole when
 the solver takes the pieces of a wall face as one, for the distance to
-the wall as well as in its quality count.
+the wall as well as in its quality count. Until then they are cut into as
+few slices as that distance allows ([the cut](wall-column-slices.md)).
 
 ## Limits and open points
 

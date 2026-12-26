@@ -150,8 +150,9 @@ written out: edit it and run again with `--settings`). `--paraview` and
 4. **Prism layers**: the wall is offset inward, one polygon prism per wall
    vertex and layer; then the full validation (cells that would be tangled
    are split). Where a curved outer wall bulges into the fluid under a very
-   thin first layer, a column becomes several six-sided cells; a wall
-   shared with a meshed solid keeps its polygon prisms.
+   thin first layer, a column is cut into as few slices as the solver
+   needs (two to four in most cases); a wall shared with a meshed solid
+   keeps its polygon prisms.
 
 ```sh
 kofl mesh model.stl out                      # level coarse
