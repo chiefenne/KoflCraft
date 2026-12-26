@@ -64,6 +64,40 @@ that gives it one (`kofl call patch.set_role`); for a bare STL,
 sector (proposed as symmetry planes). A domain without any opening
 (a closed cavity, walls only) is fine.
 
+### Broken surfaces
+
+The mesher takes one closed shell wound outward. A surface that is one is
+meshed as it is. One that is not gets the **safe repairs** first: points
+closer than a millionth of the part's size are joined, duplicate
+triangles and triangles without area are taken out, and every shell is
+wound outward. When that makes it one closed shell it is meshed; the
+answer lists the repairs under `healed`, and the healed surface lies
+beside the mesh as `healed.vtkhdf`. Your file is never changed.
+
+Holes, crossings, fins and loose pieces are not repaired without asking,
+because the repair can change the shape. Then nothing is meshed, and the
+error (`broken_surface`, MESH008) lists everything that is wrong at once,
+each with its place:
+
+```
+kofl heal part.stl                         # the list
+kofl heal part.stl healed.vtkhdf           # the safe repairs
+kofl heal part.stl healed.vtkhdf --all     # also: fins and small loose pieces out, holes filled, crossings cut
+```
+
+With `--all` a flat hole is closed as an opening, a patch of its own
+(`opening`) that waits for its role; a curved one is filled as wall. To
+choose for one place, give its number from the list to `heal.repair`:
+`{"surface": "part.stl", "output": "healed.vtkhdf", "items": [3],
+"repair": {"repair": "fill_hole", "fill": "smooth"}}`. MurmelCraft reads
+`healed.vtkhdf` with its patches and the list of repairs. A surface in
+several closed pieces (a cavity is one too) is not meshed.
+
+A closed surface that crosses itself is meshed, because the wall is made
+anew at the cell size and small crossings of the triangles go; the
+answer says where it crosses (`surface_note`), and so does the error when
+the mesh fails.
+
 ### STEP files
 
 A STEP file is meshed on its exact CAD faces (STP-05, route 2):

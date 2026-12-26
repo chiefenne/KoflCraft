@@ -33,6 +33,9 @@
 //!   `edge_reason` (i16, the reason code; -1 on a facet);
 //! - `FieldData/feature_settings` and `small_features`: one JSON string
 //!   each.
+//!
+//! A healed surface of either version holds `FieldData/heal_log`, the
+//! repairs done on it as one JSON string (HEAL-08, HEAL-14).
 
 use std::collections::BTreeSet;
 
@@ -66,6 +69,8 @@ pub struct SurfaceFile {
     pub patch_colors: Option<Vec<String>>,
     /// The feature lines of a 1.1 file.
     pub features: Option<FeatureLines>,
+    /// The repairs done on the surface (JSON, HEAL-08), when recorded.
+    pub heal_log: Option<String>,
 }
 
 /// The feature lines of a surface file 1.1 (FE-07), as stored.
@@ -414,6 +419,7 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
         patches: kept,
         patch_colors,
         features,
+        heal_log: Some(text_field("heal_log")?).filter(|t| !t.is_empty()),
     })
 }
 
@@ -539,6 +545,9 @@ pub fn write(
         ] {
             strings.push(h.var_strings(field_data, name, std::slice::from_ref(text)));
         }
+    }
+    if let Some(log) = file.heal_log.as_ref().filter(|t| !t.is_empty()) {
+        strings.push(h.var_strings(field_data, "heal_log", std::slice::from_ref(log)));
     }
     let mut w = h.write(out)?;
     w.begin(number_of_points)?;

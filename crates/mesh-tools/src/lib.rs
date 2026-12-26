@@ -18,6 +18,7 @@ mod edge;
 mod estimate;
 mod flow;
 mod grading;
+mod heal;
 pub mod journal;
 mod markdown;
 mod mesh;
@@ -281,6 +282,53 @@ pub static TOOLS: &[Tool] = &[
         },
         output_schema: schemas::patch_detect_ports,
         run: patch::detect_ports,
+    },
+    Tool {
+        id: "heal.check",
+        version: 1,
+        action: Action::Read,
+        summary: "List what is wrong with an STL or a surface file (.vtkhdf), broken or not: near points, duplicates, triangles without area, needles, winding, inward shells, holes, open borders, edges of more than two triangles, fins, loose pieces, crossings and almost flat patches. Each item has its number, code (HEAL01 to HEAL13), words, size, place, whether it stops the mesh, the default repair and the choices; `mesher_takes_it` says whether `kofl mesh` takes the surface as it is. `cell_size` is what needles are judged against (default: the box diagonal / 50), `weld_tol` the distance under which points are one (default: a millionth of it), `limit` the items listed (default 200, those that stop the mesh first) (HEAL-13).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "weld_tol": {"type": "number", "exclusiveMinimum": 0},
+                       "limit": {"type": "integer", "minimum": 0}}),
+                &["patches", "cell_size", "weld_tol", "limit"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: heal::check,
+    },
+    Tool {
+        id: "heal.repair",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Repair a broken STL or surface file into a new file; the input stays as it is. `repairs` safe (the default) joins near points, removes duplicates and triangles without area and winds every shell outward; all also removes fins and small loose pieces, fills holes (flat ones as an opening, a patch of its own without a role; curved ones as wall) and cuts crossings. Or `items`, numbers of one kind from heal.check, with a `repair` from its `choices` (default: each item's own). `output` .vtkhdf keeps the patches and the list of repairs, .stl a solid per patch. The answer lists what was done, what is `left`, read back from the file written, and whether `kofl mesh` takes it (HEAL-14).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "repairs": {"enum": ["safe", "all"]},
+                       "items": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                       "repair": schemas::heal_repair(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "weld_tol": {"type": "number", "exclusiveMinimum": 0}}),
+                &[
+                    "patches",
+                    "repairs",
+                    "items",
+                    "repair",
+                    "cell_size",
+                    "weld_tol",
+                ],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: heal::repair,
     },
     Tool {
         id: "edge.detect",

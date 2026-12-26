@@ -5,7 +5,7 @@
 
 use crate::cap::NotCapped;
 use crate::detect::DetectOptions;
-use crate::heal::{HealKind, Repair};
+use crate::heal::{Fill, HealKind, Repair};
 use crate::propose::ProposeOptions;
 use crate::small::{SizeZone, SmallFeature};
 use crate::surface::Point;
@@ -82,6 +82,55 @@ pub struct HealLogEntry {
     /// Free words, for example the reason an intersection was filled.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+}
+
+impl HealLogEntry {
+    /// What was done, in words.
+    pub fn words(&self) -> String {
+        let gone = |n: [usize; 2]| n[0].saturating_sub(n[1]);
+        let new = |n: [usize; 2]| n[1].saturating_sub(n[0]);
+        let what = match self.repair {
+            Repair::Weld { tol } => format!(
+                "Joined points closer than {tol:.3e}: {} points and {} triangles fewer",
+                gone(self.points),
+                gone(self.triangles)
+            ),
+            Repair::Remove if self.kind == Some(HealKind::ZeroArea) => {
+                "Took out triangles without area".to_string()
+            }
+            Repair::Remove => format!("Removed {} duplicate triangles", gone(self.triangles)),
+            Repair::Flip => "Turned triangles that were wound against their neighbours".into(),
+            Repair::OrientOutward => "Wound every shell outward".into(),
+            Repair::FillHole { fill: Fill::Flat } => format!(
+                "Closed holes with flat caps of {} triangles, each an opening patch",
+                new(self.triangles)
+            ),
+            Repair::FillHole { fill: Fill::Smooth } => format!(
+                "Filled holes smoothly with {} triangles",
+                new(self.triangles)
+            ),
+            Repair::SplitNonManifold => "Took surfaces apart that shared an edge".into(),
+            Repair::RemoveFin => {
+                format!("Removed fins of {} triangles", gone(self.triangles))
+            }
+            Repair::RemovePieces => {
+                format!("Removed loose pieces of {} triangles", gone(self.triangles))
+            }
+            Repair::Flatten => "Made almost flat patches flat".into(),
+            Repair::RepairIntersections => format!(
+                "Cut the surface along its crossings: {} triangles before, {} after",
+                self.triangles[0], self.triangles[1]
+            ),
+            Repair::MatchEdges => "Matched CAD edges that lie on each other".into(),
+            Repair::Keep => "Kept as it is".into(),
+            Repair::ByHand => "Left for the CAD model".into(),
+        };
+        if self.note.is_empty() {
+            format!("{what}.")
+        } else {
+            format!("{what} ({}).", self.note)
+        }
+    }
 }
 
 /// The repairs applied to a surface, in order (`heal_log`).

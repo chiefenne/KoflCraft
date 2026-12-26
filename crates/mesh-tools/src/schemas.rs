@@ -1109,3 +1109,19 @@ pub(crate) fn motion_config() -> Value {
     );
     json!({"oneOf": [cylinder, valve, mesh, stl]})
 }
+
+/// A repair of `heal.repair`, as `heal.check` gives them in `choices`.
+pub(crate) fn heal_repair() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "repair": {"enum": ["weld", "remove", "flip", "orient_outward", "fill_hole",
+                                "split_non_manifold", "remove_fin", "remove_pieces", "flatten",
+                                "repair_intersections"]},
+            "tol": {"type": "number", "exclusiveMinimum": 0},
+            "fill": {"enum": ["flat", "smooth"]}
+        },
+        "required": ["repair"],
+        "additionalProperties": false
+    })
+}

@@ -1828,7 +1828,7 @@ tests = [
   "crates/mesh-features/tests/heal.rs::the_stl_fixtures_are_the_shapes_of_the_crate",
 ]
 commands = ["cargo test --release -p mesh-features --test heal", "cargo run --release -p mesh-features --example heal_bench"]
-gaps = "Repairs, openings, gap width, funnels, per-zone min size, stored JSON types and the run report are not built yet (HEAL-03 to HEAL-10); no `kofl` tool runs the checks yet; on the cloud machine the checks take 1.10 s for 1 M triangles against the 1 s target (the iMac is not measured); single-threaded"
+gaps = "Repairs, openings, gap width, funnels, per-zone min size, stored JSON types and the run report are not built yet (HEAL-03 to HEAL-10); on the cloud machine the checks take 1.10 s for 1 M triangles against the 1 s target (the iMac is not measured); single-threaded"
 
 [[feature]]
 id = "heal-repairs"
@@ -1854,6 +1854,26 @@ tests = [
 ]
 commands = ["cargo test --release -p mesh-features --test repair", "cargo run --release -p mesh-features --example heal_bench"]
 gaps = "The intersection cut gives up (and fills) where three surfaces meet in a point, where triangles overlap in one plane and where a crossing piece is open; it keeps the union of the solids (a deliberate inner wall that crosses is lost); the weld takes 0.62 s for 1 M triangles on the cloud machine against the 300 ms target, the smooth fill 0.51 s for a 1,000-point hole against 200 ms; split points lie on the originals, so a check of the split soup must run with `weld: false`; the smooth fill spaces its points at least 1/100 of the loop's length; a loop whose projection on its plane crosses itself is refused, not filled"
+
+[[feature]]
+id = "heal-tools"
+title = "Heal tools and the check before `kofl mesh`: heal.check, heal.repair, kofl heal (HEAL-13 to HEAL-15, BS-35)"
+requirements = ["HEAL-13", "HEAL-14", "HEAL-15", "BS-35"]
+grade = "partial"
+how = "On the eleven made-up broken surfaces, read as an STL gives them (three points a facet): the safe repairs mend the duplicate, the near points, the turned triangle and the inward box, leave the holes, the fin, the crossing and the loose pieces in the list, and do nothing on a second run; all default repairs leave nothing that stops the mesh. A flat triangle on a split edge goes and the box stays closed with its volume. A triangle keeps its patch through a repair, a flat cap is a patch of its own, a smooth fill joins its neighbours' patch; a wrong choice is refused and changes nothing. `kofl heal` on a box with named sides and three corners 1e-7 off writes a surface file and an STL that the mesher takes, with the names and roles, and leaves the input as it was; `kofl mesh` meshes the same box healed (volume 1 within 0.1 %) and says so, meshes the sound box without a word, and refuses the box with a fin with all three items in one message and nothing written. On FoehnCraft's gallery 310 body (25,443 triangles with a hole, crossings and turned triangles) `--all` gives a closed shell the mesher takes; that file is not in this repository and the run is by hand"
+tests = [
+  "crates/mesh-features/tests/healing.rs::safe_repairs_mend_without_changing_the_shape",
+  "crates/mesh-features/tests/healing.rs::all_default_repairs_leave_nothing_that_stops_the_mesh",
+  "crates/mesh-features/tests/healing.rs::a_flat_triangle_goes_without_opening_the_box",
+  "crates/mesh-features/tests/healing.rs::patches_follow_the_triangles_and_openings_get_their_own",
+  "crates/mesh-features/tests/healing.rs::a_wrong_choice_is_refused_and_changes_nothing",
+  "crates/mesh-cli/tests/heal.rs::the_check_lists_everything_and_says_whether_the_mesher_takes_it",
+  "crates/mesh-cli/tests/heal.rs::a_repair_writes_a_file_the_mesher_takes_and_keeps_the_patches",
+  "crates/mesh-cli/tests/heal.rs::a_flat_hole_becomes_an_opening_without_a_role",
+  "crates/mesh-cli/tests/heal.rs::the_mesher_heals_what_is_safe_and_lists_what_is_not",
+]
+commands = ["cargo test --release -p mesh-features --test healing", "cargo test --release -p mesh-cli --test heal"]
+gaps = "STL and surface files only: a STEP file's problems have no tool; a surface in several closed pieces, a cavity too, is refused; edges of more than two triangles without a fin have no lasting repair in a file, because readers join equal points; repairs drop the feature lines of a surface file; the patch, line and proposal tools take a closed surface only and name `kofl heal`; the crossing test uses floating-point arithmetic, not exact predicates"
 
 [[feature]]
 id = "heal-zones"
@@ -1883,7 +1903,7 @@ tests = [
   "crates/mesh-features/tests/stored.rs::json_of_older_writers_still_reads",
 ]
 commands = ["cargo test --release -p mesh-features --test stored --test shapes"]
-gaps = "`kofl mesh` reads neither the zones nor a hand-set cell size from the file yet (HEAL-09); the engine fills `cap` and `not_capped` only when a later step writes them; the heal log is a type only, KoflCraft writes none"
+gaps = "`kofl mesh` reads neither the zones nor a hand-set cell size from the file yet (HEAL-09); the engine fills `cap` and `not_capped` only when a later step writes them; the heal log is written by `heal.repair` (feature `heal-tools`)"
 
 [[feature]]
 id = "heal-file-sizes"

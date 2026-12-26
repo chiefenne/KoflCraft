@@ -152,6 +152,128 @@ pub fn remove(
     Ok(out.compact())
 }
 
+/// Takes triangles without area out of a surface without opening it.
+/// One whose corners fell together is dropped. One that is flat (a corner
+/// on its longest edge) gets that edge flipped: it and its neighbour
+/// become two triangles with area in the neighbour's plane, as Botsch and
+/// Kobbelt, "A robust procedure to eliminate degenerate faces from
+/// triangle meshes" (VMV 2001), treat their caps. Returns how many are
+/// left because a flip would fold the surface or no neighbour is there.
+pub fn remove_flat(
+    points: &[Point],
+    triangles: &[[u32; 3]],
+    flat: &[u32],
+) -> Result<(Repaired, usize), RepairError> {
+    check_triangles(triangles, flat)?;
+    let key = |a: u32, b: u32| [a.min(b), a.max(b)];
+    let mut tris = triangles.to_vec();
+    let mut from: Vec<u32> = (0..triangles.len() as u32).collect();
+    let collapsed = |t: &[u32; 3]| t[0] == t[1] || t[1] == t[2] || t[0] == t[2];
+    let mut at: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        if !collapsed(tri) {
+            for k in 0..3 {
+                at.entry(key(tri[k], tri[(k + 1) % 3]))
+                    .or_default()
+                    .push(t as u32);
+            }
+        }
+    }
+    let height = |t: [u32; 3]| {
+        let p = t.map(|v| points[v as usize]);
+        let longest = (0..3)
+            .map(|k| norm(sub(p[(k + 1) % 3], p[k])))
+            .fold(0.0, f64::max);
+        let twice = norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        if longest > 0.0 {
+            twice / (longest * longest)
+        } else {
+            0.0
+        }
+    };
+    let mut left: Vec<u32> = flat
+        .iter()
+        .copied()
+        .filter(|&t| !collapsed(&tris[t as usize]))
+        .collect();
+    left.sort_unstable();
+    left.dedup();
+    // a flat triangle beside another one waits until that one is flipped
+    loop {
+        let before = left.len();
+        let mut later = Vec::new();
+        for t in left {
+            let tri = tris[t as usize];
+            let long = (0..3)
+                .max_by(|&i, &j| {
+                    let l = |k: usize| {
+                        norm(sub(
+                            points[tri[(k + 1) % 3] as usize],
+                            points[tri[k] as usize],
+                        ))
+                    };
+                    l(i).total_cmp(&l(j)).then(j.cmp(&i))
+                })
+                .unwrap_or(0);
+            let (a, b, c) = (tri[long], tri[(long + 1) % 3], tri[(long + 2) % 3]);
+            let s = match at.get(&key(a, b)).map(Vec::as_slice) {
+                Some(&[x, y]) => {
+                    if x == t {
+                        y
+                    } else {
+                        x
+                    }
+                }
+                _ => {
+                    later.push(t);
+                    continue;
+                }
+            };
+            let other = tris[s as usize];
+            let d = other.into_iter().find(|&v| v != a && v != b);
+            // the neighbour runs along the edge the other way
+            let wound = (0..3).any(|k| other[k] == b && other[(k + 1) % 3] == a);
+            let Some(d) = d.filter(|&d| {
+                wound && d != c && at.get(&key(c, d)).is_none_or(Vec::is_empty) && {
+                    let old = height(tri).min(height(other));
+                    height([a, d, c]).min(height([d, b, c])) > old
+                }
+            }) else {
+                later.push(t);
+                continue;
+            };
+            for (n, was) in [(t, tri), (s, other)] {
+                for k in 0..3 {
+                    if let Some(l) = at.get_mut(&key(was[k], was[(k + 1) % 3])) {
+                        l.retain(|&x| x != n);
+                    }
+                }
+            }
+            tris[t as usize] = [a, d, c];
+            tris[s as usize] = [d, b, c];
+            from[t as usize] = from[s as usize];
+            for n in [t, s] {
+                let now = tris[n as usize];
+                for k in 0..3 {
+                    at.entry(key(now[k], now[(k + 1) % 3])).or_default().push(n);
+                }
+            }
+        }
+        left = later;
+        if left.is_empty() || left.len() == before {
+            break;
+        }
+    }
+    let mut out = Repaired::same(points, &[]);
+    for (tri, f) in tris.into_iter().zip(from) {
+        if !collapsed(&tri) {
+            out.triangles.push(tri);
+            out.triangle_from.push(f);
+        }
+    }
+    Ok((out.compact(), left.len()))
+}
+
 /// Removes a fin (the triangles of a `Fin` item).
 pub fn remove_fin(
     points: &[Point],
