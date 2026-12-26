@@ -829,7 +829,14 @@ kofl mesh exchanger.step mesh
   `<body>_wall` for the outside of every solid. A patch map made with the
   `patch.*` tools on the same file replaces these.
 - Wall layers grow on the fluid's side of every wall between a fluid and
-  a solid, and nowhere in a solid.
+  a solid, and nowhere in a solid. Over a point of such a wall stands one
+  polygon prism per layer, also under a very thin first layer (a column
+  is cut only where a cell would fold). On an outer
+  wall that bulges into the fluid (a tube left out of the mesh) and has a
+  first layer much thinner than the triangles are curved, a column is cut
+  into one six-sided cell per triangle corner, about six for one:
+  there the triangles stay faces of the mesh, and the centre of a wide
+  flat cell would lie behind some of them.
 - A solid is filled with polyhedral cells at the local size. A thin
   plate can be built as swept prisms instead, three cells across, and
   more where it is thick beside the edges of its rim (see below).
