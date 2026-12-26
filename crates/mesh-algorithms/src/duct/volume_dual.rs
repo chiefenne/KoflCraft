@@ -1968,6 +1968,7 @@ fn prepare_within(
         limit,
         &twins,
         &scaffold.passive_sides,
+        scaffold.fixed_rims,
     )?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];
@@ -2046,6 +2047,7 @@ fn prepare_within(
                 Some(&scale),
                 &twins,
                 &scaffold.passive_sides,
+                scaffold.fixed_rims,
             )?;
         }
     }
@@ -2814,8 +2816,18 @@ mod tests {
         let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
         rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
         let labels = vec![0; patches.len()];
-        let front =
-            front::advance(&surface, &patches, &labels, &rims, &[0.05], None, &[], &[]).unwrap();
+        let front = front::advance(
+            &surface,
+            &patches,
+            &labels,
+            &rims,
+            &[0.05],
+            None,
+            &[],
+            &[],
+            false,
+        )
+        .unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
         for (v, to) in front.yield_to.iter().enumerate().take(8).skip(4) {
             let mut to = to.clone();
@@ -2850,8 +2862,13 @@ mod tests {
     /// the build ended with "inverted scaffold tetrahedron after wall
     /// offset" for two in forty ducts whose height differed in the last
     /// digits, and on another machine for the duct of the command-line
-    /// test itself. That test meshes one such duct, which passes or fails
-    /// with the last digit of the scaffold; only this one names the rule.
+    /// test itself. Where the rim itself is squeezed (at a gap, or by
+    /// those rounds) the inside takes no more than the mean of the shares
+    /// around it, so the cap shrinks with its rim: a point inside that
+    /// kept its whole way beside a rim squeezed to the gap at a sharp
+    /// corner passed the rim. That test meshes one such duct, which
+    /// passes or fails with the last digit of the scaffold; only this one
+    /// names the rule.
     #[test]
     fn a_point_inside_a_cap_moves_by_the_share_it_is_limited_to() {
         // unit cube: the top (z = 1) a port fanned about a point off its
@@ -2900,12 +2917,22 @@ mod tests {
         let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
         rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
         let labels = vec![0; patches.len()];
-        let moved = |limit: Option<&[f64]>| {
-            let front =
-                front::advance(&surface, &patches, &labels, &rims, &[0.05], limit, &[], &[])
-                    .unwrap();
+        let moved_with = |limit: Option<&[f64]>, fixed: bool| {
+            let front = front::advance(
+                &surface,
+                &patches,
+                &labels,
+                &rims,
+                &[0.05],
+                limit,
+                &[],
+                &[],
+                fixed,
+            )
+            .unwrap();
             front.points[front.inner[inside]] - points[inside]
         };
+        let moved = |limit: Option<&[f64]>| moved_with(limit, false);
         // the similarity about the cap's centre: 0.05 of the way per radius 0.5
         let whole = moved(None);
         assert!(
@@ -2917,6 +2944,199 @@ mod tests {
         limit[inside] = 0.3;
         let part = moved(Some(&limit));
         assert!((part - whole * 0.3).length() < 1e-12, "{part:?}");
+        // one of the four rim points around it squeezed to a fifth: the
+        // inside takes the mean of its rim, 0.8
+        limit[inside] = 1.0;
+        limit[4] = 0.2;
+        let blend = moved(Some(&limit));
+        assert!((blend - whole * 0.8).length() < 1e-12, "{blend:?}");
+        // a rim that keeps its stack (the cut of a sweep fill) is no
+        // reason for the inside to give way
+        assert!((moved_with(Some(&limit), true) - whole).length() < 1e-12);
+    }
+
+    /// A duct of length 0.25 whose section is a wedge of 30° (base 1 on
+    /// y = 0, apex up), both ends ports, 32 pieces a side and 20 rows:
+    /// the surface, its tags, its rims, and the ids of the points of the
+    /// side from corner `k` to the next at row `r` (`side[k][r][s]`).
+    #[allow(clippy::type_complexity)]
+    fn wedge_30() -> (
+        ClosedSurface,
+        Vec<usize>,
+        BTreeMap<usize, Vec<Edge>>,
+        Vec<Vec<Vec<usize>>>,
+    ) {
+        let h = 0.5 / 15f64.to_radians().tan();
+        let corners = [
+            Vec3::new(-0.5, 0.0, 0.0),
+            Vec3::new(0.5, 0.0, 0.0),
+            Vec3::new(0.0, h, 0.0),
+        ];
+        let (n, rows, length) = (32usize, 20usize, 0.25);
+        let centre = Vec3::new(0.0, h / 3.0, length / 2.0);
+        let mut points: Vec<Vec3> = Vec::new();
+        let mut ids: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+        let mut id = |p: Vec3| {
+            let k = [p.x, p.y, p.z].map(|c| (c * 1e9).round() as i64);
+            *ids.entry(k).or_insert_with(|| {
+                points.push(p);
+                points.len() - 1
+            })
+        };
+        let mut faces: Vec<([usize; 3], usize, [Vec3; 3])> = Vec::new();
+        let mut push = |p: [Vec3; 3], tag: usize, id: &mut dyn FnMut(Vec3) -> usize| {
+            let outward = (p[1] - p[0])
+                .cross(p[2] - p[0])
+                .dot((p[0] + p[1] + p[2]) / 3.0 - centre);
+            let p = if outward > 0.0 { p } else { [p[0], p[2], p[1]] };
+            faces.push((p.map(&mut *id), tag, p));
+        };
+        for (tag, z) in [(1, 0.0), (2, length)] {
+            let at = |i: usize, j: usize| {
+                let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                corners[0]
+                    + (corners[1] - corners[0]) * u
+                    + (corners[2] - corners[0]) * v
+                    + Vec3::new(0.0, 0.0, z)
+            };
+            for i in 0..n {
+                for j in 0..n - i {
+                    push([at(i, j), at(i + 1, j), at(i, j + 1)], tag, &mut id);
+                    if i + j + 1 < n {
+                        push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], tag, &mut id);
+                    }
+                }
+            }
+        }
+        let mut side = vec![vec![Vec::new(); rows + 1]; 3];
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            let at = |s: usize, r: usize| {
+                a + (b - a) * (s as f64 / n as f64)
+                    + Vec3::new(0.0, 0.0, length * r as f64 / rows as f64)
+            };
+            for r in 0..rows {
+                for s in 0..n {
+                    push([at(s, r), at(s + 1, r), at(s + 1, r + 1)], WALL, &mut id);
+                    push([at(s, r), at(s + 1, r + 1), at(s, r + 1)], WALL, &mut id);
+                }
+            }
+            for (r, row) in side[k].iter_mut().enumerate() {
+                *row = (0..=n).map(|s| id(at(s, r))).collect();
+            }
+        }
+        let patches: Vec<usize> = faces.iter().map(|f| f.1).collect();
+        let triangles = faces
+            .iter()
+            .map(|&(t, tag, _)| SurfaceTriangle {
+                vertices: t,
+                patch: PatchId(match tag {
+                    1 => 0,
+                    WALL => 1,
+                    _ => 2,
+                }),
+            })
+            .collect();
+        let names = ["1", "3", "2"].map(String::from).to_vec();
+        let surface = ClosedSurface::new(points, triangles, names).unwrap();
+        let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
+        for port in [1, 2] {
+            let mut open = BTreeMap::new();
+            for (f, &tag) in surface.facets().iter().zip(&patches) {
+                if tag == port {
+                    for (u, v) in edges(f.triangle.vertices) {
+                        if open.remove(&(v, u)).is_none() {
+                            open.insert((u, v), ());
+                        }
+                    }
+                }
+            }
+            rims.insert(port, open.keys().map(|&(a, b)| (b, a)).collect());
+        }
+        (surface, patches, rims, side)
+    }
+
+    /// Keep rule (SW-18). Invariant (PRI-02): at a sharp corner of an
+    /// opening the wall layers on the opening give way with the wall. The
+    /// way of a rim point along the opening is no longer than the share
+    /// of the gap the wall layers take (0.3), the wall points one row
+    /// behind the rim slide along the wall with it, no triangle of the
+    /// opening is turned over, and the rim away from the corner keeps its
+    /// whole height. The cap of an opening shrinks about its centre, so
+    /// beside a corner of 30° a rim point slides 3.7 layer heights along
+    /// the wall for each height: with a rim that kept its whole height
+    /// the layers on the opening ran into each other ("layer 2 front:
+    /// surface collision ... near the tip on the inlet"), and a wall
+    /// point beside the rim whose direction grew longer than three
+    /// heights lost the slide its neighbours kept, so inner cells between
+    /// them turned over. The ducts of the command-line tests pass or fail
+    /// with the last digits of their inner mesh; only this test names
+    /// the three rules.
+    #[test]
+    fn the_layers_on_an_opening_give_way_with_the_wall_at_a_sharp_corner() {
+        let (surface, patches, rims, side) = wedge_30();
+        let points = surface.vertices().to_vec();
+        let labels = vec![0; patches.len()];
+        let height = 0.02;
+        let front = front::advance(
+            &surface,
+            &patches,
+            &labels,
+            &rims,
+            &[height],
+            None,
+            &[],
+            &[],
+            false,
+        )
+        .unwrap();
+        let moved = |v: usize| front.points[front.inner[v]] - points[v];
+        let apex = points[side[1][0][32]];
+        let pieces = 32;
+        // the two long sides, eight rim points from the apex down each
+        for (k, steps) in [(1usize, 24..32usize), (2, 1..9)] {
+            for s in steps {
+                let (rim, behind) = (side[k][0][s], side[k][1][s]);
+                let gap = 2.0 * (points[rim] - apex).length() * 15f64.to_radians().tan();
+                let way = moved(rim).length();
+                assert!(way <= 0.3 * gap * (1.0 + 1e-6), "{k} {s}: {way} of {gap}");
+                assert!(way > 0.1 * gap, "{k} {s}: {way} of {gap}");
+                // both slide down, away from the apex
+                assert!(
+                    moved(behind).y < 0.8 * moved(rim).y,
+                    "{k} {s}: {:?}",
+                    moved(behind)
+                );
+            }
+        }
+        // the middle of the base keeps its height
+        assert_eq!(front.scale[side[0][0][pieces / 2]], 1.0);
+        for (f, &tag) in surface.facets().iter().zip(&patches) {
+            if !is_wall(tag) {
+                let t = f.triangle.vertices;
+                let [a, b, c] = t.map(|v| points[v]);
+                let [p, q, r] = t.map(|v| points[v] + moved(v));
+                let kept = (q - p).cross(r - p).dot((b - a).cross(c - a));
+                assert!(
+                    kept > 0.0,
+                    "a triangle of an opening is turned over at {a:?}"
+                );
+            }
+        }
+        // a rim that must keep its stack (the cut of a sweep fill) does
+        let fixed = front::advance(
+            &surface,
+            &patches,
+            &labels,
+            &rims,
+            &[height],
+            None,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(fixed.scale[side[1][0][pieces - 1]], 1.0);
     }
 
     /// Keep rule (SW-18). Invariant: a polygon prism takes the corners of a

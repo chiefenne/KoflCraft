@@ -129,7 +129,10 @@ pub(super) fn still_pieces(
 /// vertex) names the vertex copies of a cracked zero-thickness shell
 /// (SHL-01): a copy and its original lie at one place and move as one
 /// vertex, with the wall normals of both sides. `passive` names the patch
-/// tags of sides on pieces that never move (see [`still_pieces`]).
+/// tags of sides on pieces that never move (see [`still_pieces`]). With
+/// `fixed_rims` the rim of a cap keeps its whole stack (the cut of a sweep
+/// fill, whose layer rows are placed before this mesh exists); without,
+/// a rim gives way with the wall beside it (see [`squeeze`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     surface: &ClosedSurface,
@@ -140,6 +143,7 @@ pub(super) fn advance(
     limit: Option<&[f64]>,
     twins: &[usize],
     passive: &[usize],
+    fixed_rims: bool,
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -303,25 +307,20 @@ pub(super) fn advance(
                     // A single in-plane similarity preserves every original cap triangle.
                     direction[v] = (normal * r.dot(normal) - r) / radius;
                     port_vertex[v] = true;
-                    if !on_wall[v] {
-                        points[v] = original[v] + direction[v] * (total * cap_share(limit, v));
-                    }
                 }
             }
         }
     }
+    // the sideways shift a wall vertex next to a cap takes with the cap
+    let mut slide = vec![Vec3::ZERO; original.len()];
     if !steps.is_empty() {
-        fade_cap_shift(
-            surface,
-            patches,
-            &frames,
-            total,
-            &normals,
-            &port_vertex,
-            &mut direction,
-        );
+        let shift = fade_cap_shift(surface, patches, &frames, total, &normals, &port_vertex);
+        for v in 0..original.len() {
+            direction[v] = direction[v] + shift[v];
+        }
         for v in 0..original.len() {
             direction[v] = direction[canon(v)];
+            slide[v] = shift[canon(v)];
         }
     }
     let mut inner: Vec<_> = (0..original.len()).collect();
@@ -349,7 +348,8 @@ pub(super) fn advance(
             .filter(|&c| {
                 !port_vertex[c]
                     && !slip_rim[c]
-                    && (projection[c] < POOR_ADVANCE || direction[c].length() > LONG_MITER)
+                    && (projection[c] < POOR_ADVANCE
+                        || (direction[c] - slide[c]).length() > LONG_MITER)
             })
             .collect();
         if !poor.is_empty() {
@@ -373,10 +373,13 @@ pub(super) fn advance(
                 // where a sliver runs out on a kept line) travels far
                 // sideways: the centre of the cone is taken when it is
                 // less than half as long for the same advance
-                let long = direction[*c].length() > LONG_MITER
-                    && advance * direction[*c].length() > 2.0 * projection[*c].max(1e-10);
+                // (the shift with a cap is not part of the miter: a wall
+                // vertex beside a sharp corner of a cap keeps it, as its
+                // neighbours do)
+                let miter = (direction[*c] - slide[*c]).length();
+                let long = miter > LONG_MITER && advance * miter > 2.0 * projection[*c].max(1e-10);
                 if long || advance > projection[*c].max(1e-10) {
-                    direction[*c] = d;
+                    direction[*c] = d + slide[*c];
                     projection[*c] = advance;
                 }
             }
@@ -460,10 +463,18 @@ pub(super) fn advance(
         &on_wall,
         &port_vertex,
         &slip_rim,
+        &slide,
         steps,
         limit,
+        fixed_rims,
     )?;
     unify_min(&mut scale);
+    // a point inside a cap moves by its share of the cap's similarity
+    for v in 0..original.len() {
+        if port_vertex[v] && !on_wall[v] {
+            points[v] = original[v] + direction[v] * (total * scale[v].clamp(0.0, 1.0));
+        }
+    }
     let mut distance = 0.0;
     for (level, &step) in steps.iter().enumerate() {
         distance += step;
@@ -559,20 +570,6 @@ pub(super) fn advance(
 /// One planar cap: its facets and its rim edges.
 type Cap = (Vec<usize>, Vec<Edge>);
 
-/// The share of the cap's similarity a point inside a cap moves by: all of
-/// it, or the share the caller limits the point to.
-///
-/// The points on the rim of a cap are squeezed with the wall (the caller
-/// lowers their share where a scaffold tetrahedron turns over). A point
-/// inside the cap that kept the whole similarity then moved past its
-/// squeezed neighbours on the rim: at the tip of a sharp wedge the
-/// similarity is nearly three layer stacks long, and the tetrahedron
-/// between the point and the rim stayed turned over whatever the rim
-/// gave way.
-fn cap_share(limit: Option<&[f64]>, v: usize) -> f64 {
-    limit.map_or(1.0, |l| l[v].clamp(0.0, 1.0))
-}
-
 /// Distance from a cap plane, in layer stacks, over which the wall layers
 /// take the cap's sideways shift.
 const CAP_FADE: f64 = 4.0;
@@ -589,7 +586,11 @@ const CAP_FADE: f64 = 4.0;
 /// `CAP_FADE` layer stacks of the plane, on walls across the plane, takes
 /// the tangential part of the similarity at its place, times a smoothstep
 /// from one at the plane to zero at that distance. The part along the wall
-/// normals is taken out, so the layer heights do not change.
+/// normals is taken out, so the layer heights do not change. Returns the
+/// shift of every vertex; it is no part of a vertex's miter (beside a
+/// corner of a cap sharper than 39° it is longer than `LONG_MITER`, and
+/// a vertex that lost it there for that length stood still between
+/// neighbours that slid).
 fn fade_cap_shift(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -597,8 +598,7 @@ fn fade_cap_shift(
     total: f64,
     normals: &[Vec<Vec3>],
     port_vertex: &[bool],
-    direction: &mut [Vec3],
-) {
+) -> Vec<Vec3> {
     let points = surface.vertices();
     let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
     for (f, &patch) in surface.facets().iter().zip(patches) {
@@ -654,9 +654,7 @@ fn fade_cap_shift(
             }
         }
     }
-    for v in 0..points.len() {
-        direction[v] = direction[v] + shift[v];
-    }
+    shift
 }
 
 /// The caps of the cap id `id`: each connected set of its facets (over
@@ -1108,6 +1106,16 @@ const GAP_SHARE: f64 = 0.3;
 /// Largest change of the layer height per unit length along the wall.
 const HEIGHT_RATE: f64 = 0.3;
 /// Factor on the height of the vertices of colliding front facets.
+/// Along an edge with a cap vertex the height changes by at most this
+/// share of the edge's length, over the length of the longer of the two
+/// march directions: the similarity of a cap moves its vertices along the
+/// cap (by nearly three heights beside a corner of 40°), and two
+/// neighbours whose shares differed by more would pass each other.
+const CAP_RATE: f64 = 0.5;
+/// Sweeps that blend the shares of the rim of a cap over its inside, and
+/// the change of share below which they stop.
+const CAP_SWEEPS: usize = 200;
+const CAP_SETTLED: f64 = 1e-4;
 const COLLISION_FACTOR: f64 = 0.7;
 const COLLISION_ROUNDS: usize = 60;
 /// Layers are not squeezed below this share of their height.
@@ -1125,8 +1133,20 @@ const TIP_GAP: f64 = 0.05;
 /// `sizing::thickness`), then the vertices of front facets that still
 /// intersect are scaled by `COLLISION_FACTOR` until every front is
 /// embedded. The height changes by at most `HEIGHT_RATE` per unit length
-/// along the wall. Vertices on the port rims keep the full height, so the
-/// caps stay similar to themselves.
+/// along the wall.
+///
+/// The rim of a cap gives way with the wall beside it, unless
+/// `fixed_rims`. A cap shrinks about its centre, so a vertex on its rim
+/// also slides along the wall, by nearly three heights per height beside
+/// a corner of 40°, and the wall vertices beside the rim slide with it
+/// (`slide`, see [`fade_cap_shift`]). For these vertices the whole of the
+/// way is held to the share of the gap, the height changes along an edge
+/// by no more than `CAP_RATE` of its length over that way, and a vertex
+/// inside a cap takes no more than the mean of the shares around it: the
+/// cap stays similar to itself where its rim keeps the height, and
+/// shrinks with the rim where the rim is squeezed. A rim that kept its
+/// height beside a wall squeezed to the gap ran into its neighbours at
+/// the tip of a wedge of fluid.
 ///
 /// At the tip of a sharp wedge of fluid (a plug on its seat, two walls
 /// that meet at 45° or less) the other wall begins at the wall vertex
@@ -1145,8 +1165,10 @@ fn squeeze(
     on_wall: &[bool],
     port_vertex: &[bool],
     slip_rim: &[bool],
+    slide: &[Vec3],
     steps: &[f64],
     start: Option<&[f64]>,
+    fixed_rims: bool,
 ) -> Result<Vec<f64>, String> {
     use crate::sizing::surface::SurfaceGeometry;
     use crate::sizing::thickness::OrientedSet;
@@ -1157,6 +1179,21 @@ fn squeeze(
         return Ok(scale);
     }
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
+    // a vertex of a cap, on its rim or inside, that gives way with the wall
+    let cap = |v: usize| port_vertex[v] && !slip_rim[v] && !fixed_rims;
+    // a vertex that slides along the wall with a cap: on its rim, inside
+    // it, or on the wall beside it
+    let slides = |v: usize| cap(v) || (!fixed_rims && slide[v] != Vec3::ZERO);
+    // Such a vertex travels farther than the layers are high (nearly three
+    // heights per height beside a corner of 40°): the whole of its way is
+    // held to the gap, and gaps that much wider are looked for.
+    let way = |v: usize| {
+        if slides(v) {
+            direction[v].length().max(1.0)
+        } else {
+            1.0
+        }
+    };
     let geometry = SurfaceGeometry::new(surface);
     // gaps are measured to the walls that bound the layers: a piece that
     // never moves (a solid behind a contact) lies on the wall itself
@@ -1172,15 +1209,18 @@ fn squeeze(
         OrientedSet::new(&SurfaceGeometry::from_triangles(original.to_vec(), moving))
     };
     let wedge = 45f64.to_radians();
-    let cap = 1.01 * total / GAP_SHARE;
+    let reach = 1.01 * total / GAP_SHARE;
+    // the neighbours along the wall, and those over every facet
     let mut neighbours = vec![Vec::new(); original.len()];
+    let mut around = vec![Vec::new(); original.len()];
     for (f, t) in triangles.iter().enumerate() {
-        if !is_wall(patches[f]) {
-            continue;
-        }
         for (a, b) in edges(*t) {
-            neighbours[a].push(b);
-            neighbours[b].push(a);
+            around[a].push(b);
+            around[b].push(a);
+            if is_wall(patches[f]) {
+                neighbours[a].push(b);
+                neighbours[b].push(a);
+            }
         }
     }
     // the smallest gap in front of each wall vertex
@@ -1191,10 +1231,10 @@ fn squeeze(
         }
         let n = geometry.normals[f];
         for &v in t {
-            if !free(v) {
+            if !free(v) && !(on_wall[v] && cap(v)) {
                 continue;
             }
-            if let Some(g) = set.thickness(original[v], n, n * -1.0, wedge, cap) {
+            if let Some(g) = set.thickness(original[v], n, n * -1.0, wedge, reach * way(v)) {
                 gap[v] = gap[v].min(g);
             }
         }
@@ -1210,7 +1250,7 @@ fn squeeze(
         .collect();
     for v in 0..original.len() {
         if gap[v].is_finite() && !tip[v] {
-            scale[v] = scale[v].min(GAP_SHARE * gap[v] / total);
+            scale[v] = scale[v].min(GAP_SHARE * gap[v] / (total * way(v)));
         }
     }
     let beside: Vec<f64> = (0..original.len())
@@ -1232,15 +1272,48 @@ fn squeeze(
             GAP_SHARE * gap[v] / total
         });
     }
+    // the vertices inside the caps that give way
+    let inside: Vec<usize> = (0..original.len())
+        .filter(|&v| cap(v) && !on_wall[v])
+        .collect();
     let limit = |scale: &mut Vec<f64>| {
+        // A point inside a cap takes no more than the mean of the shares
+        // around it: where its rim is squeezed the cap shrinks with the
+        // rim, and where the rim keeps its height the cap stays similar
+        // to itself. Each sweep only lowers, so stopping early is safe.
+        if (0..original.len()).any(|v| cap(v) && scale[v] < 1.0) {
+            for _ in 0..CAP_SWEEPS {
+                let mut step = 0.0_f64;
+                for &v in &inside {
+                    let sum: f64 = around[v].iter().map(|&u| scale[u]).sum();
+                    let mean = sum / around[v].len().max(1) as f64;
+                    if mean < scale[v] {
+                        step = step.max(scale[v] - mean);
+                        scale[v] = mean;
+                    }
+                }
+                if step < CAP_SETTLED {
+                    break;
+                }
+            }
+        }
         let mut queue: std::collections::VecDeque<usize> =
             (0..original.len()).filter(|&v| scale[v] < 1.0).collect();
         while let Some(v) = queue.pop_front() {
-            for &u in &neighbours[v] {
-                if !free(u) {
+            for &u in &around[v] {
+                if !free(u) && !cap(u) {
                     continue;
                 }
-                let bound = scale[v] + HEIGHT_RATE * (original[u] - original[v]).length() / total;
+                // two vertices of a cap move along it by their shares of
+                // the similarity: their shares differ by less than would
+                // let one pass the other
+                let rate = if slides(u) || slides(v) {
+                    let longest = direction[u].length().max(direction[v].length());
+                    HEIGHT_RATE.min(CAP_RATE / longest.max(1.0))
+                } else {
+                    HEIGHT_RATE
+                };
+                let bound = scale[v] + rate * (original[u] - original[v]).length() / total;
                 if scale[u] > bound {
                     scale[u] = bound;
                     queue.push_back(u);
