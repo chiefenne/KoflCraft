@@ -13,6 +13,11 @@
 # requests too: size factor 8 was not faster (97 s against 116 s), the time
 # goes into the 64 MB STL.
 # Change a budget or band only with the reason in the pull request.
+# 2026-12-26: the bands of the five polyhedral cases are around the counts
+# measured that day (15,279, 62,267, 143,154, 232,857, 189,166): the
+# interior beside the wall stands closer to the wall's own points
+# (`scaffold::wall_spacing`), which adds 1 to 6 % of cells and took the
+# Manifold from a bare STL and the heat exchanger over their old bands.
 
 [[case]]
 name = "elbow-bare-stl"
@@ -21,7 +26,7 @@ sets = ["pr", "full"]
 seconds = 30
 memory_mib = 600
 output = "mesh"
-cells = [14032, 15510]
+cells = [14515, 16043]
 volume = 5.0
 script = """
 cp $ROOT/test-fixtures/elbow/elbow.stl .
@@ -37,7 +42,7 @@ sets = ["pr", "full"]
 seconds = 90
 memory_mib = 2800
 output = "mesh"
-cells = [56061, 61963]
+cells = [59154, 65380]
 script = """
 cp $ROOT/test-fixtures/manifold/manifold.stl .
 echo '{"surface": "manifold.stl", "output": "ports.json"}' > detect.json
@@ -52,7 +57,7 @@ sets = ["full"]
 seconds = 150
 memory_mib = 6000
 output = "mesh"
-cells = [130797, 144567]
+cells = [135996, 150312]
 script = """
 M=$ROOT/test-fixtures/manifold
 kofl mesh $M/manifold.stl mesh --patches $M/patches.json --settings $M/settings.json > report.json
@@ -65,7 +70,7 @@ sets = ["pr", "full"]
 seconds = 240
 memory_mib = 8000
 output = "mesh"
-cells = [211579, 233851]
+cells = [221214, 244500]
 script = """
 G=$ROOT/examples/gallery/polyhedral/furnace-7
 sed 's/"Mesh.MeshSizeFromCurvature", 24/"Mesh.MeshSizeFromCurvature", 48/' \
@@ -81,7 +86,7 @@ sets = ["pr", "full"]
 seconds = 240
 memory_mib = 6000
 output = "mesh"
-cells = [169228, 187042]
+cells = [179708, 198624]
 script = """
 A=$ROOT/examples/gallery/applications/heat-exchanger
 python3 $A/make_shell_side.py $ROOT/test-fixtures/heat-exchanger/SHELL_TUBE_HX.step shell_side.stl > /dev/null

@@ -265,8 +265,8 @@ name, to build the same mesh again or to change one: `"advanced":
 {"tolerance_of": {"pin": 2.21e-05}}`. A cap or a wall patch is judged by
 the faces its cells will have, whose corners on the rim are twice as
 many as those of the surface triangles: the open valve, with a stem end
-of 3 mm radius and two caps, asks for nothing and has 47,822 cells
-(64,227 when the whole surface was meshed finer for the three).
+of 3 mm radius and two caps, asks for nothing and has 51,722 cells
+(a third more when the whole surface was meshed finer for the three).
 
 
 <a id="flow-space"></a>
@@ -345,7 +345,7 @@ zone within 0.2 % of its CAD volume, in about ten minutes and 4.1 GB:
 kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step mesh-hx --settings hx.json --paraview
 ```
 
-The mesh has 362,677 cells in 15 zones: `water` (the tube side with both
+The mesh has 367,768 cells in 15 zones: `water` (the tube side with both
 headers) and `air` (the shell side) as fluids with three wall layers,
 and every solid as its own zone. The corners of the cells on walls and
 contacts lie on the exact cylinders and planes of the CAD file. The 63 contacts are interior faces
@@ -421,7 +421,7 @@ The report of that build lists the swept solids under `swept_cells`
 (the seven tube walls with about 7,100 to 7,500 cells each, the two tube
 sheets about 1,700, the three baffles 1,200 to 1,280) and, under
 `scaffold.build.swept_surfaces`, every solid asked with what became of
-it. The mesh has about 433,000 cells (363,000 with polyhedral cells in
+it. The mesh has about 434,000 cells (368,000 with polyhedral cells in
 all solids) and takes about three and a half minutes.
 The swept tube walls cost quality in the water: the bore of a swept
 tube carries the triangles of its outside, narrower around the axis

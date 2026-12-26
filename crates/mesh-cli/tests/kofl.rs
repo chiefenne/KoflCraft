@@ -69,10 +69,12 @@ fn kofl_in(dir: &std::path::Path, args: &[&str]) -> (bool, Value) {
         .args(args)
         .output()
         .unwrap();
-    (
-        out.status.success(),
-        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
-    )
+    // a call that fails writes its error to the other stream: a test
+    // that expected success then shows why it did not get it
+    let value = serde_json::from_slice(&out.stdout)
+        .or_else(|_| serde_json::from_slice(&out.stderr))
+        .unwrap_or(Value::Null);
+    (out.status.success(), value)
 }
 
 fn fresh(name: &str) -> std::path::PathBuf {
@@ -265,14 +267,16 @@ fn estimates_match_the_built_cell_counts() {
             assert!(actual > predicted, "{actual} {predicted}");
         } else {
             // Polyhedral: cells split at reentrant edges or where they
-            // break the solver rules come after the estimate (39 on the
+            // break the solver rules come after the estimate (29 on the
             // elbow at the default level: 26 until CORE-09 made a tangled
-            // cell break the rules, 12 more from splitting those, and one
+            // cell break the rules, 12 more from splitting those, one
             // more since the scaffold refuses interior points inside the
-            // smallest sphere through a wall triangle); the basis must
+            // smallest sphere through a wall triangle, and 10 fewer since
+            // the interior beside the wall stands closer to the wall's
+            // own points and fewer cells are tangled); the basis must
             // say so.
             assert!(basis.contains("solver rules"), "{basis}");
-            assert_eq!(actual, predicted + 39, "{args:?}");
+            assert_eq!(actual, predicted + 29, "{args:?}");
         }
     }
     let (ok, _) = kofl_in(&dir, &["--check", "check", "m.json"]);

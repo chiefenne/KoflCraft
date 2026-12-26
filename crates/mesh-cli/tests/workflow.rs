@@ -1568,7 +1568,10 @@ fn columns_wall_join_is_valid_on_the_manifold() {
 /// interior points inside the smallest sphere through a wall triangle: it
 /// has three more interior points (336) and other tetrahedra, the splits
 /// fall differently, and the counts are 1,175 per layer and 1,798 in the
-/// core. Dropping the merge of the sub-wedges into prisms, splitting more
+/// core. Since 2026-12-26 the interior beside a wall triangle is spaced
+/// at 0.8 of the triangle's mean edge (1.2 times its shortest edge where
+/// that is less), not at the mean edge: more interior points, 1,173 per
+/// layer and 1,995 in the core. Dropping the merge of the sub-wedges into prisms, splitting more
 /// cells than fail the solver rules, or a changed default changes the
 /// count.
 #[test]
@@ -1577,9 +1580,9 @@ fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let report = work.run(&["mesh", "elbow.stl", "median"])["report"].clone();
     assert_eq!(report["algorithm"], "volume_median_dual_v2");
     let layer = report["layer_polyhedra"].as_i64().unwrap();
-    assert_eq!(layer, 3 * 1_175);
+    assert_eq!(layer, 3 * 1_173);
     assert_eq!(report["prisms"], 0);
-    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_798);
+    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_995);
     let evidence = read_json(&work.path().join("median/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
     assert_eq!(evidence["summary"]["tangled_cells"], 0);

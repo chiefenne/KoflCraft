@@ -59,7 +59,9 @@ Found by running `kofl mesh FILE out` on every file, with the default
 settings, with swept prisms (`mesher: thin_prisms`) and with the
 `settings` that `kofl call domain.propose` suggests for the file. All
 seven files that have more than one mesher to choose from are meshed
-with the suggested settings.
+with the suggested settings. The cell counts are those of the day a row
+was written; since 2026-12-26 the points inside a fluid or a solid stand
+closer to its wall, and a new run has up to 8 % more cells.
 
 | Run | Result |
 |---|---|
@@ -78,7 +80,7 @@ with the suggested settings.
 | `flanges_with_gasket`, default settings | meshed, 21,802 cells, 19 s; with the gasket swept (suggested) 22,415 cells |
 | `finned_tube`, default settings | meshed, 64,880 cells, 28 s |
 | `finned_tube`, tube and fins swept (suggested) | meshed, 68,493 cells, 57 s; the three fins are swept, the tube is given back ("the tetrahedral scaffold cuts a quadrilateral of its start end and the image of it by different diagonals") |
-| `valve`, default settings | meshed, 47,822 cells, 25 s, nothing meshed finer. The triangles of the stem end are 0.55 % small, of the outlet cap 0.35 % and of the inlet cap 0.21 % (limit 0.2 %), but the faces of the cells on them are 0.14 %, 0.09 % and 0.05 % small, and those are judged (49,105 cells when the triangles decided, 64,227 with every face finer) |
+| `valve`, default settings | meshed, 47,822 cells (51,722 since 2026-12-26), 25 s, nothing meshed finer. The triangles of the stem end are 0.55 % small, of the outlet cap 0.35 % and of the inlet cap 0.21 % (limit 0.2 %), but the faces of the cells on them are 0.14 %, 0.09 % and 0.05 % small, and those are judged (49,105 cells when the triangles decided, 64,227 with every face finer) |
 | `valve_closed`, default settings | meshed, 47,019 cells, 23 s, zones `body`, `plug`, `water`, `water_2`. Before the layers kept their height at the tip of a wedge it ended after two minutes with "193 of 48761 cells fail the solver rules" |
 | `tee`, default settings | meshed, 34,226 cells, 18 s, the fluid is `water` |
 | `ball_in_socket`, default settings | meshed, 4,027 cells, 5 s, contact 401.8 mm² (exact 402.1) |

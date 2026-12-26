@@ -304,7 +304,7 @@ pub(super) fn advance(
                     direction[v] = (normal * r.dot(normal) - r) / radius;
                     port_vertex[v] = true;
                     if !on_wall[v] {
-                        points[v] = original[v] + direction[v] * total;
+                        points[v] = original[v] + direction[v] * (total * cap_share(limit, v));
                     }
                 }
             }
@@ -558,6 +558,20 @@ pub(super) fn advance(
 
 /// One planar cap: its facets and its rim edges.
 type Cap = (Vec<usize>, Vec<Edge>);
+
+/// The share of the cap's similarity a point inside a cap moves by: all of
+/// it, or the share the caller limits the point to.
+///
+/// The points on the rim of a cap are squeezed with the wall (the caller
+/// lowers their share where a scaffold tetrahedron turns over). A point
+/// inside the cap that kept the whole similarity then moved past its
+/// squeezed neighbours on the rim: at the tip of a sharp wedge the
+/// similarity is nearly three layer stacks long, and the tetrahedron
+/// between the point and the rim stayed turned over whatever the rim
+/// gave way.
+fn cap_share(limit: Option<&[f64]>, v: usize) -> f64 {
+    limit.map_or(1.0, |l| l[v].clamp(0.0, 1.0))
+}
 
 /// Distance from a cap plane, in layer stacks, over which the wall layers
 /// take the cap's sideways shift.

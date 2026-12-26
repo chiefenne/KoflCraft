@@ -135,7 +135,11 @@ written out: edit it and run again with `--settings`). `--paraview` and
    well, in every layer row; `advanced.flat_wall_faces` leaves them on
    the triangles.
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
-   recovered, refined toward the interior at the grading rate.
+   recovered, refined toward the interior at the grading rate. Beside
+   the wall the inner points are a little closer than the wall's own
+   (0.8 of a wall triangle's mean edge, 1.2 times its shortest edge
+   where the triangle is narrow), so that no inner point faces a dozen
+   wall points.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
    diagram, or octree cubes in the bulk.
 4. **Prism layers**: the wall is offset inward, one polygon prism per wall
@@ -266,7 +270,7 @@ through a swept plate stands on the strips of the plate's hole; its cells
 there are bricks with faces square to their neighbours, also where a
 strip is much narrower than its row is high. The fluid inside the tube
 pays for a swept plate with some more steep cells where the tube passes
-through it (a few hundred of 430,000 on the heat exchanger), so sweep a
+through it (260 of 450,000 on the heat exchanger), so sweep a
 tube sheet for the cells in the sheet, not for those in the tubes. The corners of the cells on walls and
 contacts lie on the exact CAD faces
 ([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
