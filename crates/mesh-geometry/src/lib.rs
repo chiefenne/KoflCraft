@@ -269,27 +269,13 @@ pub enum SurfaceError {
     InvalidPatch(usize),
     DegenerateFacet(usize),
     DuplicateFacet(usize),
-    OpenEdge {
-        first: usize,
-        second: usize,
-    },
-    WindingOrNonManifold {
-        first: usize,
-        second: usize,
-    },
+    OpenEdge { first: usize, second: usize },
+    WindingOrNonManifold { first: usize, second: usize },
     Disconnected,
     InvalidVolume,
-    InvalidStl {
-        line: Option<usize>,
-        reason: &'static str,
-    },
-    PatchCount {
-        facets: usize,
-        names: usize,
-    },
-    FacetLimit {
-        limit: usize,
-    },
+    InvalidStl { line: Option<usize>, reason: String },
+    PatchCount { facets: usize, names: usize },
+    FacetLimit { limit: usize },
 }
 
 impl fmt::Display for SurfaceError {

@@ -1,6 +1,6 @@
 //! Self-intersections: pairs of triangles that cross each other.
 //!
-//! Candidate pairs come from the bounding-volume tree (boxes that
+//! Candidate pairs come from the box tree of `mesh-query` (boxes that
 //! overlap); each pair is tested as in Möller, "A fast triangle-triangle
 //! intersection test" (Journal of Graphics Tools 2, 1997): the signed
 //! distances of one triangle's corners to the other's plane, then the
@@ -10,9 +10,11 @@
 //! share a point count only when an edge away from that point crosses.
 //! Crossing pairs that share a triangle are one place.
 
-use crate::bvh::Bvh;
 use crate::heal::{Control, HealError, HealItem, HealKind, ItemMaker, Repair, Topology};
-use crate::surface::{Point, cross, dot, norm, scale, sub};
+use crate::surface::{Point, add, cross, dot, norm, scale, sub};
+use mesh_query::meet::heights;
+use mesh_query::parallel::map;
+use mesh_query::{Aabb, BoxTree, End, segment_triangle};
 use std::collections::HashMap;
 
 /// The segment where two triangles cross, if they do.
@@ -20,25 +22,22 @@ pub(crate) fn crossing(a: [Point; 3], b: [Point; 3]) -> Option<(Point, Point)> {
     let scale_a = edge_max(a);
     let scale_b = edge_max(b);
     let eps = 1e-10 * scale_a.max(scale_b);
-    let na = cross(sub(a[1], a[0]), sub(a[2], a[0]));
-    let nb = cross(sub(b[1], b[0]), sub(b[2], b[0]));
-    let la = norm(na);
-    let lb = norm(nb);
-    if la == 0.0 || lb == 0.0 {
+    // the sides are right for needles too, whose normals are not
+    let snap = |d: [f64; 3]| d.map(|d| if d.abs() < eps { 0.0 } else { d });
+    let one_side = |d: [f64; 3]| d.iter().all(|&d| d > 0.0) || d.iter().all(|&d| d < 0.0);
+    let db = snap(heights(&a, &b)?);
+    if one_side(db) {
         return None;
     }
-    let na = na.map(|c| c / la);
-    let nb = nb.map(|c| c / lb);
-    let db = b.map(|p| dot(sub(p, a[0]), na));
-    let db = db.map(|d| if d.abs() < eps { 0.0 } else { d });
-    if (db[0] > 0.0 && db[1] > 0.0 && db[2] > 0.0) || (db[0] < 0.0 && db[1] < 0.0 && db[2] < 0.0) {
+    let da = snap(heights(&b, &a)?);
+    if one_side(da) {
         return None;
     }
-    let da = a.map(|p| dot(sub(p, b[0]), nb));
-    let da = da.map(|d| if d.abs() < eps { 0.0 } else { d });
-    if (da[0] > 0.0 && da[1] > 0.0 && da[2] > 0.0) || (da[0] < 0.0 && da[1] < 0.0 && da[2] < 0.0) {
-        return None;
-    }
+    let unit = |t: [Point; 3]| {
+        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        scale(n, 1.0 / norm(n))
+    };
+    let (na, nb) = (unit(a), unit(b));
     if db == [0.0; 3] || da == [0.0; 3] {
         return coplanar(a, b, na).then_some((a[0], a[0]));
     }
@@ -149,37 +148,27 @@ fn crossing_at_point(
     wb: [u32; 3],
 ) -> Option<(Point, Point)> {
     // in one plane they cross only when they overlap with area
-    let na = cross(sub(a[1], a[0]), sub(a[2], a[0]));
-    let nb = cross(sub(b[1], b[0]), sub(b[2], b[0]));
-    let (la, lb) = (norm(na), norm(nb));
-    if la == 0.0 || lb == 0.0 {
-        return None;
-    }
     let eps = 1e-10 * edge_max(a).max(edge_max(b));
-    let flat_b = b.iter().all(|&p| (dot(sub(p, a[0]), na) / la).abs() <= eps);
-    let flat_a = a.iter().all(|&p| (dot(sub(p, b[0]), nb) / lb).abs() <= eps);
-    if flat_a && flat_b {
-        return coplanar(a, b, scale(na, 1.0 / la)).then_some((a[0], a[0]));
+    let (ha, hb) = (heights(&b, &a)?, heights(&a, &b)?);
+    let flat = |d: [f64; 3]| d.iter().all(|d| d.abs() <= eps);
+    if flat(ha) && flat(hb) {
+        let n = cross(sub(a[1], a[0]), sub(a[2], a[0]));
+        return coplanar(a, b, scale(n, 1.0 / norm(n))).then_some((a[0], a[0]));
     }
-    let shared = wa.iter().position(|v| wb.contains(v))?;
-    let sb = wb.iter().position(|&v| v == wa[shared])?;
-    // the edge of `a` opposite the shared point against `b`, and back
-    let hit = |t: [Point; 3], p: Point, q: Point| -> Option<Point> {
-        let dir = sub(q, p);
-        let len = norm(dir);
-        if len == 0.0 {
+    let sa = wa.iter().position(|v| wb.contains(v))?;
+    let sb = wb.iter().position(|&v| v == wa[sa])?;
+    // the edge opposite the shared point against the other triangle; an end
+    // in its plane touches it and does not cross
+    let hit = |of: [Point; 3], h: [f64; 3], shared: usize, other: [Point; 3]| {
+        let (i, j) = ((shared + 1) % 3, (shared + 2) % 3);
+        if h[i].abs() <= eps || h[j].abs() <= eps {
             return None;
         }
-        let d = crate::bvh::ray_triangle(p, dir, t[0], t[1], t[2])?;
-        (d < 1.0 - 1e-9 && d > 1e-9)
-            .then(|| [p[0] + d * dir[0], p[1] + d * dir[1], p[2] + d * dir[2]])
+        let t = segment_triangle(of[i], of[j], &other, End::Open)?.t;
+        Some(add(of[i], scale(sub(of[j], of[i]), t)))
     };
-    let ea = (a[(shared + 1) % 3], a[(shared + 2) % 3]);
-    let eb = (b[(sb + 1) % 3], b[(sb + 2) % 3]);
-    if let Some(x) = hit(b, ea.0, ea.1) {
-        return Some((a[shared], x));
-    }
-    hit(a, eb.0, eb.1).map(|x| (a[shared], x))
+    let x = hit(a, ha, sa, b).or_else(|| hit(b, hb, sb, a))?;
+    Some((a[sa], x))
 }
 
 /// Two triangles that cross, and the segment where they do (a point
@@ -204,39 +193,31 @@ pub(crate) fn crossing_pairs(
     let live: Vec<u32> = (0..triangles.len() as u32)
         .filter(|&t| topo.live[t as usize].is_some())
         .collect();
-    let sub_tris: Vec<[u32; 3]> = live.iter().map(|&t| triangles[t as usize]).collect();
-    let boxes: Vec<(Point, Point)> = sub_tris
+    let boxes = live
         .iter()
-        .map(|t| {
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for &v in t {
-                let p = points[v as usize];
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                    hi[k] = hi[k].max(p[k]);
-                }
-            }
-            (lo, hi)
-        })
+        .map(|&t| Aabb::of(triangles[t as usize].map(|v| points[v as usize])))
         .collect();
-    let bvh = Bvh::build(points, &sub_tris);
-    let mut out: Vec<Crossing> = Vec::new();
-    let chunk = 1 << 15;
-    let n = live.len();
-    let mut start = 0;
-    while start < n {
-        let end = (start + chunk).min(n);
-        bvh.overlapping_pairs(&boxes, start..end, |i, j| {
-            let (ti, tj) = (live[i as usize], live[j as usize]);
-            let (Some(wa), Some(wb)) = (topo.live[ti as usize], topo.live[tj as usize]) else {
+    let tree = BoxTree::build(boxes, 0);
+    // the crossings of live triangle `i` with those after it
+    let of = |i: usize| {
+        let mut found: Vec<Crossing> = Vec::new();
+        let ti = live[i];
+        let Some(wa) = topo.live[ti as usize] else {
+            return found;
+        };
+        let a = triangles[ti as usize].map(|v| points[v as usize]);
+        tree.for_each_overlap(&tree.boxes[i], |j| {
+            if j <= i {
+                return;
+            }
+            let tj = live[j];
+            let Some(wb) = topo.live[tj as usize] else {
                 return;
             };
             let common = wa.iter().filter(|v| wb.contains(v)).count();
             if common >= 2 {
                 return;
             }
-            let a = triangles[ti as usize].map(|v| points[v as usize]);
             let b = triangles[tj as usize].map(|v| points[v as usize]);
             let seg = if common == 1 {
                 crossing_at_point(a, wa, b, wb)
@@ -244,16 +225,25 @@ pub(crate) fn crossing_pairs(
                 crossing(a, b)
             };
             if let Some((p, q)) = seg {
-                let (x, y) = (ti.min(tj), ti.max(tj));
-                out.push(Crossing {
-                    a: x,
-                    b: y,
+                found.push(Crossing {
+                    a: ti,
+                    b: tj,
                     p,
                     q,
                     coplanar: p == q,
                 });
             }
         });
+        found
+    };
+    let mut out: Vec<Crossing> = Vec::new();
+    let chunk = 1 << 17;
+    let n = live.len();
+    let mut start = 0;
+    while start < n {
+        let end = (start + chunk).min(n);
+        let found = map(end - start, 512, 0, |i| of(start + i));
+        out.extend(found.into_iter().flatten());
         control.step(progress.0 + (progress.1 - progress.0) * end as f64 / n.max(1) as f64)?;
         start = end;
     }

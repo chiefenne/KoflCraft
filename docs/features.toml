@@ -1808,11 +1808,36 @@ commands = ["cargo test --release -p mesh-engine --test merge"]
 gaps = "Off by default; on the maintainer's case 402 faces above 80 degrees stay at the two stem guide pockets, where most merged cells are not star-shaped from their centre, and FoehnCraft still diverges there (iteration 71 instead of 60); the hex core and auto are not tested with it; no merge in the Voronoi core; two wall layer cells are never merged"
 
 [[feature]]
+id = "surface-queries"
+title = "Geometry queries on triangle surfaces in the shared crate `mesh-query`: exact orientation, trees, rays, winding number, signed distance, STL (GQ-01 to GQ-06)"
+requirements = ["GQ-01", "GQ-02", "GQ-03", "GQ-04", "GQ-05", "GQ-06"]
+grade = "partial"
+how = "The orientation signs agree with 128-bit integers on 60,000 nearly coplanar and 20,000 random cases and on the near-collinear grid, where plain arithmetic is wrong. Nearest point, first hit and box search give the answer of testing every item, bit for bit; no ray aimed at a corner or an edge leaks out of a closed surface. The winding number is within 0.005 of the exact sum; a hole, a doubled triangle and an inner overlapping shell do not change what is inside. The distance to a faceted sphere goes to the sphere's by more than 2.5 for each halving of the edges. Tree, distances and winding numbers are the same bits on 1, 2, 3 and 8 threads. STL files read the same in both forms and in the dialects exporters write, and broken ones name their line. By hand: distances, winding numbers and crossings equal FoehnCraft's bit for bit at 20,000 points on four surfaces of 22,588 to 1,006,200 triangles (research/surface-queries.md)"
+tests = [
+  "crates/mesh-query/tests/predicates.rs::orient3d_random_and_nearly_coplanar",
+  "crates/mesh-query/tests/predicates.rs::orient2d_near_collinear_grid",
+  "crates/mesh-query/tests/meet.rs::degenerate_contacts_are_exact",
+  "crates/mesh-query/tests/meet.rs::the_tree_finds_every_pair",
+  "crates/mesh-query/tests/meet.rs::heights_over_a_needle_are_right",
+  "crates/mesh-query/tests/trees.rs::the_nearest_point_is_that_of_every_triangle",
+  "crates/mesh-query/tests/trees.rs::rays_never_leak_through_a_closed_surface",
+  "crates/mesh-query/tests/trees.rs::the_box_tree_names_what_testing_every_box_names",
+  "crates/mesh-query/tests/surface.rs::fast_winding_numbers_match_the_exact_sum",
+  "crates/mesh-query/tests/surface.rs::winding_numbers_tolerate_dirty_surfaces",
+  "crates/mesh-query/tests/surface.rs::signed_distance_converges_to_the_sphere",
+  "crates/mesh-query/tests/surface.rs::the_band_and_the_threads_change_nothing",
+  "crates/mesh-query/tests/stl.rs::the_dialects_read_the_same",
+  "crates/mesh-query/tests/stl.rs::broken_files_are_refused",
+]
+commands = ["cargo test --release -p mesh-query"]
+gaps = "No tool of its own: `heal.check`, `heal.repair` and the STL import use it. FoehnCraft and MurmelCraft still run their own copies, and so do the other search trees of this repository"
+
+[[feature]]
 id = "heal-checks"
 title = "Heal checks on a triangle soup in the shared crate `mesh-features` (HEAL-01, HEAL-02, HEAL-11, HEAL-12)"
 requirements = ["HEAL-01", "HEAL-02", "HEAL-11", "HEAL-12"]
 grade = "partial"
-how = "On made-up broken boxes (written also as STL files that a test keeps equal to the shapes): the closed box gives no item; the box without its top one flat hole of 4 points that stops the mesh; corners 1e-7 apart one near-points item and a closed box after the weld, a crack without it; the box wound inward one inward shell; one turned triangle a winding item with exactly that triangle; a sheet on an edge one non-manifold edge and one fin; two boxes that cross one place of 6 crossing pairs 3.0 long; a duplicate triangle one item with the extra triangle; a small loose box one piece removed by default; a cavity wound like the outside one inward shell, and none when it is turned; a lifted corner one almost planar patch; a flat sliver one zero-area item. The report is the same on every run, round-trips through JSON and stops on the cancel flag. On a made-up torus of 1 M triangles (3 M points) all checks but self-intersections take 1.10 s and self-intersections 1.53 s on one core of the cloud machine"
+how = "On made-up broken boxes (written also as STL files that a test keeps equal to the shapes): the closed box gives no item; the box without its top one flat hole of 4 points that stops the mesh; corners 1e-7 apart one near-points item and a closed box after the weld, a crack without it; the box wound inward one inward shell; one turned triangle a winding item with exactly that triangle; a sheet on an edge one non-manifold edge and one fin; two boxes that cross one place of 6 crossing pairs 3.0 long; a duplicate triangle one item with the extra triangle; a small loose box one piece removed by default; a cavity wound like the outside one inward shell, and none when it is turned, also at 200 places in line with an edge of the box; a lifted corner one almost planar patch; a flat sliver one zero-area item. The report is the same on every run, round-trips through JSON and stops on the cancel flag. On a made-up torus of 1 M triangles (3 M points) all checks but self-intersections take 1.10 s and self-intersections 1.53 s on one core of the cloud machine; since 2026-12-26 self-intersections run on all threads (0.8 s on four for a clean surface of 1 M triangles)"
 tests = [
   "crates/mesh-features/tests/heal.rs::a_closed_box_has_nothing_to_heal",
   "crates/mesh-features/tests/heal.rs::a_box_without_its_top_has_one_flat_hole",
@@ -1824,6 +1849,7 @@ tests = [
   "crates/mesh-features/tests/heal.rs::a_duplicate_triangle_is_listed_once",
   "crates/mesh-features/tests/heal.rs::a_small_loose_box_is_removed_by_default",
   "crates/mesh-features/tests/heal.rs::a_cavity_wound_like_the_outside_is_inward",
+  "crates/mesh-features/tests/heal.rs::a_cavity_is_found_wherever_it_lies",
   "crates/mesh-features/tests/heal.rs::an_almost_flat_patch_is_listed_with_its_distance",
   "crates/mesh-features/tests/heal.rs::zero_area_and_needles_are_told_apart",
   "crates/mesh-features/tests/heal.rs::the_check_is_deterministic_and_cancels",
@@ -1831,7 +1857,7 @@ tests = [
   "crates/mesh-features/tests/heal.rs::the_stl_fixtures_are_the_shapes_of_the_crate",
 ]
 commands = ["cargo test --release -p mesh-features --test heal", "cargo run --release -p mesh-features --example heal_bench"]
-gaps = "Repairs, openings, gap width, funnels, per-zone min size, stored JSON types and the run report are not built yet (HEAL-03 to HEAL-10); on the cloud machine the checks take 1.10 s for 1 M triangles against the 1 s target (the iMac is not measured); single-threaded"
+gaps = "Repairs, openings, gap width, funnels, per-zone min size, stored JSON types and the run report are not built yet (HEAL-03 to HEAL-10); on the cloud machine the checks take 1.10 s for 1 M triangles against the 1 s target (the iMac is not measured); all but self-intersections single-threaded"
 
 [[feature]]
 id = "heal-repairs"

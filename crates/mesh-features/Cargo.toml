@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+mesh-query.workspace = true
 # feature `step`: STEP problems as heal items (maintainer card 2026-12-11)
 mesh-step = { workspace = true, optional = true }
 

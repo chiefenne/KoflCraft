@@ -20,6 +20,15 @@ faces and vertices must be reconciled, and conservation checked, after
 construction (ALG-12). GPU papers that skip this report volume errors up to
 0.2 % (Liu et al. 2022): not acceptable here.
 
+## One ray does not say what is inside
+
+The nesting of closed shells was decided by the crossings of one skewed ray.
+A ray that runs into an edge meets both triangles there or, rounded, none, so
+the count is wrong by one: of 200 sound cavities in line with an edge of the
+body 116 were called inward, and `kofl mesh` turned or refused them. Ask the
+winding number (`mesh_query::Surface::inside`), which no edge fools and which
+holes only blur.
+
 ## A fine cell size does not mean a fine wall
 
 The polyhedral duct takes its wall from the volume scaffold, not from the

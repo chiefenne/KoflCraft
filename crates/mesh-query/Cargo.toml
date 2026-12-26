@@ -1,0 +1,8 @@
+[package]
+name = "mesh-query"
+description = "Geometry queries on triangle surfaces: exact orientation, search trees, nearest point, rays, winding number, signed distance, STL (shared by FoehnCraft, KoflCraft and MurmelCraft)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
