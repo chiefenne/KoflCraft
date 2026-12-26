@@ -176,24 +176,27 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 
 ## MurmelCraft
 
-Last updated: 2026-12-26 10:05 UTC by the MurmelCraft thread that
+Last updated: 2026-12-26 17:20 UTC by the MurmelCraft thread that
 harmonizes the geometry features.
 
 One branch per feature, each with its own PR to `main` (maintainer,
-2026-12-15). `main` is at MC #278 (`245ec23`); the last
+2026-12-15). `main` is at MC #281 (`f9e044e`); the last
 release is MurmelCraft 1.0.0 of 2026-12-24. The blocking editor (M1 to M4
 and its tutorial) is on `main` since MC #264.
 
 ### Running threads
 
-- "Harmonize geometry features across all three". Stage 1, the checks and
-  repairs for broken surfaces, is done (KC #302, MC #278). Stage 2 is
-  next: a new crate `mesh-query` in this repository with FoehnCraft's
-  search tree, winding number, signed distance, exact tests and STL
-  reader. The checks of `mesh-features` then run on it.
+- "Harmonize geometry features across all three". Stages 1, 2 and 4 are
+  done. Stage 3, FoehnCraft on `mesh-query`, is in two open pull requests
+  there. Stage 5 removes the copies: done in MurmelCraft (MC #281), in
+  KoflCraft with KC #310.
 
 ### Merged since last update (to `main`)
 
+- MC #281 the STL reader and the wall distance use `mesh-query`.
+- MC #280 a surface has a unit, millimetres unless it says otherwise. The
+  surface file states it as `length_unit` (KC #309 reads it).
+- MC #279 a slice of the inside and of the distance to a surface.
 - MC #278 the Heal step: finds and repairs what keeps `kofl mesh` from
   taking a surface, on `mesh-features` from KC #302.
 - MC #266 release 1.0.0 (tag `v1.0.0`), with everything below.
@@ -207,9 +210,8 @@ and its tutorial) is on `main` since MC #264.
 
 ### Pins of KoflCraft crates
 
-`mesh-features`, `mesh-porous`, `mesh-step`, `mesh-flow` and
-`mesh-blocking`, all five at KC `1ff5a4f` (KC #302). They always move
-together. What KoflCraft's section asks for is done:
+Seven crates, `mesh-query` among them since MC #279, all at KC `52d8968`
+(KC #309). They always move together. What KoflCraft's section asks for is done:
 
 - Flow space files 1.0 to 1.3 open; files are written as 1.3. The rows of
   the table of regions (`meshed`, `mesher`, `thickness_mm`, `note`,
@@ -245,3 +247,6 @@ None.
 - 2026-12-26 10:05 the Heal step is on `main` (KC #302, MC #278); five
   pins at KC `1ff5a4f`; KoflCraft 1.0.0 reads the files MurmelCraft 1.0.0
   writes, so that wait is over.
+- 2026-12-26 17:20 distance and inside (MC #279), millimetres (KC #309,
+  MC #280) and the shared STL reader (MC #281) are on `main`; seven pins
+  at KC `52d8968`.
