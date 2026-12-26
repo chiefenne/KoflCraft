@@ -505,6 +505,52 @@ fn ball_split(pa: Vec3, pb: Vec3, pc: Vec3) -> f64 {
     }
 }
 
+/// Share of the way from the foot of the apex to the last split point that
+/// still frees it, which a split of the segment rule may go. Short of the
+/// whole way, so that the apex stays out of both balls after the new
+/// point is put on its curve and rounded.
+const FREE_SHARE: f64 = 0.9;
+
+/// Where the segment rule splits a feature edge of an assembly (a wall
+/// of several sheets, `RemeshOptions::complex`) from `pa` to `pb` for the
+/// apex `pc` in its diametral ball, as a share of the edge from `pa`: at
+/// the point nearest to the middle of the edge that leaves the apex in
+/// the ball of neither piece (the split of Ruppert 1995 and Chew 1993 is
+/// the middle; the foot of the apex always frees it). With the apex at
+/// the share `f` along the edge and `h` edge lengths off it, the pieces
+/// are free for a split between `f - h²/(1 - f)` and `f + h²/f`.
+///
+/// In an assembly the lines are the rims of contacts, and what is built
+/// on a line carries its pieces: the strips of a swept plate, the columns
+/// of the tube beside it, the fluid in its bore. [`ball_split`] keeps
+/// the foot wherever it is off the outer fifth, and a foot at 0.34 and at
+/// 0.22 of two rim edges of a tube sheet left strips a third and a fifth
+/// as wide as their neighbours, each with 30 to 120 water cells with a
+/// face above 70 degrees in its sector of the bore. The wall of a single
+/// part keeps [`ball_split`]: nothing is built on its lines, and a
+/// changed split there moved meshes that were settled (a forked duct
+/// whose scaffold turned over at one shift of its test, the proposal of
+/// a furnace chamber; research/thin-swept-prisms.md). The split is kept
+/// a twentieth off the ends.
+fn even_split(pa: Vec3, pb: Vec3, pc: Vec3) -> f64 {
+    let ab = pb - pa;
+    let length = ab.dot(ab);
+    let foot = ((pc - pa).dot(ab) / length).clamp(0.0, 1.0);
+    let off = pc - (pa + ab * foot);
+    let height = FREE_SHARE * off.dot(off) / length;
+    let low = if foot < 1.0 {
+        foot - height / (1.0 - foot)
+    } else {
+        foot
+    };
+    let high = if foot > 0.0 {
+        foot + height / foot
+    } else {
+        foot
+    };
+    0.5_f64.clamp(low, high).clamp(0.05, 0.95)
+}
+
 /// New facets must not be worse than this, or than the worst they replace.
 const MIN_SHAPE: f64 = 0.1;
 
@@ -749,9 +795,11 @@ impl Work<'_> {
     /// Keep the diametral ball of every feature edge free of the apexes of
     /// its two facets (the segment rule of Ruppert 1995 and Chew 1993 on
     /// the surface): an apex that sees the edge under more than 90° lies
-    /// in the ball, so the edge is split at the foot of the apex (in its
-    /// middle where the foot is near an end and the middle frees both
-    /// halves as well), and an apex nearer to the new point than `SNAP`
+    /// in the ball, so the edge is split where neither piece has the apex
+    /// in its ball: at the foot of the apex, or in the middle where the
+    /// foot is near an end and the middle frees both halves (`ball_split`);
+    /// in an assembly in the middle or as near to it as the apex allows
+    /// (`even_split`). An apex nearer to the new point than `SNAP`
     /// of the shorter half is merged into it. A wall vertex just beside a long sharp edge would
     /// otherwise keep that edge out of every Delaunay tetrahedralization
     /// of the wall vertices. Returns the number of edges split.
@@ -785,7 +833,11 @@ impl Work<'_> {
                 }
             }
             let Some((_, c)) = worst else { continue };
-            let s = ball_split(pa, pb, self.p[c]);
+            let s = if self.opts.complex {
+                even_split(pa, pb, self.p[c])
+            } else {
+                ball_split(pa, pb, self.p[c])
+            };
             let Some(m) = self.split_at(a, b, pa + ab * s) else {
                 continue;
             };
@@ -1875,6 +1927,75 @@ pub(crate) mod tests {
                 assert!(frees(pc, s) || !off_end, "{pc:?}: {s}");
                 let long = (0.2..=0.8).contains(&s);
                 assert!(long || !frees(pc, 0.5), "{pc:?}: {s}");
+            }
+        }
+    }
+
+    // Keep rule (SW-18, MD-24). Invariant: in an assembly the segment
+    // rule splits a feature edge so that the apex in its ball lies in
+    // the ball of neither piece, and as near to the middle of the edge
+    // as that allows: in the middle where the middle frees both halves,
+    // else at the freeing point nearest to it, which is nearer than the
+    // foot of the apex. Two rim edges of the heat exchanger are halved:
+    // a baffle's (2.49 mm, apex 0.84 mm off it, foot 0.33 mm from its
+    // end) and a tube sheet's (0.96 mm, apex 0.33 mm off it, foot at a
+    // third). Breaks when the second is split at its foot again, as the
+    // rule of a single part does: the piece of 0.32 mm in the tube sheet
+    // gave a strip of 0.23 mm on the bore with 30 to 120 water cells
+    // with a face above 70 degrees in its sector, and a cut column in
+    // the tube. The test of `ball_split` holds the other rule; the
+    // surface tests of the heat exchanger see the short rim edge, not
+    // the choice that made it.
+    #[test]
+    fn a_line_edge_is_split_as_near_to_its_middle_as_frees_the_apex() {
+        let (pa, pb) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.49, 0.0, 0.0));
+        let frees = |pc: Vec3, s: f64| {
+            let m = pa + (pb - pa) * s;
+            (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0
+        };
+        // the baffle's rim edge
+        let apex = Vec3::new(2.49 - 0.33, 0.84, 0.0);
+        assert_eq!(even_split(pa, pb, apex), 0.5);
+        // the tube sheet's rim edge: a foot at a third was kept before
+        let sheet = Vec3::new(0.96, 0.0, 0.0);
+        assert_eq!(even_split(pa, sheet, Vec3::new(0.326, 0.33, 0.0)), 0.5);
+        // near an end and near the edge: the middle would not free it,
+        // and the split goes from the foot towards the middle as far as
+        // the apex allows
+        let low = Vec3::new(0.4, 0.1, 0.0);
+        let s = even_split(pa, pb, low);
+        let foot = 0.4 / 2.49;
+        assert!(!frees(low, 0.5) && frees(low, s), "{s}");
+        assert!(
+            s > foot + 0.005 && s < foot + 0.1 * 0.1 / (0.4 * 2.49),
+            "{s}"
+        );
+        // never nearer to an end than a twentieth
+        assert_eq!(even_split(pa, pb, Vec3::new(0.01, 0.001, 0.0)), 0.05);
+        // every apex in the ball is freed; the split lies between the
+        // foot and the middle, nearer to the middle than the foot, and
+        // where the middle frees the apex it is the middle or within a
+        // tenth of the way to it (the split stops short of the last
+        // point that frees)
+        let centre = (pa + pb) * 0.5;
+        for i in 1..40 {
+            for j in 1..20 {
+                let pc = Vec3::new(2.49 * i as f64 / 40.0, 1.245 * j as f64 / 20.0, 0.0);
+                if (pc - centre).length() >= 1.245 {
+                    continue;
+                }
+                let s = even_split(pa, pb, pc);
+                let foot = pc.x / 2.49;
+                // (a foot at an end is kept a twentieth off it, and the
+                // apex is then merged into the new point)
+                if !(0.05..=0.95).contains(&foot) {
+                    continue;
+                }
+                assert!(frees(pc, s), "{pc:?}: {s}");
+                let (left, way) = ((s - 0.5).abs(), (foot - 0.5).abs());
+                let between = (foot.min(0.5)..=foot.max(0.5)).contains(&s);
+                assert!(between && (left < way || way == 0.0), "{pc:?}: {s}");
+                assert!(!frees(pc, 0.5) || left <= 0.1 * way + 1e-12, "{pc:?}: {s}");
             }
         }
     }
