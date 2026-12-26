@@ -22,6 +22,12 @@ impl Surface {
     /// Corners are one point where their coordinates are **bitwise equal**
     /// (`-0` as `0`), without a tolerance, numbered as they first appear.
     pub fn new(tris: &[Triangle]) -> Self {
+        Self::new_on(tris, 0)
+    }
+
+    /// [`Self::new`] on at most `threads` threads (0: all): the same
+    /// surface.
+    pub fn new_on(tris: &[Triangle], threads: usize) -> Self {
         let mut index = std::collections::HashMap::new();
         let mut vertices = Vec::new();
         let mut triangles = Vec::with_capacity(tris.len());
@@ -40,7 +46,7 @@ impl Surface {
             vertices,
             triangles,
             SurfaceFaces::of_triangles(tris.iter().copied()),
-            0,
+            threads,
         )
     }
 
