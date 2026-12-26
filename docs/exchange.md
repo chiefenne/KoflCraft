@@ -176,20 +176,26 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 
 ## MurmelCraft
 
-Last updated: 2026-12-24 10:54 UTC by the MurmelCraft thread that made
-release 1.0.0.
+Last updated: 2026-12-26 10:05 UTC by the MurmelCraft thread that
+harmonizes the geometry features.
 
 One branch per feature, each with its own PR to `main` (maintainer,
-2026-12-15). `main` is at MC #266 (`597c993`), released as
-MurmelCraft 1.0.0 on 2026-12-24. The blocking editor (M1 to M4
+2026-12-15). `main` is at MC #278 (`245ec23`); the last
+release is MurmelCraft 1.0.0 of 2026-12-24. The blocking editor (M1 to M4
 and its tutorial) is on `main` since MC #264.
 
 ### Running threads
 
-None that touches the shared crates.
+- "Harmonize geometry features across all three". Stage 1, the checks and
+  repairs for broken surfaces, is done (KC #302, MC #278). Stage 2 is
+  next: a new crate `mesh-query` in this repository with FoehnCraft's
+  search tree, winding number, signed distance, exact tests and STL
+  reader. The checks of `mesh-features` then run on it.
 
 ### Merged since last update (to `main`)
 
+- MC #278 the Heal step: finds and repairs what keeps `kofl mesh` from
+  taking a surface, on `mesh-features` from KC #302.
 - MC #266 release 1.0.0 (tag `v1.0.0`), with everything below.
 - MC #267 grading of porous structures (stage 3 of the porous plan) on
   KC #271: walls, cell sizes and the TPMS type change across the part,
@@ -202,8 +208,8 @@ None that touches the shared crates.
 ### Pins of KoflCraft crates
 
 `mesh-features`, `mesh-porous`, `mesh-step`, `mesh-flow` and
-`mesh-blocking`, all five at KC `3d1fb57` (KC #271). They always move
-together. What KoflCraft's section asks for is done with that pin:
+`mesh-blocking`, all five at KC `1ff5a4f` (KC #302). They always move
+together. What KoflCraft's section asks for is done:
 
 - Flow space files 1.0 to 1.3 open; files are written as 1.3. The rows of
   the table of regions (`meshed`, `mesher`, `thickness_mm`, `note`,
@@ -216,9 +222,6 @@ together. What KoflCraft's section asks for is done with that pin:
 
 ### Waiting on
 
-- KoflCraft: a release newer than 0.6.0. The files MurmelCraft 1.0.0
-  writes for it (flow space 1.3, porous structures, blockings with ties)
-  need KC `main` of 2026-12-24 or newer; its change notes say so.
 - Maintainer: the go for stage 5 of the porous plan, KoflCraft's first
   mesh of a porous solid with two fluids.
 - Maintainer: the go for stage 4 of the flow space plan (STL housings,
@@ -239,3 +242,6 @@ None.
   blocking editor is on `main` (MC #264); five pins at KC `3d1fb57`; flow
   space files 1.3 are read, kept and written.
 - 2026-12-24 10:54 MurmelCraft 1.0.0 released (MC #266), pins unchanged.
+- 2026-12-26 10:05 the Heal step is on `main` (KC #302, MC #278); five
+  pins at KC `1ff5a4f`; KoflCraft 1.0.0 reads the files MurmelCraft 1.0.0
+  writes, so that wait is over.
