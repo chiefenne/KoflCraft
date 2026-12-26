@@ -33,11 +33,11 @@ from a hash map's iteration order).
 | zero area, needles | height under 1e-6 of the longest edge; a needle has an edge under 1e-3 of the cell size; neighbours grouped into one place | |
 | borders, non-manifold edges | edge uses sorted by their two points: one use is a border, three or more non-manifold | the half-edge build of Botsch, Kobbelt, Pauly, Alliez and Lévy, *Polygon Mesh Processing* (2010), ch. 2 |
 | winding | a breadth-first walk across manifold edges gives every triangle a side; the smaller side of a sheet is the one to flip; a walk that meets itself the other way round is one-sided (no flip helps) | same, ch. 2; Attene, "A lightweight approach to repairing digitized polygon meshes" (Visual Computer 2010), section 3 |
-| inward shells | volume sign of every closed, oriented sheet against the parity of the shells around it, by one ray through the others | the nesting rule of the generalized winding number, Jacobson, Kavan and Sorkine-Hornung (SIGGRAPH 2013) |
+| inward shells | volume sign of every closed, oriented sheet against the parity of the shells around it; a shell is around a point where its winding number there is not 0 (`mesh-query`). Until 2026-12-26 one ray counted the crossings: where it ran into an edge of the body it counted both triangles or none, and a sound cavity was called inward (116 of 200 places in line with an edge) | the nesting rule of the generalized winding number, Jacobson, Kavan and Sorkine-Hornung (SIGGRAPH 2013) |
 | holes, open borders | border edges chained; a loop is a hole, a chain that does not close an open border; plane of a loop by Newell's method, its largest distance from it | Newell's method (Sutherland, Sproull and Schumacker 1974) |
 | fins | a sheet with a border that hangs on a non-manifold edge | |
 | loose pieces | triangles joined by shared welded points; all but the largest are listed, under 1 % of its area removed by default | |
-| self-intersections | box pairs from a bounding-volume tree; the triangle test of Möller ("A fast triangle-triangle intersection test", JGT 1997); coplanar pairs in the plane; neighbours across an edge never count, across a point only when an edge away from it crosses; crossing triangles that touch are one place | |
+| self-intersections | box pairs from the tree of `mesh-query`, on all threads; the triangle test of Möller ("A fast triangle-triangle intersection test", JGT 1997); coplanar pairs in the plane; neighbours across an edge never count, across a point only when an edge away from it crosses (the exact segment-triangle test); the sides of a needle's plane come from the exact orientation determinant, since its rounded normal points anywhere; closer than 1e-10 of the longest edge is a touch, not a crossing; crossing triangles that touch are one place | |
 | almost planar patches | least-squares plane of each patch (Jacobi rotations on the covariance), largest distance between 1e-9 and 1 % of the patch size | |
 
 ## Repairs
@@ -55,7 +55,7 @@ made).
 | fill_hole (smooth) | the flat cap refined by centroid splits where a triangle is larger than the edge lengths around ask (Liepa's density rule, factor sqrt 2), Delaunay flips in 3D (opposite angles), then the new points moved to a thin-plate surface (bi-Laplacian with Liepa's scale-dependent umbrella weights) with the loop and its ring of walls held | Liepa, "Filling holes in meshes", SGP 2003 |
 | split_non_manifold | triangles around the edge in angular order; one that runs the edge backward is paired with the next counter-clockwise that runs it forward (the solid between them); every fan around an end point gets its own copy of the point | Guéziec, Taubin, Lazarus and Horn, "Cutting and stitching", IEEE TVCG 2001 |
 | flatten | points of the patch projected on its least-squares plane | |
-| repair_intersections | maintainer's card of 2026-12-11, "cut first, fill if the cut fails". Cut: crossing segments (Möller's test), their ends shared by every triangle they lie on (neighbours across an edge too), each crossing triangle triangulated again in its plane (points inserted one by one, Lawson's flips, the segments recovered by flips as in Sloan 1993, a check that the parts tile the triangle); then a triangle of a crossing piece is kept when the winding number (signed ray crossings) is 0 just outside it and at least 1 just inside: the union of the solids. The check runs again on the cut; a place that still crosses, has a hole or a non-manifold edge, or whose piece is open or whose triangles overlap in one plane, is removed and filled smoothly instead, and the report says why | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016; Sloan, Computers and Structures 47 (1993) |
+| repair_intersections | maintainer's card of 2026-12-11, "cut first, fill if the cut fails". Cut: crossing segments (Möller's test), their ends shared by every triangle they lie on (neighbours across an edge too), each crossing triangle triangulated again in its plane (points inserted one by one, Lawson's flips, the segments recovered by flips as in Sloan 1993, a check that the parts tile the triangle); then a triangle of a crossing piece is kept when the winding number (`mesh-query`) is 0 just outside it and at least 1 just inside: the union of the solids. The check runs again on the cut; a place that still crosses, has a hole or a non-manifold edge, or whose piece is open or whose triangles overlap in one plane, is removed and filled smoothly instead, and the report says why | Zhou, Grinspun, Zorin and Jacobson, "Mesh arrangements for solid geometry", SIGGRAPH 2016; Sloan, Computers and Structures 47 (1993) |
 
 ## Gap width, feature triangles, funnels
 
@@ -101,7 +101,7 @@ core of the cloud machine, after the speed step of 2026-12-11:
 | Call | Cloud core | Target (one iMac core) |
 |---|---|---|
 | every check but self-intersections | 0.85 to 0.91 s (was 1.10) | under 1 s |
-| self-intersections, more | 1.8 s | under 3 s |
+| self-intersections, more | 1.8 s; since 2026-12-26 on all threads, 0.8 s on four | under 3 s |
 | weld | 0.37 s (was 0.62) | under 300 ms |
 | remove, flip 10 % | under 10 ms | under 300 ms |
 | flat fill, hole of 1,000 points | 3 ms | under 200 ms |
@@ -126,8 +126,8 @@ call with progress and cancel).
 A lesson from the spheres: two coplanar triangles that share one point
 were reported as crossing (the ray test of an edge lying in the other's
 plane divides by almost zero). Coplanar pairs are now tested in the
-plane, and the ray test refuses rays within 1e-12 of the triangle's
-plane.
+plane, and an edge that ends in the other's plane (within 1e-10 of the
+longest edge) touches it and does not cross.
 
 ## Defaults: what stops the mesh
 

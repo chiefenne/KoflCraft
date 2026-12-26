@@ -19,8 +19,10 @@ use std::process::ExitCode;
 const LAYERS: &[(&str, u8)] = &[
     ("mesh-core", 0),
     // shared with MurmelCraft (FE-13): no workspace dependency but the
-    // optional mesh-step (feature `step`, see ALLOWED)
+    // optional mesh-step (feature `step`) and mesh-query (see ALLOWED)
     ("mesh-features", 0),
+    // shared with FoehnCraft and MurmelCraft: no dependencies at all
+    ("mesh-query", 0),
     ("mesh-step", 0),
     // shared with MurmelCraft (FS-01): the flow space of a CAD part, on
     // mesh-step alone (see ALLOWED)
@@ -48,6 +50,11 @@ const LAYERS: &[(&str, u8)] = &[
 
 /// Same-layer dependencies that are allowed, with the reason.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "mesh-features",
+        "mesh-query",
+        "the surface checks ask the queries all three programs share (inside, crossing, distance)",
+    ),
     (
         "mesh-features",
         "mesh-step",
@@ -92,6 +99,7 @@ const SHARED: &[(&str, &[&str])] = &[(
         "mesh-algorithms",
         "mesh-core",
         "mesh-geometry",
+        "mesh-query",
         "mesh-step",
         "serde",
         "serde_json",
@@ -103,6 +111,7 @@ const SHARED: &[(&str, &[&str])] = &[(
 const FRONT_ENDS: &[&str] = &["mesh-cli", "mesh-mcp"];
 const BELOW_TOOLS: &[&str] = &[
     "mesh-core",
+    "mesh-query",
     "mesh-flow",
     "mesh-porous",
     "mesh-geometry",

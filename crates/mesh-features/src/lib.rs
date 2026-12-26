@@ -4,8 +4,9 @@
 //! too small for the mesh.
 //!
 //! The crate is shared by KoflCraft (the mesher) and MurmelCraft (the
-//! viewer), so both show and mesh the same lines (FE-13). It depends on
-//! no other crate of the workspace.
+//! viewer), so both show and mesh the same lines (FE-13). Of the workspace
+//! it depends only on `mesh-query`, the geometry queries FoehnCraft uses
+//! too.
 //!
 //! Three steps, each a plain function of the one before:
 //!
