@@ -2,16 +2,11 @@
 //! far a point is from it, on which side the point lies, and where its
 //! flat openings are.
 //!
-//! Distances come from a bounding-volume tree over the triangles
-//! (Ericson, "Real-Time Collision Detection", 2005, 5.1.5 for the closest
-//! point on a triangle). The side comes from the generalized winding
-//! number (Jacobson, Kavan and Sorkine-Hornung, "Robust inside-outside
-//! segmentation using generalized winding numbers", SIGGRAPH 2013), summed
-//! over the same tree with a far cluster replaced by its dipole (Barill,
-//! Dickson, Schmidt, Levin and Jacobson, "Fast winding numbers for soups
-//! and clouds", SIGGRAPH 2018), so a surface with small cracks still has
-//! an inside.
+//! Distance, side and sight lines are those of `mesh-query`, the crate
+//! FoehnCraft cuts its bodies with. The side comes from the generalized
+//! winding number, so a surface with small cracks still has an inside.
 
+use mesh_query::Surface;
 use std::collections::HashMap;
 
 pub type Point = [f64; 3];
@@ -45,280 +40,36 @@ pub(crate) fn unit(a: Point) -> Option<Point> {
     (n > 1e-300 && n.is_finite()).then(|| a.map(|x| x / n))
 }
 
-/// Triangles in a leaf of the tree.
-const LEAF: usize = 4;
-/// A cluster this many radii away counts as its dipole.
-const FAR: f64 = 2.5;
-
+/// Some triangles of a body with the queries of the crate shared with
+/// FoehnCraft and MurmelCraft.
 #[derive(Clone, Debug)]
-struct Node {
-    lo: Point,
-    hi: Point,
-    /// Leaf: first index and count into `order`; inner: the two children.
-    a: u32,
-    b: u32,
-    leaf: bool,
-    /// The cluster's dipole: area-weighted normal, centre and radius.
-    normal: Point,
-    centre: Point,
-    radius: f64,
-}
-
-/// A tree over some triangles of a body.
-#[derive(Clone, Debug)]
-pub(crate) struct Tree {
-    nodes: Vec<Node>,
-    triangles: Vec<[Point; 3]>,
-}
+pub(crate) struct Tree(Surface);
 
 impl Tree {
-    pub(crate) fn new(mut triangles: Vec<[Point; 3]>) -> Self {
-        let mut nodes = Vec::with_capacity(triangles.len() / 2 + 1);
-        if !triangles.is_empty() {
-            let n = triangles.len();
-            Self::build(&mut triangles, 0, n, &mut nodes);
-        }
-        Self { nodes, triangles }
-    }
-
-    fn build(t: &mut [[Point; 3]], first: usize, count: usize, nodes: &mut Vec<Node>) -> u32 {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        let (mut normal, mut centre, mut area) = ([0.0; 3], [0.0; 3], 0.0);
-        let own = &mut t[first..first + count];
-        for tri in own.iter() {
-            for p in tri {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k]);
-                    hi[k] = hi[k].max(p[k]);
-                }
-            }
-            let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])).map(|x| 0.5 * x);
-            let a = length(n);
-            for k in 0..3 {
-                normal[k] += n[k];
-                centre[k] += a * (tri[0][k] + tri[1][k] + tri[2][k]) / 3.0;
-            }
-            area += a;
-        }
-        let centre = if area > 0.0 {
-            centre.map(|x| x / area)
-        } else {
-            [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]))
-        };
-        let radius = own
-            .iter()
-            .flatten()
-            .map(|p| length(sub(*p, centre)))
-            .fold(0.0, f64::max);
-        let id = nodes.len();
-        nodes.push(Node {
-            lo,
-            hi,
-            a: first as u32,
-            b: count as u32,
-            leaf: count <= LEAF,
-            normal,
-            centre,
-            radius,
-        });
-        if count > LEAF {
-            let axis = (0..3)
-                .max_by(|&i, &j| (hi[i] - lo[i]).total_cmp(&(hi[j] - lo[j])))
-                .unwrap_or(0);
-            let half = count / 2;
-            let mid = |t: &[Point; 3]| t[0][axis] + t[1][axis] + t[2][axis];
-            own.select_nth_unstable_by(half, |s, t| mid(s).total_cmp(&mid(t)));
-            let a = Self::build(t, first, half, nodes);
-            let b = Self::build(t, first + half, count - half, nodes);
-            nodes[id].a = a;
-            nodes[id].b = b;
-        }
-        id as u32
-    }
-
-    fn leaf(&self, n: &Node) -> &[[Point; 3]] {
-        &self.triangles[n.a as usize..(n.a + n.b) as usize]
+    pub(crate) fn new(triangles: &[[Point; 3]]) -> Self {
+        Self(Surface::new(triangles))
     }
 
     /// The distance to the nearest triangle, at most `cap`; infinite
     /// without triangles (and `cap` infinite).
     pub(crate) fn distance(&self, p: Point, cap: f64) -> f64 {
-        if self.nodes.is_empty() {
-            return cap;
-        }
-        let far2 = |n: &Node| {
-            let d = |k: usize| (n.lo[k] - p[k]).max(p[k] - n.hi[k]).max(0.0);
-            let d = [d(0), d(1), d(2)];
-            dot(d, d)
-        };
-        let mut best = cap * cap;
-        let mut stack = [(0u32, 0.0f64); 64];
-        stack[0] = (0, far2(&self.nodes[0]));
-        let mut top = 1;
-        while top > 0 {
-            top -= 1;
-            let (id, d) = stack[top];
-            if d >= best {
-                continue;
-            }
-            let n = &self.nodes[id as usize];
-            if n.leaf {
-                for t in self.leaf(n) {
-                    best = best.min(distance2(p, t));
-                }
-                continue;
-            }
-            let (da, db) = (
-                far2(&self.nodes[n.a as usize]),
-                far2(&self.nodes[n.b as usize]),
-            );
-            // The nearer child is looked at first.
-            let (first, second) = if da <= db {
-                ((n.a, da), (n.b, db))
-            } else {
-                ((n.b, db), (n.a, da))
-            };
-            stack[top] = second;
-            stack[top + 1] = first;
-            top += 2;
-        }
-        best.sqrt()
+        (self.0.bvh().closest_within(p, cap)).map_or(cap, |c| c.distance)
     }
 
-    /// The generalized winding number at `p`: near 1 inside, near 0
-    /// outside a surface whose normals point out.
-    pub(crate) fn winding(&self, p: Point) -> f64 {
-        if self.nodes.is_empty() {
-            return 0.0;
-        }
-        let mut sum = 0.0;
-        let mut stack = [0u32; 64];
-        let mut top = 1;
-        while top > 0 {
-            top -= 1;
-            let n = &self.nodes[stack[top] as usize];
-            let r = sub(n.centre, p);
-            let d = length(r);
-            if d > FAR * n.radius && d > 0.0 {
-                sum += dot(r, n.normal) / (d * d * d);
-            } else if n.leaf {
-                for t in self.leaf(n) {
-                    sum += solid_angle(p, t);
-                }
-            } else {
-                stack[top] = n.a;
-                stack[top + 1] = n.b;
-                top += 2;
-            }
-        }
-        sum / (4.0 * std::f64::consts::PI)
+    /// Whether `p` lies inside, by the generalized winding number.
+    pub(crate) fn inside(&self, p: Point) -> bool {
+        self.0.inside(p)
     }
 
-    /// Whether the ray from `p` along `d` meets a triangle before `p + far
-    /// d`.
-    pub(crate) fn hit(&self, p: Point, d: Point, far: f64) -> bool {
-        let mut stack = vec![0u32];
-        if self.nodes.is_empty() {
-            return false;
-        }
-        while let Some(id) = stack.pop() {
-            let n = &self.nodes[id as usize];
-            let (mut t0, mut t1) = (0.0f64, far);
-            for k in 0..3 {
-                if d[k].abs() < 1e-300 {
-                    if p[k] < n.lo[k] || p[k] > n.hi[k] {
-                        t1 = -1.0;
-                    }
-                } else {
-                    let (a, b) = ((n.lo[k] - p[k]) / d[k], (n.hi[k] - p[k]) / d[k]);
-                    t0 = t0.max(a.min(b));
-                    t1 = t1.min(a.max(b));
-                }
-            }
-            if t0 > t1 {
-                continue;
-            }
-            if n.leaf {
-                if self.leaf(n).iter().any(|t| crosses(p, d, t, far)) {
-                    return true;
-                }
-            } else {
-                stack.push(n.a);
-                stack.push(n.b);
-            }
-        }
-        false
+    /// Whether a triangle lies strictly between `p` and `q`.
+    pub(crate) fn between(&self, p: Point, q: Point) -> bool {
+        self.0.bvh().occluded(p, q)
     }
-}
 
-/// Möller and Trumbore's ray-triangle test.
-fn crosses(p: Point, d: Point, t: &[Point; 3], far: f64) -> bool {
-    let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
-    let h = cross(d, e2);
-    let det = dot(e1, h);
-    if det.abs() < 1e-300 {
-        return false;
+    /// Whether the ray from `p` along `d` meets a triangle.
+    pub(crate) fn ahead(&self, p: Point, d: Point) -> bool {
+        self.0.bvh().ray_first_hit(p, d).is_some()
     }
-    let s = sub(p, t[0]);
-    let u = dot(s, h) / det;
-    let q = cross(s, e1);
-    let v = dot(d, q) / det;
-    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && {
-        let at = dot(e2, q) / det;
-        at > 0.0 && at < far
-    }
-}
-
-/// The signed solid angle of a triangle seen from `p` (Van Oosterom and
-/// Strackee, 1983).
-fn solid_angle(p: Point, t: &[Point; 3]) -> f64 {
-    let [a, b, c] = t.map(|v| sub(v, p));
-    let (la, lb, lc) = (length(a), length(b), length(c));
-    let num = dot(a, cross(b, c));
-    let den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
-    2.0 * num.atan2(den)
-}
-
-/// The squared distance from `p` to a triangle.
-fn distance2(p: Point, t: &[Point; 3]) -> f64 {
-    let [a, b, c] = *t;
-    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    let to = |q: Point| {
-        let r = sub(p, q);
-        dot(r, r)
-    };
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return to(a);
-    }
-    let bp = sub(p, b);
-    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return to(b);
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return to(along(a, ab, d1 / (d1 - d3)));
-    }
-    let cp = sub(p, c);
-    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return to(c);
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return to(along(a, ac, d2 / (d2 - d6)));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-        return to(along(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
-    }
-    let sum = va + vb + vc;
-    if sum <= 0.0 || !sum.is_finite() {
-        // A triangle without area: its edges were looked at above.
-        return to(a).min(to(b)).min(to(c));
-    }
-    to(along(along(a, ab, vb / sum), ac, vc / sum))
 }
 
 /// A closed surface, its normals pointing out of it.
@@ -434,7 +185,7 @@ impl Body {
                 edges.len()
             ));
         }
-        let tree = Tree::new(triangles.iter().map(corners).collect());
+        let tree = Tree::new(&triangles.iter().map(corners).collect::<Vec<_>>());
         Ok(Self {
             points,
             triangles,
@@ -479,7 +230,7 @@ impl Body {
 
     /// Whether `p` lies inside the surface.
     pub fn inside(&self, p: Point) -> bool {
-        (0..3).all(|k| p[k] >= self.lo[k] && p[k] <= self.hi[k]) && self.tree.winding(p) > 0.5
+        (0..3).all(|k| p[k] >= self.lo[k] && p[k] <= self.hi[k]) && self.tree.inside(p)
     }
 
     /// The flat faces: sets of triangles joined over edges in one plane.
@@ -615,7 +366,7 @@ impl Body {
                     continue;
                 }
                 let from = along(at, n, eps);
-                if self.inside(from) || self.tree.hit(from, n, f64::INFINITY) {
+                if self.inside(from) || self.tree.ahead(from, n) {
                     continue;
                 }
                 found.push(Opening {
