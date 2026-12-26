@@ -231,7 +231,7 @@ fn held(
                 // to a wall at rest they slide out over its edge (a liner
                 // by the weights of a valve, a stem by those of a piston)
                 PatchKind::Sliding | PatchKind::BodySliding(_) if !reaches[p] => Some(0.0),
-                PatchKind::Sliding | PatchKind::BodySliding(_) => None,
+                PatchKind::Sliding | PatchKind::BodySliding(_) | PatchKind::Seal => None,
             };
             let slides = matches!(kind, PatchKind::Sliding | PatchKind::BodySliding(_));
             if slides && in_wall {
@@ -401,7 +401,7 @@ impl MovedMesh {
         fixed: &[String],
         method: &WeightMethod,
     ) -> Result<Self, EngineError> {
-        let kinds = classify(&mesh, bodies, sliding, fixed).map_err(config_error)?;
+        let kinds = classify(&mesh, bodies, sliding, fixed, &[], &[]).map_err(config_error)?;
         let (weights, reports) = node_weights(&mesh, bodies, &kinds, &method.method()?)?;
         if let Some(problem) = weight_problems(&mesh, bodies, &weights, &kinds, 1).first() {
             return Err(EngineError::new(ErrorCode::GenerationFailed, problem));

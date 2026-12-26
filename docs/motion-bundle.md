@@ -4,7 +4,7 @@ For a flow with bodies that move on a prescribed, periodic path (the piston
 and the valves of an engine), KoflCraft computes the whole cycle before the
 run and hands it to [FoehnCraft](https://github.com/chiefenne/Foehncraft) as
 a **motion bundle**: a directory of files (requirements section 16a,
-MOT-01 to MOT-17; rule FC-10: files and tool calls only). The solver calls
+MOT-01 to MOT-25; rule FC-10: files and tool calls only). The solver calls
 no mesher during the run.
 
 This page is the contract between the two programs. **KoflCraft owns the
@@ -12,9 +12,10 @@ format.** A change here gets a new `format_version` and is told to the
 solver side.
 
 - Format name: `koflcraft.motion-bundle`
-- Format version: **0.3** (stage KE2b, 2026-12-05): a pair volume of a
-  transfer can be negative ([what changed](#changes-from-02)).
-  KoflCraft still reads 0.2. Version 0.2 (stage KE0) was the first that
+- Format version: **0.4** (stage KE3, 2026-12-26): valves that close, as
+  seals and regions (section 6a, [what changed](#changes-from-03)).
+  KoflCraft still reads 0.3 and 0.2. Version 0.3 (stage KE2b) brought
+  negative pair volumes ([what changed](#changes-from-02)). Version 0.2 (stage KE0) was the first that
   KoflCraft wrote, 0.1 the starting draft of 2026-12-04
   ([what changed](#changes-from-01)).
 - Written by `motion.build`, checked by `motion.check`; `motion.transfer`
@@ -94,7 +95,9 @@ exact. Four lists in `motion.json` say which is which:
 | `sliding_patches` | slide inside a surface at rest (a liner); weights from 0 to 1 | zero |
 | `fixed_patches` | do not move: every weight 0 exactly | zero (or the boundary condition of an inlet or outlet) |
 
-Every patch of the mesh is in exactly one of the four lists. A node may lie
+| `seals[s].patches` (0.4, section 6a) | move with the gap they close; weights from 0 to 1 | zero |
+
+Every patch of the mesh is in exactly one of the lists. A node may lie
 on patches of different lists where they meet (the rim of a piston is on
 the piston and on the liner); its weights satisfy each of them. A node on a
 patch of `bodies[b].patches` and on a fixed patch is an error.
@@ -126,7 +129,7 @@ with weight 1.
 The bundle holds what this needs: the list a patch is in gives the wall
 velocity, the weights give the node velocity, and `motion.check` holds
 every sliding node on its surface (`max_boundary_deviation`, section 7).
-What 0.3 does not hold is the hand-over of face quantities at an event:
+What the format does not hold is the hand-over of face quantities at an event:
 `/faces` in the transfer file is reserved (section 6) and must be written
 before a wall film can pass an event.
 
@@ -137,7 +140,7 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 ```json
 {
   "format": "koflcraft.motion-bundle",
-  "format_version": "0.3",
+  "format_version": "0.4",
   "generator": {"program": "koflcraft", "version": "0.4.0", "tool": "motion.build",
                 "case": "cylinder_piston", "config": {"…": "the input, every default written out"}},
   "parameter": {"name": "crank_angle", "unit": "deg", "period": 360.0},
@@ -214,7 +217,8 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 | `events[]` | one per change of mesh, in the order of the cycle (section 6). With more than one epoch the last event leads from the last epoch back to epoch 0 at the end of the period; its `theta` is the end of the last epoch. With one epoch the list is empty |
 | `events[].closure` | how well the transfer closes, as `motion.build` measured it (section 6) |
 | `events[].kind` | `layers` or `polyhedral`: how the writer found the overlaps (section 6). The transfer file has the same layout for both and a reader applies it the same way; `motion.check` refuses another value |
-| `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | reserved for valve closure (stages KE3 and EN2); empty in 0.3 |
+| `seals`, `regions`, `epochs[].closed_seals` | valves that close (0.4, section 6a); left out when no valve closes |
+| `events[].seals_opened`, `seals_closed`, `regions_joined`, `regions_split` | what the event does to the seals and regions (0.4, section 6a); empty lists when it does nothing to them, and always empty before 0.4 |
 | `certificate` | quality numbers per epoch and checked angle (section 7): exactly one entry per epoch, in the order of the epochs, its angles rising and inside `valid_from` to `valid_to` of its epoch. A reader refuses a bundle without it |
 | `expected.domain_volume` | the volume of the whole mesh at some angles, from the moved nodes, with the epoch it was taken on; every angle lies inside `valid_from` to `valid_to` of that epoch. The solver's replay must match it to 1e-12 relative |
 | `files` | BLAKE3 digest (lower-case hex) of every epoch and transfer file |
@@ -222,7 +226,8 @@ A cylinder with a piston, two epochs and their events (numbers shortened):
 
 A reader refuses a `format_version` with another number before the dot
 while that number is not 0, any other 0.x version than the ones it knows,
-and any field it must not ignore: `knots`, non-empty seals or regions.
+and any field it must not ignore: `knots`, and seals or regions under a
+version before 0.4.
 
 ## 4. Epoch files
 
@@ -243,7 +248,7 @@ anywhere in the bundle are `CellData/OriginalCellIds`, point numbers are
 `PointData/GlobalPointIds`, and a boundary face is named by its patch and
 its position in the patch's block.
 
-Not in 0.3: extra knots in theta per node (for motion a weighted sum
+Not in the format: extra knots in theta per node (for motion a weighted sum
 cannot give). The field name `knots` is reserved.
 
 ## 5. Motion laws
@@ -293,7 +298,8 @@ centre, travel 90.37 mm. Without offsets the file holds the input as it is.
   `s = (2t³ - 3t² + 1) s_i + (t³ - 2t² + t) h_i m_i + (-2t³ + 3t²) s_{i+1} + (t³ - t²) h_i m_{i+1}`.
 
 For a valve the axis points along the opening direction and `s` is the
-lift. A lift of zero (a closed valve) is not part of 0.3.
+lift. The lift of a valve is never zero, also when the valve is closed: it
+then rests at its smallest lift (section 6a).
 
 **Rounding.** Two programs agree on a law to the tolerance of `check`,
 not to the last bit. KoflCraft evaluates two of the laws in an order that
@@ -333,7 +339,7 @@ data sets, written by KoflCraft's own writer, as the mesh files are):
 | `/cells/columns` | int64 [P] | the old cell i of every pair |
 | `/cells/volumes` | float64 [P] | the overlap volume V_ij of every pair, m³; never 0, and negative where a moved cell is tangled (see below) |
 | `/cells/centroids` | float64 [P, 3] | the centroid c_ij of every overlap |
-| `/faces/<patch>/…` | | reserved: the same seven data sets for the boundary faces of a patch, with areas in place of volumes. Not written in 0.3 |
+| `/faces/<patch>/…` | | reserved: the same seven data sets for the boundary faces of a patch, with areas in place of volumes. Not written |
 
 What holds, and what `motion.check` measures on every transfer (the
 largest value of each goes to `events[].closure`):
@@ -417,6 +423,56 @@ How `motion.build` (with `transfer` = `polyhedral` or `alternate`) and
   `motion.transfer`), never written with a silent loss.
 - **Cost.** Seconds where layer overlaps take milliseconds: about 1,400 to
   5,000 new cells per second on four threads, both meshes in memory.
+
+## 6a. Seals and regions: valves that close (0.4)
+
+A closed valve lets no gas through. A mesh with a thin gap does not do
+that: whatever the gap, some gas leaks. So the closed valve has a mesh of
+its own, in epochs of its own:
+
+- The valve rests at its smallest lift while it is closed. The cells of
+  the gap stay in the mesh; the domain has the same volume as with the
+  valve open at that lift.
+- The interior faces of the gap on one closed line around the port, the
+  **seat line**, are cut: each becomes two wall faces, one per side, and
+  the nodes between the two sides are doubled (the copies lie at the same
+  place and have the same weights). No face joins the two sides, so
+  nothing can flow from one to the other.
+- The cells keep their numbers. The event that closes the valve and the
+  one that opens it hand every cell over as an identity cell when the
+  cells of the two meshes are the same: no gas moves.
+
+The two wall patches of the cut are a **seal**. The connected parts of
+the mesh it separates are **regions**: the port and the pipe, the intake
+port and the cylinder.
+
+```json
+  "seals": [{"name": "seat", "body": "valve", "patches": ["seat_port", "seat_pipe"]}],
+  "regions": [{"name": "port", "patch": "inlet"}, {"name": "pipe", "patch": "outlet"}],
+  "epochs": [{"index": 0, "…": "…", "closed_seals": ["seat"]}, {"index": 1, "…": "…"}],
+  "events": [{"index": 0, "…": "…", "seals_opened": ["seat"], "seals_closed": [],
+              "regions_joined": [["port", "pipe"]], "regions_split": []}]
+```
+
+| Field | Meaning |
+|---|---|
+| `seals[].name` | a name no other seal has |
+| `seals[].body` | the body whose motion opens and closes the gap; may be left out |
+| `seals[].patches` | the wall patches of the cut. They are on the mesh of an epoch exactly when the seal is closed there, and in no other patch list. Wall velocity zero: the valve rests while it is closed |
+| `regions[].name`, `patch` | a region is named by a patch that is on every mesh (one of the four lists of section 2) and lies in this region alone |
+| `epochs[].closed_seals` | the seals that are closed in the epoch; left out when there is none |
+| `events[].seals_closed` | the seals that are closed in epoch `to` and not in epoch `from` |
+| `events[].seals_opened` | the seals that are closed in epoch `from` and not in epoch `to` |
+| `events[].regions_split` | pairs of regions that are one connected part of the mesh of `from` and two parts of the mesh of `to`. Only with a seal that closes |
+| `events[].regions_joined` | the same the other way round. Only with a seal that opens |
+
+What the solver makes of it is its own matter: a closed region has a
+pressure level of its own, and two regions of different pressure meet when
+a valve opens. The bundle says only where the walls are.
+
+`motion.check` holds the index against these rules (`MOT002`) and the
+meshes against the index (`MOT003`): the seal patches on the meshes, and
+the regions an event names against the parts the two meshes really have.
 
 ## 7. The certificate
 
@@ -502,7 +558,8 @@ with transfinite interpolation):
 | `valve_in_pipe` | a pipe with a narrower port, a valve stem on the axis and a flat valve head below the port exit that opens into the wider pipe | `valve`, lift table with `cubic_periodic` (or any law given as `motion`), axis +x | `inlet`, `port_wall`, `seat`, `outlet` (fixed), `pipe_wall` (sliding), `valve_stem` (sliding patch of the body), `valve_head` |
 
 Without `layers` in the configuration a bundle has one epoch and no
-events. With `layers` (`spacing`, `growth`, `min`) the layered zone (the
+events (a valve with `closed` has an event where it closes and one where it
+opens). With `layers` (`spacing`, `growth`, `min`) the layered zone (the
 cylinder; the gap between seat and valve head) keeps its cell layers
 between `spacing / growth` and `spacing * growth` thick: when a layer
 leaves that range, an event ends the epoch and the next mesh has
@@ -530,6 +587,7 @@ unknown key is refused. Lengths in metres, angles in degrees.
 | `layers` | both | none | `{"spacing": …, "growth": 1.5, "min": 2}` |
 | `transfer` | both | `layers` | how the overlaps of an event are found: `layers` (exact slabs of the layered zone) or `polyhedral` (general overlaps of all cells, section 6). The index names it only when it is `polyhedral` |
 | `alternate` | both | none | `{"radial_cells": …, "core_fraction": …}`, one or both: every second mesh of the cycle gets this cross-section between the same walls (for the valve `radial_cells` is the list of four). Needs `layers`; its events are `polyhedral`. A method test: meshes that share no cell |
+| `closed` | valve | none | `{"from": …, "to": …}`: the valve is closed from the angle `from` to the angle `to`, over the end of the period when `to` is the smaller one. Its law must rest there. The seal is `seat` with the patches `seat_port` and `seat_pipe` along the edge of the port, the regions are `port` (patch `inlet`) and `pipe` (patch `outlet`) (section 6a) |
 | `motion` | both | see below | a motion law of section 5 in place of the default |
 | `period` | both | 360 | the period of theta; a multiple of 360 for a crank-slider |
 | `overlap` | both | 2 | how far before its `start` an epoch is certified (`valid_from`) |
@@ -542,7 +600,10 @@ The default law of the cylinder is the crank-slider of `stroke`, `rod`,
 table of twelve points of a raised cosine, `lift_min + (lift_max −
 lift_min) (1 − cos(2 pi theta / period)) / 2` at twelve equal steps of the
 period, with `cubic_periodic`: the smallest lift at 0, the largest at half
-the period. The examples in
+the period. With `closed` it is a table with `monotone_cubic`: the raised
+cosine at thirteen equal steps over the open part, and `lift_min` over
+the closed one. A valve that closes adds two events, at `from` and at
+`to`, also without `layers`. The examples in
 `examples/gallery/motion/` hold a 720 degree lift table with a flat part
 and `monotone_cubic`.
 
@@ -740,6 +801,16 @@ moves the nodes by section 2 on every step, computes the swept volumes
 from the node positions, and at an event applies the transfer and repairs
 the face fluxes. Its `motion.replay` moves the bundle without flow and
 compares with `expected` and with the certificate.
+
+## Changes from 0.3
+
+- 2026-12-26 (stage KE3): valves that close (section 6a). New are `seals`,
+  `regions` and `epochs[].closed_seals`; the four lists of an event that
+  were reserved have a meaning now, and `regions_joined` and
+  `regions_split` hold pairs of names. The transfer files are as in 0.3,
+  and so is their own `format_version`. The index of a bundle without such
+  a valve differs from 0.3 in the version only; a 0.3 reader refuses it by
+  its version. FoehnCraft reads 0.4 from its stage EN2 on.
 
 ## Changes from 0.2
 

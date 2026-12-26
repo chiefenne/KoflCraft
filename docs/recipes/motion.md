@@ -18,6 +18,7 @@ rename the old one).
 | 136b | [Change the whole mesh at an event](#motion-polyhedral) |
 | 140 | [Move a body in a mesh file of any geometry](#motion-mesh-file) |
 | 144 | [Let KoflCraft choose the meshes of a cycle](#motion-plan) |
+| @@N@@ | [Close a valve](#motion-close) |
 
 ---
 
@@ -89,8 +90,8 @@ cycle, flat while the valve rests:
 ```
 
 `s` is the displacement along the axis of the body in metres: the lift
-for the valve (it must stay above 0, a closed valve is not part of
-format 0.3), and 0 down to minus the stroke for the piston. Kinds:
+for the valve (it must stay above 0, also for a valve that
+[closes](#motion-close)), and 0 down to minus the stroke for the piston. Kinds:
 `crank_slider` (`stroke`, `rod`, `pin_offset`, `crank_offset`, `tdc` =
 the angle of top dead centre), `harmonic`
 (`amplitude`, `phase`) and `table` with `linear`, `cubic_periodic`
@@ -293,3 +294,40 @@ kofl motion check valve-plan
 - To build the same epochs again without searching, copy
   `generator.config` from `valve-plan/motion.json`: it holds the plan as
   `plan.epochs`.
+
+<a id="motion-close"></a>
+## @@N@@. Close a valve
+
+A valve that only comes near its seat leaks. `closed` shuts it from one
+angle to another, here over the end of a 720° cycle:
+
+```json
+{"case": "valve_in_pipe", "period": 720.0,
+ "closed": {"from": 570.0, "to": 330.0},
+ "layers": {"spacing": 0.001},
+ "motion": {"kind": "table", "interpolation": "monotone_cubic",
+            "theta": [0.0, 330.0, 360.0, 400.0, 450.0, 500.0, 540.0, 570.0],
+            "s":     [0.0005, 0.0005, 0.002, 0.006, 0.009, 0.006, 0.002, 0.0005]}}
+```
+
+```
+kofl motion build valve-closing.json valve-closing
+kofl motion check valve-closing
+```
+
+While it is closed the valve rests at its smallest lift and the mesh is
+cut along the edge of the port: the two sides of the cut are the walls
+`seat_port` and `seat_pipe`, and no face joins the port to the pipe. The
+law must rest between the two angles, which takes a flat part and
+`monotone_cubic` (or `linear`); a law that still moves there is refused
+(`MOT001`). Without `motion` the default law does this by itself: `{"case":
+"valve_in_pipe", "closed": {"from": 330, "to": 30}}` is a whole
+configuration.
+
+`motion.json` names the seal (`seals`), the two sides (`regions`), the
+epochs in which it is closed (`epochs[].closed_seals`) and the events that
+close and open it (`events[].seals_closed`, `seals_opened`); the rules are
+in [motion-bundle.md, section 6a](../motion-bundle.md#6a-seals-and-regions-valves-that-close-04).
+In FoehnCraft the two seal patches need a wall condition in the case file,
+like every other wall. FoehnCraft reads such a bundle from the version that
+has its engine stage EN2 on.

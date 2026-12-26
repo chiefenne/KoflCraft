@@ -16,7 +16,7 @@ use mesh_core::geometry::Vec3;
 use mesh_io::handoff::{HandoffMesh, PatchRole};
 use mesh_io::motion::Transfer;
 
-use super::{Body, Closure};
+use super::{Body, Closure, Seal};
 
 /// What the four patch lists say about a patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,15 +29,21 @@ pub(crate) enum PatchKind {
     Sliding,
     /// `fixed_patches`.
     Fixed,
+    /// A side of a closed seal: its nodes move with the gap they close, so
+    /// their weights are free.
+    Seal,
 }
 
 /// The kind of every patch of `mesh` from the lists of the index. Every
-/// patch must be in exactly one list.
+/// patch must be in exactly one list. The patches of `seals` are on the
+/// mesh when the seal is in `closed`, and only then.
 pub(crate) fn classify(
     mesh: &HandoffMesh,
     bodies: &[Body],
     sliding: &[String],
     fixed: &[String],
+    seals: &[Seal],
+    closed: &[String],
 ) -> Result<Vec<PatchKind>, String> {
     let mut listed: BTreeMap<&str, PatchKind> = BTreeMap::new();
     let mut entries: Vec<(&str, PatchKind)> = Vec::new();
@@ -55,6 +61,21 @@ pub(crate) fn classify(
     }
     entries.extend(sliding.iter().map(|p| (p.as_str(), PatchKind::Sliding)));
     entries.extend(fixed.iter().map(|p| (p.as_str(), PatchKind::Fixed)));
+    for seal in seals {
+        let shut = closed.contains(&seal.name);
+        for patch in &seal.patches {
+            let there = mesh.patches.iter().any(|p| p.name == *patch);
+            if there != shut {
+                return Err(format!(
+                    "the seal {} is {} here, but the mesh has {} patch {patch}",
+                    seal.name,
+                    if shut { "closed" } else { "open" },
+                    if there { "a" } else { "no" },
+                ));
+            }
+            entries.push((patch.as_str(), PatchKind::Seal));
+        }
+    }
     for (name, kind) in entries {
         if listed.insert(name, kind).is_some() {
             return Err(format!("the patch {name} is in more than one patch list"));
@@ -65,7 +86,7 @@ pub(crate) fn classify(
         .map(|p| {
             listed.get(p.name.as_str()).copied().ok_or_else(|| {
                 format!(
-                    "the patch {} of the mesh is in none of the patch lists (bodies[].patches, bodies[].sliding_patches, sliding_patches, fixed_patches)",
+                    "the patch {} of the mesh is in none of the patch lists (bodies[].patches, bodies[].sliding_patches, sliding_patches, fixed_patches, seals[].patches)",
                     p.name
                 )
             })
@@ -116,7 +137,7 @@ pub(crate) fn weight_problems(
                 let want = match kind {
                     PatchKind::Rigid(body) => Some(if *body == b { 1.0 } else { 0.0 }),
                     PatchKind::Fixed => Some(0.0),
-                    PatchKind::BodySliding(_) | PatchKind::Sliding => None,
+                    PatchKind::BodySliding(_) | PatchKind::Sliding | PatchKind::Seal => None,
                 };
                 if let Some(want) = want
                     && w[node] != want
@@ -315,7 +336,7 @@ impl Replay {
             }
             for (node, n) in normals {
                 let length = n.length();
-                if length > 0.0 {
+                if length > 0.0 && *kind != PatchKind::Seal {
                     surface.push((node, n * (1.0 / length), *kind));
                 }
             }
@@ -489,6 +510,7 @@ impl Replay {
                 PatchKind::Fixed | PatchKind::Sliding => moved.dot(*normal).abs(),
                 PatchKind::BodySliding(b) => (moved - step(b)).dot(*normal).abs(),
                 PatchKind::Rigid(b) => (moved - step(b)).length(),
+                PatchKind::Seal => 0.0,
             };
             deviation = if d.is_nan() {
                 f64::INFINITY

@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 
 use mesh_engine::motion::{self, MotionConfig, TransferOptions};
 use mesh_engine::{ErrorCode, MeshDirectory, file_digest};
-use mesh_io::motion::{Transfer, read_transfer, write_transfer};
+use mesh_io::motion::{Transfer, read_epoch, read_transfer, write_transfer};
 use serde_json::{Value, json};
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -314,7 +314,7 @@ fn a_changed_bundle_does_not_pass() {
     f.remove("transfer_000.h5");
     unreadable(&f, "missing file");
     for (what, change) in [
-        ("version", json!({"format_version": "0.4"})),
+        ("version", json!({"format_version": "0.5"})),
         ("format", json!({"format": "koflcraft.mesh-evidence"})),
         ("knots", json!({"knots": []})),
         (
@@ -465,6 +465,19 @@ fn impossible_configurations_are_refused() {
                 "theta": [0.0, 180.0], "s": [0.002, 0.07]}}),
             "reaches a wall",
         ),
+        (
+            json!({"case": "valve_in_pipe", "closed": {"from": 30.0, "to": 30.0}}),
+            "two different angles",
+        ),
+        (
+            json!({"case": "valve_in_pipe", "closed": {"from": 340.0, "to": 360.0}}),
+            "two different angles",
+        ),
+        (
+            json!({"case": "valve_in_pipe", "closed": {"from": 340.0, "to": 20.0},
+                "motion": {"kind": "harmonic", "amplitude": -0.004, "phase": 0.0}}),
+            "must rest while it is closed",
+        ),
     ];
     for (config, word) in cases {
         let config: MotionConfig = serde_json::from_value(config).unwrap();
@@ -482,6 +495,176 @@ fn impossible_configurations_are_refused() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The valve with layers, closed from 330 to 30 degrees.
+fn valve_closing() -> Value {
+    let mut config = valve_layers();
+    config["closed"] = json!({"from": 330.0, "to": 30.0});
+    config
+}
+
+/// Keep rule (SW-18). Invariant (MOT-25): a valve with `closed` is two
+/// separate regions from the angle where it closes to the angle where it
+/// opens, and one region else; the event at each of the two angles hands
+/// every cell over as it is, so no gas moves; the law rests at the
+/// smallest lift in between; and the bundle replays from its files, with
+/// layer overlaps, with polyhedral ones and with another cross-section in
+/// every second mesh. An event at the wrong angle, a cut that misses a face
+/// of the gap or a closed range that does not run over the end of the
+/// period breaks it. No other test builds a seal.
+#[test]
+fn a_valve_closes_and_parts_the_pipe() {
+    let alternate = json!({"radial_cells": [1, 3, 2, 2]});
+    let configs = [
+        ("closing", valve_closing(), true),
+        (
+            "closing-poly",
+            with(valve_closing(), "transfer", json!("polyhedral")),
+            true,
+        ),
+        (
+            "closing-other",
+            with(valve_closing(), "alternate", alternate),
+            false,
+        ),
+    ];
+    for (tag, config, same_cells) in configs {
+        let (_, files) = build(tag, config);
+        let report = check(&files).unwrap();
+        assert_eq!(report["passed"], true, "{tag}: {}", report["failures"]);
+        let index = index(&files);
+        assert_eq!(index["format_version"], "0.4");
+        assert_eq!(
+            index["seals"],
+            json!([{"name": "seat", "body": "valve", "patches": ["seat_port", "seat_pipe"]}])
+        );
+        let epochs = index["epochs"].as_array().unwrap();
+        for e in epochs {
+            let (start, end) = (e["start"].as_f64().unwrap(), e["end"].as_f64().unwrap());
+            let closed = end <= 30.0 || start >= 330.0;
+            assert!(
+                closed || (start >= 30.0 && end <= 330.0),
+                "{tag}: {start} {end}"
+            );
+            assert_eq!(e.get("closed_seals").is_some(), closed, "{tag}: {start}");
+            let mesh = read_epoch(&files[e["mesh"].as_str().unwrap()])
+                .unwrap()
+                .mesh;
+            let patch = |name: &str| mesh.patches.iter().position(|p| p.name == name);
+            assert_eq!(patch("seat_port").is_some(), closed, "{tag}");
+            if let (Some(a), Some(b)) = (patch("seat_port"), patch("seat_pipe")) {
+                // every face of the gap around the port, on both sides
+                assert_eq!(mesh.patch_faces(a).len() % 8, 0);
+                assert!(!mesh.patch_faces(a).is_empty());
+                assert_eq!(mesh.patch_faces(a).len(), mesh.patch_faces(b).len());
+            }
+        }
+        let events = index["events"].as_array().unwrap();
+        let at = |theta: f64| events.iter().find(|e| e["theta"] == theta).unwrap();
+        let pair = json!([["port", "pipe"]]);
+        let (open, close) = (at(30.0), at(330.0));
+        assert_eq!(
+            (&open["seals_opened"], &open["regions_joined"]),
+            (&json!(["seat"]), &pair)
+        );
+        assert_eq!(
+            (&close["seals_closed"], &close["regions_split"]),
+            (&json!(["seat"]), &pair)
+        );
+        for e in events {
+            let changes = e["theta"] == 30.0 || e["theta"] == 330.0;
+            assert_eq!(
+                e["seals_opened"] != json!([]) || e["seals_closed"] != json!([]),
+                changes
+            );
+            if changes && same_cells {
+                assert_eq!(e["cells"]["rows"], 0, "{tag}: {e}");
+            }
+        }
+        // the law of the closed part is flat to the last bit
+        let law = &index["bodies"][0];
+        assert_eq!(law["motion"]["interpolation"], "monotone_cubic");
+        assert_eq!(law["check"]["s"][0], 0.001);
+    }
+}
+
+/// Keep rule (SW-18). Invariant (MOT-25, AG-08): seals and regions that do
+/// not fit their epochs, or that stand under a format version without them,
+/// are errors of reading; regions that the meshes do not part as an event
+/// says fail the check. Without these checks a solver would take a wall for
+/// a gap. Nothing else feeds the check a wrong seal.
+#[test]
+fn seals_that_do_not_fit_are_refused() {
+    let (_, files) = build("seals-changed", valve_closing());
+    let changed = |f: &dyn Fn(&mut Value)| {
+        let mut files = files.clone();
+        let mut i = index(&files);
+        f(&mut i);
+        set_index(&mut files, &i);
+        files
+    };
+    let last = index(&files)["events"].as_array().unwrap().len() - 2;
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let unreadable: [(Change, &str); 8] = [
+        (
+            &|i| i["format_version"] = json!("0.3"),
+            "belong to format 0.4",
+        ),
+        (
+            &|i| i["epochs"][0]["closed_seals"] = json!([]),
+            "closed_seals",
+        ),
+        (
+            &|i| i["epochs"][0]["closed_seals"] = json!(["exhaust"]),
+            "it is no seal",
+        ),
+        (
+            &|i| i["events"][last]["seals_closed"] = json!([]),
+            "closes []",
+        ),
+        (
+            &|i| i["events"][last]["regions_split"] = json!([["port", "sump"]]),
+            "sump",
+        ),
+        (
+            &|i| i["seals"][0]["patches"][0] = json!("seat"),
+            "in another list",
+        ),
+        (&|i| i["seals"][0]["body"] = json!("piston"), "no body"),
+        (
+            &|i| i["regions"][0]["patch"] = json!("seat_port"),
+            "none of the four",
+        ),
+    ];
+    for (f, word) in unreadable {
+        let error = check(&changed(f)).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidMotionBundle,
+            "{word}: {error}"
+        );
+        assert!(error.message.contains(word), "{word}: {error}");
+    }
+    let failing: [(Change, &str); 2] = [
+        (
+            &|i| i["seals"][0]["patches"][1] = json!("seat_cylinder"),
+            "has no patch seat_cylinder",
+        ),
+        (
+            &|i| i["regions"][1]["patch"] = json!("port_wall"),
+            "not one region on one side",
+        ),
+    ];
+    for (f, word) in failing {
+        let report = check(&changed(f)).unwrap();
+        assert_eq!(report["passed"], false, "{word}");
+        assert!(
+            report["failures"].to_string().contains(word),
+            "{word}: {}",
+            report["failures"]
+        );
+    }
 }
 
 /// Keep rule (SW-18). Invariant (MOT-09, AG-15): the estimate of a build
