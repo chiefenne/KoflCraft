@@ -27,7 +27,8 @@ seconds = 30
 memory_mib = 600
 output = "mesh"
 cells = [14515, 16043]
-volume = 5.0
+# the bare STL is in millimetres, the mesh in metres: 5 mm³
+volume = 5.0e-9
 script = """
 cp $ROOT/test-fixtures/elbow/elbow.stl .
 echo '{"surface": "elbow.stl", "output": "ports.json"}' > detect.json
