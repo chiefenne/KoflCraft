@@ -1,0 +1,1 @@
+- **Docs links repaired.** Nine links of the changelog pointed outside the repository, two section links had gone stale, and links to six files that left with the convex STL mesher and the channel prototype now say so.
